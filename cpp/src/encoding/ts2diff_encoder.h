@@ -619,6 +619,9 @@ inline int64_t java_round_to_long(double x) {
     if (x <= -9223372036854775808.0) {  // -2^63
         return std::numeric_limits<int64_t>::min();
     }
+    // Zero scaled by an infinite power of ten is NaN. Math.round returns
+    // zero for NaN, while converting it directly to an integer is undefined.
+    if (std::isnan(x)) return 0;
     return static_cast<int64_t>(x);
 }
 
