@@ -61,7 +61,17 @@ public class TimeChunkWriter {
   private long chunkOrdinal = -1;
 
   /** all pages of this chunk. */
-  private PublicBAOS pageBuffer;
+  private ChunkPageBuffer pageBuffer;
+
+  /** Expected number of pages of the next chunk, used to size the chunk buffer once. */
+  private int expectedPageCount;
+
+  private static final int MAX_PAGE_HINT = 16;
+
+  /** True when the first page statistics were written up front (multi-page chunk). */
+  private boolean firstPageStatisticsWritten;
+
+  private int firstPageStatisticsSize;
 
   private int numOfPages;
 
@@ -101,7 +111,7 @@ public class TimeChunkWriter {
     this.compressionType = compressionType;
     this.encryptParam = EncryptUtils.getEncryptParameter();
     this.chunkOrdinal = nextChunkOrdinal();
-    this.pageBuffer = new PublicBAOS();
+    this.pageBuffer = new ChunkPageBuffer();
 
     this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
     this.maxNumberOfPointsInPage =
@@ -129,7 +139,7 @@ public class TimeChunkWriter {
     this.compressionType = compressionType;
     this.encryptParam = encryptParam;
     this.chunkOrdinal = nextChunkOrdinal();
-    this.pageBuffer = new PublicBAOS();
+    this.pageBuffer = new ChunkPageBuffer();
 
     this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
     this.maxNumberOfPointsInPage =
@@ -196,16 +206,23 @@ public class TimeChunkWriter {
 
   public void writePageToPageBuffer() {
     try {
+      pageBuffer.beginPage();
       if (numOfPages == 0) { // record the firstPageStatistics
+        boolean includeFirstPageStatistics = expectedPageCount > 1;
         this.firstPageStatistics = pageWriter.getStatistics();
+        this.firstPageStatisticsSize =
+            includeFirstPageStatistics ? firstPageStatistics.getSerializedSize() : 0;
         this.sizeWithoutStatistic =
-            pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, true, numOfPages);
+            pageWriter.writePageHeaderAndDataIntoBuff(
+                pageBuffer, true, numOfPages, includeFirstPageStatistics);
+        this.firstPageStatisticsWritten = includeFirstPageStatistics && firstPageStatisticsSize > 0;
+        if (firstPageStatisticsWritten) {
+          this.firstPageStatistics = null;
+        }
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        byte[] b = pageBuffer.toByteArray();
-        pageBuffer.reset();
-        pageBuffer.write(b, 0, this.sizeWithoutStatistic);
-        firstPageStatistics.serialize(pageBuffer);
-        pageBuffer.write(b, this.sizeWithoutStatistic, b.length - this.sizeWithoutStatistic);
+        if (!firstPageStatisticsWritten) {
+          insertFirstPageStatistics();
+        }
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
         firstPageStatistics = null;
       } else {
@@ -213,6 +230,7 @@ public class TimeChunkWriter {
       }
       pageDataSize += pageWriter.getLastPageDataSize();
 
+      pageBuffer.endPage();
       // update statistics of this chunk
       numOfPages++;
       this.statistics.mergeStatistics(pageWriter.getStatistics());
@@ -261,6 +279,7 @@ public class TimeChunkWriter {
   /** Page serialization hook for subclasses that need to track the written page layout. */
   protected void writePageHeaderAndDataIntoBuffInternal(ByteBuffer data, PageHeader header)
       throws PageException {
+    pageBuffer.beginPage();
     // write the page header to pageBuffer
     try {
       logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
@@ -272,11 +291,7 @@ public class TimeChunkWriter {
         this.sizeWithoutStatistic +=
             ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        byte[] b = pageBuffer.toByteArray();
-        pageBuffer.reset();
-        pageBuffer.write(b, 0, this.sizeWithoutStatistic);
-        firstPageStatistics.serialize(pageBuffer);
-        pageBuffer.write(b, this.sizeWithoutStatistic, b.length - this.sizeWithoutStatistic);
+        insertFirstPageStatistics();
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
         header.getStatistics().serialize(pageBuffer);
@@ -302,15 +317,22 @@ public class TimeChunkWriter {
     } catch (IOException e) {
       throw new PageException(e);
     }
+    pageBuffer.endPage();
   }
 
   public void writeToFileWriter(TsFileIOWriter tsfileWriter) throws IOException {
     sealCurrentPage();
+    compactPreWrittenFirstPageStatistics();
     writeAllPagesOfChunkToTsFile(tsfileWriter);
 
-    // reinit this chunk writer
+    // reinit this chunk writer so that a recycled writer behaves like a fresh one: reset the page
+    // size check heuristic (and SDT last point), otherwise the first page of the next chunk could
+    // be sized differently.
     pageBuffer.reset();
     pageDataSize = 0;
+    firstPageStatisticsWritten = false;
+    firstPageStatisticsSize = 0;
+    this.valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
     numOfPages = 0;
     sizeWithoutStatistic = 0;
     firstPageStatistics = null;
@@ -348,6 +370,50 @@ public class TimeChunkWriter {
 
   public void clearPageWriter() {
     pageWriter = null;
+  }
+
+  public void setExpectedPageCount(int expectedPageCount) {
+    this.expectedPageCount = Math.max(0, Math.min(expectedPageCount, MAX_PAGE_HINT));
+  }
+
+  /**
+   * Removes the first page statistics that were written up front when the chunk ends up with a
+   * single page. Shifts the page data in place, so no new array is allocated.
+   */
+  private void compactPreWrittenFirstPageStatistics() {
+    if (!firstPageStatisticsWritten || numOfPages != 1) {
+      return;
+    }
+    byte[] firstPage = pageBuffer.getFirstPage();
+    int dataStart = sizeWithoutStatistic + firstPageStatisticsSize;
+    int tail = firstPage.length - dataStart;
+    byte[] compacted = new byte[sizeWithoutStatistic + tail];
+    System.arraycopy(firstPage, 0, compacted, 0, sizeWithoutStatistic);
+    System.arraycopy(firstPage, dataStart, compacted, sizeWithoutStatistic, tail);
+    pageBuffer.replaceFirstPage(compacted);
+    firstPageStatisticsWritten = false;
+  }
+
+  /** Inserts the first page statistics between the first page header and its data. */
+  private void insertFirstPageStatistics() throws IOException {
+    byte[] firstPage = pageBuffer.getFirstPage();
+    PublicBAOS statisticsBuffer = new PublicBAOS();
+    firstPageStatistics.serialize(statisticsBuffer);
+    byte[] statisticsBytes = statisticsBuffer.toByteArray();
+    byte[] newPage = new byte[firstPage.length + statisticsBytes.length];
+    System.arraycopy(firstPage, 0, newPage, 0, sizeWithoutStatistic);
+    System.arraycopy(statisticsBytes, 0, newPage, sizeWithoutStatistic, statisticsBytes.length);
+    System.arraycopy(
+        firstPage,
+        sizeWithoutStatistic,
+        newPage,
+        sizeWithoutStatistic + statisticsBytes.length,
+        firstPage.length - sizeWithoutStatistic);
+    pageBuffer.replaceFirstPage(newPage);
+  }
+
+  public long getRetainedMemSize() {
+    return pageBuffer.retainedBytes() + pageWriter.retainedBufferBytes();
   }
 
   public int getNumOfPages() {
@@ -400,9 +466,16 @@ public class TimeChunkWriter {
     writer.endCurrentChunk();
   }
 
-  /** only used for test */
+  /**
+   * @deprecated test-only snapshot of the page bytes; the returned buffer is not live. Use {@link
+   *     #getByteBuffer()} when possible.
+   */
+  @Deprecated
   public PublicBAOS getPageBuffer() {
-    return pageBuffer;
+    PublicBAOS copy = new PublicBAOS();
+    byte[] bytes = pageBuffer.toByteArray();
+    copy.write(bytes, 0, bytes.length);
+    return copy;
   }
 
   public TimePageWriter getPageWriter() {
