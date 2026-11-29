@@ -150,6 +150,21 @@ TEST_F(GlobalTimeFilterTest, OrGlobalTimeWithSeriesFilter) {
     reader_.destroy_query_data_set(result);
 }
 
+TEST_F(GlobalTimeFilterTest, OrGlobalTimeWithUnfilteredSeries) {
+    // A series leaf without a filter matches every timestamp, so OR-ing the
+    // global time filter with it must keep the whole series rather than
+    // build an OrFilter with a null operand.
+    Expression* expression =
+        new Expression(OR_EXPR, global_expr(new TimeBetween(3, 5, false)),
+                       series_expr(device_, "s1", nullptr));
+    ResultSet* result = query(expression, {"s1"});
+    ASSERT_NE(result, nullptr);
+
+    EXPECT_EQ(collect_timestamps(result),
+              (std::vector<int64_t>{1, 2, 3, 4, 5, 6, 7, 8}));
+    reader_.destroy_query_data_set(result);
+}
+
 TEST_F(GlobalTimeFilterTest, AndGlobalTimeWithSeriesFilter) {
     Expression* expression =
         new Expression(AND_EXPR, global_expr(new TimeBetween(3, 6, false)),

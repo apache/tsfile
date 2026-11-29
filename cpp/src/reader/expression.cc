@@ -109,7 +109,12 @@ Expression* QueryExpression::combine_two_global_time_filter(
 bool QueryExpression::update_filter_with_or(Expression* expression,
                                             Filter* filter, const Path& path) {
     if (expression->type_ == SERIES_EXPR && expression->series_path_ == path) {
-        if (expression->filter_ == nullptr) {
+        if (filter == nullptr) {
+            // An unfiltered series leaf matches every timestamp, so OR-ing it
+            // in drops the predicate instead of wrapping a null operand.
+            delete expression->filter_;
+            expression->filter_ = nullptr;
+        } else if (expression->filter_ == nullptr) {
             expression->filter_ = filter;
         } else {
             expression->filter_ = new OrFilter(expression->filter_, filter);
