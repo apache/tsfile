@@ -51,10 +51,11 @@ struct ReadCacheOptions {
     int64_t capacity_bytes = 256ll * 1024 * 1024;
     int32_t max_readahead_blocks = 8;
     // When > 0, read-ahead blocks are fetched by this many background workers
-    // (one block per request) instead of being coalesced into one large
-    // synchronous transfer.  This is what lets a native object-storage source
-    // keep several range requests in flight; it is left at 0 for sources whose
-    // requests already serialize (the Python file-object bridge).
+    // (one contiguous block group per request, up to max_readahead_blocks
+    // blocks) instead of being coalesced into one large synchronous transfer.
+    // This is what lets a native object-storage source keep several range
+    // requests in flight; it is left at 0 for sources whose requests already
+    // serialize (the Python file-object bridge).
     int32_t prefetch_threads = 0;
 };
 

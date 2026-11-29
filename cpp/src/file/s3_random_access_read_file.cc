@@ -96,7 +96,8 @@ bool parse_endpoint(const std::string& endpoint, EndpointParts& parts,
 }
 
 uint64_t fnv1a_hash(const std::string& value) {
-    uint64_t hash = 1469598103934665603ULL;
+    // FNV-1a 64-bit offset basis and prime.
+    uint64_t hash = 14695981039346656037ULL;
     for (size_t i = 0; i < value.size(); i++) {
         hash ^= static_cast<unsigned char>(value[i]);
         hash *= 1099511628211ULL;
@@ -516,7 +517,9 @@ int S3ReadFile::read(int64_t offset, char* buffer, int32_t size,
     }
     const int32_t want = static_cast<int32_t>(end - offset);
 
-    std::string last_error;
+    // read() has no error-message channel, so a failure after the retries are
+    // exhausted reaches the caller as E_FILE_READ_ERR; only open() reports a
+    // detailed reason through its error_message argument.
     for (int32_t attempt = 0; attempt <= options_.max_retries; attempt++) {
         TransferContext context;
         context.buffer = buffer;
@@ -524,8 +527,7 @@ int S3ReadFile::read(int64_t offset, char* buffer, int32_t size,
         // A server that ignores the Range header replies 200 with the whole
         // object; drop the bytes before the requested offset.
         context.skip = offset;
-        const int ret =
-            perform(offset, want, buffer, false, &context, &last_error);
+        const int ret = perform(offset, want, buffer, false, &context, nullptr);
         if (context.status == 412 ||
             (ret == common::E_OK &&
              (context.status == 200 || context.status == 206) &&
@@ -538,29 +540,11 @@ int S3ReadFile::read(int64_t offset, char* buffer, int32_t size,
             read_size = want;
             return common::E_OK;
         }
-        if (ret == common::E_OK) {
-            if (context.status != 200 && context.status != 206) {
-                char buffer_msg[160];
-                std::snprintf(buffer_msg, sizeof(buffer_msg),
-                              "GET %s returned HTTP %ld", display_path_.c_str(),
-                              context.status);
-                last_error = buffer_msg;
-            } else {
-                char buffer_msg[200];
-                std::snprintf(buffer_msg, sizeof(buffer_msg),
-                              "GET %s returned %lld of %d bytes (HTTP %ld)",
-                              display_path_.c_str(),
-                              static_cast<long long>(context.copied), want,
-                              context.status);
-                last_error = buffer_msg;
-            }
-        }
         if (attempt < options_.max_retries) {
             std::this_thread::sleep_for(std::chrono::milliseconds(
                 50 * (1 << (attempt < 5 ? attempt : 5))));
         }
     }
-    (void)last_error;
     return common::E_FILE_READ_ERR;
 }
 
@@ -605,8 +589,19 @@ std::unique_ptr<RandomAccessReadFile> open_s3_read_file(
     if (resolved.region.empty()) {
         resolved.region = s3_derive_region_from_endpoint(resolved.endpoint);
     }
-    if (!resolved.access_key_id.empty() &&
-        !resolved.secret_access_key.empty() && resolved.region.empty()) {
+    const bool has_access_key = !resolved.access_key_id.empty();
+    const bool has_secret_key = !resolved.secret_access_key.empty();
+    if (has_access_key != has_secret_key ||
+        (!resolved.session_token.empty() && !has_access_key)) {
+        if (error_message != nullptr) {
+            *error_message =
+                "S3 access_key_id and secret_access_key must be provided "
+                "together, with an optional session token; leave both empty "
+                "for anonymous access";
+        }
+        return std::unique_ptr<RandomAccessReadFile>();
+    }
+    if (has_access_key && resolved.region.empty()) {
         if (error_message != nullptr) {
             *error_message =
                 "S3 region is required for signed requests; pass it explicitly "

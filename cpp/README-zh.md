@@ -239,9 +239,9 @@ storage::TsFileReader reader;
 reader.open(std::move(source));
 ```
 
-签名和 HTTP 错误通过 `error` 返回，`read()` 会按 `max_retries` 重试瞬时失败。
-块缓存层对远程源强烈建议启用；块大小、缓存容量与预读量见
-`ReadCacheOptions`。
+打开阶段的签名和 HTTP 错误通过 `error` 返回；`read()` 会按 `max_retries`
+重试瞬时失败，重试耗尽后返回读取错误。块缓存层对远程源强烈建议启用；块大小、
+缓存容量与预读量见 `ReadCacheOptions`。
 
 ---
 

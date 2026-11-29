@@ -115,6 +115,16 @@ TEST(S3SigningTest, DerivesRegionFromAwsEndpoint) {
                                "https://s3.amazonaws.com"));
     EXPECT_EQ("ap-east-1", storage::s3_derive_region_from_endpoint(
                                "https://s3.ap-east-1.amazonaws.com"));
+    // Qualifier labels precede the region on FIPS, dual-stack and access-point
+    // endpoints; returning the label itself would sign for a bogus region.
+    EXPECT_EQ("us-east-1", storage::s3_derive_region_from_endpoint(
+                               "https://s3-fips.us-east-1.amazonaws.com"));
+    EXPECT_EQ("us-gov-west-1",
+              storage::s3_derive_region_from_endpoint(
+                  "https://s3-fips.dualstack.us-gov-west-1.amazonaws.com"));
+    EXPECT_EQ("us-west-2",
+              storage::s3_derive_region_from_endpoint(
+                  "https://s3-accesspoint.us-west-2.amazonaws.com"));
     EXPECT_TRUE(storage::s3_derive_region_from_endpoint("http://127.0.0.1:9000")
                     .empty());
 }
@@ -131,6 +141,15 @@ TEST(S3SigningTest, ParsesObjectUris) {
         storage::s3_parse_uri("oss://b2/key.tsfile", bucket, key, error));
     EXPECT_EQ("b2", bucket);
     EXPECT_EQ("key.tsfile", key);
+    // Scheme names are case-insensitive; a consumer that normalizes the
+    // scheme in one layer must not be rejected by the other.
+    EXPECT_TRUE(
+        storage::s3_parse_uri("S3://bucket/key.tsfile", bucket, key, error));
+    EXPECT_EQ("bucket", bucket);
+    EXPECT_EQ("key.tsfile", key);
+    EXPECT_TRUE(
+        storage::s3_parse_uri("OSS://b2/key.tsfile", bucket, key, error));
+    EXPECT_EQ("b2", bucket);
 
     EXPECT_FALSE(storage::s3_parse_uri("s3://bucket", bucket, key, error));
     EXPECT_FALSE(storage::s3_parse_uri("s3://bucket/", bucket, key, error));

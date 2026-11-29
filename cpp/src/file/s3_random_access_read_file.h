@@ -35,8 +35,9 @@ namespace storage {
  * "https://s3.us-east-1.amazonaws.com"; an optional base path is preserved.
  *
  * The region is required for SigV4 signing; when it is empty it is derived
- * from the endpoint host when the pattern is recognized. Empty credentials
- * select anonymous access (public buckets).
+ * from the endpoint host when the pattern is recognized. Leave both credential
+ * fields empty for anonymous access (public buckets); a partially specified
+ * key pair is rejected.
  */
 struct S3Options {
     std::string endpoint;

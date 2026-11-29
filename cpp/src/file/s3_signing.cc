@@ -20,6 +20,7 @@
 #include "file/s3_signing.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -62,6 +63,21 @@ std::string join_headers(
         out += '\n';
     }
     return out;
+}
+
+bool starts_with_case_insensitive(const std::string& value, const char* prefix,
+                                  size_t prefix_length) {
+    if (value.size() < prefix_length) {
+        return false;
+    }
+    for (size_t i = 0; i < prefix_length; i++) {
+        const unsigned char left = static_cast<unsigned char>(value[i]);
+        const unsigned char right = static_cast<unsigned char>(prefix[i]);
+        if (std::tolower(left) != std::tolower(right)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string join_signed_header_names(
@@ -219,12 +235,22 @@ std::string s3_derive_region_from_endpoint(const std::string& endpoint) {
     } else if (host.compare(0, 3, "s3.") == 0) {
         remainder = host.substr(3);
     } else if (host.compare(0, 3, "s3-") == 0) {
+        // s3-<region> is the legacy form; s3-fips[.dualstack].<region> and
+        // s3-accesspoint.<region> name the region after a qualifier label.
         remainder = host.substr(3);
-        const size_t dot = remainder.find('.');
-        if (dot != std::string::npos) {
-            remainder.erase(dot);
+        for (;;) {
+            const size_t dot = remainder.find('.');
+            const std::string label =
+                dot == std::string::npos ? remainder : remainder.substr(0, dot);
+            if (label != "fips" && label != "dualstack" &&
+                label != "accesspoint" && label != "object-lambda") {
+                return label;
+            }
+            if (dot == std::string::npos) {
+                return std::string();
+            }
+            remainder = remainder.substr(dot + 1);
         }
-        return remainder;
     } else {
         return std::string();
     }
@@ -244,9 +270,9 @@ std::string s3_derive_region_from_endpoint(const std::string& endpoint) {
 bool s3_parse_uri(const std::string& uri, std::string& bucket, std::string& key,
                   std::string& error_message) {
     std::string rest;
-    if (uri.compare(0, 5, "s3://") == 0) {
+    if (starts_with_case_insensitive(uri, "s3://", 5)) {
         rest = uri.substr(5);
-    } else if (uri.compare(0, 6, "oss://") == 0) {
+    } else if (starts_with_case_insensitive(uri, "oss://", 6)) {
         rest = uri.substr(6);
     } else {
         error_message = "expected an s3:// or oss:// URI, got: " + uri;

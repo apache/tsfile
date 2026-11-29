@@ -428,10 +428,11 @@ Opening requires a strong ETag. Every range GET uses it with `If-Match`.
 Reopen the reader to read a replacement object. The cache capacity applies
 to both synchronous and background reads.
 
-Signing failures and HTTP problems surface through `error`, and `read()`
-retries transient failures `max_retries` times. The block cache wrapper is
-optional but strongly recommended for remote sources; see
-`ReadCacheOptions` for block size, capacity and read-ahead.
+Opening reports signing failures and HTTP problems through `error`, and
+`read()` retries transient failures `max_retries` times before returning a
+read error. The block cache wrapper is optional but strongly recommended for
+remote sources; see `ReadCacheOptions` for block size, capacity and
+read-ahead.
 
 ## Use TsFile
 
