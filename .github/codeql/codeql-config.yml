@@ -15,8 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
-name: "CodeQL quality configuration"
+name: "CodeQL configuration"
 
 paths-ignore:
-  # Third-party dependencies fetched by the C++ build, not our code.
-  - cpp/_codeql_build_dir
+  # CodeQL's C/C++ autobuild unpacks third-party dependencies here and compiles
+  # them as part of the analysis; they are not part of the TsFile source tree.
+  # The glob must end in /** — a bare directory name does not match a subtree.
+  - '**/_codeql_build_dir/**'
+  # Build-managed third-party sources extracted by the C++ build (gitignored).
+  - 'cpp/third_party/**'
