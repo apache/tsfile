@@ -178,21 +178,21 @@ class Int64SprintzEncoder : public SprintzEncoder {
         if (pred <= 0) {
             // -2 * pred, in [0, 2^64-2]; -pred fits in uint64 here.
             uint64_t magnitude = static_cast<uint64_t>(-pred);
-            return static_cast<int64_t>(magnitude << 1);
+            return int64_from_bits(magnitude << 1);
         }
-        return static_cast<int64_t>((static_cast<uint64_t>(pred) << 1) - 1);
+        return int64_from_bits((static_cast<uint64_t>(pred) << 1) - 1);
     }
 
     int64_t delta(int64_t value, int64_t prev) {
         // value - prev modulo 2^64, well-defined on unsigned arithmetic.
-        return static_cast<int64_t>(static_cast<uint64_t>(value) -
-                                    static_cast<uint64_t>(prev));
+        return int64_from_bits(static_cast<uint64_t>(value) -
+                               static_cast<uint64_t>(prev));
     }
 
     int64_t fire(int64_t value, int64_t prev) {
         int64_t pred = fire_pred_.predict(prev);
-        int64_t err = static_cast<int64_t>(static_cast<uint64_t>(value) -
-                                           static_cast<uint64_t>(pred));
+        int64_t err = int64_from_bits(static_cast<uint64_t>(value) -
+                                      static_cast<uint64_t>(pred));
         fire_pred_.train(prev, value, err);
         return err;
     }

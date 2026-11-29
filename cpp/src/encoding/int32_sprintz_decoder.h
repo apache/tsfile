@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "encode_utils.h"
 #include "encoding/fire.h"
 #include "encoding/int32_rle_decoder.h"
 #include "int32_packer.h"
@@ -187,13 +188,13 @@ class Int32SprintzDecoder : public SprintzDecoder {
             // negative int32), and maps the encoder's 0xFFFFFFFF sentinel for
             // INT32_MIN back to INT32_MIN.
             uint32_t z = static_cast<uint32_t>(current_buffer_[i]);
-            current_buffer_[i] =
-                static_cast<int32_t>((z & 1u) == 0 ? -(z >> 1) : (z >> 1) + 1);
+            uint32_t residual = (z & 1u) == 0 ? 0U - (z >> 1) : (z >> 1) + 1U;
+            current_buffer_[i] = int32_from_bits(residual);
         }
 
         if (predict_scheme_ == "delta") {
             for (size_t i = 1; i < current_buffer_.size(); ++i) {
-                current_buffer_[i] = static_cast<int32_t>(
+                current_buffer_[i] = int32_from_bits(
                     static_cast<uint32_t>(current_buffer_[i]) +
                     static_cast<uint32_t>(current_buffer_[i - 1]));
             }
@@ -202,7 +203,7 @@ class Int32SprintzDecoder : public SprintzDecoder {
             for (int i = 1; i <= block_size_; ++i) {
                 int32_t pred = fire_pred_.predict(current_buffer_[i - 1]);
                 int32_t err = current_buffer_[i];
-                current_buffer_[i] = static_cast<int32_t>(
+                current_buffer_[i] = int32_from_bits(
                     static_cast<uint32_t>(pred) + static_cast<uint32_t>(err));
                 fire_pred_.train(current_buffer_[i - 1], current_buffer_[i],
                                  err);

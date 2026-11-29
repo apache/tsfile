@@ -177,21 +177,23 @@ class Int32SprintzEncoder : public SprintzEncoder {
         if (pred == INT32_MIN) {
             return -1;  // 0xFFFFFFFF
         }
-        return static_cast<int32_t>((pred <= 0)
-                                        ? -2 * static_cast<int64_t>(pred)
-                                        : 2 * static_cast<int64_t>(pred) - 1);
+        // The classic mapping in 32-bit unsigned arithmetic, then the bit
+        // pattern reinterpreted as the signed residual.
+        uint32_t zigzag = (pred <= 0) ? 0U - 2U * static_cast<uint32_t>(pred)
+                                      : 2U * static_cast<uint32_t>(pred) - 1U;
+        return int32_from_bits(zigzag);
     }
 
     int32_t delta(int32_t value, int32_t prev) {
         // value - prev modulo 2^32, well-defined on unsigned arithmetic.
-        return static_cast<int32_t>(static_cast<uint32_t>(value) -
-                                    static_cast<uint32_t>(prev));
+        return int32_from_bits(static_cast<uint32_t>(value) -
+                               static_cast<uint32_t>(prev));
     }
 
     int32_t fire(int32_t value, int32_t prev) {
         int32_t pred = fire_pred_.predict(prev);
-        int32_t err = static_cast<int32_t>(static_cast<uint32_t>(value) -
-                                           static_cast<uint32_t>(pred));
+        int32_t err = int32_from_bits(static_cast<uint32_t>(value) -
+                                      static_cast<uint32_t>(pred));
         fire_pred_.train(prev, value, err);
         return err;
     }
