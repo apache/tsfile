@@ -240,6 +240,7 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
     int32_t tsfile_get_thread_count()
 
     ctypedef void * TagFilterHandle
+    ctypedef void * FieldFilterHandle
 
     # reader：new and close
     TsFileReader tsfile_reader_new(const char * pathname, ErrorCode * err_code);
@@ -468,6 +469,59 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
                                                   TagFilterHandle tag_filter,
                                                   int batch_size,
                                                   ErrorCode* err_code)
+
+    # FIELD filter types and functions
+
+    ctypedef enum FieldFilterOp:
+        FIELD_FILTER_EQ = 0,
+        FIELD_FILTER_NEQ = 1,
+        FIELD_FILTER_LT = 2,
+        FIELD_FILTER_LTEQ = 3,
+        FIELD_FILTER_GT = 4,
+        FIELD_FILTER_GTEQ = 5,
+        FIELD_FILTER_IS_NULL = 6,
+        FIELD_FILTER_IS_NOT_NULL = 7,
+
+    ctypedef enum FieldFilterValueType:
+        FIELD_FILTER_VALUE_BOOL = 0,
+        FIELD_FILTER_VALUE_INT64 = 1,
+        FIELD_FILTER_VALUE_DOUBLE = 2,
+        FIELD_FILTER_VALUE_STRING = 3,
+
+    ctypedef struct FieldFilterValue:
+        FieldFilterValueType type
+        bint bool_value
+        int64_t int64_value
+        double double_value
+        const char* string_value
+        uint32_t string_length
+
+    ErrorCode tsfile_field_filter_create_checked(
+        TsFileReader reader, const char* table_name, const char* column_name,
+        FieldFilterOp op, const FieldFilterValue* value,
+        FieldFilterHandle* out_filter)
+
+    FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
+                                              FieldFilterHandle right)
+
+    FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
+                                             FieldFilterHandle right)
+
+    FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter)
+
+    void tsfile_field_filter_free(FieldFilterHandle filter)
+
+    ResultSet tsfile_query_table_with_filters(
+        TsFileReader reader, const char* table_name, char** columns,
+        uint32_t column_num, int64_t start_time, int64_t end_time,
+        int offset, int limit, TagFilterHandle tag_filter,
+        FieldFilterHandle field_filter, int batch_size, ErrorCode* err_code)
+
+    ResultSet tsfile_reader_query_table_by_row_with_filters(
+        TsFileReader reader, const char* table_name, char** column_names,
+        int column_names_len, int offset, int limit,
+        TagFilterHandle tag_filter, FieldFilterHandle field_filter,
+        int batch_size, ErrorCode* err_code)
 
     # resultSet : get data from resultSet
     bint tsfile_result_set_next(ResultSet result_set, ErrorCode * err_code) nogil;

@@ -249,6 +249,18 @@ int TsFileReader::query(const std::string& table_name,
                         int64_t start_time, int64_t end_time, int offset,
                         int limit, ResultSet*& result_set, Filter* tag_filter,
                         int batch_size) {
+    return query(table_name, columns_names, start_time, end_time, offset, limit,
+                 result_set, tag_filter, /*field_filter=*/nullptr, batch_size);
+}
+
+int TsFileReader::query(const std::string& table_name,
+                        const std::vector<std::string>& columns_names,
+                        int64_t start_time, int64_t end_time, int offset,
+                        int limit, ResultSet*& result_set, Filter* tag_filter,
+                        Filter* field_filter, int batch_size) {
+    // The executor takes ownership of the field filter once it is invoked;
+    // delete it on the validation paths that return before that.
+    std::unique_ptr<Filter> field_filter_guard(field_filter);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -271,9 +283,9 @@ int TsFileReader::query(const std::string& table_name,
 
     Filter* time_filter = new TimeBetween(start_time, end_time, false);
     ensure_table_query_executor(batch_size);
-    ret = table_query_executor_->query(to_lower(table_name), columns_names,
-                                       time_filter, tag_filter, nullptr, offset,
-                                       limit, result_set);
+    ret = table_query_executor_->query(
+        to_lower(table_name), columns_names, time_filter, tag_filter,
+        field_filter_guard.release(), offset, limit, result_set);
     return ret;
 }
 
@@ -459,6 +471,17 @@ int TsFileReader::queryByRow(const std::string& table_name,
                              const std::vector<std::string>& column_names,
                              int offset, int limit, ResultSet*& result_set,
                              Filter* tag_filter, int batch_size) {
+    return queryByRow(table_name, column_names, offset, limit, result_set,
+                      tag_filter, /*field_filter=*/nullptr, batch_size);
+}
+
+int TsFileReader::queryByRow(const std::string& table_name,
+                             const std::vector<std::string>& column_names,
+                             int offset, int limit, ResultSet*& result_set,
+                             Filter* tag_filter, Filter* field_filter,
+                             int batch_size) {
+    // See query(...): the field filter belongs to the executor once invoked.
+    std::unique_ptr<Filter> field_filter_guard(field_filter);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -475,8 +498,8 @@ int TsFileReader::queryByRow(const std::string& table_name,
     ensure_table_query_executor(batch_size);
     ret = table_query_executor_->query(to_lower(table_name), column_names,
                                        /*time_filter=*/nullptr, tag_filter,
-                                       /*field_filter=*/nullptr, offset, limit,
-                                       result_set);
+                                       field_filter_guard.release(), offset,
+                                       limit, result_set);
     return ret;
 }
 

@@ -363,6 +363,24 @@ AlignedFieldFilter::Ptr AlignedFieldFilter::negate(Ptr node) {
     return node;
 }
 
+AlignedFieldFilter::Ptr AlignedFieldFilter::clone() const {
+    switch (kind_) {
+        case Kind::COMPARISON:
+        case Kind::IS_NULL:
+        case Kind::IS_NOT_NULL:
+            return Ptr(new AlignedFieldFilter(kind_, column_, compare_op_,
+                                              literal_, negated_));
+        case Kind::AND:
+        case Kind::OR:
+            return Ptr(
+                new AlignedFieldFilter(kind_, left_ ? left_->clone() : nullptr,
+                                       right_ ? right_->clone() : nullptr));
+        case Kind::NOT:
+            return Ptr(new AlignedFieldFilter(Kind::NOT, nullptr, nullptr));
+    }
+    return Ptr(new AlignedFieldFilter(Kind::NOT, nullptr, nullptr));
+}
+
 std::vector<std::string> AlignedFieldFilter::referenced_columns() const {
     std::vector<std::string> columns;
     std::set<std::string> seen_columns;

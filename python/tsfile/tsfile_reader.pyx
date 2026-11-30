@@ -35,6 +35,7 @@ from tsfile.schema import TSDataType as TSDataTypePy
 from tsfile.schema import DeviceID, DeviceTimeseriesMetadataGroup
 from tsfile.exceptions import TsFileCorruptedError
 from tsfile.tag_filter import ComparisonTagFilter, BetweenTagFilter, AndTagFilter, OrTagFilter, NotTagFilter, cache_key
+from tsfile.field_filter import ComparisonFieldFilter, BetweenFieldFilter, AndFieldFilter, OrFieldFilter, NotFieldFilter
 from .date_utils import parse_int_to_date
 from .tsfile_cpp cimport *
 from .tsfile_py_cpp cimport *
@@ -66,6 +67,36 @@ _CACHE_FALLBACK_CODES = frozenset((4, 27, 40, 44, 45, 49, 50))
 # path; keep those queries on the regular path.
 _PREPARED_CACHE_MAX_COLUMNS = 16
 
+cdef FieldFilterHandle _make_field_comparison(
+        TsFileReader reader, bytes table_bytes, bytes column_bytes, int op,
+        object value, object value_type):
+    """Build one C field comparison handle from a normalized literal."""
+    cdef FieldFilterValue literal
+    cdef bytes value_bytes
+    cdef FieldFilterHandle handle = NULL
+    cdef ErrorCode code = 0
+    memset(&literal, 0, sizeof(FieldFilterValue))
+    if value_type is not None:
+        literal.type = <FieldFilterValueType>value_type
+        if value_type == ComparisonFieldFilter.BOOL:
+            literal.bool_value = 1 if value else 0
+        elif value_type == ComparisonFieldFilter.INT64:
+            literal.int64_value = value
+        elif value_type == ComparisonFieldFilter.DOUBLE:
+            literal.double_value = value
+        elif value_type == ComparisonFieldFilter.STRING:
+            value_bytes = value.encode('utf-8')
+            literal.string_value = <const char*>value_bytes
+            literal.string_length = len(value_bytes)
+        else:
+            raise TypeError(f"Unknown field filter value type: {value_type!r}")
+    code = tsfile_field_filter_create_checked(
+        reader, <const char*>table_bytes, <const char*>column_bytes,
+        <FieldFilterOp>op, &literal, &handle)
+    check_error(code)
+    return handle
+
+
 cdef class ResultSetPy:
     """
     Get data from a query result. When reader run a query, a query handler will return.
@@ -82,6 +113,10 @@ cdef class ResultSetPy:
     # Tag filter handle owned by this result set (freed on close).
     cdef TagFilterHandle _tag_filter_handle
 
+    # Field filter handle owned by this result set (freed on close). The native
+    # query receives a copy, so the handle can be released with the result.
+    cdef FieldFilterHandle _field_filter_handle
+
     # ResultSet is valid or not, if the reader is closed, valid will be False.
     cdef object valid
     # The reader
@@ -95,6 +130,7 @@ cdef class ResultSetPy:
         self.tsfile_reader = weakref.ref(tsfile_reader)
         self.is_tree = is_tree
         self._tag_filter_handle = NULL
+        self._field_filter_handle = NULL
 
     cdef init_c(self, ResultSet result, object device_name):
         """
@@ -334,6 +370,10 @@ cdef class ResultSetPy:
             tsfile_tag_filter_free(self._tag_filter_handle)
             self._tag_filter_handle = NULL
 
+        if self._field_filter_handle != NULL:
+            tsfile_field_filter_free(self._field_filter_handle)
+            self._field_filter_handle = NULL
+
         if self.tsfile_reader is not None:
             reader = self.tsfile_reader()
             if reader is not None:
@@ -421,7 +461,8 @@ cdef class TsFileReaderPy:
 
     def query_table(self, table_name : str, column_names : List[str],
                     start_time : int = INT64_MIN, end_time : int = INT64_MAX,
-                    tag_filter = None, batch_size : int = 0) -> ResultSetPy:
+                    tag_filter = None, batch_size : int = 0,
+                    field_filter = None) -> ResultSetPy:
         """
         Execute a time range query on specified table and columns.
 
@@ -436,14 +477,18 @@ cdef class TsFileReaderPy:
 
         :param tag_filter: Optional TagFilter to filter by TAG column values.
         :param batch_size: <= 0 for row-by-row mode; > 0 for batch (TsBlock) mode.
+        :param field_filter: Optional FieldFilter to filter by FIELD column
+            values. The predicate is pushed down natively and disables the
+            prepared-series cache for this query.
         :return: query result handler.
         """
         cdef ResultSet result
         cdef TagFilterHandle c_tag_filter = NULL
+        cdef FieldFilterHandle c_field_filter = NULL
         cdef ResultSetPy pyresult
         if (self._prepared_query_cache_size > 0 and batch_size > 0
                 and 0 < len(column_names) < _PREPARED_CACHE_MAX_COLUMNS
-                and tag_filter is not None):
+                and tag_filter is not None and field_filter is None):
             key = self._prepared_query_key(table_name, column_names, tag_filter)
             if key is not None:
                 prepared = self._prepared_query_for(key, tag_filter)
@@ -472,7 +517,17 @@ cdef class TsFileReaderPy:
         if tag_filter is not None:
             c_tag_filter = self._build_c_tag_filter(table_name.lower(), tag_filter)
         pyresult._tag_filter_handle = c_tag_filter
-        if batch_size <= 0:
+        if field_filter is not None:
+            c_field_filter = self._build_c_field_filter(
+                table_name.lower(), field_filter)
+        pyresult._field_filter_handle = c_field_filter
+        if field_filter is not None:
+            result = tsfile_query_table_with_filters_c(
+                self.reader, table_name.lower(),
+                [column_name.lower() for column_name in column_names],
+                start_time, end_time, 0, -1, c_tag_filter, c_field_filter,
+                batch_size)
+        elif batch_size <= 0:
             result = tsfile_reader_query_table_with_tag_filter_c(
                 self.reader, table_name.lower(),
                 [column_name.lower() for column_name in column_names],
@@ -654,6 +709,90 @@ cdef class TsFileReaderPy:
                 tsfile_tag_filter_free(inner)
         else:
             raise TypeError(f"Unknown tag filter type: {type(tag_filter)}")
+
+    cdef FieldFilterHandle _build_c_field_filter(self, str table_name, object field_filter):
+        """Recursively build a C FieldFilterHandle from a Python FieldFilter tree.
+
+        The native composition helpers borrow their inputs and return a new
+        filter owning deep copies, so every intermediate handle built here is
+        released in the ``finally`` block and only the returned handle is
+        transferred to the caller.
+        """
+        cdef FieldFilterHandle handle = NULL
+        cdef FieldFilterHandle left = NULL
+        cdef FieldFilterHandle right = NULL
+        cdef FieldFilterHandle inner = NULL
+        cdef FieldFilterHandle out = NULL
+        cdef bytes table_bytes
+        cdef bytes col_bytes
+
+        table_bytes = table_name.encode('utf-8')
+        if isinstance(field_filter, ComparisonFieldFilter):
+            col_bytes = field_filter.column_name.encode('utf-8')
+            return _make_field_comparison(
+                self.reader, table_bytes, col_bytes, field_filter.op,
+                field_filter.value, field_filter.value_type)
+        elif isinstance(field_filter, BetweenFieldFilter):
+            col_bytes = field_filter.column_name.encode('utf-8')
+            try:
+                left = _make_field_comparison(
+                    self.reader, table_bytes, col_bytes,
+                    ComparisonFieldFilter.GTEQ,
+                    field_filter.lower, field_filter.lower_type)
+                right = _make_field_comparison(
+                    self.reader, table_bytes, col_bytes,
+                    ComparisonFieldFilter.LTEQ,
+                    field_filter.upper, field_filter.upper_type)
+                handle = tsfile_field_filter_and(left, right)
+                if handle == NULL:
+                    raise MemoryError("Unable to allocate BETWEEN field filter")
+                if field_filter.is_not:
+                    out = tsfile_field_filter_not(handle)
+                    if out == NULL:
+                        raise MemoryError(
+                            "Unable to allocate NOT BETWEEN field filter")
+                else:
+                    out = handle
+                    handle = NULL
+                return out
+            finally:
+                tsfile_field_filter_free(left)
+                tsfile_field_filter_free(right)
+                tsfile_field_filter_free(handle)
+        elif isinstance(field_filter, AndFieldFilter):
+            try:
+                left = self._build_c_field_filter(table_name, field_filter.left)
+                right = self._build_c_field_filter(table_name, field_filter.right)
+                out = tsfile_field_filter_and(left, right)
+                if out == NULL:
+                    raise MemoryError("Unable to allocate compound field filter")
+                return out
+            finally:
+                tsfile_field_filter_free(left)
+                tsfile_field_filter_free(right)
+        elif isinstance(field_filter, OrFieldFilter):
+            try:
+                left = self._build_c_field_filter(table_name, field_filter.left)
+                right = self._build_c_field_filter(table_name, field_filter.right)
+                out = tsfile_field_filter_or(left, right)
+                if out == NULL:
+                    raise MemoryError("Unable to allocate compound field filter")
+                return out
+            finally:
+                tsfile_field_filter_free(left)
+                tsfile_field_filter_free(right)
+        elif isinstance(field_filter, NotFieldFilter):
+            try:
+                inner = self._build_c_field_filter(table_name, field_filter.filter)
+                out = tsfile_field_filter_not(inner)
+                if out == NULL:
+                    raise MemoryError("Unable to allocate compound field filter")
+                return out
+            finally:
+                tsfile_field_filter_free(inner)
+        else:
+            raise TypeError(f"Unknown field filter type: {type(field_filter)}")
+
     def query_table_on_tree(self, column_names : List[str],
                             start_time : int = INT64_MIN, end_time : int = INT64_MAX) -> ResultSetPy:
         """
@@ -688,20 +827,36 @@ cdef class TsFileReaderPy:
 
     def query_table_by_row(self, table_name : str, column_names : List[str],
                              offset : int = 0, limit : int = -1,
-                             tag_filter = None, batch_size : int = 0
+                             tag_filter = None, batch_size : int = 0,
+                             field_filter = None
                              ) -> ResultSetPy:
         """
         Execute table-model query by row with offset/limit.
+
+        :param tag_filter: Optional TagFilter to filter by TAG column values.
+        :param field_filter: Optional FieldFilter to filter by FIELD column
+            values, pushed down natively. OFFSET/LIMIT count accepted rows.
         """
         cdef ResultSet result
         cdef TagFilterHandle c_tag_filter = NULL
+        cdef FieldFilterHandle c_field_filter = NULL
         pyresult = ResultSetPy(self)
         if tag_filter is not None:
             c_tag_filter = self._build_c_tag_filter(table_name.lower(), tag_filter)
         pyresult._tag_filter_handle = c_tag_filter
-        result = tsfile_reader_query_table_by_row_c(self.reader, table_name.lower(),
-                                                      [column_name.lower() for column_name in column_names],
-                                                      offset, limit, c_tag_filter, batch_size)
+        if field_filter is not None:
+            c_field_filter = self._build_c_field_filter(
+                table_name.lower(), field_filter)
+        pyresult._field_filter_handle = c_field_filter
+        if field_filter is not None:
+            result = tsfile_reader_query_table_by_row_with_filters_c(
+                self.reader, table_name.lower(),
+                [column_name.lower() for column_name in column_names],
+                offset, limit, c_tag_filter, c_field_filter, batch_size)
+        else:
+            result = tsfile_reader_query_table_by_row_c(self.reader, table_name.lower(),
+                                                          [column_name.lower() for column_name in column_names],
+                                                          offset, limit, c_tag_filter, batch_size)
         pyresult.init_c(result, table_name)
         self.activate_result_set_list.add(pyresult)
         return pyresult

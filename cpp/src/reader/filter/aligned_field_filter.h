@@ -87,6 +87,12 @@ class AlignedFieldFilter : public Filter {
     static Ptr or_filter(Ptr left, Ptr right);
     static Ptr not_filter(Ptr child);
 
+    // Deep copy, including the bound literal and negation state. The table
+    // query executor takes ownership of the filter it runs, so a caller that
+    // keeps its own filter (for example a C binding handle reused across
+    // queries) must hand over a clone instead of the original.
+    Ptr clone() const;
+
     Kind kind() const { return kind_; }
     CompareOp compare_op() const { return compare_op_; }
     const std::string& column() const { return column_; }
