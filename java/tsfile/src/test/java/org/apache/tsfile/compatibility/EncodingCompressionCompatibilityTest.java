@@ -175,6 +175,7 @@ public class EncodingCompressionCompatibilityTest {
     TS2DIFF_MPN0,
     RLE_OVERFLOW,
     SPRINTZ,
+    SPRINTZ_WIDE,
     RUNS,
     STRINGS,
     DICT_HIGH,
@@ -976,11 +977,32 @@ public class EncodingCompressionCompatibilityTest {
     return index < 24 ? index : index - 24;
   }
 
-  // SPRINTZ predicts from first-order differences of the stored integers; a
-  // block that spans INT_MIN and INT_MAX overflows the predictor, so these
-  // values stay inside a safe range (see compat/README.md).
+  // SPRINTZ predicts from first-order differences of the stored integers. The
+  // 'sprintz' profile stays inside the FIRE predictor's comfortable range;
+  // 'sprintz_wide' covers the full INT32/INT64 range, including 0 -> INT_MIN,
+  // whose residual is the single value the ZigZag mapping represents with the
+  // 0xFF..FF sentinel, plus residuals that need the full 32/64-bit width.
   private static final int[] SPRINTZ_INT_VALUES = {
     0, 1, -1, 7, -8, 1024, -1024, 123456, -654321, 100_000_000, -100_000_000, 42, 42, 0, -8, 2048
+  };
+
+  private static final int[] SPRINTZ_WIDE_INT_VALUES = {
+    0,
+    Integer.MIN_VALUE,
+    Integer.MAX_VALUE,
+    1,
+    -1,
+    7,
+    -8,
+    Integer.MIN_VALUE,
+    1024,
+    Integer.MAX_VALUE,
+    -1024,
+    42,
+    Integer.MIN_VALUE,
+    -654321,
+    Integer.MAX_VALUE,
+    0
   };
 
   private static final long[] SPRINTZ_LONG_VALUES = {
@@ -1000,6 +1022,25 @@ public class EncodingCompressionCompatibilityTest {
     0L,
     -8L,
     2048L
+  };
+
+  private static final long[] SPRINTZ_WIDE_LONG_VALUES = {
+    0L,
+    Long.MIN_VALUE,
+    Long.MAX_VALUE,
+    1L,
+    -1L,
+    7L,
+    -8L,
+    Long.MIN_VALUE,
+    1024L,
+    Long.MAX_VALUE,
+    -1024L,
+    42L,
+    Long.MIN_VALUE,
+    -654321L,
+    Long.MAX_VALUE,
+    0L
   };
 
   private static final int[] SPRINTZ_FLOAT_BITS = {
@@ -1134,6 +1175,9 @@ public class EncodingCompressionCompatibilityTest {
     if (fixtureCase.profile == ValueProfile.SPRINTZ) {
       return SPRINTZ_INT_VALUES[row % SPRINTZ_INT_VALUES.length];
     }
+    if (fixtureCase.profile == ValueProfile.SPRINTZ_WIDE) {
+      return SPRINTZ_WIDE_INT_VALUES[row % SPRINTZ_WIDE_INT_VALUES.length];
+    }
     return INT_VALUES[row % INT_VALUES.length];
   }
 
@@ -1143,6 +1187,9 @@ public class EncodingCompressionCompatibilityTest {
     }
     if (fixtureCase.profile == ValueProfile.SPRINTZ) {
       return SPRINTZ_LONG_VALUES[row % SPRINTZ_LONG_VALUES.length];
+    }
+    if (fixtureCase.profile == ValueProfile.SPRINTZ_WIDE) {
+      return SPRINTZ_WIDE_LONG_VALUES[row % SPRINTZ_WIDE_LONG_VALUES.length];
     }
     return LONG_VALUES[row % LONG_VALUES.length];
   }

@@ -19,9 +19,30 @@
 #ifndef ENCODING_ENCODE_UTILS_H
 #define ENCODING_ENCODE_UTILS_H
 
+#include <cstdint>
+
 #include "utils/util_define.h"
 
 namespace storage {
+
+// Reinterpret a ZigZag bit pattern as the signed residual it encodes without
+// relying on implementation-defined out-of-range narrowing: when the sign bit
+// is set, build the value as INT32_MIN + (bits - 2^31), which stays in range.
+FORCE_INLINE int32_t int32_from_bits(uint32_t bits) {
+    if (bits <= 0x7FFFFFFFU) {
+        return static_cast<int32_t>(bits);
+    }
+    return static_cast<int32_t>(INT32_MIN) +
+           static_cast<int32_t>(bits - 0x80000000U);
+}
+
+FORCE_INLINE int64_t int64_from_bits(uint64_t bits) {
+    if (bits <= 0x7FFFFFFFFFFFFFFFULL) {
+        return static_cast<int64_t>(bits);
+    }
+    return static_cast<int64_t>(INT64_MIN) +
+           static_cast<int64_t>(bits - 0x8000000000000000ULL);
+}
 
 FORCE_INLINE int32_t number_of_leading_zeros(int32_t i) {
     if (i == 0) {

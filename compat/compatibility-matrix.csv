@@ -39,7 +39,7 @@
 # nullPatterns: '|' separated NONE/MIXED/ALL values.
 # pageRows: 0 keeps the writer default (10000). chunks: flush boundaries.
 # devices: number of devices (and therefore chunk groups) in one file.
-# valueProfile: default|ts2diff|ts2diff_mpn0|sprintz|runs|rle_overflow|strings|dict_high|blob.
+# valueProfile: default|ts2diff|ts2diff_mpn0|sprintz|sprintz_wide|runs|rle_overflow|strings|dict_high|blob.
 # A 'no' in any write/read column is a declared gap and gapReason must explain
 # it. Known unsupported combinations that are not in this matrix at all:
 #   - DIFF, BITMAP, REGULAR, FREQ: deprecated and not writable by either side.
@@ -48,14 +48,14 @@
 #   - VECTOR: no writer on either side.
 #   - max_point_number on the C++ side: declared per row below (C++ reads
 #     both forms).
-#   - Full-range INT32/INT64 extremes under SPRINTZ: the predictor overflows
-#     when one block spans INT_MIN and INT_MAX, so SPRINTZ rows use the
-#     'sprintz' profile (values within +/-1e9). Streaming numeric extremes are
-#     covered under PLAIN, RLE, TS_2DIFF, GORILLA, CHIMP and RLBE.
 #   - ALP (encoding id 15): C++/Python-only for now. The Java implementation
 #     has no ALP decoder, so this matrix declares no ALP rows and the C++
 #     completeness sweep stops at CAMEL. Add ALP rows and extend that bound
 #     only together with the Java decoder.
+#
+# Full-range INT32/INT64 extremes under SPRINTZ -- including the 0 -> INT_MIN
+# residual that the ZigZag mapping represents with its 0xFF..FF sentinel -- are
+# covered by the 'sprintz_wide' profile rows.
 
 id,model,dataType,encoding,compressions,rowCount,pageRows,chunks,devices,valueProfile,nullPatterns,javaWrite,cppWrite,javaRead,cppRead,gapReason,timestampProfile
 table_int32_plain_r10,table,INT32,PLAIN,ALL,10,4,1,1,default,NONE,yes,yes,yes,yes,
@@ -86,6 +86,8 @@ table_int32_sprintz_r10,table,INT32,SPRINTZ,ALL,10,4,1,1,sprintz,NONE,yes,yes,ye
 table_int32_sprintz_r1000,table,INT32,SPRINTZ,ALL,1000,100,1,1,sprintz,NONE,yes,yes,yes,yes,
 table_int32_sprintz_r100000,table,INT32,SPRINTZ,ALL,100000,10000,1,1,sprintz,NONE,yes,yes,yes,yes,
 table_int32_sprintz_r1000000,table,INT32,SPRINTZ,SNAPPY+GZIP+LZ4+ZSTD+LZMA2,1000000,10000,1,1,sprintz,NONE,yes,yes,yes,yes,
+table_int32_sprintz_wide_r10,table,INT32,SPRINTZ,ALL,10,4,1,1,sprintz_wide,NONE,yes,yes,yes,yes,
+table_int32_sprintz_wide_r1000,table,INT32,SPRINTZ,ALL,1000,100,1,1,sprintz_wide,NONE,yes,yes,yes,yes,
 table_int32_rlbe_r10,table,INT32,RLBE,ALL,10,4,1,1,default,NONE,yes,yes,yes,yes,
 table_int32_rlbe_r1000,table,INT32,RLBE,ALL,1000,100,1,1,default,NONE,yes,yes,yes,yes,
 table_int32_rlbe_r100000,table,INT32,RLBE,ALL,100000,10000,1,1,default,NONE,yes,yes,yes,yes,
@@ -150,6 +152,8 @@ table_int64_sprintz_r10,table,INT64,SPRINTZ,ALL,10,4,1,1,sprintz,NONE,yes,yes,ye
 table_int64_sprintz_r1000,table,INT64,SPRINTZ,ALL,1000,100,1,1,sprintz,NONE,yes,yes,yes,yes,
 table_int64_sprintz_r100000,table,INT64,SPRINTZ,ALL,100000,10000,1,1,sprintz,NONE,yes,yes,yes,yes,
 table_int64_sprintz_r1000000,table,INT64,SPRINTZ,SNAPPY+GZIP+LZ4+ZSTD+LZMA2,1000000,10000,1,1,sprintz,NONE,yes,yes,yes,yes,
+table_int64_sprintz_wide_r10,table,INT64,SPRINTZ,ALL,10,4,1,1,sprintz_wide,NONE,yes,yes,yes,yes,
+table_int64_sprintz_wide_r1000,table,INT64,SPRINTZ,ALL,1000,100,1,1,sprintz_wide,NONE,yes,yes,yes,yes,
 table_int64_rlbe_r10,table,INT64,RLBE,ALL,10,4,1,1,default,NONE,yes,yes,yes,yes,
 table_int64_rlbe_r1000,table,INT64,RLBE,ALL,1000,100,1,1,default,NONE,yes,yes,yes,yes,
 table_int64_rlbe_r100000,table,INT64,RLBE,ALL,100000,10000,1,1,default,NONE,yes,yes,yes,yes,
