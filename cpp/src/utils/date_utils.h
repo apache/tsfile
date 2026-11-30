@@ -60,8 +60,18 @@ inline int32_t DaysSinceEpochToYYYYMMDD(int32_t days) {
     epoch.tm_isdst = -1;
     time_t epoch_t = mktime(&epoch);
     time_t target_t = epoch_t + static_cast<time_t>(days) * 24 * 60 * 60;
-    std::tm* d = localtime(&target_t);
-    return (d->tm_year + 1900) * 10000 + (d->tm_mon + 1) * 100 + d->tm_mday;
+    std::tm target = {};
+#ifdef _WIN32
+    if (localtime_s(&target, &target_t) != 0) {
+        return 0;
+    }
+#else
+    if (localtime_r(&target_t, &target) == nullptr) {
+        return 0;
+    }
+#endif
+    return (target.tm_year + 1900) * 10000 + (target.tm_mon + 1) * 100 +
+           target.tm_mday;
 }
 
 }  // namespace common

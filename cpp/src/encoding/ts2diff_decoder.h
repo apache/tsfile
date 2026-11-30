@@ -318,7 +318,9 @@ inline int read_page_meta(common::ByteStream& in, PageMeta& meta) {
 template <typename T>
 class TS2DIFFDecoder : public Decoder {
    public:
-    TS2DIFFDecoder() { reset(); }
+    // Qualified on purpose: a derived decoder is not constructed yet, so the
+    // base-state reset must not dispatch to the derived override.
+    TS2DIFFDecoder() { TS2DIFFDecoder::reset(); }
     ~TS2DIFFDecoder() override {}
 
     void reset() override {
