@@ -60,9 +60,21 @@ COLUMNS = [
     ColumnSchema("flag", TSDataType.BOOLEAN, ColumnCategory.FIELD),
     ColumnSchema("name", TSDataType.STRING, ColumnCategory.FIELD),
     ColumnSchema("sparse", TSDataType.DOUBLE, ColumnCategory.FIELD),
+    ColumnSchema("count32", TSDataType.INT32, ColumnCategory.FIELD),
+    ColumnSchema("ratio", TSDataType.FLOAT, ColumnCategory.FIELD),
 ]
 SCHEMA = TableSchema(TABLE_NAME, COLUMNS)
-COLUMN_NAMES = ["region", "device", "value", "count", "flag", "name", "sparse"]
+COLUMN_NAMES = [
+    "region",
+    "device",
+    "value",
+    "count",
+    "flag",
+    "name",
+    "sparse",
+    "count32",
+    "ratio",
+]
 COLUMN_TYPES = [
     TSDataType.STRING,
     TSDataType.STRING,
@@ -71,14 +83,16 @@ COLUMN_TYPES = [
     TSDataType.BOOLEAN,
     TSDataType.STRING,
     TSDataType.DOUBLE,
+    TSDataType.INT32,
+    TSDataType.FLOAT,
 ]
 
 # Test data (timestamps are global and unique across devices):
-# region  | device   | timestamps | value | count  | flag          | sparse
-# north   | dev_a    | 0..4       | ts    | ts*10  | ts % 2 == 0   | ts if even
-# north   | dev_b    | 5..9       | ts    | ts*10  | ts % 2 == 0   | ts if even
-# south   | dev_c    | 10..14     | ts    | ts*10  | ts % 2 == 0   | ts if even
-# east    | dev_d    | 15..19     | ts    | ts*10  | ts % 2 == 0   | ts if even
+# region  | device   | timestamps | value | count  | flag          | sparse      | count32 | ratio
+# north   | dev_a    | 0..4       | ts    | ts*10  | ts % 2 == 0   | ts if even  | ts      | ts+0.5
+# north   | dev_b    | 5..9       | ts    | ts*10  | ts % 2 == 0   | ts if even  | ts      | ts+0.5
+# south   | dev_c    | 10..14     | ts    | ts*10  | ts % 2 == 0   | ts if even  | ts      | ts+0.5
+# east    | dev_d    | 15..19     | ts    | ts*10  | ts % 2 == 0   | ts if even  | ts      | ts+0.5
 DEVICES = [
     ("north", "dev_a", 0, 5),
     ("north", "dev_b", 5, 10),
@@ -109,6 +123,8 @@ def create_tsfile():
                 # semantics are observable.
                 if ts % 2 == 0:
                     tablet.add_value_by_name("sparse", i, float(ts))
+                tablet.add_value_by_name("count32", i, ts)
+                tablet.add_value_by_name("ratio", i, ts + 0.5)
             writer.write_table(tablet)
 
     yield
@@ -129,6 +145,8 @@ def _scalar_rows(result):
                 result.get_value_by_name("flag"),
                 result.get_value_by_name("name"),
                 result.get_value_by_name("sparse"),
+                result.get_value_by_name("count32"),
+                result.get_value_by_name("ratio"),
             )
         )
     return rows
@@ -270,6 +288,43 @@ class TestFieldFilterScalar:
             assert _times(reader, either) == [0.0, 19.0]
             negated = ~(field_lt("value", 18.0))
             assert _times(reader, negated) == [18.0, 19.0]
+
+    def test_not_of_compound_filters(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            # NOT(A AND B) drops the two matching rows.
+            not_and = ~(field_gteq("value", 2.0) & field_lteq("value", 3.0))
+            rows = _query(reader, not_and)
+            assert len(rows) == 18
+            assert {2.0, 3.0}.isdisjoint(row[2] for row in rows)
+            # NOT(A OR B) drops both matching rows.
+            not_or = ~(field_eq("value", 0.0) | field_eq("value", 19.0))
+            rows = _query(reader, not_or)
+            assert len(rows) == 18
+            assert {0.0, 19.0}.isdisjoint(row[2] for row in rows)
+
+    def test_int32_column_literal(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            rows = _query(reader, field_eq("count32", 7))
+            assert len(rows) == 1
+            assert rows[0][7] == 7
+            assert _times(reader, field_lt("count32", 2)) == [0.0, 1.0]
+
+    def test_float_column_literal(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            rows = _query(reader, field_eq("ratio", 7.5))
+            assert len(rows) == 1
+            assert rows[0][8] == pytest.approx(7.5)
+            assert _times(reader, field_lt("ratio", 2.0)) == [0.0, 1.0]
+
+    def test_negative_batch_size_uses_row_mode(self):
+        # The Python API promises batch_size <= 0 = row-by-row mode; a FIELD
+        # filter must not turn a negative batch size into an error.
+        field_filter = field_gteq("value", 15.0)
+        with TsFileReader(TSFILE_PATH) as reader:
+            default_rows = _query(reader, field_filter)
+            negative_rows = _query(reader, field_filter, batch_size=-1)
+        assert len(default_rows) == len(negative_rows) == 5
+        assert [row[2] for row in default_rows] == [row[2] for row in negative_rows]
 
     def test_time_range_combines_with_field_filter(self):
         with TsFileReader(TSFILE_PATH) as reader:

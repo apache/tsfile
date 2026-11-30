@@ -992,12 +992,18 @@ ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
  * devices evaluate merged rows. The FIELD filter never matches NULL values;
  * use FIELD_FILTER_IS_NULL / FIELD_FILTER_IS_NOT_NULL for that.
  *
+ * @param start_time [in] Inclusive lower time bound.
+ * @param end_time [in] Inclusive upper time bound.
+ * @param offset [in] Number of leading result rows to skip (>= 0).
+ * @param limit [in] Maximum rows to return; < 0 means unlimited.
  * @param tag_filter [in] Optional TAG filter, borrowed for the duration of the
  *        query and the returned result set. Free it with
  *        tsfile_tag_filter_free() after the result set is closed.
  * @param field_filter [in] Optional FIELD filter. The handle is borrowed: the
  *        wrapper copies it, so the caller keeps ownership and must free it
  *        with tsfile_field_filter_free().
+ * @param batch_size [in] > 0 returns TsBlock batches of that size; <= 0
+ *        (including negative values) selects row-by-row mode.
  * @return ResultSet handle on success; NULL on failure with *err_code set.
  */
 ResultSet tsfile_query_table_with_filters(
@@ -1008,6 +1014,11 @@ ResultSet tsfile_query_table_with_filters(
 
 /**
  * @brief Row-limit table query with TAG and FIELD filters.
+ *
+ * @param offset [in] Number of leading accepted rows to skip (>= 0).
+ * @param limit [in] Maximum accepted rows to return; < 0 means unlimited.
+ * @param batch_size [in] > 0 returns TsBlock batches; <= 0 (including
+ *        negative values) selects row-by-row mode.
  *
  * Ownership matches tsfile_query_table_with_filters().
  */

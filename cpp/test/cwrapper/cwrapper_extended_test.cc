@@ -562,10 +562,11 @@ TEST(CWrapperExtendedTest, FieldFilterSelectsRowsAndComposes) {
     free_tsfile_result_set(&filtered);
 
     // The query copies the FIELD filter, so the same handle can serve another
-    // query and stays owned by the caller.
+    // query and stays owned by the caller. A negative batch size must select
+    // row-by-row mode, matching queries without a FIELD filter.
     filtered = tsfile_query_table_with_filters(
         reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
-        nullptr, int_ge_two, 0, &err);
+        nullptr, int_ge_two, -1, &err);
     ASSERT_EQ(RET_OK, err);
     ASSERT_NE(nullptr, filtered);
     EXPECT_EQ(6, count_result_rows(filtered, &err));
@@ -588,6 +589,42 @@ TEST(CWrapperExtendedTest, FieldFilterSelectsRowsAndComposes) {
     ASSERT_EQ(2u, rows.size());
     for (const auto& row : rows) {
         EXPECT_EQ(2, row.value);
+    }
+    free_tsfile_result_set(&filtered);
+
+    // NOT(INT32 == 2) keeps the remaining 8 rows.
+    FieldFilterHandle int_not_two = tsfile_field_filter_not(int_two);
+    ASSERT_NE(nullptr, int_not_two);
+    filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, int_not_two, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    rows = collect_row_identities(filtered, &err);
+    ASSERT_EQ(8u, rows.size());
+    for (const auto& row : rows) {
+        EXPECT_NE(2, row.value);
+    }
+    free_tsfile_result_set(&filtered);
+
+    // A DOUBLE literal binds to the FLOAT column (0.5 offset per row).
+    FieldFilterValue float_value{};
+    float_value.type = FIELD_FILTER_VALUE_DOUBLE;
+    float_value.double_value = 3.5;
+    FieldFilterHandle float_eq = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "FLOAT", FIELD_FILTER_EQ,
+                          &float_value, &float_eq));
+    ASSERT_NE(nullptr, float_eq);
+    filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, float_eq, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    rows = collect_row_identities(filtered, &err);
+    ASSERT_EQ(2u, rows.size());
+    for (const auto& row : rows) {
+        EXPECT_EQ(3, row.value);
     }
     free_tsfile_result_set(&filtered);
 
@@ -654,6 +691,8 @@ TEST(CWrapperExtendedTest, FieldFilterSelectsRowsAndComposes) {
     tsfile_field_filter_free(int_ge_one_filter);
     tsfile_field_filter_free(int_two);
     tsfile_field_filter_free(double_not_null);
+    tsfile_field_filter_free(float_eq);
+    tsfile_field_filter_free(int_not_two);
     // Composition borrows its inputs and owns copies, so every input handle
     // and the composed handle are freed here.
     tsfile_field_filter_free(combined);

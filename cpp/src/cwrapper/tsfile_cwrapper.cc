@@ -3076,12 +3076,9 @@ storage::Filter* clone_field_filter(FieldFilterHandle field_filter,
         *err_code = common::E_INVALID_ARG;
         return nullptr;
     }
-    storage::AlignedFieldFilter::Ptr copy = native->clone();
-    if (copy == nullptr) {
-        *err_code = common::E_OOM;
-        return nullptr;
-    }
-    return copy.release();
+    // clone() reports allocation failure by throwing, which the caller turns
+    // into E_OOM.
+    return native->clone().release();
 }
 
 }  // namespace
@@ -3221,7 +3218,7 @@ ResultSet tsfile_query_table_with_filters(
     }
     *err_code = common::E_INVALID_ARG;
     if (reader == nullptr || table_name == nullptr || columns == nullptr ||
-        column_num == 0 || offset < 0 || batch_size < 0) {
+        column_num == 0 || offset < 0) {
         return nullptr;
     }
     try {
@@ -3235,6 +3232,9 @@ ResultSet tsfile_query_table_with_filters(
         }
         storage::ResultSet* result_set = nullptr;
         const int normalized_limit = limit < 0 ? -1 : limit;
+        // batch_size <= 0 selects row-by-row mode, matching query_table's
+        // behavior without a FIELD filter; clamp negatives so both paths agree.
+        const int normalized_batch_size = batch_size < 0 ? 0 : batch_size;
         storage::Filter* field_copy = nullptr;
         if (field_filter != nullptr) {
             field_copy = clone_field_filter(field_filter, err_code);
@@ -3245,7 +3245,8 @@ ResultSet tsfile_query_table_with_filters(
         *err_code = static_cast<storage::TsFileReader*>(reader)->query(
             table_name, column_names, start_time, end_time, offset,
             normalized_limit, result_set,
-            static_cast<storage::Filter*>(tag_filter), field_copy, batch_size);
+            static_cast<storage::Filter*>(tag_filter), field_copy,
+            normalized_batch_size);
         if (*err_code != common::E_OK) {
             return nullptr;
         }
@@ -3268,7 +3269,7 @@ ResultSet tsfile_reader_query_table_by_row_with_filters(
     }
     *err_code = common::E_INVALID_ARG;
     if (reader == nullptr || table_name == nullptr || column_names == nullptr ||
-        column_names_len <= 0 || offset < 0 || batch_size < 0) {
+        column_names_len <= 0 || offset < 0) {
         return nullptr;
     }
     try {
@@ -3281,6 +3282,7 @@ ResultSet tsfile_reader_query_table_by_row_with_filters(
             columns.emplace_back(column_names[i]);
         }
         storage::ResultSet* result_set = nullptr;
+        const int normalized_batch_size = batch_size < 0 ? 0 : batch_size;
         storage::Filter* field_copy = nullptr;
         if (field_filter != nullptr) {
             field_copy = clone_field_filter(field_filter, err_code);
@@ -3290,7 +3292,8 @@ ResultSet tsfile_reader_query_table_by_row_with_filters(
         }
         *err_code = static_cast<storage::TsFileReader*>(reader)->queryByRow(
             table_name, columns, offset, limit, result_set,
-            static_cast<storage::Filter*>(tag_filter), field_copy, batch_size);
+            static_cast<storage::Filter*>(tag_filter), field_copy,
+            normalized_batch_size);
         if (*err_code != common::E_OK) {
             return nullptr;
         }
