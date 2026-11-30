@@ -427,6 +427,7 @@ int QDSWithTimeGenerator::construct_node_tree(Expression* expr, Node*& node) {
     } else if (expr->type_ == SERIES_EXPR) {
         Node* leaf = new Node(LEAF_NODE);
         Path& path = expr->series_path_;
+        leaf->sss_.io_reader_ = io_reader_;
         ret = io_reader_->alloc_ssi(path.device_id_, path.measurement_,
                                     leaf->sss_.ssi_, pa_, expr->filter_);
         if (E_OK == ret) {

@@ -71,20 +71,20 @@ reference separately only after selecting the binding.
 
 ## Result-Column Semantics (Tree Model)
 
-A multi-path tree query returns the leading `time` column plus one column per
-selected measurement, in selection order. The result schema depends on whether
-each selected measurement exists in the file:
+For tree-model time-range queries using C++ `TsFileReader::query(paths,
+start_time, end_time, result_set)` or Python `query_timeseries()`, the result
+starts with `time` and lists the selected measurements found in the file in
+selection order. Measurements that share a timestamp contribute their values to
+the same row. A measurement with no data in the range keeps its declared
+type and has a NULL value in every returned row. When all selected measurements
+are empty in the range, the result keeps those columns and returns no rows.
+Missing measurements are omitted, so use the result metadata to locate columns.
+Java tree queries with a global time filter also retain selected measurements
+whose data all fall outside the requested range.
 
-- **Exists but has no data in the query range**: the column is kept with the
-  measurement's declared data type, and every emitted row carries NULL in that
-  column (Java, C++, and Python agree).
-- **Does not exist in the file**: the column is dropped from the result schema
-  (Java, C++, and Python agree).
-
-Because a missing measurement drops its column, do not assume a fixed column
-count or positional index. Look values up by column name (or inspect the
-result metadata), and treat NULL as a legitimate "no data in range" signal
-rather than an absent column.
+For C++ `TsFileReader::query(QueryExpression*, ResultSet*&)` with a series
+predicate, selecting a missing measurement makes the query fail. A missing
+measurement used only in the predicate contributes no matching timestamps.
 
 ## Cross-Language Files
 

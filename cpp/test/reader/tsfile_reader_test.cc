@@ -426,6 +426,55 @@ class DeviceIndexReadTest : public TsFileReaderTest {
     std::vector<char> bytes_;
 };
 
+TEST_F(DeviceIndexReadTest, MissingMeasurementRequiresACompleteIndexScan) {
+    const auto device = std::make_shared<StringArrayDeviceID>("root.sg.d0");
+    InMemoryRandomAccessReadFile source(bytes_);
+    TsFileIOReader reader;
+    ASSERT_EQ(reader.init(&source), E_OK);
+    TsFileMeta* meta = nullptr;
+    ASSERT_EQ(reader.get_tsfile_meta(meta), E_OK);
+    PageArena arena;
+    arena.init(512, MOD_TSFILE_READER);
+
+    // "z" sorts after the only measurement ("value"), so finding it absent
+    // requires scanning the entire leaf.
+    std::vector<ITimeseriesIndex*> indexes(1, nullptr);
+    ASSERT_EQ(reader.get_timeseries_indexes(device, {"z"}, indexes, arena),
+              E_OK);
+    EXPECT_EQ(indexes[0], nullptr);
+
+    std::shared_ptr<IMetaIndexEntry> device_entry;
+    int64_t node_end = 0;
+    ASSERT_EQ(reader.load_device_index_entry(
+                  std::make_shared<DeviceIDComparable>(device), device_entry,
+                  node_end),
+              E_OK);
+    const int64_t node_start = device_entry->get_offset();
+    MetaIndexNode* raw_node = nullptr;
+    ASSERT_EQ(reader.read_device_meta_index(node_start, node_end, arena,
+                                            raw_node, /*leaf=*/true),
+              E_OK);
+    std::shared_ptr<MetaIndexNode> node(raw_node, MetaIndexNode::self_deleter);
+    // Shorten the indexed range by one byte. The file still supplies every
+    // requested byte, so the partial read comes from parsing the last entry.
+    --node->end_offset_;
+    ByteStream encoded(ByteStream::DEFAULT_PAGE_SIZE, MOD_DEFAULT);
+    ASSERT_EQ(node->serialize_to(encoded), E_OK);
+    ASSERT_EQ(encoded.total_size(), node_end - node_start);
+    uint32_t copied = 0;
+    ASSERT_EQ(encoded.read_buf(bytes_.data() + node_start, encoded.total_size(),
+                               copied),
+              E_OK);
+
+    InMemoryRandomAccessReadFile partial_source(bytes_);
+    TsFileIOReader partial_reader;
+    ASSERT_EQ(partial_reader.init(&partial_source), E_OK);
+    ASSERT_EQ(partial_reader.get_tsfile_meta(meta), E_OK);
+    EXPECT_EQ(
+        partial_reader.get_timeseries_indexes(device, {"z"}, indexes, arena),
+        E_PARTIAL_READ);
+}
+
 TEST_F(DeviceIndexReadTest, MetadataEnumerationRejectsShortDeviceIndex) {
     for (int fail_at : {0, 1, 2}) {
         for (bool report_zero : {false, true}) {

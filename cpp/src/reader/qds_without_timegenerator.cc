@@ -334,13 +334,14 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
             return E_OK;
         }
 
-        int64_t time = heap_time_.begin()->first;
+        // Start at the first entry so every path at this timestamp is merged.
+        auto iter = heap_time_.begin();
+        int64_t time = iter->first;
         row_record_->set_timestamp(time);
         row_record_->get_field(0)->set_value(INT64, &time, get_len(INT64), pa_);
 
-        uint32_t count = heap_time_.count(time);
-        std::multimap<int64_t, uint32_t>::iterator iter = heap_time_.find(time);
-        for (uint32_t i = 0; i < count; ++i) {
+        const auto count = heap_time_.count(time);
+        for (size_t i = 0; i < count; ++i) {
             uint32_t len = 0;
             bool is_null_val = false;
             auto val_datatype = value_iters_[iter->second]->get_data_type();
@@ -366,9 +367,7 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
                     return read_error_;
                 }
             }
-            std::multimap<int64_t, uint32_t>::iterator cur = iter;
-            iter++;  // cppcheck-suppress postfixOperator
-            heap_time_.erase(cur);
+            iter = heap_time_.erase(iter);
         }
 
         // Apply offset: skip this row.
