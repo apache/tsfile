@@ -142,6 +142,60 @@ class RestorableTsFileIOWriterTest : public ::testing::Test {
 // header-only
 // -----------------------------------------------------------------------------
 
+// A chunk header embeds the measurement name, so a name longer than the
+// self-check read window must not be mistaken for a corrupt tail: recovery has
+// to keep the existing chunk and allow appending to it (TsFile-213).
+TEST_F(RestorableTsFileIOWriterTest,
+       RecoverChunkWithLongMeasurementNameAndAppend) {
+    std::string long_name;
+    const std::string alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+    while (long_name.size() < 4096) {
+        long_name += alphabet;
+    }
+    long_name.resize(4096);
+
+    {
+        TsFileWriter tw;
+        ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        ASSERT_EQ(
+            tw.register_timeseries("d1", MeasurementSchema(long_name, INT64)),
+            E_OK);
+        TsRecord r1(1, "d1");
+        r1.add_point(long_name, static_cast<int64_t>(11));
+        ASSERT_EQ(tw.write_record(r1), E_OK);
+        ASSERT_EQ(tw.flush(), E_OK);
+        ASSERT_EQ(tw.close(), E_OK);
+    }
+
+    CorruptCurrentFileTail(3);
+
+    RestorableTsFileIOWriter rw;
+    ASSERT_EQ(rw.open(file_name_, true), E_OK);
+    ASSERT_TRUE(rw.can_write());
+    {
+        TsFileTreeWriter tree_writer(&rw);
+        TsRecord r2(2, "d1");
+        r2.add_point(long_name, static_cast<int64_t>(22));
+        ASSERT_EQ(tree_writer.write(r2), E_OK);
+        ASSERT_EQ(tree_writer.flush(), E_OK);
+        ASSERT_EQ(tree_writer.close(), E_OK);
+    }
+
+    TsFileTreeReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query({"d1"}, {long_name}, INT64_MIN, INT64_MAX, result),
+              E_OK);
+    ASSERT_NE(result, nullptr);
+    std::vector<int64_t> values;
+    for (auto it = result->iterator(); it.hasNext();) {
+        values.push_back(it.next()->get_field(1)->get_value<int64_t>());
+    }
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(values, (std::vector<int64_t>{11, 22}));
+    ASSERT_EQ(reader.close(), E_OK);
+}
+
 TEST_F(RestorableTsFileIOWriterTest, OpenEmptyFile) {
     RestorableTsFileIOWriter writer;
     ASSERT_EQ(writer.open(file_name_, true), E_OK);

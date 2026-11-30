@@ -33,6 +33,7 @@
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
 #include "file/utf8_file_open.h"
+#include "reader/read_chunk_header.h"
 #include "utils/errno_define.h"
 
 #ifdef _WIN32
@@ -176,32 +177,31 @@ static int parse_chunk_header_and_skip(SelfCheckReader& reader,
                                        int64_t chunk_start,
                                        int64_t& bytes_consumed,
                                        ChunkHeader* header_out = nullptr) {
-    int32_t file_size = reader.file_size();
-    int32_t max_read = static_cast<int32_t>(
-        std::min(static_cast<int64_t>(BUF_SIZE), file_size - chunk_start));
-    if (max_read < ChunkHeader::MIN_SERIALIZED_SIZE) {
+    const int32_t file_size = reader.file_size();
+    if (chunk_start < 0 || chunk_start >= file_size ||
+        file_size - chunk_start < ChunkHeader::MIN_SERIALIZED_SIZE) {
         return E_TSFILE_CORRUPTED;
     }
 
-    std::vector<char> buf(max_read);
+    // The chunk header embeds the measurement name, so a long name can make it
+    // longer than BUF_SIZE; read_chunk_header() grows the window until the
+    // header fits instead of mistaking a valid chunk for a corrupt tail.
+    int32_t buf_size = BUF_SIZE;
+    char* buf = static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER));
+    if (IS_NULL(buf)) {
+        return common::E_OOM;
+    }
     int32_t read_len = 0;
-    int ret = reader.read(static_cast<int32_t>(chunk_start), buf.data(),
-                          max_read, read_len);
-    if (ret != E_OK || read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        return E_TSFILE_CORRUPTED;
-    }
-
-    ByteStream bs;
-    bs.wrap_from(buf.data(), read_len);
-
     ChunkHeader header;
-    ret = header.deserialize_from(bs);
+    int ret = read_chunk_header(&reader, chunk_start, header, buf, buf_size,
+                                read_len);
+    mem_free(buf);
     if (ret != E_OK) {
-        return E_TSFILE_CORRUPTED;
+        return ret == common::E_OOM ? ret : E_TSFILE_CORRUPTED;
     }
 
-    int header_len = bs.read_pos();
-    int64_t total = header_len + header.data_size_;
+    const int64_t total =
+        static_cast<int64_t>(header.serialized_size_) + header.data_size_;
     if (chunk_start + total > file_size) {
         return E_TSFILE_CORRUPTED;
     }
