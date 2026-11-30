@@ -1320,6 +1320,9 @@ int TsFileWriter::write_table(Tablet& tablet) {
         return ret;
     }
 
+    if (tablet.get_cur_row_size() > tablet.max_row_num_) {
+        return E_OUT_OF_RANGE;
+    }
     if (table_aligned_ && tablet.get_cur_row_size() != 0 &&
         !tablet.timestamps_) {
         return E_INVALID_ARG;

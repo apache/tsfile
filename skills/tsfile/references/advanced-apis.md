@@ -51,6 +51,11 @@ rows appear in between. An out-of-order tablet
 returns `E_OUT_OF_ORDER` before writing any of its rows. The writer can then
 accept an ordered tablet and flush or close normally.
 
+When reusing a C++ tablet, keep the row count passed to `Tablet::reset`
+within its allocated capacity. Debug builds assert this limit at reset.
+In release builds, a table write returns `E_OUT_OF_RANGE` for an oversized
+tablet before reading its rows. Reset and refill the tablet to retry.
+
 ## Timeseries Metadata
 
 - C++ `TsFileReader::get_timeseries_metadata()` returns metadata for all

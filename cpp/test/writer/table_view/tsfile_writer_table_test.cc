@@ -456,6 +456,40 @@ TEST_F(TsFileWriterTableTest, WriteOutOfOrderAfterFlushRejected) {
     delete table_schema;
 }
 
+// Tablet::reset asserts the capacity precondition in debug builds.
+#ifdef NDEBUG
+TEST_F(TsFileWriterTableTest, RejectsOversizedRowCountBeforeWriting) {
+    std::unique_ptr<TableSchema> schema(gen_table_schema(0, 0, 1));
+    TsFileTableWriter writer(&write_file_, schema.get());
+    Tablet tablet(schema->get_measurement_names(), schema->get_data_types(), 1);
+    tablet.set_table_name(schema->get_table_name());
+    tablet.reset(2);
+    ASSERT_EQ(writer.write_table(tablet), E_OUT_OF_RANGE);
+
+    tablet.reset();
+    ASSERT_EQ(tablet.add_timestamp(0, 7), E_OK);
+    ASSERT_EQ(tablet.add_value(0, "s0", int64_t(42)), E_OK);
+    ASSERT_EQ(writer.write_table(tablet), E_OK);
+    ASSERT_EQ(writer.close(), E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(schema->get_table_name(), {"s0"}, INT64_MIN,
+                           INT64_MAX, result),
+              E_OK);
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(result->get_value<int64_t>("time"), 7);
+    EXPECT_EQ(result->get_value<int64_t>("s0"), 42);
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.close(), E_OK);
+}
+#endif
+
 TEST_F(TsFileWriterTableTest, CheckOrderAcrossInterleavedDeviceRanges) {
     std::unique_ptr<TableSchema> schema(gen_table_schema(0, 1, 1));
     TsFileTableWriter writer(&write_file_, schema.get());
