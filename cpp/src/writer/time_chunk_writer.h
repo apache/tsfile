@@ -127,6 +127,14 @@ class TimeChunkWriter {
     }
 
    private:
+    friend class TsFileWriter;
+
+    // The aligned table writer has validated these timestamps and splits
+    // ranges at the same page boundaries as the value columns.
+    int write_ordered_page_batch(const int64_t* timestamps, uint32_t count) {
+        return time_page_writer_.encode_ordered_batch(timestamps, count);
+    }
+
     FORCE_INLINE bool is_cur_page_full() const {
         // FIXME
         return (time_page_writer_.get_point_numer() >=

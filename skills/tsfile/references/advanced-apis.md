@@ -44,8 +44,10 @@ This is process-wide, including Python constructor defaults; avoid conflicting
 writers. Decreases remain invalid. See `properties-filters.md` for the persisted
 policy; CLI `write` has no opt-in.
 
-C++ aligned table writes check each device across tablets and chunk-group
-flushes, including timestamps equal to `INT64_MIN`. An out-of-order tablet
+C++ aligned table writes check each device's first timestamp against its last
+accepted timestamp, including `INT64_MIN`, across tablets and chunk-group flushes.
+Later rows for that device follow the configured order even when other devices'
+rows appear in between. An out-of-order tablet
 returns `E_OUT_OF_ORDER` before writing any of its rows. The writer can then
 accept an ordered tablet and flush or close normally.
 

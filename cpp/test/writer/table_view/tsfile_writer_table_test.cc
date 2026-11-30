@@ -456,6 +456,37 @@ TEST_F(TsFileWriterTableTest, WriteOutOfOrderAfterFlushRejected) {
     delete table_schema;
 }
 
+TEST_F(TsFileWriterTableTest, CheckOrderAcrossInterleavedDeviceRanges) {
+    std::unique_ptr<TableSchema> schema(gen_table_schema(0, 1, 1));
+    TsFileTableWriter writer(&write_file_, schema.get());
+    Tablet previous(schema->get_measurement_names(), schema->get_data_types(),
+                    1);
+    previous.set_table_name(schema->get_table_name());
+    ASSERT_EQ(previous.add_timestamp(0, 2), E_OK);
+    ASSERT_EQ(previous.add_value(0, "id0", "b"), E_OK);
+    ASSERT_EQ(previous.add_value(0, "s0", int64_t(0)), E_OK);
+    ASSERT_EQ(writer.write_table(previous), E_OK);
+
+    Tablet rows(schema->get_measurement_names(), schema->get_data_types(), 4);
+    rows.set_table_name(schema->get_table_name());
+    const char* devices[] = {"a", "a", "b", "a"};
+    const int64_t times[] = {10, 11, 1, 12};
+    for (uint32_t i = 0; i < 4; ++i) {
+        ASSERT_EQ(rows.add_timestamp(i, times[i]), E_OK);
+        ASSERT_EQ(rows.add_value(i, "id0", devices[i]), E_OK);
+        ASSERT_EQ(rows.add_value(i, "s0", static_cast<int64_t>(i)), E_OK);
+    }
+    EXPECT_EQ(writer.write_table(rows), E_OUT_OF_ORDER);  // b starts before 2.
+    ASSERT_EQ(rows.add_timestamp(2, 3), E_OK);
+    ASSERT_EQ(rows.add_timestamp(3, 9), E_OK);
+    EXPECT_EQ(writer.write_table(rows), E_OUT_OF_ORDER);  // a returns to 9.
+    // A failed batch leaves both devices untouched; the corrected rows can
+    // be submitted again, even though b starts earlier than a.
+    ASSERT_EQ(rows.add_timestamp(3, 12), E_OK);
+    EXPECT_EQ(writer.write_table(rows), E_OK);
+    EXPECT_EQ(writer.close(), E_OK);
+}
+
 class MinimumTableTimestampTest
     : public TsFileWriterTableTest,
       public ::testing::WithParamInterface<std::tuple<bool, bool>> {
