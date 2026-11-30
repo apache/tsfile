@@ -121,6 +121,9 @@ jobs:
       with:
         languages: ${{ matrix.language }}
         build-mode: ${{ matrix.build-mode }}
+        # Shares the path exclusions with the quality scan: the C++ autobuild
+        # compiles third-party dependencies under cpp/_codeql_build_dir.
+        config-file: ./.github/codeql/codeql-config.yml
     - name: Build Go for CodeQL
       if: matrix.language == 'go' && matrix.build-mode == 'manual'
       working-directory: go

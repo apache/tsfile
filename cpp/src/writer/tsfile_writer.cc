@@ -22,6 +22,7 @@
 #include <chrono>
 #include <iomanip>
 #include <map>
+#include <new>
 #include <set>
 
 #include "chunk_writer.h"
@@ -602,7 +603,7 @@ int TsFileWriter::ensure_aligned_value_chunk_writer(
     if (measurement_schema->value_chunk_writer_ != nullptr) {
         return E_OK;
     }
-    ValueChunkWriter* value_chunk_writer = new ValueChunkWriter;
+    ValueChunkWriter* value_chunk_writer = new (std::nothrow) ValueChunkWriter;
     if (IS_NULL(value_chunk_writer)) {
         return E_OOM;
     }

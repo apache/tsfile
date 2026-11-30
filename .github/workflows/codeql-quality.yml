@@ -58,7 +58,7 @@ jobs:
       with:
         languages: ${{ matrix.language }}
         build-mode: ${{ matrix.build-mode }}
-        config-file: ./.github/codeql/codeql-quality-config.yml
+        config-file: ./.github/codeql/codeql-config.yml
         # Superset of the default suite: also runs maintainability/reliability queries.
         queries: security-and-quality
 
