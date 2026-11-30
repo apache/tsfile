@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include <random>
+#include <tuple>
 
 #include "common/global.h"
 #include "common/record.h"
@@ -454,6 +455,73 @@ TEST_F(TsFileWriterTableTest, WriteOutOfOrderAfterFlushRejected) {
     common::set_parallel_write_enabled(parallel_enabled);
     delete table_schema;
 }
+
+class MinimumTableTimestampTest
+    : public TsFileWriterTableTest,
+      public ::testing::WithParamInterface<std::tuple<bool, bool>> {
+   protected:
+    void SetUp() override {
+        TsFileWriterTableTest::SetUp();
+        previous_policy_ = g_config_value_.allow_non_decreasing_timestamps_;
+        common::set_allow_non_decreasing_timestamps(std::get<0>(GetParam()));
+    }
+
+    void TearDown() override {
+        common::set_allow_non_decreasing_timestamps(previous_policy_);
+        TsFileWriterTableTest::TearDown();
+    }
+
+   private:
+    bool previous_policy_;
+};
+
+TEST_P(MinimumTableTimestampTest, DuplicateThenContinue) {
+    const bool allow_equal = std::get<0>(GetParam());
+    const bool flush_first = std::get<1>(GetParam());
+    std::unique_ptr<TableSchema> schema(gen_table_schema(0, 0, 1));
+    TsFileTableWriter writer(&write_file_, schema.get());
+    Tablet row(schema->get_measurement_names(), schema->get_data_types(), 1);
+    row.set_table_name(schema->get_table_name());
+    ASSERT_EQ(row.add_timestamp(0, INT64_MIN), E_OK);
+    ASSERT_EQ(row.add_value(0, "s0", int64_t(1)), E_OK);
+    ASSERT_EQ(writer.write_table(row), E_OK);
+    if (flush_first) {
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+
+    ASSERT_EQ(row.add_value(0, "s0", int64_t(2)), E_OK);
+    EXPECT_EQ(writer.write_table(row), allow_equal ? E_OK : E_OUT_OF_ORDER);
+    ASSERT_EQ(row.add_timestamp(0, INT64_MIN + 1), E_OK);
+    ASSERT_EQ(row.add_value(0, "s0", int64_t(3)), E_OK);
+    ASSERT_EQ(writer.write_table(row), E_OK);
+    ASSERT_EQ(writer.close(), E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(schema->get_table_name(), {"s0"}, INT64_MIN,
+                           INT64_MIN + 1, result),
+              E_OK);
+    const std::vector<int64_t> expected = allow_equal
+                                              ? std::vector<int64_t>{1, 2, 3}
+                                              : std::vector<int64_t>{1, 3};
+    bool has_next = false;
+    for (int64_t value : expected) {
+        ASSERT_EQ(result->next(has_next), E_OK);
+        ASSERT_TRUE(has_next);
+        EXPECT_EQ(result->get_value<int64_t>("s0"), value);
+        EXPECT_EQ(result->get_value<int64_t>("time"),
+                  value == 3 ? INT64_MIN + 1 : INT64_MIN);
+    }
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.close(), E_OK);
+}
+
+INSTANTIATE_TEST_SUITE_P(TimestampPoliciesAndFlush, MinimumTableTimestampTest,
+                         ::testing::Combine(::testing::Bool(),
+                                            ::testing::Bool()));
 
 TEST_F(TsFileWriterTableTest, WriteTableTestMultiFlush) {
     auto table_schema = gen_table_schema(0);

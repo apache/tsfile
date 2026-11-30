@@ -227,8 +227,7 @@ int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
             // Track the highest end_time across recovered chunks so that
             // appending writes can refuse out-of-order timestamps.
             if (cm->statistic_ != nullptr && cm->statistic_->count_ > 0) {
-                group->last_time_ =
-                    std::max(group->last_time_, cm->statistic_->end_time_);
+                group->update_last_time(cm->statistic_->end_time_);
             }
             std::string mname = cm->measurement_name_.to_std_string();
             if (mname.empty()) {
@@ -816,7 +815,8 @@ bool TsFileWriter::recovered_last_time_order_violated(
         return false;
     }
     auto schema_it = schemas_.find(device_id);
-    if (schema_it == schemas_.end() || schema_it->second == nullptr) {
+    if (schema_it == schemas_.end() || schema_it->second == nullptr ||
+        !schema_it->second->has_last_time_) {
         return false;
     }
     return common::g_config_value_.allow_non_decreasing_timestamps_
@@ -856,8 +856,7 @@ int TsFileWriter::write_record(const TsRecord& record) {
     if (enforce_recovered_last_time_order_) {
         auto schema_it = schemas_.find(device_id);
         if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->last_time_ =
-                std::max(schema_it->second->last_time_, record.timestamp_);
+            schema_it->second->update_last_time(record.timestamp_);
         }
     }
     record_count_since_last_flush_++;
@@ -972,8 +971,7 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
     if (enforce_recovered_last_time_order_) {
         auto schema_it = schemas_.find(device_id);
         if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->last_time_ =
-                std::max(schema_it->second->last_time_, record.timestamp_);
+            schema_it->second->update_last_time(record.timestamp_);
         }
     }
     return ret;
@@ -1216,9 +1214,8 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
         tablet.timestamps_ != nullptr) {
         auto schema_it = schemas_.find(device_id);
         if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->last_time_ =
-                std::max(schema_it->second->last_time_,
-                         tablet.timestamps_[total_rows - 1]);
+            schema_it->second->update_last_time(
+                tablet.timestamps_[total_rows - 1]);
         }
     }
     return ret;
@@ -1276,9 +1273,8 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
         tablet.timestamps_ != nullptr) {
         auto schema_it = schemas_.find(device_id);
         if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->last_time_ =
-                std::max(schema_it->second->last_time_,
-                         tablet.timestamps_[total_rows - 1]);
+            schema_it->second->update_last_time(
+                tablet.timestamps_[total_rows - 1]);
         }
     }
     record_count_since_last_flush_ += total_rows;
@@ -1365,16 +1361,12 @@ int TsFileWriter::write_table(Tablet& tablet) {
                     auto schema_it = schemas_.find(pair.first);
                     if (schema_it != schemas_.end() &&
                         schema_it->second != nullptr) {
-                        int64_t existing_last = schema_it->second->last_time_;
-                        if (schema_it->second->time_chunk_writer_ != nullptr &&
-                            schema_it->second->time_chunk_writer_->hasData()) {
-                            existing_last =
-                                std::max(existing_last,
-                                         schema_it->second->time_chunk_writer_
-                                             ->get_last_time());
-                        }
-                        if (existing_last != INT64_MIN &&
-                            out_of_order(first_ts, existing_last)) {
+                        const auto* group = schema_it->second;
+                        auto* chunk = group->time_chunk_writer_;
+                        if ((group->has_last_time_ &&
+                             out_of_order(first_ts, group->last_time_)) ||
+                            (chunk != nullptr && chunk->hasData() &&
+                             out_of_order(first_ts, chunk->get_last_time()))) {
                             return E_OUT_OF_ORDER;
                         }
                     }
@@ -1725,9 +1717,8 @@ int TsFileWriter::write_table(Tablet& tablet) {
                 auto schema_it = schemas_.find(pair.first);
                 if (schema_it != schemas_.end() &&
                     schema_it->second != nullptr) {
-                    schema_it->second->last_time_ =
-                        std::max(schema_it->second->last_time_,
-                                 tablet.timestamps_[end_idx - 1]);
+                    schema_it->second->update_last_time(
+                        tablet.timestamps_[end_idx - 1]);
                 }
             }
             update_start = end_idx;
@@ -2173,8 +2164,7 @@ int TsFileWriter::flush_chunk_group(MeasurementSchemaGroup* chunk_group,
         // data that has already been flushed (the chunk writer is reset
         // below).
         if (time_chunk_writer->hasData()) {
-            chunk_group->last_time_ = std::max(
-                chunk_group->last_time_, time_chunk_writer->get_last_time());
+            chunk_group->update_last_time(time_chunk_writer->get_last_time());
         }
         FLUSH_CHUNK(time_chunk_writer, io_writer_,
                     chunk_header.measurement_name_, chunk_header.data_type_,

@@ -173,8 +173,14 @@ struct MeasurementSchemaGroup {
     // measurement_name -> MeasurementSchema
     MeasurementSchemaMap measurement_schema_map_;
     bool is_aligned_ = false;
+    bool has_last_time_ = false;
     TimeChunkWriter* time_chunk_writer_ = nullptr;
     int64_t last_time_ = INT64_MIN;
+
+    void update_last_time(int64_t timestamp) {
+        last_time_ = std::max(last_time_, timestamp);
+        has_last_time_ = true;
+    }
 
     ~MeasurementSchemaGroup() {
         if (time_chunk_writer_ != nullptr) {
