@@ -82,6 +82,23 @@ TEST(S3RandomAccessReadFileTest, SignedRequestWithoutRegionReportsCause) {
     EXPECT_NE(std::string::npos, error.find(expected_error)) << error;
 }
 
+TEST(S3RandomAccessReadFileTest,
+     RejectsNonDnsVirtualHostedBucketsBeforeOpening) {
+    if (!storage::s3_support_available()) GTEST_SKIP();
+    storage::S3Options options;
+    options.endpoint = "http://127.0.0.1:1";
+    options.path_style = false;
+    options.key = "sample.tsfile";
+    for (const char* name :
+         {"a_b", "a..b", "a.-b", "a-.b", "a.", "a?b", "a#b", "a@b"}) {
+        options.bucket = name;
+        std::string error;
+        EXPECT_FALSE(storage::open_s3_read_file(options, &error));
+        EXPECT_NE(std::string::npos, error.find("bucket name"))
+            << name << ": " << error;
+    }
+}
+
 TEST(S3RandomAccessReadFileTest, ReportsBuildSupport) {
 #ifdef TSFILE_ENABLE_S3
     EXPECT_TRUE(storage::s3_support_available());

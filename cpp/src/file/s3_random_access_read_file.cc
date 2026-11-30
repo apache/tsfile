@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -33,6 +34,7 @@
 
 #include "file/s3_signing.h"
 #include "utils/errno_define.h"
+#include "utils/util_define.h"
 
 #if defined(TSFILE_ENABLE_S3)
 #include <curl/curl.h>
@@ -53,6 +55,45 @@ struct EndpointParts {
     std::string authority;
     std::string base_path;
 };
+
+// Parse a nonnegative decimal field without accepting signs or overflowing.
+bool read_decimal(const char*& pos, const char* end, int64_t& result) {
+    if (pos == end || *pos < '0' || *pos > '9') {
+        return false;
+    }
+    result = 0;
+    do {
+        const int digit = *pos++ - '0';
+        if (result > (std::numeric_limits<int64_t>::max() - digit) / 10) {
+            return false;
+        }
+        result = result * 10 + digit;
+    } while (pos != end && *pos >= '0' && *pos <= '9');
+    return true;
+}
+
+// A virtual-hosted bucket is a sequence of DNS labels in the authority.
+bool is_bucket_hostname(const std::string& bucket) {
+    if (bucket.empty() || bucket.size() > 253) {
+        return false;
+    }
+    size_t label_size = 0;
+    char previous = '.';
+    for (char c : bucket) {
+        if (c == '.') {
+            if (label_size == 0 || previous == '-') return false;
+            label_size = 0;
+        } else {
+            const bool alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+            if ((!alnum && !(c == '-' && label_size > 0)) || label_size == 63) {
+                return false;
+            }
+            ++label_size;
+        }
+        previous = c;
+    }
+    return label_size > 0 && previous != '-';
+}
 
 bool parse_endpoint(const std::string& endpoint, EndpointParts& parts,
                     std::string* error_message) {
@@ -84,6 +125,25 @@ bool parse_endpoint(const std::string& endpoint, EndpointParts& parts,
         while (!parts.base_path.empty() &&
                parts.base_path[parts.base_path.size() - 1] == '/') {
             parts.base_path.erase(parts.base_path.size() - 1);
+        }
+    }
+    // libcurl strips the default port from Host (including HTTP/2 :authority).
+    // Normalize the URL and the SigV4 input together. Ignore IPv6 literal
+    // colons.
+    const size_t bracket = parts.authority.find(']');
+    const size_t colon = parts.authority.find(
+        ':', bracket == std::string::npos ? 0 : bracket + 1);
+    if (colon != std::string::npos) {
+        const char* port = parts.authority.c_str() + colon + 1;
+        const char* end = parts.authority.c_str() + parts.authority.size();
+        int64_t number;
+        if (!read_decimal(port, end, number) || port != end || number > 65535) {
+            if (error_message) *error_message = "Invalid S3 endpoint port";
+            return false;
+        }
+        parts.authority.erase(colon);
+        if (number != (parts.scheme == "https" ? 443 : 80)) {
+            parts.authority += ":" + std::to_string(number);
         }
     }
     if (parts.authority.empty()) {
@@ -155,6 +215,11 @@ struct TransferContext {
     int64_t content_length;
     bool overflow;
     std::string etag;
+    int64_t offset = 0;
+    int64_t file_size = 0;
+    bool range_seen = false;
+    bool range_matches = false;
+    bool completed_prefix = false;
 };
 
 size_t write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
@@ -186,6 +251,11 @@ size_t write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
             ctx->overflow = true;
         }
     }
+    if (ctx->status == 200 && ctx->copied == ctx->want &&
+        ctx->want < ctx->file_size - ctx->offset) {
+        ctx->completed_prefix = true;
+        return 0;  // Abandon the unused suffix of the full response.
+    }
     return total;
 }
 
@@ -211,6 +281,18 @@ bool header_name_is(const char* line, size_t length, const char* name,
     return true;
 }
 
+bool matches_content_range(const char* value, const char* end,
+                           const TransferContext& ctx) {
+    if (end - value < 6 || strncasecmp(value, "bytes ", 6) != 0) return false;
+    value += 6;
+    int64_t first, last, total;
+    return read_decimal(value, end, first) && value != end && *value++ == '-' &&
+           read_decimal(value, end, last) && value != end && *value++ == '/' &&
+           read_decimal(value, end, total) && value == end &&
+           first == ctx.offset && last == ctx.offset + ctx.want - 1 &&
+           total == ctx.file_size;
+}
+
 size_t header_cb(char* buffer, size_t size, size_t nitems, void* userdata) {
     TransferContext* ctx = static_cast<TransferContext*>(userdata);
     const size_t length = size * nitems;
@@ -219,20 +301,29 @@ size_t header_cb(char* buffer, size_t size, size_t nitems, void* userdata) {
         ctx->status = 0;
         ctx->content_length = -1;
         ctx->etag.clear();
+        ctx->range_seen = false;
+        ctx->range_matches = false;
         return length;
     }
     size_t start = 0;
+    char* end = buffer + length;
+    while (end > buffer && (end[-1] == '\r' || end[-1] == '\n' ||
+                            end[-1] == ' ' || end[-1] == '\t')) {
+        --end;
+    }
     if (header_name_is(buffer, length, "content-length", &start)) {
-        std::string value(buffer + start, length - start);
-        ctx->content_length = std::strtoll(value.c_str(), nullptr, 10);
+        const char* value = buffer + start;
+        int64_t parsed;
+        ctx->content_length =
+            value <= end && read_decimal(value, end, parsed) && value == end
+                ? parsed
+                : -1;
+    } else if (header_name_is(buffer, length, "content-range", &start)) {
+        ctx->range_matches = !ctx->range_seen &&
+                             matches_content_range(buffer + start, end, *ctx);
+        ctx->range_seen = true;
     } else if (header_name_is(buffer, length, "etag", &start)) {
-        std::string value(buffer + start, length - start);
-        while (!value.empty() && (value[value.size() - 1] == '\r' ||
-                                  value[value.size() - 1] == '\n' ||
-                                  value[value.size() - 1] == ' ')) {
-            value.erase(value.size() - 1);
-        }
-        ctx->etag = value;
+        ctx->etag.assign(buffer + start, std::max(buffer + start, end));
     }
     return length;
 }
@@ -314,6 +405,11 @@ bool S3ReadFile::build_target(std::string* error_message) {
         path = endpoint_.base_path + "/" +
                s3_uri_encode(options_.bucket, false) + "/" + encoded_key;
     } else {
+        if (!is_bucket_hostname(options_.bucket)) {
+            if (error_message)
+                *error_message = "Invalid virtual-hosted S3 bucket name";
+            return false;
+        }
         target_.host = options_.bucket + "." + endpoint_.authority;
         path = endpoint_.base_path + "/" + encoded_key;
     }
@@ -435,6 +531,9 @@ int S3ReadFile::perform(int64_t offset, int32_t size, char* buffer,
     CURLcode code = curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headers);
     if (code == CURLE_OK) {
         code = curl_easy_perform(handle);
+        if (code == CURLE_WRITE_ERROR && context->completed_prefix) {
+            code = CURLE_OK;
+        }
     }
     if (code == CURLE_OK) {
         code =
@@ -511,11 +610,8 @@ int S3ReadFile::read(int64_t offset, char* buffer, int32_t size,
     if (size == 0 || offset >= file_size_) {
         return common::E_OK;
     }
-    int64_t end = offset + static_cast<int64_t>(size);
-    if (end > file_size_) {
-        end = file_size_;
-    }
-    const int32_t want = static_cast<int32_t>(end - offset);
+    const int32_t want =
+        static_cast<int32_t>(std::min<int64_t>(size, file_size_ - offset));
 
     // read() has no error-message channel, so a failure after the retries are
     // exhausted reaches the caller as E_FILE_READ_ERR; only open() reports a
@@ -524,6 +620,8 @@ int S3ReadFile::read(int64_t offset, char* buffer, int32_t size,
         TransferContext context;
         context.buffer = buffer;
         context.want = want;
+        context.offset = offset;
+        context.file_size = file_size_;
         // A server that ignores the Range header replies 200 with the whole
         // object; drop the bytes before the requested offset.
         context.skip = offset;
@@ -536,7 +634,8 @@ int S3ReadFile::read(int64_t offset, char* buffer, int32_t size,
         }
         if (ret == common::E_OK && context.copied == want &&
             !context.overflow &&
-            (context.status == 200 || context.status == 206)) {
+            (context.status == 200 ||
+             (context.status == 206 && context.range_matches))) {
             read_size = want;
             return common::E_OK;
         }

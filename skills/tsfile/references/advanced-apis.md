@@ -90,12 +90,16 @@ When the library is built with `ENABLE_S3=ON` and libcurl 7.42 or newer is found
 issues HTTP range GETs with SigV4 signing (also used by the Python `s3://`
 support). Leave both credential fields empty for anonymous access; an
 incomplete key pair is rejected. The region is derived from the endpoint host
-when omitted. Object keys retain literal path segments.
+when omitted. For Alibaba OSS, use `https://s3.oss-<region>.aliyuncs.com` and
+set `path_style = false`. Virtual-hosted bucket names must consist of DNS
+labels. Object keys retain literal path segments.
 Opening requires a strong ETag, and each GET uses that ETag with `If-Match`.
-If the object changes, reopen the reader to query the replacement. Wrap it in `make_cached_read_file` for block
+The reader checks the offsets and total size in each 206 response. For a 200
+response it consumes the prefix through the requested range. If the object
+changes, reopen the reader to query the replacement. Wrap it in `make_cached_read_file` for block
 caching: `ReadCacheOptions.prefetch_threads > 0` moves read-ahead onto
 background workers (one contiguous block group per request) so several range
-GETs are in flight at once. `s3_support_available()` reports whether the build
+GETs are in flight at once. With `ENABLE_THREADS=OFF`, reads and read-ahead run synchronously. `s3_support_available()` reports whether the build
 includes the backend.
 
 ## C++ Recovery and Append

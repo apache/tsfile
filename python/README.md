@@ -275,18 +275,17 @@ the object and closes it.
 
 ## Object storage (`s3://` and `oss://`)
 
-When the library is built with libcurl 7.42 or newer available (`s3_available()` reports
-whether it is), `TsFileReader` reads an object directly over HTTP range
-requests with SigV4 signing — no fsspec, no whole-file download:
+When the library is built with libcurl 7.42 or newer, `TsFileReader` can read
+an object using HTTP range requests and SigV4 signing. Use `s3_available()` to
+check support at runtime.
 
 ```python
 from tsfile import TsFileReader, s3_available
 
 if s3_available():
     with TsFileReader(
-        "s3://bucket/path/example.tsfile",
+        "oss://bucket/path/example.tsfile",
         s3={
-            "endpoint": "https://oss-cn-beijing.aliyuncs.com",
             "region": "cn-beijing",
             "access_key_id": "...",
             "secret_access_key": "...",
@@ -296,20 +295,27 @@ if s3_available():
 ```
 
 The `s3` mapping accepts `endpoint`, `region`, `access_key_id`,
-`secret_access_key`, `session_token`, `path_style` (default `True`), the
-`connect_timeout_ms` / `request_timeout_ms` limits, `max_retries` and
-`prefetch_threads` (default `4`; `0` keeps one synchronous transfer). Values
+`secret_access_key`, `session_token`, `path_style`, `connect_timeout_ms`,
+`request_timeout_ms`, `max_retries` and
+`prefetch_threads` (default `4`). Set `prefetch_threads=0` for synchronous
+reads. By default, `oss://` uses virtual-hosted addressing and `s3://` uses
+path-style addressing. The `path_style` option overrides either default. Values
 missing from the mapping fall back to `TSFILE_S3_ENDPOINT`, `AWS_ENDPOINT_URL_S3`,
 `AWS_ENDPOINT_URL`, `TSFILE_S3_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`,
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. With an
-OSS or S3 region but no endpoint the conventional endpoint is derived. The AWS credential variables apply as a group when all credential fields are
-omitted. To select anonymous access explicitly, set both keys to empty strings.
+OSS or S3 region but no endpoint the reader derives the service address, including
+`s3.oss-<region>.aliyuncs.com` for Alibaba OSS and `amazonaws.com.cn` for AWS China.
+The AWS credential variables apply as a group when all credential fields are omitted. To select anonymous access explicitly, set both keys to empty strings.
 For explicit signed access, pass the key pair and its optional session token
 together. Opening requires a strong ETag, and each range request uses it with
 `If-Match`. If the object changes, reopen the reader to query the new version. `oss://` URIs are read
-through the same S3-compatible API.
+through the same S3-compatible API. Partial responses must describe the requested
+byte range and object size. When the server sends a full response, the reader
+consumes bytes only through the requested end offset. Reading near the end of such an object can require transferring
+most of it.
 
-Object reads reuse the block cache described above and add background
+Single-thread builds perform read-ahead synchronously. With thread support,
+object reads reuse the block cache described above and add background
 prefetch: while a scan moves forward, `prefetch_threads` workers fetch
 contiguous block groups in parallel, so a full scan issues roughly
 `file_size / (block_size × max_readahead_blocks)` requests with several in

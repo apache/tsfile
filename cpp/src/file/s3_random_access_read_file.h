@@ -31,7 +31,7 @@ namespace storage {
 
 /**
  * Connection settings for one object. @p endpoint is the service endpoint,
- * for example "https://oss-cn-beijing.aliyuncs.com" or
+ * for example "https://s3.oss-cn-beijing.aliyuncs.com" or
  * "https://s3.us-east-1.amazonaws.com"; an optional base path is preserved.
  *
  * The region is required for SigV4 signing; when it is empty it is derived
@@ -47,6 +47,7 @@ struct S3Options {
     std::string access_key_id;
     std::string secret_access_key;
     std::string session_token;
+    // Set false for virtual-hosted endpoints such as Alibaba OSS.
     bool path_style = true;
     int32_t connect_timeout_ms = 5000;
     int32_t request_timeout_ms = 60000;

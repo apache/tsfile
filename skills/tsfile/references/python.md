@@ -93,9 +93,11 @@ with TsFileReader("data.tsfile") as reader:
   over signed HTTP range requests when the build has libcurl
   (`s3_available()`); `oss://` works through the same S3-compatible API.
   `s3` keys: `endpoint`, `region`, `access_key_id`, `secret_access_key`,
-  `session_token`, `path_style` (default True), `connect_timeout_ms`,
+  `session_token`, `path_style` (defaults to False for `oss://` and True for `s3://`), `connect_timeout_ms`,
   `request_timeout_ms`, `max_retries`, `prefetch_threads` (default 4, 0 =
-  synchronous only). Use environment credentials when the mapping omits all credential
+  synchronous only). Single-thread builds read synchronously. With only a region,
+  OSS uses `s3.oss-<region>.aliyuncs.com` and AWS China uses the
+  `amazonaws.com.cn` suffix. Use environment credentials when the mapping omits all credential
   fields. To select anonymous access explicitly, pass both keys as empty
   strings. Provide an explicit credential pair and its optional session token
   together. Each range GET requires the strong ETag returned by HEAD. Reopen

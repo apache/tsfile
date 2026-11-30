@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <new>
 #include <utility>
 
 #include "utils/errno_define.h"
@@ -88,11 +89,19 @@ CachedRandomAccessReadFile::CachedRandomAccessReadFile(
       sequential_streak_(0),
       closed_(false),
       instance_id_(++g_cache_instance_counter),
+#ifdef ENABLE_THREADS
       prefetch_threads_(prefetch_threads),
+#else
+      prefetch_threads_(0),
+#endif
       stopping_(false) {
+#ifdef ENABLE_THREADS
     if (prefetch_threads_ > 0) {
         start_prefetch_workers();
     }
+#else
+    (void)prefetch_threads;
+#endif
 }
 
 CachedRandomAccessReadFile::~CachedRandomAccessReadFile() { close(); }
@@ -118,7 +127,9 @@ int CachedRandomAccessReadFile::generation(uint64_t& size,
 }
 
 void CachedRandomAccessReadFile::close() {
+#ifdef ENABLE_THREADS
     stop_prefetch_workers();
+#endif
     std::unique_ptr<RandomAccessReadFile> inner;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -177,7 +188,7 @@ void CachedRandomAccessReadFile::evict_locked() {
 
 int CachedRandomAccessReadFile::load_blocks(
     const std::vector<int64_t>& indices,
-    const std::vector<std::shared_ptr<Block>>& blocks) {
+    const std::vector<std::shared_ptr<Block>>& blocks) try {
     const int64_t start = indices.front() * block_size_;
     int64_t end = (indices.back() + 1) * block_size_;
     if (end > file_size_) {
@@ -211,11 +222,15 @@ int CachedRandomAccessReadFile::load_blocks(
         blocks[k]->valid_bytes = valid;
     }
     return common::E_OK;
+} catch (const std::bad_alloc&) {
+    return common::E_OOM;
+} catch (...) {
+    return common::E_FILE_READ_ERR;
 }
 
 int CachedRandomAccessReadFile::acquire_block_locked(
     std::unique_lock<std::mutex>& lock, int64_t index,
-    std::shared_ptr<Block>& block) {
+    std::shared_ptr<Block>& block) try {
     if (closed_ || inner_ == nullptr) {
         return common::E_FILE_READ_ERR;
     }
@@ -271,33 +286,40 @@ int CachedRandomAccessReadFile::acquire_block_locked(
         }
         std::vector<std::shared_ptr<Block>> placeholders;
         placeholders.reserve(indices.size());
-        for (size_t k = 0; k < indices.size(); k++) {
-            std::shared_ptr<Block> fresh(new Block());
-            blocks_[indices[k]] = fresh;
-            placeholders.push_back(fresh);
+        for (size_t k = 0; k < indices.size(); ++k) {
+            placeholders.push_back(std::make_shared<Block>());
         }
-
-        // With background prefetch workers the whole run (the requested block
-        // included) is handed to the workers so every request overlaps; this
-        // thread only waits for its own block.  Without workers the run is
-        // coalesced into one large synchronous transfer.
-        const bool parallel_prefetch =
-            prefetch_threads_ > 0 && !indices.empty();
-        if (parallel_prefetch) {
-            // Each worker request covers a contiguous group of blocks: one
-            // large transfer per request keeps per-request throughput, and
-            // several groups in flight across the workers hide the latency.
-            const size_t group = static_cast<size_t>(
-                max_readahead_blocks_ > 0 ? max_readahead_blocks_ : 1);
+#ifdef ENABLE_THREADS
+        // Allocate the entire batch before publishing placeholders. Moving the
+        // batch to the workers must not leave an unqueued block on failure.
+        std::list<PrefetchTask> pending;
+        if (prefetch_threads_ > 0) {
+            const size_t group = std::max(1, max_readahead_blocks_);
             for (size_t first = 0; first < indices.size(); first += group) {
                 const size_t last = std::min(indices.size(), first + group);
-                std::vector<int64_t> task_indices(indices.begin() + first,
-                                                  indices.begin() + last);
-                std::vector<std::shared_ptr<Block>> task_blocks(
-                    placeholders.begin() + first, placeholders.begin() + last);
-                submit_prefetch(task_indices, task_blocks);
+                pending.emplace_back();
+                pending.back().indices.assign(indices.begin() + first,
+                                              indices.begin() + last);
+                pending.back().blocks.assign(placeholders.begin() + first,
+                                             placeholders.begin() + last);
             }
-        } else {
+        }
+#endif
+        size_t inserted = 0;
+        try {
+            for (; inserted < indices.size(); ++inserted) {
+                blocks_.emplace(indices[inserted], placeholders[inserted]);
+            }
+        } catch (const std::bad_alloc&) {
+            while (inserted > 0) blocks_.erase(indices[--inserted]);
+            return common::E_OOM;
+        }
+#ifdef ENABLE_THREADS
+        if (!pending.empty()) {
+            submit_prefetch(pending);
+        } else
+#endif
+        {
             lock.unlock();
             const int ret = load_blocks(indices, placeholders);
             lock.lock();
@@ -315,6 +337,8 @@ int CachedRandomAccessReadFile::acquire_block_locked(
         note_access_locked(index);
     }
     return block->load_status;
+} catch (const std::bad_alloc&) {
+    return common::E_OOM;
 }
 
 void CachedRandomAccessReadFile::finish_load_locked(
@@ -323,17 +347,22 @@ void CachedRandomAccessReadFile::finish_load_locked(
     for (size_t k = 0; k < indices.size(); k++) {
         blocks[k]->loading = false;
         blocks[k]->load_status = ret;
-        if (ret != common::E_OK) {
-            blocks_.erase(indices[k]);
-        } else {
-            lru_.push_front(indices[k]);
-            blocks[k]->lru_it = lru_.begin();
+        if (ret == common::E_OK) {
+            try {
+                lru_.push_front(indices[k]);
+                blocks[k]->lru_it = lru_.begin();
+                continue;
+            } catch (const std::bad_alloc&) {
+                blocks[k]->load_status = common::E_OOM;
+            }
         }
+        blocks_.erase(indices[k]);
     }
     evict_locked();
     condition_.notify_all();
 }
 
+#ifdef ENABLE_THREADS
 void CachedRandomAccessReadFile::start_prefetch_workers() {
     workers_.reserve(prefetch_threads_);
     try {
@@ -366,19 +395,12 @@ void CachedRandomAccessReadFile::stop_prefetch_workers() {
 }
 
 void CachedRandomAccessReadFile::submit_prefetch(
-    const std::vector<int64_t>& indices,
-    const std::vector<std::shared_ptr<Block>>& blocks) {
+    std::list<PrefetchTask>& tasks) {
     {
         std::lock_guard<std::mutex> queue_lock(queue_mutex_);
-        if (stopping_) {
-            return;
-        }
-        PrefetchTask task;
-        task.indices = indices;
-        task.blocks = blocks;
-        tasks_.push_back(task);
+        tasks_.splice(tasks_.end(), tasks);
     }
-    queue_cv_.notify_one();
+    queue_cv_.notify_all();
 }
 
 void CachedRandomAccessReadFile::prefetch_worker_loop() {
@@ -392,7 +414,7 @@ void CachedRandomAccessReadFile::prefetch_worker_loop() {
             if (tasks_.empty()) {
                 return;  // stopping_ and the queue is drained
             }
-            task = tasks_.front();
+            task = std::move(tasks_.front());
             tasks_.pop_front();
         }
         const int ret = load_blocks(task.indices, task.blocks);
@@ -402,6 +424,8 @@ void CachedRandomAccessReadFile::prefetch_worker_loop() {
         }
     }
 }
+
+#endif  // ENABLE_THREADS
 
 int CachedRandomAccessReadFile::read(int64_t offset, char* buffer, int32_t size,
                                      int32_t& read_size) {

@@ -26,7 +26,9 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <set>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -285,8 +287,12 @@ TEST(CachedRandomAccessReadFileTest, ParallelPrefetchOverlapsRequests) {
         whole += read_range(*file, offset, 1024);
     }
     EXPECT_EQ(whole, expected_range(0, static_cast<int32_t>(size)));
+#ifdef ENABLE_THREADS
     EXPECT_GE(raw->max_active(), 2)
         << "prefetch workers must keep several requests in flight";
+#else
+    EXPECT_EQ(1, raw->max_active());
+#endif
     EXPECT_LT(raw->requests(), static_cast<int>(size / block))
         << "read-ahead must cover more than one block per request";
 }
@@ -308,6 +314,40 @@ TEST(CachedRandomAccessReadFileTest, FailedLoadPropagatesAndIsNotCached) {
         EXPECT_EQ(2, after_retry);
         EXPECT_EQ(read_range(*file, 0, 64), expected_range(0, 64));
         EXPECT_EQ(after_retry, raw->requests());
+    }
+}
+
+TEST(CachedRandomAccessReadFileTest, ExceptionsCompleteLoadsAndAllowRetry) {
+    class ThrowingSource : public MockSource {
+       public:
+        ThrowingSource() : MockSource(4096) {}
+        int read(int64_t offset, char* buffer, int32_t size,
+                 int32_t& read_size) override {
+            switch (attempt_++) {
+                case 0:
+                    throw std::bad_alloc();
+                case 1:
+                    throw std::runtime_error("source read failed");
+                default:
+                    return MockSource::read(offset, buffer, size, read_size);
+            }
+        }
+
+       private:
+        int attempt_ = 0;
+    };
+    for (int threads : {0, 4}) {
+        storage::ReadCacheOptions options;
+        options.prefetch_threads = threads;
+        auto file = storage::make_cached_read_file(
+            std::unique_ptr<storage::RandomAccessReadFile>(
+                new ThrowingSource()),
+            options);
+        char byte;
+        int32_t got = 0;
+        EXPECT_EQ(common::E_OOM, file->read(0, &byte, 1, got));
+        EXPECT_EQ(common::E_FILE_READ_ERR, file->read(0, &byte, 1, got));
+        EXPECT_EQ(expected_range(0, 8), read_range(*file, 0, 8));
     }
 }
 

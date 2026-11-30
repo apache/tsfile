@@ -98,9 +98,10 @@ def resolve_s3_options(uri, config=None):
     )
     if endpoint is None and region:
         if scheme == "oss":
-            endpoint = f"https://oss-{region}.aliyuncs.com"
+            endpoint = f"https://s3.oss-{region}.aliyuncs.com"
         else:
-            endpoint = f"https://s3.{region}.amazonaws.com"
+            domain = "amazonaws.com.cn" if region.startswith("cn-") else "amazonaws.com"
+            endpoint = f"https://s3.{region}.{domain}"
     if endpoint is None:
         raise ValueError(
             "an S3 endpoint is required: pass s3={'endpoint': ...} or set "
@@ -126,7 +127,7 @@ def resolve_s3_options(uri, config=None):
 
     path_style = config.get("path_style")
     if path_style is None:
-        path_style = True
+        path_style = scheme != "oss"
     elif not isinstance(path_style, bool):
         raise TypeError(
             f"s3 option 'path_style' must be a bool, got {type(path_style)}"

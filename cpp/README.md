@@ -406,7 +406,8 @@ Alibaba Cloud OSS, MinIO, ...) with signed HTTP range requests. Check
 #include "reader/tsfile_reader.h"
 
 storage::S3Options options;
-options.endpoint = "https://oss-cn-beijing.aliyuncs.com";  // or AWS/MinIO
+options.endpoint = "https://s3.oss-cn-beijing.aliyuncs.com";  // or AWS/MinIO
+options.path_style = false;          // Alibaba OSS uses virtual-hosted addressing
 options.bucket = "bucket";
 options.key = "path/example.tsfile";
 options.access_key_id = "...";       // empty pair => anonymous access
@@ -425,7 +426,10 @@ reader.open(std::move(source));
 ```
 
 Opening requires a strong ETag. Every range GET uses it with `If-Match`.
-Reopen the reader to read a replacement object. The cache capacity applies
+A 206 response must identify the requested offsets and object size in
+`Content-Range`. For a 200 response the reader consumes the prefix through the
+requested range and ends the transfer there. Single-thread builds perform
+read-ahead synchronously. Reopen the reader to read a replacement object. The cache capacity applies
 to both synchronous and background reads.
 
 Opening reports signing failures and HTTP problems through `error`, and

@@ -463,8 +463,61 @@ def test_metadata_read_failure_is_not_an_empty_result(method, uncached_sources):
     assert source.close_calls == 0
 
 
+@pytest.fixture
+def device_index_file(tmp_path):
+    # More than two default index nodes (256 children each), so a failure in
+    # the second node must not be hidden by a successful read of the third.
+    path = tmp_path / "device_index.tsfile"
+    with TsFileWriter(str(path)) as writer:
+        for index in range(513):
+            device = f"root.sg.d{index:04d}"
+            writer.register_timeseries(device, TimeseriesSchema("s", TSDataType.INT64))
+            writer.write_row_record(
+                RowRecord(device, 0, [Field("s", index, TSDataType.INT64)])
+            )
+    return path
+
+
+def test_concurrent_file_object_device_reads_complete(device_index_file):
+    # Bound the entire interpreter: a timeout inside a worker cannot fire
+    # when another thread holds the GIL while waiting on the same cache block.
+    script = """
+import io
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tsfile import TsFileReader, set_tsfile_config
+
+class SlowFile(io.BytesIO):
+    def read(self, size):
+        time.sleep(0.01)
+        return super().read(size)
+
+set_tsfile_config({"read_cache_enabled_": True, "read_cache_block_size_": 4096,
+                   "read_cache_capacity_": 4096})
+with TsFileReader(SlowFile(Path(sys.argv[1]).read_bytes())) as reader:
+    reader.get_all_table_schemas()
+    start = threading.Barrier(2)
+    def devices():
+        start.wait()
+        return [d.path for d in reader.get_all_devices()]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [pool.submit(devices) for _ in range(2)]
+        assert first.result() == second.result()
+        assert len(first.result()) == 513
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(device_index_file)],
+        cwd=Path(__file__).parents[1],
+        check=True,
+        timeout=30,
+    )
+
+
 def test_device_index_read_failure_does_not_return_partial_devices(
-    tmp_path, uncached_sources
+    device_index_file, uncached_sources
 ):
     class FailingBytesIO(TrackingBytesIO):
         fail_index_reads = False
@@ -479,16 +532,7 @@ def test_device_index_read_failure_does_not_return_partial_devices(
                     raise OSError("device index read failed")
             return super().read(size)
 
-    # More than two default index nodes (256 children each), so a failure in
-    # the second node must not be hidden by a successful read of the third.
-    path = tmp_path / "device_index.tsfile"
-    with TsFileWriter(str(path)) as writer:
-        for index in range(513):
-            device = f"root.sg.d{index:04d}"
-            writer.register_timeseries(device, TimeseriesSchema("s", TSDataType.INT64))
-            writer.write_row_record(
-                RowRecord(device, 0, [Field("s", index, TSDataType.INT64)])
-            )
+    path = device_index_file
     source = FailingBytesIO(path.read_bytes())
     source.seek(17)
     with TsFileReader(source) as reader:

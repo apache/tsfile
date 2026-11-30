@@ -24,7 +24,6 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <deque>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -55,7 +54,8 @@ struct ReadCacheOptions {
     // blocks) instead of being coalesced into one large synchronous transfer.
     // This is what lets a native object-storage source keep several range
     // requests in flight; it is left at 0 for sources whose requests already
-    // serialize (the Python file-object bridge).
+    // serialize (the Python file-object bridge). Single-thread builds ignore
+    // it.
     int32_t prefetch_threads = 0;
 };
 
@@ -129,8 +129,7 @@ class CachedRandomAccessReadFile : public RandomAccessReadFile {
     void start_prefetch_workers();
     void stop_prefetch_workers();
     void prefetch_worker_loop();
-    void submit_prefetch(const std::vector<int64_t>& indices,
-                         const std::vector<std::shared_ptr<Block>>& blocks);
+    void submit_prefetch(std::list<PrefetchTask>& tasks);
 
     std::unique_ptr<RandomAccessReadFile> inner_;
     const int64_t block_size_;
@@ -152,7 +151,7 @@ class CachedRandomAccessReadFile : public RandomAccessReadFile {
     const uint64_t instance_id_;
     const int32_t prefetch_threads_;
     std::vector<std::thread> workers_;
-    std::deque<PrefetchTask> tasks_;
+    std::list<PrefetchTask> tasks_;
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
     bool stopping_;

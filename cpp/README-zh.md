@@ -221,7 +221,8 @@ SigV4 签名的 HTTP Range 请求完成。可用 `s3_support_available()` 判断
 #include "reader/tsfile_reader.h"
 
 storage::S3Options options;
-options.endpoint = "https://oss-cn-beijing.aliyuncs.com";  // 或 AWS/MinIO
+options.endpoint = "https://s3.oss-cn-beijing.aliyuncs.com";  // 或 AWS/MinIO
+options.path_style = false;          // 阿里云 OSS 使用虚拟主机寻址
 options.bucket = "bucket";
 options.key = "path/example.tsfile";
 options.access_key_id = "...";       // 两者都为空表示匿名访问
@@ -238,6 +239,10 @@ source = storage::make_cached_read_file(std::move(source), cache);
 storage::TsFileReader reader;
 reader.open(std::move(source));
 ```
+
+每次范围读取都使用打开时取得的强 ETag。对于 HTTP 206，读取器会核对起止偏移和对象总大小。
+若服务返回 HTTP 200，读取器跳过目标区间之前的字节，取得所需数据后即可结束传输。
+使用 `ENABLE_THREADS=OFF` 构建时，预读同步执行。
 
 打开阶段的签名和 HTTP 错误通过 `error` 返回；`read()` 会按 `max_retries`
 重试瞬时失败，重试耗尽后返回读取错误。块缓存层对远程源强烈建议启用；块大小、

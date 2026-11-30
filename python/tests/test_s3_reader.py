@@ -17,6 +17,8 @@
 
 """Native s3:// reads against a local HTTP origin that speaks Range."""
 
+import hashlib
+import hmac
 import http.server
 import threading
 from pathlib import Path
@@ -37,6 +39,8 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
     etag = '"local-test-etag"'
     replace_after_head = False
     ignore_range = False
+    first_prefix_only = False
+    content_range = "bytes {start}-{end}/{size}"
 
     def do_HEAD(self):
         self._serve(head=True)
@@ -52,6 +56,8 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
                 self.headers.get("Range"),
                 self.headers.get("Authorization"),
                 self.headers.get("If-Match"),
+                self.headers.get("Host"),
+                self.headers.get("x-amz-date"),
             )
         )
         if "missing" in self.path:
@@ -79,7 +85,11 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
             end = min(end, len(data) - 1)
             body = data[start : end + 1]
             self.send_response(206)
-            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            if self.content_range is not None:
+                self.send_header(
+                    "Content-Range",
+                    self.content_range.format(start=start, end=end, size=len(data)),
+                )
         else:
             body = data
             self.send_response(200)
@@ -91,6 +101,10 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
         if not head:
+            if self.first_prefix_only and range_header == "bytes=0-5":
+                # Only the requested prefix arrives. Finishing this read must
+                # not depend on receiving the rest of the 200 response.
+                body = body[:6]
             self.wfile.write(body)
 
     def log_message(self, *args):  # keep pytest output clean
@@ -226,6 +240,80 @@ def test_reads_literal_key_with_etag(http_origin, ignore_range):
 
 
 @requires_native_s3
+@pytest.mark.parametrize(
+    "content_range",
+    [
+        None,
+        "bytes 1-{end}/{size}",
+        "bytes {start}-0/{size}",
+        "bytes {start}-{end}/1",
+        "bytes {start}-{end}/*",
+        "bytes {start}-{end}/99999999999999999999",
+    ],
+)
+def test_rejects_mismatched_or_missing_content_range(http_origin, content_range):
+    port, handler = http_origin
+    handler.content_range = content_range
+    with pytest.raises((FileOpenError, FileReadError)):
+        TsFileReader(
+            "s3://bucket/file",
+            s3={"endpoint": f"http://127.0.0.1:{port}", "max_retries": 0},
+        )
+
+
+@requires_native_s3
+def test_200_prefix_does_not_require_unused_suffix(http_origin):
+    port, handler = http_origin
+    handler.ignore_range = True
+    handler.first_prefix_only = True
+    previous = get_tsfile_config()["read_cache_enabled_"]
+    set_tsfile_config({"read_cache_enabled_": False})
+    try:
+        with TsFileReader(
+            "s3://bucket/file",
+            s3={"endpoint": f"http://127.0.0.1:{port}", "max_retries": 0},
+        ):
+            pass
+    finally:
+        set_tsfile_config({"read_cache_enabled_": previous})
+    assert any(r[2] == "bytes=0-5" for r in handler.requests)
+
+
+@requires_native_s3
+def test_virtual_host_signature_with_explicit_default_port(http_origin, monkeypatch):
+    port, handler = http_origin
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setenv("NO_PROXY", "")
+    with TsFileReader(
+        "oss://example-bucket/key",
+        s3={
+            "endpoint": "http://storage.test:80",
+            "region": "us-east-1",
+            "access_key_id": "example",
+            "secret_access_key": "secret",
+            "max_retries": 0,
+        },
+    ):
+        pass
+    method, _, _, auth, _, host, date = handler.requests[0]
+    assert method == "HEAD"
+    assert host == "example-bucket.storage.test"
+    payload = hashlib.sha256(b"").hexdigest()
+    names = "host;x-amz-content-sha256;x-amz-date"
+    headers = f"host:{host}\nx-amz-content-sha256:{payload}\nx-amz-date:{date}\n"
+    canonical = f"HEAD\n/key\n\n{headers}\n{names}\n{payload}"
+    scope = f"{date[:8]}/us-east-1/s3/aws4_request"
+    message = f"AWS4-HMAC-SHA256\n{date}\n{scope}\n{hashlib.sha256(canonical.encode()).hexdigest()}"
+    key = b"AWS4secret"
+    for part in scope.split("/"):
+        key = hmac.digest(key, part.encode(), "sha256")
+    assert auth.endswith(
+        "Signature=" + hmac.new(key, message.encode(), hashlib.sha256).hexdigest()
+    )
+
+
+@requires_native_s3
 def test_changed_object_is_not_retried(http_origin):
     port, handler = http_origin
     handler.replace_after_head = True
@@ -282,7 +370,17 @@ def test_resolve_s3_options_validation():
 
 def test_resolve_s3_options_derives_endpoint_from_region():
     resolved = resolve_s3_options("oss://bucket/key", {"region": "cn-beijing"})
-    assert resolved["endpoint"] == "https://oss-cn-beijing.aliyuncs.com"
+    assert resolved["endpoint"] == "https://s3.oss-cn-beijing.aliyuncs.com"
+    assert resolved["path_style"] is False
+    assert (
+        resolve_s3_options(
+            "oss://bucket/key", {"endpoint": "http://localhost", "path_style": True}
+        )["path_style"]
+        is True
+    )
+    for region in ("cn-north-1", "cn-northwest-1"):
+        resolved = resolve_s3_options("s3://bucket/key", {"region": region})
+        assert resolved["endpoint"] == f"https://s3.{region}.amazonaws.com.cn"
     resolved = resolve_s3_options("s3://bucket/key", {"region": "eu-west-1"})
     assert resolved["endpoint"] == "https://s3.eu-west-1.amazonaws.com"
 
