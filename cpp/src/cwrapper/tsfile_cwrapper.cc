@@ -2204,9 +2204,18 @@ ERRNO tsfile_reader_get_timeseries_metadata_all(
     try {
         auto* r = static_cast<storage::TsFileReader*>(reader);
         storage::DeviceTimeseriesMetadataMap cpp_map;
-        const int ret = r->get_timeseries_metadata(cpp_map);
-        if (ret != common::E_OK) return ret;
-        return populate_c_metadata_map_from_cpp(cpp_map, out_map);
+        // get_timeseries_metadata() returns indexes allocated in the reader's
+        // shared per-caller arena, and any later metadata call on this reader
+        // (from any thread) resets that arena.  Convert into caller-owned C
+        // structures while still holding the reader lock so another thread
+        // cannot free the indexes between the call and the copy.
+        return r->with_reader_lock([&]() -> int {
+            const int ret = r->get_timeseries_metadata(cpp_map);
+            if (ret != common::E_OK) {
+                return ret;
+            }
+            return populate_c_metadata_map_from_cpp(cpp_map, out_map);
+        });
     } catch (const std::bad_alloc&) {
         return common::E_OOM;
     } catch (...) {
@@ -2265,9 +2274,15 @@ ERRNO tsfile_reader_get_timeseries_metadata_for_devices(
                 std::make_shared<storage::StringArrayDeviceID>(segments));
         }
         storage::DeviceTimeseriesMetadataMap cpp_map;
-        const int ret = r->get_timeseries_metadata(query_ids, cpp_map);
-        if (ret != common::E_OK) return ret;
-        return populate_c_metadata_map_from_cpp(cpp_map, out_map);
+        // Same arena-lifetime rationale as tsfile_reader_get_timeseries_
+        // metadata_all(): copy while the reader lock is held.
+        return r->with_reader_lock([&]() -> int {
+            const int ret = r->get_timeseries_metadata(query_ids, cpp_map);
+            if (ret != common::E_OK) {
+                return ret;
+            }
+            return populate_c_metadata_map_from_cpp(cpp_map, out_map);
+        });
     } catch (const std::bad_alloc&) {
         return common::E_OOM;
     } catch (...) {

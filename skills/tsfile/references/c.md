@@ -44,6 +44,22 @@ Use this reference only for the C wrapper around the C++ implementation. Read
 - Cleanup: use the matching close and `free_*` functions demonstrated by the
   maintained examples.
 
+## Concurrency
+
+A `TsFileReader` handle may be shared by several threads. The reader serializes
+every operation - queries, metadata calls, and each result-set
+`next`/`get_next_tsblock`/`close` step - on one internal per-reader lock.
+Concurrent calls are safe and return correct results, but they do not run in
+parallel; use one reader per thread for parallel scanning.
+
+Advance one result set from one thread at a time: `next` and the value
+accessors are not atomic with each other. Close every result set before
+`tsfile_reader_close()`; iterating a result set after the reader is closed is
+not supported. Metadata returned by `tsfile_reader_get_timeseries_metadata_all`
+and `tsfile_reader_get_timeseries_metadata_for_devices` is copied into
+caller-owned C structures before the call returns - free it with
+`tsfile_free_device_timeseries_metadata_map`.
+
 ## Guardrails
 
 - Do not invent opaque wrapper names or infer signatures from C++ methods.

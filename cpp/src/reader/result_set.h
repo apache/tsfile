@@ -107,11 +107,18 @@ class ResultSetIterator;
  * file source and executor state.  Such a result set is bound to the reader's
  * lock (set_reader_lock()) and every next()/get_next_tsblock()/close() call
  * acquires that lock, so operations on result sets of the same reader are
- * serialized with each other and with new queries on that reader.  A single
- * result set must still be advanced by one thread at a time: concurrent
- * next() calls are safe but interleave their rows.  A result set is invalid
- * once the reader that produced it is closed; destroy result sets before
- * calling TsFileReader::close().
+ * serialized with each other and with new queries on that reader.
+ *
+ * One result set must be advanced by one thread at a time.  next() and the
+ * value accessors that read the current row (get_value(), get_row_record(),
+ * is_null()) are not atomic with each other: a thread reading the row while
+ * another thread advances the result set can observe a torn row.  Concurrent
+ * next() calls on one result set do not crash, but they interleave rows.
+ *
+ * A result set is invalid for iteration once the reader that produced it is
+ * closed or reopened; destroy result sets before calling TsFileReader::close().
+ * Destroying a result set after close() is safe (it keeps its executor alive
+ * and close() only releases in-memory state).
  */
 class ResultSet : std::enable_shared_from_this<ResultSet> {
    public:
@@ -250,28 +257,32 @@ class ResultSet : std::enable_shared_from_this<ResultSet> {
 
    protected:
     /**
-     * @brief Acquires the reader lock bound to this result set for the
-     * lifetime of one operation.
+     * @brief Acquires the reader's exclusive lock for the lifetime of one
+     * operation.
      *
-     * Subclasses wrap next()/get_next_tsblock()/close() in this guard.  It is
-     * a no-op for unbound result sets (those built directly on an executor).
+     * The lock is not a read lock: it serializes the operation against every
+     * other reader operation, including queries and other result sets that
+     * write reader-owned state.  Subclasses wrap
+     * next()/get_next_tsblock()/close() in this guard.  It is a no-op for
+     * unbound result sets (those built directly on an executor).
      */
-    class ReadLock {
+    class ExclusiveReaderLock {
        public:
-        explicit ReadLock(ResultSet* result_set) : result_set_(result_set) {
+        explicit ExclusiveReaderLock(ResultSet* result_set)
+            : result_set_(result_set) {
             if (result_set_ != nullptr &&
                 result_set_->reader_lock_ != nullptr) {
                 result_set_->reader_lock_->lock();
                 locked_ = true;
             }
         }
-        ~ReadLock() {
+        ~ExclusiveReaderLock() {
             if (locked_) {
                 result_set_->reader_lock_->unlock();
             }
         }
-        ReadLock(const ReadLock&) = delete;
-        ReadLock& operator=(const ReadLock&) = delete;
+        ExclusiveReaderLock(const ExclusiveReaderLock&) = delete;
+        ExclusiveReaderLock& operator=(const ExclusiveReaderLock&) = delete;
 
        private:
         ResultSet* result_set_;

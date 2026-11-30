@@ -47,6 +47,11 @@
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "file/write_file.h"
+#include "reader/expression.h"
+#include "reader/filter/tag_filter.h"
+#include "reader/filter/time_filter.h"
+#include "reader/filter/time_operator.h"
+#include "reader/prepared_series.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_table_writer.h"
@@ -158,8 +163,8 @@ class TsFileReaderConcurrencyTest : public ::testing::Test {
             "tsfile_reader_concurrency_table_" + RandomName(10) + ".tsfile";
         remove(tree_file_.c_str());
         remove(table_file_.c_str());
-        WriteTreeFile();
-        WriteTableFile();
+        ASSERT_NO_FATAL_FAILURE(WriteTreeFile());
+        ASSERT_NO_FATAL_FAILURE(WriteTableFile());
     }
 
     void TearDown() override {
@@ -271,6 +276,38 @@ class TsFileReaderConcurrencyTest : public ::testing::Test {
             if (value0 != TreeValue(device0, time) ||
                 value1 != TreeValue(device1, time)) {
                 errors->Fail("tree row value mismatch at time " +
+                             std::to_string(time));
+                return rows;
+            }
+            ++rows;
+        }
+        return rows;
+    }
+
+    // Consumes a QDSWithTimeGenerator result set (time + one value column),
+    // verifying that timestamps are at least @p min_time and values match.
+    int64_t ConsumeSeriesResultSet(ResultSet* result, int device,
+                                   int64_t min_time, ErrorCollector* errors) {
+        int64_t rows = 0;
+        bool has_next = false;
+        while (true) {
+            const int ret = result->next(has_next);
+            if (ret != E_OK) {
+                errors->Fail("series next() returned " + std::to_string(ret));
+                return rows;
+            }
+            if (!has_next) {
+                break;
+            }
+            const int64_t time = result->get_value<int64_t>(1);
+            const int32_t value = result->get_value<int32_t>(2);
+            if (time < min_time || time >= kTreeRows) {
+                errors->Fail("series row time out of range: " +
+                             std::to_string(time));
+                return rows;
+            }
+            if (value != TreeValue(device, time)) {
+                errors->Fail("series row value mismatch at time " +
                              std::to_string(time));
                 return rows;
             }
@@ -654,4 +691,193 @@ TEST_F(TsFileReaderConcurrencyTest, ErrorPathsDoNotLatchTheReaderLock) {
     EXPECT_EQ(reader.query(TableName(), columns, 0, INT64_MAX, result,
                            /*batch_size=*/-1),
               E_INVALID_ARG);
+}
+
+// Non-global (series) time filters take the QDSWithTimeGenerator path; many
+// threads on one reader must still see complete, correct merged rows.
+TEST_F(TsFileReaderConcurrencyTest,
+       ConcurrentTimeGeneratorQueriesOnSharedReader) {
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(tree_file_), E_OK);
+    constexpr int64_t kMinTime = 500;
+
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+    ErrorCollector errors;
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int tid = 0; tid < kThreads; ++tid) {
+        threads.emplace_back([&]() {
+            WaitForStart(&ready, &go);
+            for (int iter = 0; iter < kIterations; ++iter) {
+                std::vector<Path> paths;
+                paths.emplace_back(TreePath(0));
+                Expression* expression =
+                    new Expression(SERIES_EXPR, Path(TreePath(0)),
+                                   TimeFilter::gt_eq(kMinTime));
+                ResultSet* result = nullptr;
+                const int ret = reader.query(
+                    QueryExpression::create(paths, expression), result);
+                if (ret != E_OK || result == nullptr) {
+                    errors.Fail("time-generator query() returned " +
+                                std::to_string(ret));
+                    continue;
+                }
+                const int64_t rows =
+                    ConsumeSeriesResultSet(result, 0, kMinTime, &errors);
+                reader.destroy_query_data_set(result);
+                if (rows != kTreeRows - kMinTime) {
+                    errors.Fail("time-generator query returned " +
+                                std::to_string(rows) + " rows, expected " +
+                                std::to_string(kTreeRows - kMinTime));
+                }
+            }
+        });
+    }
+    while (ready.load() < kThreads) {
+        std::this_thread::yield();
+    }
+    go.store(true);
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    EXPECT_EQ(errors.ErrorCount(), 0) << errors.JoinMessages();
+    EXPECT_EQ(reader.close(), E_OK);
+}
+
+// The table-model queryByRow overload shares the table executor with the other
+// table entry points; drive it from several threads.
+TEST_F(TsFileReaderConcurrencyTest, ConcurrentTableQueryByRowOnSharedReader) {
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(table_file_), E_OK);
+    constexpr int kOffset = 100;
+    constexpr int kLimit = 500;
+    std::vector<std::string> columns = {kTagName, kField0, kField1};
+
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+    ErrorCollector errors;
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int tid = 0; tid < kThreads; ++tid) {
+        threads.emplace_back([&]() {
+            WaitForStart(&ready, &go);
+            for (int iter = 0; iter < kIterations; ++iter) {
+                ResultSet* result = nullptr;
+                const int ret = reader.queryByRow(TableName(), columns, kOffset,
+                                                  kLimit, result);
+                if (ret != E_OK || result == nullptr) {
+                    errors.Fail("queryByRow() returned " + std::to_string(ret));
+                    continue;
+                }
+                const int64_t rows = ConsumeTableRowResultSet(result, &errors);
+                reader.destroy_query_data_set(result);
+                if (rows != kLimit) {
+                    errors.Fail("queryByRow returned " + std::to_string(rows) +
+                                " rows, expected " + std::to_string(kLimit));
+                }
+            }
+        });
+    }
+    while (ready.load() < kThreads) {
+        std::this_thread::yield();
+    }
+    go.store(true);
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    EXPECT_EQ(errors.ErrorCount(), 0) << errors.JoinMessages();
+    EXPECT_EQ(reader.close(), E_OK);
+}
+
+// A prepared series resolved once can be queried from several threads through
+// the same shared reader.
+TEST_F(TsFileReaderConcurrencyTest, ConcurrentPreparedQueriesOnSharedReader) {
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(table_file_), E_OK);
+
+    std::unique_ptr<TableSchema> schema = MakeTableSchema();
+    Filter* tag_filter =
+        TagFilterBuilder(schema.get()).eq(kTagName, TableTag(0));
+    ASSERT_NE(tag_filter, nullptr);
+    std::shared_ptr<PreparedSeries> prepared;
+    ASSERT_EQ(
+        reader.prepare_table_series(TableName(), kField0, tag_filter, prepared),
+        E_OK);
+    ASSERT_NE(prepared, nullptr);
+    delete tag_filter;
+
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+    ErrorCollector errors;
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int tid = 0; tid < kThreads; ++tid) {
+        threads.emplace_back([&]() {
+            WaitForStart(&ready, &go);
+            for (int iter = 0; iter < kIterations; ++iter) {
+                ResultSet* result = nullptr;
+                const int ret = reader.query_prepared(prepared, 0, INT64_MAX, 0,
+                                                      -1, result);
+                if (ret != E_OK || result == nullptr) {
+                    errors.Fail("query_prepared() returned " +
+                                std::to_string(ret));
+                    continue;
+                }
+                const int64_t rows =
+                    ConsumeTableBatchResultSet(result, &errors);
+                reader.destroy_query_data_set(result);
+                if (rows != kTableRows) {
+                    errors.Fail("prepared query returned " +
+                                std::to_string(rows) + " rows, expected " +
+                                std::to_string(kTableRows));
+                }
+            }
+        });
+    }
+    while (ready.load() < kThreads) {
+        std::this_thread::yield();
+    }
+    go.store(true);
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    EXPECT_EQ(errors.ErrorCount(), 0) << errors.JoinMessages();
+    EXPECT_EQ(reader.close(), E_OK);
+}
+
+// Result sets keep the executor they borrow alive, so destroying an
+// unclosed result set after close() must not touch the deleted file source.
+TEST_F(TsFileReaderConcurrencyTest, DestroyUnclosedTreeResultSetAfterClose) {
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(tree_file_), E_OK);
+    std::vector<std::string> paths = {TreePath(0), TreePath(1)};
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(paths, 0, kTreeRows - 1, result), E_OK);
+    ASSERT_NE(result, nullptr);
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+
+    ASSERT_EQ(reader.close(), E_OK);
+    // No result->close() first: destruction itself must be safe.
+    reader.destroy_query_data_set(result);
+}
+
+TEST_F(TsFileReaderConcurrencyTest, DestroyUnclosedTableResultSetAfterClose) {
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(table_file_), E_OK);
+    std::vector<std::string> columns = {kTagName, kField0, kField1};
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(TableName(), columns, 0, INT64_MAX, result,
+                           /*batch_size=*/8),
+              E_OK);
+    ASSERT_NE(result, nullptr);
+    common::TsBlock* block = nullptr;
+    ASSERT_EQ(result->get_next_tsblock(block), E_OK);
+    ASSERT_NE(block, nullptr);
+
+    ASSERT_EQ(reader.close(), E_OK);
+    // No result->close() first: destruction itself must be safe.
+    reader.destroy_query_data_set(result);
 }

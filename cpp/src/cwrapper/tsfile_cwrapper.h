@@ -591,7 +591,12 @@ TsFileWriter tsfile_writer_new_with_memory_threshold(WriteFile file,
  *       result set it returned, is serialized on one internal per-reader
  *       lock: concurrent use is safe but does not run in parallel.  Advance
  *       one result set from one thread at a time, and close every result set
- *       before calling tsfile_reader_close().
+ *       before calling tsfile_reader_close(); iterating a result set after the
+ *       reader is closed is not supported.  Metadata returned by
+ *       tsfile_reader_get_timeseries_metadata_all() and
+ *       tsfile_reader_get_timeseries_metadata_for_devices() is copied into
+ *       caller-owned C structures before the call returns, while the reader
+ *       lock is still held.
  */
 
 TsFileReader tsfile_reader_new(const char* pathname, ERRNO* err_code);

@@ -73,7 +73,9 @@ extern void libtsfile_destroy();
  *    while result sets of this reader are still in use: destroy every result
  *    set (destroy_query_data_set()) first.  Calling close() while another
  *    thread iterates a result set - or using a result set after close() -
- *    remains a caller error, not a supported pattern;
+ *    remains a caller error, not a supported pattern.  open() has the same
+ *    effect: it closes the current file and replaces the executors, so it
+ *    also invalidates every earlier result set;
  *  - get_timeseries_metadata() output stays valid only until the next
  *    metadata call on this reader - including one issued by another thread -
  *    so copy it out before issuing another metadata call.  That lifetime
@@ -113,6 +115,27 @@ class TsFileReader {
      */
     int close();
     unsigned char get_file_version() const;
+    /**
+     * @brief Run @p fn while holding this reader's internal lock.
+     *
+     * Some accessors return views into reader-owned memory that a later
+     * operation on the same reader (from any thread) may reset:
+     * get_timeseries_metadata() returns timeseries indexes allocated in a
+     * per-reader arena that the next metadata call reinitializes.  A caller
+     * that must read such a view after the accessor returns - for example to
+     * copy it into its own structures, as the C wrapper does - can wrap the
+     * accessor call and the copy in this helper, so no other thread can reset
+     * the memory in between.  The lock is recursive, so @p fn may call back
+     * into this reader on the same thread.
+     *
+     * @param fn callable returning an int status code
+     * @return the value returned by @p fn
+     */
+    template <typename Fn>
+    int with_reader_lock(Fn&& fn) {
+        std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
+        return fn();
+    }
     /**
      * @brief query the tsfile by the query expression,Users can construct
      * their own query expressions to query tsfile
@@ -394,7 +417,10 @@ class TsFileReader {
                         std::shared_ptr<MetaIndexNode> index_node,
                         common::PageArena& pa);
     std::unique_ptr<storage::RandomAccessReadFile> read_file_;
-    storage::TsFileExecutor* tsfile_executor_;
+    // Shared so a result set can keep the executor (and the TsFileIOReader it
+    // borrows) alive if the reader is closed before the result set is
+    // destroyed.  Iterating a result set after close() is still invalid.
+    std::shared_ptr<storage::TsFileExecutor> tsfile_executor_;
     // Shared so that a table result set can keep the executor (and the
     // metadata querier / file reader it borrows) alive after a later query
     // replaces it, e.g. with a different batch size.

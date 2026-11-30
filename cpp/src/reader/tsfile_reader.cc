@@ -157,7 +157,7 @@ int TsFileReader::open_source(std::unique_ptr<RandomAccessReadFile> read_file,
     close();
     read_file_ = std::move(read_file);
     file_version_ = file_version;
-    tsfile_executor_ = new storage::TsFileExecutor();
+    tsfile_executor_ = std::make_shared<storage::TsFileExecutor>();
     const int ret = tsfile_executor_->init(read_file_.get());
     if (ret != E_OK) {
         close();
@@ -188,10 +188,7 @@ int TsFileReader::ensure_table_query_executor(int batch_size) {
 int TsFileReader::close() {
     std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     int ret = E_OK;
-    if (tsfile_executor_ != nullptr) {
-        delete tsfile_executor_;
-        tsfile_executor_ = nullptr;
-    }
+    tsfile_executor_.reset();
     table_query_executor_.reset();
     table_query_executor_batch_size_ = -1;
     if (read_file_ != nullptr) {
@@ -214,6 +211,11 @@ void TsFileReader::bind_result_set(ResultSet* result_set,
         // Keep the executor alive for the result-set lifetime so a later query
         // with another batch size cannot dangle it.
         result_set->set_keep_alive(table_query_executor_);
+    } else {
+        // Tree result sets borrow the tree executor's TsFileIOReader.  Keeping
+        // the executor alive makes destroying a result set after close() safe;
+        // iterating it after close() remains invalid.
+        result_set->set_keep_alive(tsfile_executor_);
     }
 }
 
@@ -625,15 +627,11 @@ int TsFileReader::query_table_on_tree(
 
 void TsFileReader::destroy_query_data_set(storage::ResultSet* qds) {
     std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
-    if (tsfile_executor_ == nullptr) {
-        // The executor is gone after close(). The result set object still
-        // needs freeing; this is safe because the caller has already called
-        // result->close(), which released its borrows from the (now-deleted)
-        // io_reader_, so a plain delete cannot touch it again.
-        delete qds;
-        return;
-    }
-    tsfile_executor_->destroy_query_data_set(qds);
+    // Result sets keep the executor they borrow alive (see bind_result_set()),
+    // so destroying one is safe even after close(); its close() only releases
+    // in-memory state and never reads the file again.  Iterating a result set
+    // after close() remains invalid.
+    delete qds;
 }
 
 std::vector<std::shared_ptr<IDeviceID>> TsFileReader::get_all_devices(

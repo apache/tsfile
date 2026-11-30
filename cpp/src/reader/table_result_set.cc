@@ -39,7 +39,7 @@ void TableResultSet::init() {
 TableResultSet::~TableResultSet() { close(); }
 
 int TableResultSet::next(bool& has_next) {
-    ReadLock read_lock(this);
+    ExclusiveReaderLock read_lock(this);
     int ret = common::E_OK;
     has_next = false;
     if (read_error_ != common::E_OK) {
@@ -193,7 +193,7 @@ std::shared_ptr<ResultSetMetadata> TableResultSet::get_metadata() {
 }
 
 int TableResultSet::get_next_tsblock(common::TsBlock*& block) {
-    ReadLock read_lock(this);
+    ExclusiveReaderLock read_lock(this);
     int ret = common::E_OK;
     block = nullptr;
     if (read_error_ != common::E_OK) {
@@ -228,7 +228,7 @@ int TableResultSet::get_next_tsblock(common::TsBlock*& block) {
 }
 
 void TableResultSet::close() {
-    ReadLock read_lock(this);
+    ExclusiveReaderLock read_lock(this);
     if (closed_) {
         return;
     }

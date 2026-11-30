@@ -86,7 +86,9 @@ is closed is not supported.
 
 `get_timeseries_metadata()` buffers its output in a per-reader arena that the
 next metadata call resets - including a call from another thread. Copy that
-metadata out before issuing another metadata call on a shared reader.
+metadata out before issuing another metadata call on a shared reader, or wrap
+the call and the copy in `reader.with_reader_lock([]() { ... })`, which holds
+the reader lock across both steps (the C wrapper does this).
 
 ## Guidance
 
