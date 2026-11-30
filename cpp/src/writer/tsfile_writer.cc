@@ -837,9 +837,95 @@ bool TsFileWriter::recovered_last_time_order_violated(
     if (schema_it == schemas_.end() || schema_it->second == nullptr) {
         return false;
     }
-    return common::g_config_value_.allow_non_decreasing_timestamps_
-               ? timestamp < schema_it->second->last_time_
-               : timestamp <= schema_it->second->last_time_;
+    return common::timestamp_out_of_order(timestamp,
+                                          schema_it->second->last_time_);
+}
+
+int TsFileWriter::check_record_timestamp_order(
+    common::SimpleVector<ChunkWriter*>& chunk_writers, int64_t timestamp) {
+    for (uint32_t c = 0; c < chunk_writers.size(); c++) {
+        ChunkWriter* chunk_writer = chunk_writers[c];
+        if (IS_NULL(chunk_writer)) {
+            continue;
+        }
+        if (chunk_writer->timestamp_order_violated(timestamp)) {
+            return E_OUT_OF_ORDER;
+        }
+        // A record may carry the same measurement twice.  Under strictly
+        // increasing semantics the second write of the same timestamp would
+        // fail after the first point had already been appended, so reject the
+        // whole record up front instead.  With the non-decreasing flag on,
+        // equal timestamps are legal and both points can be written.
+        if (!common::g_config_value_.allow_non_decreasing_timestamps_) {
+            for (uint32_t p = 0; p < c; p++) {
+                if (chunk_writers[p] == chunk_writer) {
+                    return E_OUT_OF_ORDER;
+                }
+            }
+        }
+    }
+    return E_OK;
+}
+
+int TsFileWriter::check_tablet_timestamp_order(
+    const Tablet& tablet, common::SimpleVector<ChunkWriter*>& chunk_writers,
+    uint32_t start_idx, uint32_t end_idx) {
+    if (tablet.timestamps_ == nullptr || start_idx >= end_idx) {
+        return E_OK;
+    }
+    end_idx = std::min(end_idx, tablet.max_row_num_);
+    // Columns of one tablet normally map to distinct chunk writers, but two
+    // columns can share a measurement.  Track the timestamp each chunk writer
+    // would have after the columns processed so far so the pre-check matches
+    // the real write order.
+    std::vector<std::pair<ChunkWriter*, int64_t>> last_written;
+    last_written.reserve(4);
+    for (uint32_t c = 0; c < chunk_writers.size(); c++) {
+        ChunkWriter* chunk_writer = chunk_writers[c];
+        if (IS_NULL(chunk_writer)) {
+            continue;
+        }
+        // Null rows are skipped entirely on the non-aligned path, so only the
+        // non-null rows of this column reach the chunk writer.
+        common::BitMap& null_map = tablet.bitmaps_[c];
+        bool has_last = false;
+        int64_t last_time = 0;
+        for (size_t i = 0; i < last_written.size(); i++) {
+            if (last_written[i].first == chunk_writer) {
+                has_last = true;
+                last_time = last_written[i].second;
+                break;
+            }
+        }
+        for (uint32_t r = start_idx; r < end_idx; r++) {
+            if (null_map.test(r)) {
+                continue;
+            }
+            const int64_t timestamp = tablet.timestamps_[r];
+            const bool violated =
+                has_last ? common::timestamp_out_of_order(timestamp, last_time)
+                         : chunk_writer->timestamp_order_violated(timestamp);
+            if (violated) {
+                return E_OUT_OF_ORDER;
+            }
+            has_last = true;
+            last_time = timestamp;
+        }
+        if (has_last) {
+            bool found = false;
+            for (size_t i = 0; i < last_written.size(); i++) {
+                if (last_written[i].first == chunk_writer) {
+                    last_written[i].second = last_time;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                last_written.emplace_back(chunk_writer, last_time);
+            }
+        }
+    }
+    return E_OK;
 }
 
 int TsFileWriter::write_record(const TsRecord& record) {
@@ -862,6 +948,12 @@ int TsFileWriter::write_record(const TsRecord& record) {
     }
 
     ASSERT(chunk_writers.size() == record.points_.size());
+    // Validate every target column before writing any point: a rejected
+    // timestamp must not leave a partial write in a subset of measurements.
+    if (RET_FAIL(
+            check_record_timestamp_order(chunk_writers, record.timestamp_))) {
+        return ret;
+    }
     for (uint32_t c = 0; c < chunk_writers.size(); c++) {
         ChunkWriter* chunk_writer = chunk_writers[c];
         if (IS_NULL(chunk_writer)) {
@@ -1276,6 +1368,12 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
         }
     }
     ASSERT(chunk_writers.size() == tablet.get_column_count());
+    // Pre-validate the whole tablet before writing any column so a rejected
+    // batch leaves no partially written measurements behind.
+    if (RET_FAIL(check_tablet_timestamp_order(tablet, chunk_writers, 0,
+                                              total_rows))) {
+        return ret;
+    }
     uint32_t columns_written = 0;
     for (uint32_t c = 0; c < chunk_writers.size(); c++) {
         ChunkWriter* chunk_writer = chunk_writers[c];
@@ -1622,6 +1720,14 @@ int TsFileWriter::write_table(Tablet& tablet) {
                 return ret;
             }
             ASSERT(chunk_writers.size() == tablet.get_column_count());
+            // Pre-validate this device segment before dispatching any column
+            // write (serial or parallel): a rejected timestamp must not leave
+            // some columns written while others were skipped.
+            if (RET_FAIL(check_tablet_timestamp_order(
+                    tablet, chunk_writers, si,
+                    device_id_end_index_pair.second))) {
+                return ret;
+            }
 
 #ifdef ENABLE_THREADS
             if (chunk_writers.size() >= 2 &&

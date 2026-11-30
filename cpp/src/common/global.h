@@ -218,6 +218,15 @@ FORCE_INLINE bool get_allow_non_decreasing_timestamps() {
     return g_config_value_.allow_non_decreasing_timestamps_;
 }
 
+// Shared timestamp-ordering predicate for every write path.  By default a
+// timestamp must be strictly greater than the previous one; with
+// allow_non_decreasing_timestamps_ enabled equal timestamps are accepted, but
+// a strictly decreasing one is still rejected.
+FORCE_INLINE bool timestamp_out_of_order(int64_t time, int64_t last_time) {
+    return g_config_value_.allow_non_decreasing_timestamps_ ? time < last_time
+                                                            : time <= last_time;
+}
+
 // Select the backend used by subsequently opened local files. Existing
 // LocalRandomAccessReadFile instances retain the backend selected when opened.
 // This setting deliberately lives outside exported ConfigValue so adding it

@@ -33,6 +33,9 @@ int ChunkWriter::init(const ColumnSchema& col_schema) {
 int ChunkWriter::init(const std::string& measurement_name, TSDataType data_type,
                       TSEncoding encoding, CompressionType compression_type) {
     int ret = E_OK;
+    // A freshly initialized writer owns no timestamp history yet.
+    has_last_timestamp_ = false;
+    last_timestamp_ = 0;
     chunk_statistic_ = StatisticFactory::alloc_statistic(data_type);
     if (chunk_statistic_ == nullptr) {
         return E_OOM;
@@ -70,6 +73,9 @@ void ChunkWriter::destroy() {
 }
 
 void ChunkWriter::reset() {
+    // has_last_timestamp_ / last_timestamp_ are deliberately not cleared here:
+    // reset() starts a new chunk after a flush, but timestamp ordering has to
+    // hold across chunk boundaries of the same series too.
     if (chunk_statistic_ != nullptr) {
         chunk_statistic_->reset();
     }

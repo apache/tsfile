@@ -26,11 +26,15 @@ from tsfile import (
     TIME_COLUMN,
     ColumnCategory,
     ColumnSchema,
+    Field,
+    RowRecord,
     TableSchema,
     TSDataType,
     Tablet,
+    TimeseriesSchema,
     TsFileReader,
     TsFileTableWriter,
+    TsFileWriter,
     to_dataframe,
 )
 from tsfile.exceptions import OutOfOrderError
@@ -127,5 +131,102 @@ def _assert_write_rejected(allow_non_decreasing_timestamps, times):
                 writer.close()
             except Exception:
                 pass
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Tree model (non-aligned device) write paths.  C++ used to accept any
+# timestamp order here; like the table writer, these paths now reject
+# violations with OutOfOrderError and leave the writer usable.
+# ---------------------------------------------------------------------------
+
+
+def _open_tree_writer(tmpdir, allow_non_decreasing_timestamps):
+    path = os.path.join(tmpdir, "tree_order.tsfile")
+    writer = TsFileWriter(
+        path, allow_non_decreasing_timestamps=allow_non_decreasing_timestamps
+    )
+    return writer, path
+
+
+def _row_record(device, timestamp, value):
+    return RowRecord(device, timestamp, [Field("v0", value, TSDataType.INT64)])
+
+
+def test_tree_writer_rejects_equal_and_decreasing_by_default():
+    tmpdir = _new_tmpdir()
+    device = "root.tree_strict"
+    writer, _ = _open_tree_writer(tmpdir, False)
+    try:
+        writer.register_timeseries(device, TimeseriesSchema("v0", TSDataType.INT64))
+        writer.write_row_record(_row_record(device, 10, 1))
+        with pytest.raises(OutOfOrderError):
+            writer.write_row_record(_row_record(device, 10, 2))
+        with pytest.raises(OutOfOrderError):
+            writer.write_row_record(_row_record(device, 9, 3))
+        # Rejected rows were not partially written, so the writer still works.
+        writer.write_row_record(_row_record(device, 11, 4))
+        writer.close()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_tree_writer_non_decreasing_allows_equal_rejects_decreasing():
+    tmpdir = _new_tmpdir()
+    device = "root.tree_non_decreasing"
+    writer, _ = _open_tree_writer(tmpdir, True)
+    try:
+        writer.register_timeseries(device, TimeseriesSchema("v0", TSDataType.INT64))
+        writer.write_row_record(_row_record(device, 10, 1))
+        writer.write_row_record(_row_record(device, 10, 2))
+        writer.write_row_record(_row_record(device, 11, 3))
+        with pytest.raises(OutOfOrderError):
+            writer.write_row_record(_row_record(device, 9, 4))
+        writer.close()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _build_tree_tablet(device, times):
+    tablet = Tablet(["v0"], [TSDataType.INT64], len(times))
+    tablet.set_table_name(device)
+    for i, timestamp in enumerate(times):
+        tablet.add_timestamp(i, timestamp)
+        tablet.add_value_by_index(0, i, i)
+    return tablet
+
+
+def test_tree_writer_tablet_order_checked_by_default():
+    tmpdir = _new_tmpdir()
+    device = "root.tree_tablet_strict"
+    writer, _ = _open_tree_writer(tmpdir, False)
+    try:
+        writer.register_timeseries(device, TimeseriesSchema("v0", TSDataType.INT64))
+        with pytest.raises(OutOfOrderError):
+            writer.write_tablet(_build_tree_tablet(device, [10, 11, 11]))
+        with pytest.raises(OutOfOrderError):
+            writer.write_tablet(_build_tree_tablet(device, [10, 12, 11]))
+        # The rejected tablets wrote nothing, so this batch starts cleanly.
+        writer.write_tablet(_build_tree_tablet(device, [10, 11, 12]))
+        with pytest.raises(OutOfOrderError):
+            writer.write_tablet(_build_tree_tablet(device, [11, 12, 13]))
+        writer.write_tablet(_build_tree_tablet(device, [13, 14, 15]))
+        writer.close()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_tree_writer_tablet_non_decreasing_allows_duplicates():
+    tmpdir = _new_tmpdir()
+    device = "root.tree_tablet_non_decreasing"
+    writer, _ = _open_tree_writer(tmpdir, True)
+    try:
+        writer.register_timeseries(device, TimeseriesSchema("v0", TSDataType.INT64))
+        writer.write_tablet(_build_tree_tablet(device, [10, 11, 11, 12]))
+        writer.write_tablet(_build_tree_tablet(device, [12, 13, 13, 14]))
+        with pytest.raises(OutOfOrderError):
+            writer.write_tablet(_build_tree_tablet(device, [13, 14, 15, 16]))
+        writer.close()
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)

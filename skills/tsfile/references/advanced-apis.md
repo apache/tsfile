@@ -41,7 +41,10 @@ Before writer creation, use Java config `setAllowNonDecreasingTimestamps(true)`,
 C++ `common::set_allow_non_decreasing_timestamps(true)` (C: without `common::`),
 or Python writer argument `allow_non_decreasing_timestamps=True` (default `False`).
 This is process-wide, including Python constructor defaults; avoid conflicting
-writers. Decreases remain invalid. See `properties-filters.md` for the persisted
+writers. Decreases remain invalid. The check applies to every write path,
+including non-aligned tree-model records and tablets: a violating write is
+rejected as a whole with `E_OUT_OF_ORDER` (`OutOfOrderError` in Python) and
+writes no measurement column. See `properties-filters.md` for the persisted
 policy; CLI `write` has no opt-in.
 
 ## Timeseries Metadata

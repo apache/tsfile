@@ -31,9 +31,14 @@ namespace storage {
 #define CW_DO_WRITE_FOR_TYPE()                                \
     {                                                         \
         int ret = common::E_OK;                               \
+        if (UNLIKELY(timestamp_order_violated(timestamp))) {  \
+            return common::E_OUT_OF_ORDER;                    \
+        }                                                     \
         if (RET_FAIL(page_writer_.write(timestamp, value))) { \
             return ret;                                       \
         }                                                     \
+        last_timestamp_ = timestamp;                          \
+        has_last_timestamp_ = true;                           \
         if (RET_FAIL(seal_cur_page_if_full())) {              \
             return ret;                                       \
         }                                                     \
@@ -107,6 +112,12 @@ class ChunkWriter {
     int write_batch(const int64_t* timestamps, const T* values,
                     uint32_t count) {
         int ret = common::E_OK;
+        if (count == 0) return ret;
+        // Validate the whole batch before touching a page so an order
+        // violation never leaves a partially written batch behind.
+        if (RET_FAIL(check_batch_timestamp_order(timestamps, count))) {
+            return ret;
+        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -127,6 +138,10 @@ class ChunkWriter {
                     timestamps + offset, values + offset, batch_size))) {
                 return ret;
             }
+            // Remember the last point appended; the page statistic is reset
+            // on every page seal, so it cannot carry this across pages.
+            last_timestamp_ = timestamps[offset + batch_size - 1];
+            has_last_timestamp_ = true;
             offset += batch_size;
             if (RET_FAIL(seal_cur_page_if_full())) {
                 return ret;
@@ -139,6 +154,11 @@ class ChunkWriter {
                            const uint32_t* offsets, uint32_t start_idx,
                            uint32_t count) {
         int ret = common::E_OK;
+        if (count == 0) return ret;
+        // See write_batch: reject the whole batch before writing anything.
+        if (RET_FAIL(check_batch_timestamp_order(timestamps, count))) {
+            return ret;
+        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -164,6 +184,8 @@ class ChunkWriter {
                     batch_size))) {
                 return ret;
             }
+            last_timestamp_ = timestamps[offset + batch_size - 1];
+            has_last_timestamp_ = true;
             offset += batch_size;
             if (RET_FAIL(seal_cur_page_if_full())) {
                 return ret;
@@ -175,6 +197,16 @@ class ChunkWriter {
     int end_encode_chunk();
     common::ByteStream& get_chunk_data() { return chunk_data_; }
     Statistic* get_chunk_statistic() { return chunk_statistic_; }
+    // True when appending `timestamp` to this chunk would violate the
+    // configured order (strictly increasing by default, non-decreasing when
+    // allow_non_decreasing_timestamps_ is enabled).  Unlike the per-page
+    // statistic this state survives page seals and chunk flushes, so callers
+    // can also pre-validate a multi-column row/tablet before writing any
+    // column.
+    FORCE_INLINE bool timestamp_order_violated(int64_t timestamp) const {
+        return has_last_timestamp_ &&
+               is_out_of_order(timestamp, last_timestamp_);
+    }
     bool hasData() {
         return num_of_pages_ > 0 || (page_writer_.get_statistic() != nullptr &&
                                      page_writer_.get_statistic()->count_ > 0);
@@ -192,6 +224,26 @@ class ChunkWriter {
     int64_t estimate_max_series_mem_size();
 
    private:
+    FORCE_INLINE static bool is_out_of_order(int64_t time, int64_t last_time) {
+        return common::timestamp_out_of_order(time, last_time);
+    }
+    // Validates `count` timestamps both against the last timestamp already
+    // held by this chunk and among themselves.
+    FORCE_INLINE int check_batch_timestamp_order(const int64_t* timestamps,
+                                                 uint32_t count) const {
+        if (count == 0) {
+            return common::E_OK;
+        }
+        if (timestamp_order_violated(timestamps[0])) {
+            return common::E_OUT_OF_ORDER;
+        }
+        for (uint32_t i = 1; i < count; i++) {
+            if (is_out_of_order(timestamps[i], timestamps[i - 1])) {
+                return common::E_OUT_OF_ORDER;
+            }
+        }
+        return common::E_OK;
+    }
     FORCE_INLINE bool is_cur_page_full() const {
         // FIXME
         return (page_writer_.get_point_numer() >=
@@ -227,6 +279,11 @@ class ChunkWriter {
 
     ChunkHeader chunk_header_;
     int32_t num_of_pages_;
+    // Last timestamp appended to this chunk.  Kept across page seals (the
+    // PageWriter statistic is reset per page) and across chunk flushes
+    // (reset()), so ordering is enforced for the whole series in this writer.
+    int64_t last_timestamp_ = 0;
+    bool has_last_timestamp_ = false;
 };
 
 }  // end namespace storage
