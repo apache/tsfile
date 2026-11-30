@@ -829,6 +829,14 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
     // treat it as a corrupt tail and truncate a valid file. Fail the recovery
     // and leave the file untouched.
     if (ret == common::E_OOM) {
+        // The in-progress chunk group lives in the arena, whose destroy() does
+        // not run destructors, so release the device id it owns here; the
+        // fully-built groups are released by close() through
+        // self_check_recovered_cgm_.
+        if (cur_cgm != nullptr) {
+            cur_cgm->device_id_.reset();
+            cur_cgm = nullptr;
+        }
         truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
         reader.close();
         return ret;
