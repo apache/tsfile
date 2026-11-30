@@ -440,6 +440,58 @@ TEST_F(RestorableTsFileIOWriterTest,
     }
 }
 
+// A recovered device's per-device floor must also cover a tablet whose leading
+// rows are null: the first *written* row is what must not land back inside the
+// flushed range.
+TEST_F(RestorableTsFileIOWriterTest,
+       TreeWriterTabletWithLeadingNullRowRespectsRecoveredFloor) {
+    TsFileWriter tw;
+    ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+    ASSERT_EQ(
+        tw.register_timeseries(
+            "root.d1", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    TsRecord record(15, "root.d1");
+    record.add_point("s1", static_cast<int64_t>(15));
+    ASSERT_EQ(tw.write_record(record), E_OK);
+    ASSERT_EQ(tw.flush(), E_OK);
+    ASSERT_EQ(tw.close(), E_OK);
+
+    CorruptCurrentFileTail(3);
+
+    RestorableTsFileIOWriter rw;
+    ASSERT_EQ(rw.open(file_name_, true), E_OK);
+    ASSERT_TRUE(rw.can_write());
+
+    TsFileWriter tw2;
+    ASSERT_EQ(tw2.init(&rw), E_OK);
+
+    std::vector<MeasurementSchema> schema_vec;
+    schema_vec.emplace_back("s1", INT64, PLAIN, UNCOMPRESSED);
+    Tablet tablet("root.d1",
+                  std::make_shared<std::vector<MeasurementSchema>>(schema_vec),
+                  2);
+    ASSERT_EQ(tablet.add_timestamp(0, 16), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(1, 10), E_OK);
+    const int64_t values[2] = {0, 10};  // row 0 is null for s1
+    const uint8_t nulls[1] = {0x01};
+    ASSERT_EQ(tablet.set_column_values(0u, values, nulls, 2), E_OK);
+
+    // Row 0 (16) is above the recovered floor, so the old row-0 check passes;
+    // the first row actually written (10) is below it.
+    EXPECT_EQ(tw2.write_tablet(tablet), E_OUT_OF_ORDER);
+
+    TsRecord next(16, "root.d1");
+    next.add_point("s1", static_cast<int64_t>(16));
+    ASSERT_EQ(tw2.write_record(next), E_OK);
+    ASSERT_EQ(tw2.close(), E_OK);
+
+    TsFileTreeReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ASSERT_EQ(CountTreeReaderRows(reader, {"s1"}), 2);
+    reader.close();
+}
+
 // -----------------------------------------------------------------------------
 // Tree model + Recovery + continued write with aligned timeseries, then
 // read-back verify

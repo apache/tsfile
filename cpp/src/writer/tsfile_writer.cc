@@ -868,8 +868,9 @@ int TsFileWriter::check_record_timestamp_order(
 }
 
 int TsFileWriter::check_tablet_timestamp_order(
-    const Tablet& tablet, common::SimpleVector<ChunkWriter*>& chunk_writers,
-    uint32_t start_idx, uint32_t end_idx) {
+    const Tablet& tablet, const std::shared_ptr<IDeviceID>& device_id,
+    common::SimpleVector<ChunkWriter*>& chunk_writers, uint32_t start_idx,
+    uint32_t end_idx) {
     if (tablet.timestamps_ == nullptr || start_idx >= end_idx) {
         return E_OK;
     }
@@ -902,9 +903,16 @@ int TsFileWriter::check_tablet_timestamp_order(
                 continue;
             }
             const int64_t timestamp = tablet.timestamps_[r];
+            // When the column has no timestamp history yet, also apply the
+            // recovered per-device floor: leading all-null rows mean the first
+            // row the chunk writer actually sees may differ from
+            // tablet.timestamps_[start_idx], which is what the caller's
+            // recovered-range check looks at.
             const bool violated =
                 has_last ? common::timestamp_out_of_order(timestamp, last_time)
-                         : chunk_writer->timestamp_order_violated(timestamp);
+                         : (chunk_writer->timestamp_order_violated(timestamp) ||
+                            recovered_last_time_order_violated(device_id,
+                                                               timestamp));
             if (violated) {
                 return E_OUT_OF_ORDER;
             }
@@ -959,6 +967,8 @@ int TsFileWriter::write_record(const TsRecord& record) {
         if (IS_NULL(chunk_writer)) {
             continue;
         }
+        // Ordering violations were rejected above; other per-point failures
+        // (e.g. OOM) are still ignored here, as before this change.
         // ignore point writer failure
         write_point(chunk_writer, record.timestamp_, data_types[c],
                     record.points_[c]);
@@ -1370,8 +1380,8 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
     ASSERT(chunk_writers.size() == tablet.get_column_count());
     // Pre-validate the whole tablet before writing any column so a rejected
     // batch leaves no partially written measurements behind.
-    if (RET_FAIL(check_tablet_timestamp_order(tablet, chunk_writers, 0,
-                                              total_rows))) {
+    if (RET_FAIL(check_tablet_timestamp_order(tablet, device_id, chunk_writers,
+                                              0, total_rows))) {
         return ret;
     }
     uint32_t columns_written = 0;
@@ -1722,9 +1732,12 @@ int TsFileWriter::write_table(Tablet& tablet) {
             ASSERT(chunk_writers.size() == tablet.get_column_count());
             // Pre-validate this device segment before dispatching any column
             // write (serial or parallel): a rejected timestamp must not leave
-            // some columns written while others were skipped.
+            // some columns written while others were skipped.  Note that
+            // table_aligned_ is fixed to true today, so this non-aligned
+            // branch is not reachable; it is kept in step with write_tablet
+            // for a future non-aligned table mode.
             if (RET_FAIL(check_tablet_timestamp_order(
-                    tablet, chunk_writers, si,
+                    tablet, device_id, chunk_writers, si,
                     device_id_end_index_pair.second))) {
                 return ret;
             }

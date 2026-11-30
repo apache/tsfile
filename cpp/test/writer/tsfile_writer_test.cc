@@ -3165,3 +3165,101 @@ TEST_F(TsFileWriterTest, NonAlignedRecordOrderCheckSurvivesFlush) {
     EXPECT_EQ(rows[0].first, 10);
     EXPECT_EQ(rows[1].first, 11);
 }
+
+// A tablet whose violation is only visible in a later column must still be
+// rejected before the earlier column is written.
+TEST_F(TsFileWriterTest, NonAlignedTabletRejectionWritesNoColumn) {
+    ScopedAllowNonDecreasingTimestamps guard(false);
+    std::string device_name = "root.dev_na_tablet_partial";
+    std::vector<MeasurementSchema> schema_vec;
+    schema_vec.emplace_back("v0", INT64, PLAIN, UNCOMPRESSED);
+    schema_vec.emplace_back("v1", INT64, PLAIN, UNCOMPRESSED);
+    {
+        std::vector<MeasurementSchema*> reg;
+        for (auto& s : schema_vec) reg.push_back(new MeasurementSchema(s));
+        ASSERT_EQ(tsfile_writer_->register_timeseries(device_name, reg), E_OK);
+    }
+
+    TsRecord first(10, device_name);
+    first.add_point("v0", static_cast<int64_t>(0));
+    first.add_point("v1", static_cast<int64_t>(100));
+    ASSERT_EQ(tsfile_writer_->write_record(first), E_OK);
+
+    // v0 would accept ts=11 (row 0), but v1's only row (ts=9) is older than
+    // the ts=10 it already holds.  The whole tablet must be rejected.
+    Tablet tablet(device_name,
+                  std::make_shared<std::vector<MeasurementSchema>>(schema_vec),
+                  2);
+    ASSERT_EQ(tablet.add_timestamp(0, 11), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(1, 9), E_OK);
+    // v0: row 0 valid (1), row 1 null; v1: row 0 null, row 1 valid (109).
+    const int64_t v0_values[2] = {1, 0};
+    const int64_t v1_values[2] = {0, 109};
+    const uint8_t v0_nulls[1] = {0x02};
+    const uint8_t v1_nulls[1] = {0x01};
+    ASSERT_EQ(tablet.set_column_values(0u, v0_values, v0_nulls, 2), E_OK);
+    ASSERT_EQ(tablet.set_column_values(1u, v1_values, v1_nulls, 2), E_OK);
+    EXPECT_EQ(tsfile_writer_->write_tablet(tablet), E_OUT_OF_ORDER);
+
+    // v0 must not have received the ts=11 row from the rejected tablet.
+    TsRecord next(11, device_name);
+    next.add_point("v0", static_cast<int64_t>(2));
+    next.add_point("v1", static_cast<int64_t>(111));
+    ASSERT_EQ(tsfile_writer_->write_record(next), E_OK);
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    std::vector<storage::Path> select;
+    std::string v0 = "v0", v1 = "v1";
+    select.emplace_back(device_name, v0);
+    select.emplace_back(device_name, v1);
+    auto rows = ReadRows(file_name_, select);
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].first, 10);
+    EXPECT_EQ(rows[0].second[0], "0");
+    EXPECT_EQ(rows[0].second[1], "100");
+    EXPECT_EQ(rows[1].first, 11);
+    EXPECT_EQ(rows[1].second[0], "2");
+    EXPECT_EQ(rows[1].second[1], "111");
+}
+
+// A timestamp decrease on a row that is null for the measurement is not a
+// write to that series: the non-aligned path skips such rows entirely, so the
+// tablet is accepted (matching Java's per-column write loop).
+TEST_F(TsFileWriterTest, NonAlignedTabletIgnoresDecreaseOnNullRows) {
+    ScopedAllowNonDecreasingTimestamps guard(false);
+    std::string device_name = "root.dev_na_tablet_null_rows";
+    ASSERT_EQ(
+        tsfile_writer_->register_timeseries(
+            device_name, MeasurementSchema("v0", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+
+    TsRecord first(10, device_name);
+    first.add_point("v0", static_cast<int64_t>(0));
+    ASSERT_EQ(tsfile_writer_->write_record(first), E_OK);
+
+    std::vector<MeasurementSchema> schema_vec;
+    schema_vec.emplace_back("v0", INT64, PLAIN, UNCOMPRESSED);
+    Tablet tablet(device_name,
+                  std::make_shared<std::vector<MeasurementSchema>>(schema_vec),
+                  3);
+    ASSERT_EQ(tablet.add_timestamp(0, 12), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(1, 11), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(2, 13), E_OK);
+    const int64_t values[3] = {12, 0, 13};  // row 1 (ts=11) is null for v0
+    const uint8_t nulls[1] = {0x02};
+    ASSERT_EQ(tablet.set_column_values(0u, values, nulls, 3), E_OK);
+    ASSERT_EQ(tsfile_writer_->write_tablet(tablet), E_OK);
+
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    std::vector<storage::Path> select;
+    std::string v0 = "v0";
+    select.emplace_back(device_name, v0);
+    auto rows = ReadRows(file_name_, select);
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_EQ(rows[0].first, 10);
+    EXPECT_EQ(rows[1].first, 12);
+    EXPECT_EQ(rows[2].first, 13);
+}

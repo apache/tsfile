@@ -41,11 +41,14 @@ Before writer creation, use Java config `setAllowNonDecreasingTimestamps(true)`,
 C++ `common::set_allow_non_decreasing_timestamps(true)` (C: without `common::`),
 or Python writer argument `allow_non_decreasing_timestamps=True` (default `False`).
 This is process-wide, including Python constructor defaults; avoid conflicting
-writers. Decreases remain invalid. The check applies to every write path,
-including non-aligned tree-model records and tablets: a violating write is
-rejected as a whole with `E_OUT_OF_ORDER` (`OutOfOrderError` in Python) and
-writes no measurement column. See `properties-filters.md` for the persisted
-policy; CLI `write` has no opt-in.
+writers. Decreases remain invalid. On the non-aligned C++ tree paths
+(`TsFileWriter::write_record` and `write_tablet`, also reached from C and
+Python), a violating write is rejected as a whole with `E_OUT_OF_ORDER`
+(`OutOfOrderError` in Python) before any measurement column is written.
+Aligned row/tablet calls check the time column first, so they write no value
+column when rejected; Table-model calls are per device segment and may already
+have written earlier segments. Java has no all-or-nothing guarantee here. See
+`properties-filters.md` for the persisted policy; CLI `write` has no opt-in.
 
 ## Timeseries Metadata
 

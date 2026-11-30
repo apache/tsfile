@@ -55,6 +55,8 @@ int ChunkWriter::init(const std::string& measurement_name, TSDataType data_type,
 }
 
 void ChunkWriter::destroy() {
+    has_last_timestamp_ = false;
+    last_timestamp_ = 0;
     if (num_of_pages_ == 1) {
         free_first_writer_data();
     }

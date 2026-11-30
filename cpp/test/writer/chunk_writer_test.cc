@@ -93,3 +93,76 @@ TEST_F(ChunkWriterTest, DestroyChunkWriter) {
     EXPECT_EQ(chunk_writer.get_chunk_statistic(), nullptr);
     EXPECT_EQ(chunk_writer.get_chunk_data().total_size(), 0);
 }
+
+namespace {
+struct PagePointCapGuard {
+    explicit PagePointCapGuard(uint32_t cap)
+        : saved_(common::g_config_value_.page_writer_max_point_num_) {
+        common::g_config_value_.page_writer_max_point_num_ = cap;
+    }
+    ~PagePointCapGuard() {
+        common::g_config_value_.page_writer_max_point_num_ = saved_;
+    }
+
+   private:
+    uint32_t saved_;
+};
+}  // namespace
+
+// A string batch must be rejected as a whole when it does not follow the
+// timestamps already appended, and a rejected batch must not advance the
+// chunk's last timestamp.
+TEST_F(ChunkWriterTest, WriteStringBatchRejectsOutOfOrder) {
+    common::set_allow_non_decreasing_timestamps(false);
+    ChunkWriter writer;
+    ASSERT_EQ(writer.init("string_measurement", TSDataType::STRING,
+                          TSEncoding::PLAIN, CompressionType::UNCOMPRESSED),
+              E_OK);
+    const char* buffer = "aabbccdd";
+    const uint32_t offsets[5] = {0, 2, 4, 6, 8};
+    const int64_t first[3] = {10, 11, 13};
+    ASSERT_EQ(writer.write_string_batch(first, buffer, offsets, 0, 3), E_OK);
+
+    // Equal to the last timestamp: rejected under the default policy.
+    const int64_t equal[1] = {13};
+    EXPECT_EQ(writer.write_string_batch(equal, buffer, offsets, 0, 1),
+              E_OUT_OF_ORDER);
+    // Strictly decreasing.
+    const int64_t older[1] = {12};
+    EXPECT_EQ(writer.write_string_batch(older, buffer, offsets, 0, 1),
+              E_OUT_OF_ORDER);
+    // A decrease inside the batch rejects the whole batch.
+    const int64_t unordered[3] = {14, 16, 15};
+    EXPECT_EQ(writer.write_string_batch(unordered, buffer, offsets, 0, 3),
+              E_OUT_OF_ORDER);
+
+    // Nothing from the rejected batches advanced the last timestamp.
+    const int64_t next[1] = {14};
+    EXPECT_EQ(writer.write_string_batch(next, buffer, offsets, 0, 1), E_OK);
+    EXPECT_EQ(writer.write_string_batch(equal, buffer, offsets, 0, 1),
+              E_OUT_OF_ORDER);
+    writer.destroy();
+}
+
+// The last appended timestamp survives page seals for batched writes too.
+TEST_F(ChunkWriterTest, WriteBatchOrderCheckSurvivesPageSeal) {
+    common::set_allow_non_decreasing_timestamps(false);
+    PagePointCapGuard page_guard(3);
+    ChunkWriter writer;
+    ASSERT_EQ(writer.init("int64_measurement", TSDataType::INT64,
+                          TSEncoding::PLAIN, CompressionType::UNCOMPRESSED),
+              E_OK);
+    int64_t values[6] = {0, 1, 2, 3, 4, 5};
+    int64_t timestamps[6] = {10, 11, 12, 13, 14, 15};
+    ASSERT_EQ(writer.write_batch(timestamps, values, 6), E_OK);
+    ASSERT_GE(writer.num_of_pages(), 2);
+
+    int64_t older_ts[1] = {12};
+    int64_t older_val[1] = {9};
+    EXPECT_EQ(writer.write_batch(older_ts, older_val, 1), E_OUT_OF_ORDER);
+
+    int64_t next_ts[1] = {16};
+    int64_t next_val[1] = {16};
+    EXPECT_EQ(writer.write_batch(next_ts, next_val, 1), E_OK);
+    writer.destroy();
+}
