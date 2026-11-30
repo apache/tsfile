@@ -181,6 +181,23 @@ TEST_F(TimeseriesIndexTest, ResetFunction) {
     EXPECT_EQ(tsIndex.get_chunk_meta_list(), nullptr);
 }
 
+TEST_F(TimeseriesIndexTest, CanReuseIndexAfterStatisticReadFails) {
+    common::PageArena arena;
+    arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    common::ByteStream stats(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(1, stats),
+              common::E_OK);
+    TimeseriesIndex index;
+    index.set_data_type(common::INT32);
+    ASSERT_EQ(index.init_statistic(common::INT32), common::E_OK);
+    ASSERT_EQ(index.deserialize_statistic(stats, &arena),
+              common::E_PARTIAL_READ);
+    index.reset();
+    EXPECT_EQ(index.get_statistic(), nullptr);
+    ASSERT_EQ(index.init_statistic(common::INT64), common::E_OK);
+    EXPECT_EQ(index.get_statistic()->get_type(), common::INT64);
+}
+
 TEST_F(TimeseriesIndexTest, SerializeAndDeserialize) {
     common::PageArena arena;
     arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
