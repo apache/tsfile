@@ -426,6 +426,55 @@ class DeviceIndexReadTest : public TsFileReaderTest {
     std::vector<char> bytes_;
 };
 
+TEST_F(DeviceIndexReadTest, MissingMeasurementRequiresACompleteIndexScan) {
+    const auto device = std::make_shared<StringArrayDeviceID>("root.sg.d0");
+    InMemoryRandomAccessReadFile source(bytes_);
+    TsFileIOReader reader;
+    ASSERT_EQ(reader.init(&source), E_OK);
+    TsFileMeta* meta = nullptr;
+    ASSERT_EQ(reader.get_tsfile_meta(meta), E_OK);
+    PageArena arena;
+    arena.init(512, MOD_TSFILE_READER);
+
+    // "z" sorts after the only measurement ("value"), so finding it absent
+    // requires scanning the entire leaf.
+    std::vector<ITimeseriesIndex*> indexes(1, nullptr);
+    ASSERT_EQ(reader.get_timeseries_indexes(device, {"z"}, indexes, arena),
+              E_OK);
+    EXPECT_EQ(indexes[0], nullptr);
+
+    std::shared_ptr<IMetaIndexEntry> device_entry;
+    int64_t node_end = 0;
+    ASSERT_EQ(reader.load_device_index_entry(
+                  std::make_shared<DeviceIDComparable>(device), device_entry,
+                  node_end),
+              E_OK);
+    const int64_t node_start = device_entry->get_offset();
+    MetaIndexNode* raw_node = nullptr;
+    ASSERT_EQ(reader.read_device_meta_index(node_start, node_end, arena,
+                                            raw_node, /*leaf=*/true),
+              E_OK);
+    std::shared_ptr<MetaIndexNode> node(raw_node, MetaIndexNode::self_deleter);
+    // Shorten the indexed range by one byte. The file still supplies every
+    // requested byte, so the partial read comes from parsing the last entry.
+    --node->end_offset_;
+    ByteStream encoded(ByteStream::DEFAULT_PAGE_SIZE, MOD_DEFAULT);
+    ASSERT_EQ(node->serialize_to(encoded), E_OK);
+    ASSERT_EQ(encoded.total_size(), node_end - node_start);
+    uint32_t copied = 0;
+    ASSERT_EQ(encoded.read_buf(bytes_.data() + node_start, encoded.total_size(),
+                               copied),
+              E_OK);
+
+    InMemoryRandomAccessReadFile partial_source(bytes_);
+    TsFileIOReader partial_reader;
+    ASSERT_EQ(partial_reader.init(&partial_source), E_OK);
+    ASSERT_EQ(partial_reader.get_tsfile_meta(meta), E_OK);
+    EXPECT_EQ(
+        partial_reader.get_timeseries_indexes(device, {"z"}, indexes, arena),
+        E_PARTIAL_READ);
+}
+
 TEST_F(DeviceIndexReadTest, MetadataEnumerationRejectsShortDeviceIndex) {
     for (int fail_at : {0, 1, 2}) {
         for (bool report_zero : {false, true}) {
@@ -2300,6 +2349,194 @@ TEST_F(TsFileReaderTest, RepeatedGetTimeseriesMetadataDoesNotLeakArena) {
     EXPECT_LT(after_eleven, after_one * 2)
         << "arena grew from " << after_one << " to " << after_eleven
         << " across 11 calls — reset on entry is missing";
+    reader.close();
+}
+
+TEST_F(TsFileReaderTest, MultiPathKeepsNullColumnForSeriesEmptyInRange) {
+    const std::string device = "root.t";
+    ASSERT_EQ(tsfile_writer_->register_timeseries(
+                  device,
+                  MeasurementSchema("v1", TSDataType::INT64, TSEncoding::PLAIN,
+                                    CompressionType::UNCOMPRESSED)),
+              E_OK);
+    ASSERT_EQ(tsfile_writer_->register_timeseries(
+                  device,
+                  MeasurementSchema("v2", TSDataType::INT64, TSEncoding::PLAIN,
+                                    CompressionType::UNCOMPRESSED)),
+              E_OK);
+
+    // v1 has data only outside the query range; v2 has data inside it.
+    TsRecord r1(100, device);
+    r1.add_point("v1", static_cast<int64_t>(1));
+    ASSERT_EQ(tsfile_writer_->write_record(r1), E_OK);
+    TsRecord r2(101, device);
+    r2.add_point("v1", static_cast<int64_t>(2));
+    ASSERT_EQ(tsfile_writer_->write_record(r2), E_OK);
+    TsRecord r3(1000, device);
+    r3.add_point("v2", static_cast<int64_t>(20));
+    ASSERT_EQ(tsfile_writer_->write_record(r3), E_OK);
+    TsRecord r4(1001, device);
+    r4.add_point("v2", static_cast<int64_t>(21));
+    ASSERT_EQ(tsfile_writer_->write_record(r4), E_OK);
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    std::vector<std::string> paths = {"root.t.v1", "root.t.v2"};
+    storage::ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(paths, 1000, 1001, result), E_OK);
+    ASSERT_NE(result, nullptr);
+
+    auto metadata = result->get_metadata();
+    ASSERT_EQ(metadata->get_column_count(), 3u);
+    ASSERT_EQ(metadata->get_column_name(1), "time");
+    ASSERT_EQ(metadata->get_column_name(2), "root.t.v1");
+    ASSERT_EQ(metadata->get_column_name(3), "root.t.v2");
+    ASSERT_EQ(metadata->get_column_type(2), TSDataType::INT64);
+    ASSERT_EQ(metadata->get_column_type(3), TSDataType::INT64);
+
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_TRUE(result->is_null(2));  // v1 has no data in range -> NULL
+    EXPECT_FALSE(result->is_null(3));
+    EXPECT_EQ(result->get_value<int64_t>(3), 20);
+
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_TRUE(result->is_null(2));
+    EXPECT_FALSE(result->is_null(3));
+    EXPECT_EQ(result->get_value<int64_t>(3), 21);
+
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+
+    reader.destroy_query_data_set(result);
+    reader.close();
+}
+
+TEST_F(TsFileReaderTest, SinglePathEmptyInRangeKeepsColumnWithNoRows) {
+    const std::string device = "root.t";
+    ASSERT_EQ(tsfile_writer_->register_timeseries(
+                  device,
+                  MeasurementSchema("v1", TSDataType::INT64, TSEncoding::PLAIN,
+                                    CompressionType::UNCOMPRESSED)),
+              E_OK);
+    TsRecord r1(100, device);
+    r1.add_point("v1", static_cast<int64_t>(1));
+    ASSERT_EQ(tsfile_writer_->write_record(r1), E_OK);
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    std::vector<std::string> paths = {"root.t.v1"};
+    storage::ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(paths, 1000, 1001, result), E_OK);
+    ASSERT_NE(result, nullptr);
+
+    auto metadata = result->get_metadata();
+    ASSERT_EQ(metadata->get_column_count(), 2u);
+    ASSERT_EQ(metadata->get_column_name(1), "time");
+    ASSERT_EQ(metadata->get_column_name(2), "root.t.v1");
+    ASSERT_EQ(metadata->get_column_type(2), TSDataType::INT64);
+
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+
+    reader.destroy_query_data_set(result);
+    reader.close();
+}
+
+TEST_F(TsFileReaderTest, AlignedQueryKeepsTimestampWithOnlyUnselectedValues) {
+    const std::string device = "root.aligned";
+    std::vector<MeasurementSchema*> schemas = {
+        new MeasurementSchema("s", INT64, PLAIN, UNCOMPRESSED),
+        new MeasurementSchema("q", INT32, PLAIN, UNCOMPRESSED),
+        new MeasurementSchema("z", INT32, PLAIN, UNCOMPRESSED)};
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries(device, schemas),
+              E_OK);
+    for (int32_t time : {1, 2, 3}) {
+        TsRecord record(time, device);
+        if (time == 2) {
+            record.add_point("z", time);
+        } else {
+            record.add_point("s", static_cast<int64_t>(time));
+            record.add_point("q", time);
+        }
+        ASSERT_EQ(tsfile_writer_->write_record_aligned(record), E_OK);
+    }
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    std::vector<std::string> paths = {device + ".s", device + ".q"};
+    storage::ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(paths, 2, 2, result), E_OK);
+    ASSERT_NE(result, nullptr);
+    auto metadata = result->get_metadata();
+    ASSERT_EQ(metadata->get_column_count(), 3u);
+    EXPECT_EQ(metadata->get_column_name(2), paths[0]);
+    EXPECT_EQ(metadata->get_column_type(2), INT64);
+    EXPECT_EQ(metadata->get_column_name(3), paths[1]);
+    EXPECT_EQ(metadata->get_column_type(3), INT32);
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(result->get_row_record()->get_timestamp(), 2);
+    EXPECT_TRUE(result->is_null(2));
+    EXPECT_TRUE(result->is_null(3));
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(result);
+    reader.close();
+}
+
+TEST_F(TsFileReaderTest, AllSelectedEmptyInRangeKeepColumnsWithNoRows) {
+    const std::string device = "root.t";
+    ASSERT_EQ(tsfile_writer_->register_timeseries(
+                  device,
+                  MeasurementSchema("v1", TSDataType::INT64, TSEncoding::PLAIN,
+                                    CompressionType::UNCOMPRESSED)),
+              E_OK);
+    ASSERT_EQ(tsfile_writer_->register_timeseries(
+                  device,
+                  MeasurementSchema("v2", TSDataType::INT64, TSEncoding::PLAIN,
+                                    CompressionType::UNCOMPRESSED)),
+              E_OK);
+
+    TsRecord r1(100, device);
+    r1.add_point("v1", static_cast<int64_t>(1));
+    ASSERT_EQ(tsfile_writer_->write_record(r1), E_OK);
+    TsRecord r2(200, device);
+    r2.add_point("v2", static_cast<int64_t>(2));
+    ASSERT_EQ(tsfile_writer_->write_record(r2), E_OK);
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    std::vector<std::string> paths = {"root.t.v1", "root.t.v2"};
+    storage::ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(paths, 1000, 1001, result), E_OK);
+    ASSERT_NE(result, nullptr);
+
+    auto metadata = result->get_metadata();
+    ASSERT_EQ(metadata->get_column_count(), 3u);
+    ASSERT_EQ(metadata->get_column_name(1), "time");
+    ASSERT_EQ(metadata->get_column_name(2), "root.t.v1");
+    ASSERT_EQ(metadata->get_column_name(3), "root.t.v2");
+    ASSERT_EQ(metadata->get_column_type(2), TSDataType::INT64);
+    ASSERT_EQ(metadata->get_column_type(3), TSDataType::INT64);
+
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+
+    reader.destroy_query_data_set(result);
     reader.close();
 }
 
