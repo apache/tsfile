@@ -69,18 +69,18 @@ extern void libtsfile_destroy();
  *    invalidate earlier result sets;
  *  - the lock is recursive, so a callback that re-enters the same reader on
  *    the same thread does not deadlock;
- *  - open() and close() are serialized as well, but close() must not run
- *    while result sets of this reader are still in use: destroy every result
- *    set (destroy_query_data_set()) first.  Calling close() while another
- *    thread iterates a result set - or using a result set after close() -
- *    remains a caller error, not a supported pattern.  open() has the same
- *    effect: it closes the current file and replaces the executors, so it
- *    also invalidates every earlier result set;
+ *  - open() and close() are serialized as well.  Destroy every result set
+ *    (destroy_query_data_set()) before close(): destroying one afterwards is
+ *    safe - it only releases in-memory state and keeps its executor alive -
+ *    but iterating a result set after close() is a caller error, and so is
+ *    close() while another thread iterates.  open() has the same effect: it
+ *    closes the current file and replaces the executors, so it also
+ *    invalidates every earlier result set;
  *  - get_timeseries_metadata() output stays valid only until the next
  *    metadata call on this reader - including one issued by another thread -
- *    so copy it out before issuing another metadata call.  That lifetime
- *    contract is unchanged; the reader lock only makes the calls themselves
- *    race-free.
+ *    so copy it out before issuing another metadata call, or run the call and
+ *    the copy inside with_reader_lock().  That lifetime contract is unchanged;
+ *    the reader lock only makes the calls themselves race-free.
  *
  * If a reader is shared, callers should expect the total throughput to be
  * that of one query at a time; use one TsFileReader per thread when parallel
@@ -127,6 +127,11 @@ class TsFileReader {
      * accessor call and the copy in this helper, so no other thread can reset
      * the memory in between.  The lock is recursive, so @p fn may call back
      * into this reader on the same thread.
+     *
+     * Every other operation on this reader is blocked for the duration of
+     * @p fn, so keep it short and do not let it wait for another thread or for
+     * a different reader: doing so can serialize work unnecessarily or create
+     * a cross-reader lock cycle.
      *
      * @param fn callable returning an int status code
      * @return the value returned by @p fn

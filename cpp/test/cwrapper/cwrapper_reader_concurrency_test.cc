@@ -35,6 +35,7 @@
 #endif
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>

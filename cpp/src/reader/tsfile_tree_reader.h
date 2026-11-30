@@ -28,6 +28,16 @@
 
 namespace storage {
 
+/**
+ * @brief Tree-model facade over TsFileReader.
+ *
+ * @note Concurrency: this class delegates to one TsFileReader, so a shared
+ *       TsFileTreeReader has the same serialized concurrency semantics (see
+ *       TsFileReader).  Views returned by get_timeseries_metadata() follow the
+ *       underlying reader's lifetime contract: they are invalidated by the
+ *       next metadata call on any thread.  Use TsFileReader directly when you
+ *       need with_reader_lock() to copy such a view safely.
+ */
 class TsFileTreeReader {
    public:
     TsFileTreeReader();
