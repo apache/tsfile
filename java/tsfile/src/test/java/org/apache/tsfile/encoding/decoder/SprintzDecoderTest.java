@@ -628,4 +628,123 @@ public class SprintzDecoderTest {
       }
     }
   }
+
+  @Test
+  public void testIntIntMinResidual() throws IOException {
+    // With the FIRE predictor reset at the start of a block, the first
+    // prediction equals the previous value, so 0 -> Integer.MIN_VALUE is a
+    // residual of exactly Integer.MIN_VALUE: the one residual the classic
+    // ZigZag mapping cannot represent, encoded as the 0xFFFFFFFF sentinel.
+    Encoder encoder = new IntSprintzEncoder();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    List<Integer> values = new ArrayList<>();
+    values.add(0);
+    values.add(Integer.MIN_VALUE);
+    for (int i = 1; i <= 7; i++) {
+      values.add(i);
+    }
+    // A trailing value keeps the final block short so hasNext() drains it.
+    values.add(42);
+    for (int value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    Decoder decoder = new IntSprintzDecoder();
+    for (int i = 0; i < values.size(); i++) {
+      if (decoder.hasNext(buffer)) {
+        assertEquals(values.get(i).intValue(), decoder.readInt(buffer));
+      } else {
+        fail("missing value at index " + i);
+      }
+    }
+    if (decoder.hasNext(buffer)) {
+      fail("extra values remain");
+    }
+  }
+
+  @Test
+  public void testLongIntMinResidual() throws IOException {
+    // Integer.MIN_VALUE analog: the 0xFFFFFFFFFFFFFFFF sentinel must decode
+    // back to Long.MIN_VALUE.
+    Encoder encoder = new LongSprintzEncoder();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    List<Long> values = new ArrayList<>();
+    values.add(0L);
+    values.add(Long.MIN_VALUE);
+    for (long i = 1; i <= 7; i++) {
+      values.add(i);
+    }
+    values.add(42L);
+    for (long value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    Decoder decoder = new LongSprintzDecoder();
+    for (int i = 0; i < values.size(); i++) {
+      if (decoder.hasNext(buffer)) {
+        assertEquals(values.get(i).longValue(), decoder.readLong(buffer));
+      } else {
+        fail("missing value at index " + i);
+      }
+    }
+    if (decoder.hasNext(buffer)) {
+      fail("extra values remain");
+    }
+  }
+
+  @Test
+  public void testIntWideRangeRoundTrip() throws IOException {
+    Encoder encoder = new IntSprintzEncoder();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    List<Integer> values = new ArrayList<>();
+    for (int r = 0; r < 1000; r++) {
+      int v = (int) ((long) r * 2654435761L);
+      values.add(v);
+      encoder.encode(v, baos);
+    }
+    encoder.flush(baos);
+
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    Decoder decoder = new IntSprintzDecoder();
+    for (int i = 0; i < values.size(); i++) {
+      if (decoder.hasNext(buffer)) {
+        assertEquals(values.get(i).intValue(), decoder.readInt(buffer));
+      } else {
+        fail("missing value at index " + i);
+      }
+    }
+    if (decoder.hasNext(buffer)) {
+      fail("extra values remain");
+    }
+  }
+
+  @Test
+  public void testLongWideRangeRoundTrip() throws IOException {
+    Encoder encoder = new LongSprintzEncoder();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    List<Long> values = new ArrayList<>();
+    for (int r = 0; r < 1000; r++) {
+      long v = (long) r * 0x9E3779B97F4A7C15L;
+      values.add(v);
+      encoder.encode(v, baos);
+    }
+    encoder.flush(baos);
+
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    Decoder decoder = new LongSprintzDecoder();
+    for (int i = 0; i < values.size(); i++) {
+      if (decoder.hasNext(buffer)) {
+        assertEquals(values.get(i).longValue(), decoder.readLong(buffer));
+      } else {
+        fail("missing value at index " + i);
+      }
+    }
+    if (decoder.hasNext(buffer)) {
+      fail("extra values remain");
+    }
+  }
 }

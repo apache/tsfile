@@ -122,6 +122,7 @@ enum class ValueProfile {
     TS2DIFF_MPN0,
     RLE_OVERFLOW,
     SPRINTZ,
+    SPRINTZ_WIDE,
     RUNS,
     STRINGS,
     DICT_HIGH,
@@ -158,6 +159,8 @@ const char* ProfileName(ValueProfile profile) {
             return "RLE_OVERFLOW";
         case ValueProfile::SPRINTZ:
             return "SPRINTZ";
+        case ValueProfile::SPRINTZ_WIDE:
+            return "SPRINTZ_WIDE";
         case ValueProfile::RUNS:
             return "RUNS";
         case ValueProfile::STRINGS:
@@ -359,13 +362,19 @@ int RleOverflowIndex(int row) {
     return index < 24 ? index : index - 24;
 }
 
-// SPRINTZ predicts from first-order differences of the stored integers; a
-// block spanning INT_MIN and INT_MAX overflows the predictor, so this profile
-// stays inside a safe range. Streaming numeric extremes are covered under the
-// other encodings.
+// SPRINTZ predicts from first-order differences of the stored integers. The
+// SPRINTZ profile stays inside the FIRE predictor's comfortable range;
+// SPRINTZ_WIDE covers the full INT32/INT64 range, including 0 -> INT_MIN,
+// whose residual is the single value the ZigZag mapping represents with the
+// 0xFF..FF sentinel, plus residuals that need the full 32/64-bit width.
 const int32_t kSprintzIntValues[] = {
     0,       1,         -1,         7,  -8, 1024, -1024, 123456,
     -654321, 100000000, -100000000, 42, 42, 0,    -8,    2048,
+};
+
+const int32_t kSprintzWideIntValues[] = {
+    0,    INT32_MIN, INT32_MAX, 1,  -1,        7,       -8,        INT32_MIN,
+    1024, INT32_MAX, -1024,     42, INT32_MIN, -654321, INT32_MAX, 0,
 };
 
 const int64_t kSprintzLongValues[] = {
@@ -385,6 +394,12 @@ const int64_t kSprintzLongValues[] = {
     0LL,
     -8LL,
     2048LL,
+};
+
+const int64_t kSprintzWideLongValues[] = {
+    0LL,       INT64_MIN, INT64_MAX, 1LL,       -1LL,    7LL,
+    -8LL,      INT64_MIN, 1024LL,    INT64_MAX, -1024LL, 42LL,
+    INT64_MIN, -654321LL, INT64_MAX, 0LL,
 };
 
 const uint32_t kSprintzFloatBits[] = {
@@ -518,6 +533,9 @@ int32_t IntValue(const FixtureCase& fixture_case, int row) {
     if (fixture_case.profile == ValueProfile::SPRINTZ) {
         return IntAt(kSprintzIntValues, row);
     }
+    if (fixture_case.profile == ValueProfile::SPRINTZ_WIDE) {
+        return IntAt(kSprintzWideIntValues, row);
+    }
     return IntAt(kIntValues, row);
 }
 
@@ -529,6 +547,11 @@ int64_t LongValue(const FixtureCase& fixture_case, int row) {
         const size_t count =
             sizeof(kSprintzLongValues) / sizeof(kSprintzLongValues[0]);
         return kSprintzLongValues[static_cast<size_t>(row) % count];
+    }
+    if (fixture_case.profile == ValueProfile::SPRINTZ_WIDE) {
+        const size_t count =
+            sizeof(kSprintzWideLongValues) / sizeof(kSprintzWideLongValues[0]);
+        return kSprintzWideLongValues[static_cast<size_t>(row) % count];
     }
     const size_t count = sizeof(kLongValues) / sizeof(kLongValues[0]);
     return kLongValues[static_cast<size_t>(row) % count];
@@ -712,9 +735,9 @@ bool ParseProfile(const std::string& value, ValueProfile& out) {
     static const ValueProfile kProfiles[] = {
         ValueProfile::DEFAULT,      ValueProfile::TS2DIFF,
         ValueProfile::TS2DIFF_MPN0, ValueProfile::SPRINTZ,
-        ValueProfile::RLE_OVERFLOW, ValueProfile::RUNS,
-        ValueProfile::STRINGS,      ValueProfile::DICT_HIGH,
-        ValueProfile::BLOB,
+        ValueProfile::SPRINTZ_WIDE, ValueProfile::RLE_OVERFLOW,
+        ValueProfile::RUNS,         ValueProfile::STRINGS,
+        ValueProfile::DICT_HIGH,    ValueProfile::BLOB,
     };
     for (ValueProfile profile : kProfiles) {
         if (upper == ProfileName(profile)) {
