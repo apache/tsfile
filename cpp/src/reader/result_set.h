@@ -22,8 +22,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include "common/row_record.h"
 #include "common/tsblock/tsblock.h"
@@ -98,11 +101,45 @@ class ResultSetIterator;
  * @note When using the tree model and the filter is not a global time filter,
  * it should be QDSWithTimeGenerator.
  * @note If the query uses the table model, the cast should be TableResultSet
+ *
+ * @par Thread safety
+ * A result set returned by TsFileReader reads lazily from the reader's shared
+ * file source and executor state.  Such a result set is bound to the reader's
+ * lock (set_reader_lock()) and every next()/get_next_tsblock()/close() call
+ * acquires that lock, so operations on result sets of the same reader are
+ * serialized with each other and with new queries on that reader.  A single
+ * result set must still be advanced by one thread at a time: concurrent
+ * next() calls are safe but interleave their rows.  A result set is invalid
+ * once the reader that produced it is closed; destroy result sets before
+ * calling TsFileReader::close().
  */
 class ResultSet : std::enable_shared_from_this<ResultSet> {
    public:
     ResultSet() {}
     virtual ~ResultSet() {}
+    /**
+     * @brief Bind this result set to the lock that guards the reader state it
+     * reads from.
+     *
+     * TsFileReader calls this on every result set it returns.  Result sets
+     * built directly on a TsFileExecutor (a lower-level API) are unbound and
+     * are not thread-safe.
+     */
+    void set_reader_lock(std::shared_ptr<std::recursive_mutex> reader_lock) {
+        reader_lock_ = std::move(reader_lock);
+    }
+    /**
+     * @brief Keep an internal object of the producing reader alive for as long
+     * as this result set exists.
+     *
+     * A table result set borrows the metadata querier and file reader owned by
+     * the reader's table executor.  Keeping that executor alive prevents the
+     * result set from dangling when a later query replaces the executor (for
+     * example when it uses a different batch size).
+     */
+    void set_keep_alive(std::shared_ptr<void> keep_alive) {
+        keep_alive_ = std::move(keep_alive);
+    }
     /**
      * @brief Get the next row of the result set
      *
@@ -212,6 +249,35 @@ class ResultSet : std::enable_shared_from_this<ResultSet> {
     virtual void close() = 0;
 
    protected:
+    /**
+     * @brief Acquires the reader lock bound to this result set for the
+     * lifetime of one operation.
+     *
+     * Subclasses wrap next()/get_next_tsblock()/close() in this guard.  It is
+     * a no-op for unbound result sets (those built directly on an executor).
+     */
+    class ReadLock {
+       public:
+        explicit ReadLock(ResultSet* result_set) : result_set_(result_set) {
+            if (result_set_ != nullptr &&
+                result_set_->reader_lock_ != nullptr) {
+                result_set_->reader_lock_->lock();
+                locked_ = true;
+            }
+        }
+        ~ReadLock() {
+            if (locked_) {
+                result_set_->reader_lock_->unlock();
+            }
+        }
+        ReadLock(const ReadLock&) = delete;
+        ReadLock& operator=(const ReadLock&) = delete;
+
+       private:
+        ResultSet* result_set_;
+        bool locked_ = false;
+    };
+
     struct CaseInsensitiveHash {
         std::size_t operator()(const std::string& str) const {
             std::string lowerStr = str;
@@ -240,6 +306,9 @@ class ResultSet : std::enable_shared_from_this<ResultSet> {
         index_lookup_;
     RowRecord* row_record_ = nullptr;
     common::PageArena pa_;
+    // Set by TsFileReader; see set_reader_lock()/set_keep_alive().
+    std::shared_ptr<std::recursive_mutex> reader_lock_;
+    std::shared_ptr<void> keep_alive_;
 };
 
 template <>

@@ -125,6 +125,7 @@ TsFileReader::TsFileReader()
 TsFileReader::~TsFileReader() { close(); }
 
 int TsFileReader::open(const std::string& file_path) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     std::unique_ptr<LocalRandomAccessReadFile> read_file(
         new LocalRandomAccessReadFile());
     int ret = E_OK;
@@ -139,6 +140,7 @@ int TsFileReader::open(const std::string& file_path) {
 }
 
 int TsFileReader::open(std::unique_ptr<RandomAccessReadFile> read_file) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (read_file == nullptr || !read_file->is_opened()) {
         return E_INVALID_ARG;
     }
@@ -163,7 +165,10 @@ int TsFileReader::open_source(std::unique_ptr<RandomAccessReadFile> read_file,
     return ret;
 }
 
-unsigned char TsFileReader::get_file_version() const { return file_version_; }
+unsigned char TsFileReader::get_file_version() const {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
+    return file_version_;
+}
 
 int TsFileReader::ensure_table_query_executor(int batch_size) {
     if (table_query_executor_ != nullptr &&
@@ -171,27 +176,24 @@ int TsFileReader::ensure_table_query_executor(int batch_size) {
         return E_OK;
     }
 
-    if (table_query_executor_ != nullptr) {
-        delete table_query_executor_;
-        table_query_executor_ = nullptr;
-    }
-
+    // Replace the executor instead of deleting it: a result set produced by
+    // the previous executor keeps it alive through set_keep_alive(), so
+    // replacing here can never dangle an existing result set.
     table_query_executor_ =
-        new TableQueryExecutor(read_file_.get(), batch_size);
+        std::make_shared<TableQueryExecutor>(read_file_.get(), batch_size);
     table_query_executor_batch_size_ = batch_size;
     return E_OK;
 }
 
 int TsFileReader::close() {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     int ret = E_OK;
     if (tsfile_executor_ != nullptr) {
         delete tsfile_executor_;
         tsfile_executor_ = nullptr;
     }
-    if (table_query_executor_ != nullptr) {
-        delete table_query_executor_;
-        table_query_executor_ = nullptr;
-    }
+    table_query_executor_.reset();
+    table_query_executor_batch_size_ = -1;
     if (read_file_ != nullptr) {
         read_file_->close();
         read_file_.reset();
@@ -200,15 +202,36 @@ int TsFileReader::close() {
     return ret;
 }
 
+void TsFileReader::bind_result_set(ResultSet* result_set,
+                                   bool from_table_executor) {
+    if (result_set == nullptr) {
+        return;
+    }
+    result_set->set_reader_lock(reader_lock_);
+    if (from_table_executor) {
+        // The table result set borrows
+        // table_query_executor_->meta_data_querier_ and its TsFileIOReader.
+        // Keep the executor alive for the result-set lifetime so a later query
+        // with another batch size cannot dangle it.
+        result_set->set_keep_alive(table_query_executor_);
+    }
+}
+
 int TsFileReader::query(QueryExpression* qe, ResultSet*& ret_qds) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
-    return tsfile_executor_->execute(qe, ret_qds);
+    const int ret = tsfile_executor_->execute(qe, ret_qds);
+    if (ret == E_OK) {
+        bind_result_set(ret_qds, /*from_table_executor=*/false);
+    }
+    return ret;
 }
 
 int TsFileReader::query(std::vector<std::string>& path_list, int64_t start_time,
                         int64_t end_time, ResultSet*& result_set) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -224,6 +247,9 @@ int TsFileReader::query(std::vector<std::string>& path_list, int64_t start_time,
     QueryExpression* query_expression =
         QueryExpression::create(path_list_vec, exp);
     ret = tsfile_executor_->execute(query_expression, result_set);
+    if (ret == E_OK) {
+        bind_result_set(result_set, /*from_table_executor=*/false);
+    }
     return ret;
 }
 
@@ -249,6 +275,7 @@ int TsFileReader::query(const std::string& table_name,
                         int64_t start_time, int64_t end_time, int offset,
                         int limit, ResultSet*& result_set, Filter* tag_filter,
                         int batch_size) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -274,11 +301,15 @@ int TsFileReader::query(const std::string& table_name,
     ret = table_query_executor_->query(to_lower(table_name), columns_names,
                                        time_filter, tag_filter, nullptr, offset,
                                        limit, result_set);
+    if (ret == E_OK) {
+        bind_result_set(result_set, /*from_table_executor=*/true);
+    }
     return ret;
 }
 
 int TsFileReader::queryByRow(std::vector<std::string>& path_list, int offset,
                              int limit, ResultSet*& result_set) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -291,12 +322,16 @@ int TsFileReader::queryByRow(std::vector<std::string>& path_list, int offset,
         QueryExpression::create(path_list_vec, nullptr);
     ret =
         tsfile_executor_->execute(query_expression, result_set, offset, limit);
+    if (ret == E_OK) {
+        bind_result_set(result_set, /*from_table_executor=*/false);
+    }
     return ret;
 }
 
 int TsFileReader::prepare_series(const FileGeneration& generation,
                                  const PreparedLocator& locator,
                                  std::shared_ptr<PreparedSeries>& prepared) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -307,6 +342,7 @@ int TsFileReader::prepare_series(
     const FileGeneration& generation, const PreparedLocator& locator,
     const std::shared_ptr<PreparedSeries>& aligned_time_owner,
     std::shared_ptr<PreparedSeries>& prepared) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -317,6 +353,7 @@ int TsFileReader::prepare_series(
 int TsFileReader::prepare_table_series(
     const std::string& table_name, const std::string& column_name,
     Filter* tag_filter, std::shared_ptr<PreparedSeries>& prepared) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     int ret = E_OK;
     prepared.reset();
     if (read_file_ == nullptr || tsfile_executor_ == nullptr) {
@@ -432,33 +469,44 @@ int TsFileReader::query_prepared(
     const std::shared_ptr<PreparedSeries>& prepared, int64_t start_time,
     int64_t end_time, int offset, int limit, ResultSet*& result_set,
     uint32_t block_rows) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
     if (prepared == nullptr || prepared->index() == nullptr) {
         return E_INVALID_ARG;
     }
-    return tsfile_executor_->execute_prepared(
+    const int ret = tsfile_executor_->execute_prepared(
         prepared, start_time, end_time, offset, limit,
         prepared->index()->get_measurement_name().to_std_string(), result_set,
         block_rows);
+    if (ret == E_OK) {
+        bind_result_set(result_set, /*from_table_executor=*/false);
+    }
+    return ret;
 }
 
 int TsFileReader::query_prepared_multi(
     const std::vector<std::shared_ptr<PreparedSeries>>& prepared,
     int64_t start_time, int64_t end_time, int offset, int limit,
     ResultSet*& result_set, uint32_t block_rows) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
-    return tsfile_executor_->execute_prepared_multi(
+    const int ret = tsfile_executor_->execute_prepared_multi(
         prepared, start_time, end_time, offset, limit, result_set, block_rows);
+    if (ret == E_OK) {
+        bind_result_set(result_set, /*from_table_executor=*/false);
+    }
+    return ret;
 }
 
 int TsFileReader::queryByRow(const std::string& table_name,
                              const std::vector<std::string>& column_names,
                              int offset, int limit, ResultSet*& result_set,
                              Filter* tag_filter, int batch_size) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -477,12 +525,16 @@ int TsFileReader::queryByRow(const std::string& table_name,
                                        /*time_filter=*/nullptr, tag_filter,
                                        /*field_filter=*/nullptr, offset, limit,
                                        result_set);
+    if (ret == E_OK) {
+        bind_result_set(result_set, /*from_table_executor=*/true);
+    }
     return ret;
 }
 
 int TsFileReader::query_table_on_tree(
     const std::vector<std::string>& measurement_names, int64_t star_time,
     int64_t end_time, ResultSet*& result_set) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -565,10 +617,14 @@ int TsFileReader::query_table_on_tree(
     ret = table_query_executor_->query_on_tree(
         satisfied_device_ids, columns_names, measurement_names_to_query,
         time_filter, result_set);
+    if (ret == E_OK) {
+        bind_result_set(result_set, /*from_table_executor=*/true);
+    }
     return ret;
 }
 
 void TsFileReader::destroy_query_data_set(storage::ResultSet* qds) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         // The executor is gone after close(). The result set object still
         // needs freeing; this is safe because the caller has already called
@@ -582,6 +638,7 @@ void TsFileReader::destroy_query_data_set(storage::ResultSet* qds) {
 
 std::vector<std::shared_ptr<IDeviceID>> TsFileReader::get_all_devices(
     std::string table_name) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     std::vector<std::shared_ptr<IDeviceID>> device_ids;
     // The error code is ignored to preserve the legacy interface.
     // New code should use the error-reporting overload and check its return
@@ -593,6 +650,7 @@ std::vector<std::shared_ptr<IDeviceID>> TsFileReader::get_all_devices(
 int TsFileReader::get_all_devices(
     std::string table_name,
     std::vector<std::shared_ptr<IDeviceID>>& device_ids) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     device_ids.clear();
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
@@ -617,17 +675,20 @@ int TsFileReader::get_all_devices(
 }
 
 std::vector<std::shared_ptr<IDeviceID>> TsFileReader::get_all_device_ids() {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     std::vector<std::shared_ptr<IDeviceID>> device_ids;
     get_all_devices(device_ids);
     return device_ids;
 }
 
 std::vector<std::shared_ptr<IDeviceID>> TsFileReader::get_all_devices() {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     return get_all_device_ids();
 }
 
 int TsFileReader::get_all_devices(
     std::vector<std::shared_ptr<IDeviceID>>& device_ids) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     device_ids.clear();
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
@@ -746,6 +807,7 @@ int read_chunk_header_codec(RandomAccessReadFile* read_file,
 int TsFileReader::get_timeseries_schema(
     std::shared_ptr<IDeviceID> device_id,
     std::vector<MeasurementSchema>& result) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     int ret = E_OK;
     std::vector<ITimeseriesIndex*> timeseries_indexs;
     PageArena pa;
@@ -827,6 +889,7 @@ int TsFileReader::get_timeseries_metadata_impl(
 
 DeviceTimeseriesMetadataMap TsFileReader::get_timeseries_metadata(
     const std::vector<std::shared_ptr<IDeviceID>>& device_ids) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     DeviceTimeseriesMetadataMap result;
     // The error code is ignored to preserve the legacy interface.
     // New code should use the error-reporting overload and check its return
@@ -838,6 +901,7 @@ DeviceTimeseriesMetadataMap TsFileReader::get_timeseries_metadata(
 int TsFileReader::get_timeseries_metadata(
     const std::vector<std::shared_ptr<IDeviceID>>& device_ids,
     DeviceTimeseriesMetadataMap& result) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     result.clear();
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
@@ -872,6 +936,7 @@ int TsFileReader::get_timeseries_metadata(
 }
 
 DeviceTimeseriesMetadataMap TsFileReader::get_timeseries_metadata() {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     DeviceTimeseriesMetadataMap result;
     // The error code is ignored to preserve the legacy interface.
     // New code should use the error-reporting overload and check its return
@@ -881,6 +946,7 @@ DeviceTimeseriesMetadataMap TsFileReader::get_timeseries_metadata() {
 }
 
 int TsFileReader::get_timeseries_metadata(DeviceTimeseriesMetadataMap& result) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     result.clear();
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
@@ -929,6 +995,7 @@ int TsFileReader::get_timeseries_metadata(DeviceTimeseriesMetadataMap& result) {
 }
 
 TsFileProperties TsFileReader::get_tsfile_properties() {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     if (tsfile_executor_ == nullptr) {
         return TsFileProperties();
     }
@@ -945,6 +1012,7 @@ ResultSet* TsFileReader::read_timeseries(
 
 std::shared_ptr<TableSchema> TsFileReader::get_table_schema(
     const std::string& table_name) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     std::shared_ptr<TableSchema> table_schema;
     // Errors are reduced to nullptr to preserve the legacy interface.
     // New code should use the error-reporting overload and check its return
@@ -957,6 +1025,7 @@ std::shared_ptr<TableSchema> TsFileReader::get_table_schema(
 
 int TsFileReader::get_table_schema(const std::string& table_name,
                                    std::shared_ptr<TableSchema>& table_schema) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     table_schema.reset();
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
@@ -974,6 +1043,7 @@ int TsFileReader::get_table_schema(const std::string& table_name,
 
 std::vector<std::shared_ptr<TableSchema>>
 TsFileReader::get_all_table_schemas() {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     std::vector<std::shared_ptr<TableSchema>> table_schemas;
     // The error code is ignored to preserve the legacy interface.
     // New code should use the error-reporting overload and check its return
@@ -984,6 +1054,7 @@ TsFileReader::get_all_table_schemas() {
 
 int TsFileReader::get_all_table_schemas(
     std::vector<std::shared_ptr<TableSchema>>& table_schemas) {
+    std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
     table_schemas.clear();
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;

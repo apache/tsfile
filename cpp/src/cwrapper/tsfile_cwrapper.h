@@ -586,6 +586,12 @@ TsFileWriter tsfile_writer_new_with_memory_threshold(WriteFile file,
  * @return TsFileReader Valid handle on success, NULL on failure.
  *
  * @note Call tsfile_reader_close() to release resources.
+ * @note A reader handle may be shared by several threads.  Every operation on
+ *       the reader, and every next()/get_next_tsblock()/close() call on a
+ *       result set it returned, is serialized on one internal per-reader
+ *       lock: concurrent use is safe but does not run in parallel.  Advance
+ *       one result set from one thread at a time, and close every result set
+ *       before calling tsfile_reader_close().
  */
 
 TsFileReader tsfile_reader_new(const char* pathname, ERRNO* err_code);
