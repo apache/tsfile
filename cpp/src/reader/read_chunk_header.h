@@ -28,12 +28,21 @@
 
 namespace storage {
 
+// Upper bound for a chunk-header read window. A valid header embeds the
+// measurement name, so the window has to grow with the name; this cap keeps a
+// corrupt length field from driving an arbitrarily large read/allocation. It
+// matches the CLI sketch-layout probe limit (kMaxHeaderProbeBytes in
+// cpp/tools/commands/sketch_layout.cc).
+constexpr int32_t kMaxChunkHeaderWindow = 1 << 20;
+
 // A serialized chunk header embeds the measurement name verbatim
 // (chunk_type, var_str measurement_name, data_size, data_type, compression,
 // encoding), so the header grows with the name and a long name can exceed any
 // fixed read window. This reads and deserializes the chunk header at @p offset,
 // starting from @p buf_size bytes and doubling the window while deserialization
-// reports that more bytes are needed, up to the end of the file.
+// reports that more bytes are needed, up to the end of the file and to
+// kMaxChunkHeaderWindow. A header that does not fit is reported as truncated
+// rather than read into an unbounded buffer.
 //
 // @p buf is a caller-owned, non-null buffer of @p buf_size (> 0) bytes.
 // mem_realloc() may move it, so the helper writes the final pointer back; the
@@ -59,7 +68,9 @@ inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
         return common::E_TSFILE_CORRUPTED;
     }
     const int64_t remaining = file_size - offset;
-    const int64_t max_window = std::numeric_limits<int32_t>::max();
+    const int64_t max_window =
+        UTIL_MIN(static_cast<int64_t>(std::numeric_limits<int32_t>::max()),
+                 static_cast<int64_t>(kMaxChunkHeaderWindow));
     int64_t want = buf_size;
     int ret = common::E_OK;
     while (true) {
@@ -91,7 +102,8 @@ inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
             return ret;
         }
         // The header needs more bytes than this window holds. If the window
-        // already covers the rest of the file, the file is corrupt.
+        // already covers the rest of the file or the window cap, it cannot be
+        // a complete header: report it as truncated instead of reading more.
         if (window >= remaining || window >= max_window) {
             return ret;
         }

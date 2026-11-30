@@ -83,9 +83,9 @@ class LongMeasurementNameTest : public ::testing::Test {
         ASSERT_EQ(E_OK, file.create(file_name, flags, 0666));
     }
 
-    // Table model: a short TAG column followed by a FIELD column whose name has
-    // @p name_len characters. The FIELD chunk header is what used to overflow
-    // the reader's fixed read window.
+    // Table model: a short TAG column, a FIELD column whose name has
+    // @p name_len characters, and a second short FIELD column. The long FIELD
+    // chunk header is what used to overflow the reader's fixed read window.
     void check_table_field_name(size_t name_len) {
         const std::string long_name = make_name(name_len);
         const std::string file_name = make_file_name(name_len);
@@ -101,6 +101,10 @@ class LongMeasurementNameTest : public ::testing::Test {
         measurement_schemas.emplace_back(new MeasurementSchema(
             long_name, TSDataType::INT64, TSEncoding::PLAIN,
             CompressionType::UNCOMPRESSED));
+        column_categories.emplace_back(ColumnCategory::FIELD);
+        measurement_schemas.emplace_back(
+            new MeasurementSchema("s1", TSDataType::INT64, TSEncoding::PLAIN,
+                                  CompressionType::UNCOMPRESSED));
         column_categories.emplace_back(ColumnCategory::FIELD);
         std::unique_ptr<TableSchema> table_schema(
             new TableSchema("t", measurement_schemas, column_categories));
@@ -119,6 +123,8 @@ class LongMeasurementNameTest : public ::testing::Test {
                 ASSERT_EQ(E_OK, tablet.add_value(i, "tag0", literal_str));
                 ASSERT_EQ(E_OK, tablet.add_value(i, long_name,
                                                  static_cast<int64_t>(i)));
+                ASSERT_EQ(E_OK, tablet.add_value(
+                                    i, "s1", static_cast<int64_t>(100 + i)));
             }
             ASSERT_EQ(E_OK, writer.write_table(tablet));
             ASSERT_EQ(E_OK, writer.flush());
@@ -128,7 +134,7 @@ class LongMeasurementNameTest : public ::testing::Test {
         TsFileReader reader;
         ASSERT_EQ(E_OK, reader.open(file_name));
         ResultSet* result_set = nullptr;
-        std::vector<std::string> columns{long_name};
+        std::vector<std::string> columns{long_name, "s1"};
         ASSERT_EQ(E_OK, reader.query("t", columns, 0, kRows, result_set));
         auto* table_result_set = static_cast<TableResultSet*>(result_set);
         ASSERT_NE(table_result_set, nullptr);
@@ -136,6 +142,9 @@ class LongMeasurementNameTest : public ::testing::Test {
         bool has_next = false;
         while (table_result_set->next(has_next) == E_OK && has_next) {
             ASSERT_EQ(table_result_set->get_value<int64_t>(long_name), row_num);
+            // The sibling column after the long-named chunk must stay readable.
+            ASSERT_EQ(table_result_set->get_value<int64_t>("s1"),
+                      100 + row_num);
             row_num++;
         }
         ASSERT_EQ(row_num, kRows);
@@ -146,8 +155,9 @@ class LongMeasurementNameTest : public ::testing::Test {
 
     // Table model: a TAG column with a long name. Tag values are resolved from
     // the device id instead of a value chunk, so this covers schema lookup and
-    // tag-filter resolution with a long name; the long chunk header itself is
-    // covered by the FIELD column case above.
+    // tag-filter resolution with a long name. It passes without the reader fix;
+    // it is coverage for long tag names, not evidence of the chunk-header bug
+    // (the FIELD column case above is the regression case).
     void check_table_tag_name(size_t name_len) {
         const std::string long_name = make_name(name_len);
         const std::string file_name = make_file_name(name_len);

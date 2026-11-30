@@ -825,6 +825,15 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
         return E_TSFILE_CORRUPTED;
     }
 
+    // A failed allocation during the scan says nothing about the file: do not
+    // treat it as a corrupt tail and truncate a valid file. Fail the recovery
+    // and leave the file untouched.
+    if (ret == common::E_OOM) {
+        truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
+        reader.close();
+        return ret;
+    }
+
     flush_chunk_group();
     get_schema()->finalize_table_schemas();
     reader.close();

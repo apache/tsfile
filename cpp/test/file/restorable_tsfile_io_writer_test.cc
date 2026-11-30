@@ -196,6 +196,34 @@ TEST_F(RestorableTsFileIOWriterTest,
     ASSERT_EQ(reader.close(), E_OK);
 }
 
+// A memory failure during the self-check scan must fail the recovery instead of
+// being mistaken for a corrupt tail and truncating a valid file.
+TEST_F(RestorableTsFileIOWriterTest, OomDuringSelfCheckDoesNotTruncate) {
+    std::string long_name(4096, 'n');
+    {
+        TsFileWriter tw;
+        ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        ASSERT_EQ(
+            tw.register_timeseries("d1", MeasurementSchema(long_name, INT64)),
+            E_OK);
+        TsRecord r1(1, "d1");
+        r1.add_point(long_name, static_cast<int64_t>(11));
+        ASSERT_EQ(tw.write_record(r1), E_OK);
+        ASSERT_EQ(tw.flush(), E_OK);
+        ASSERT_EQ(tw.close(), E_OK);
+    }
+    CorruptCurrentFileTail(3);
+    const int64_t size_before = GetCurrentFileSize();
+
+    RestorableTsFileIOWriter rw;
+    // The long-name chunk header forces the self-check read window to grow,
+    // which is the first mem_realloc() on this path.
+    common::TEST_fail_next_mem_realloc();
+    EXPECT_EQ(common::E_OOM, rw.open(file_name_, true));
+    EXPECT_EQ(GetCurrentFileSize(), size_before);
+    EXPECT_EQ(rw.get_truncated_size(), TSFILE_CHECK_INCOMPATIBLE);
+}
+
 TEST_F(RestorableTsFileIOWriterTest, OpenEmptyFile) {
     RestorableTsFileIOWriter writer;
     ASSERT_EQ(writer.open(file_name_, true), E_OK);
