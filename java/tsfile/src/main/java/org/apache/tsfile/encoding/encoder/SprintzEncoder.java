@@ -89,11 +89,13 @@ public abstract class SprintzEncoder extends Encoder {
     long retainedValuesSize = 0;
     for (Object value : values) {
       if (value instanceof Integer integerValue) {
-        if (integerValue < -128 || integerValue > 127) {
+        if (integerValue < RamUsageEstimator.INTEGER_CACHE_MIN_VALUE
+            || integerValue > RamUsageEstimator.INTEGER_CACHE_MAX_VALUE) {
           retainedValuesSize += RamUsageEstimator.shallowSizeOfInstance(valueType);
         }
       } else if (value instanceof Long longValue) {
-        if (longValue < -128 || longValue > 127) {
+        if (longValue < RamUsageEstimator.LONG_CACHE_MIN_VALUE
+            || longValue > RamUsageEstimator.LONG_CACHE_MAX_VALUE) {
           retainedValuesSize += RamUsageEstimator.sizeOf(longValue);
         }
       } else if (value != null) {

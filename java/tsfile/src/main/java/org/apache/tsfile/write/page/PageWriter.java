@@ -284,9 +284,9 @@ public class PageWriter {
         + RamUsageEstimator.sizeOf(timeOut.getBuf())
         + RamUsageEstimator.shallowSizeOf(valueOut)
         + RamUsageEstimator.sizeOf(valueOut.getBuf())
-        + timeEncoder.getRetainedSizeInBytes()
-        + valueEncoder.getRetainedSizeInBytes()
-        + statistics.getRetainedSizeInBytes();
+        + (timeEncoder == null ? 0 : timeEncoder.getRetainedSizeInBytes())
+        + (valueEncoder == null ? 0 : valueEncoder.getRetainedSizeInBytes())
+        + (statistics == null ? 0 : statistics.getRetainedSizeInBytes());
   }
 
   /** reset this page */

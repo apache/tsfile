@@ -46,7 +46,12 @@ public class LongRleEncoder extends RleEncoder<Long> {
 
   @Override
   public void encode(long value, ByteArrayOutputStream out) {
-    recordValueForRetainedSize(value, value < -128 || value > 127 ? BOXED_VALUE_SIZE : 0);
+    recordValueForRetainedSize(
+        value,
+        value < RamUsageEstimator.LONG_CACHE_MIN_VALUE
+                || value > RamUsageEstimator.LONG_CACHE_MAX_VALUE
+            ? BOXED_VALUE_SIZE
+            : 0);
   }
 
   /**

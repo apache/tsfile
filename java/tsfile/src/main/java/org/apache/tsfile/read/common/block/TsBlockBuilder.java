@@ -41,9 +41,6 @@ public class TsBlockBuilder {
 
   private static final long INSTANCE_SIZE =
       RamUsageEstimator.shallowSizeOfInstance(TsBlockBuilder.class);
-  private static final long SHARED_STATUS_SIZE =
-      RamUsageEstimator.shallowSizeOfInstance(TsBlockBuilderStatus.class);
-
   // We choose default initial size to be 8 for TsBlockBuilder and ColumnBuilder
   // so the underlying data is larger than the object overhead, and the size is power of 2.
   //
@@ -238,7 +235,7 @@ public class TsBlockBuilder {
     for (ColumnBuilder columnBuilder : valueColumnBuilders) {
       retainedSizeInBytes += columnBuilder.getRetainedSizeInBytes();
     }
-    return retainedSizeInBytes - valueColumnBuilders.length * SHARED_STATUS_SIZE;
+    return retainedSizeInBytes + RamUsageEstimator.shallowSizeOf(tsBlockBuilderStatus);
   }
 
   public TsBlock build() {

@@ -72,7 +72,8 @@ public class IntZigzagEncoder extends Encoder {
   public void encode(int value, ByteArrayOutputStream out) {
     values.add(value);
     maximumValuesSize = Math.max(maximumValuesSize, values.size());
-    if (value < -128 || value > 127) {
+    if (value < RamUsageEstimator.INTEGER_CACHE_MIN_VALUE
+        || value > RamUsageEstimator.INTEGER_CACHE_MAX_VALUE) {
       currentValuesRetainedSize += BOXED_VALUE_SIZE;
     }
   }

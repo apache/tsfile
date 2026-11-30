@@ -42,6 +42,11 @@ import static org.junit.Assert.fail;
 public class PageWriterTest {
 
   @Test
+  public void testRetainedMemoryEstimateBeforeInitialization() {
+    assertTrue(new PageWriter().estimateRetainedMemSize() >= 0);
+  }
+
+  @Test
   public void testRetainedMemoryEstimateIncludesCapacityAfterReset() {
     PageWriter writer = new PageWriter();
     writer.setTimeEncoder(new PlainEncoder(TSDataType.INT64, 0));

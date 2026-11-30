@@ -385,6 +385,14 @@ public class ChunkWriterImpl implements IChunkWriter {
 
   @Override
   public long estimateMaxSeriesMemSize() {
+    return pageBuffer.size()
+        + pageWriter.estimateMaxMemSize()
+        + PageHeader.estimateMaxPageHeaderSizeWithoutStatistics()
+        + pageWriter.getStatistics().getSerializedSize();
+  }
+
+  @Override
+  public long getRetainedSizeInBytes() {
     return RamUsageEstimator.shallowSizeOf(this)
         + RamUsageEstimator.shallowSizeOf(pageBuffer)
         + RamUsageEstimator.sizeOf(pageBuffer.getBuf())

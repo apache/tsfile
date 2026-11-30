@@ -92,6 +92,18 @@ public class TabletTest {
   }
 
   @Test
+  public void testRamBytesUsedDoesNotSubtractUnaccountedSchemaName() {
+    String shortName = "s";
+    String longName = "m".repeat(1024);
+    Tablet shortNameTablet = createTabletWithUnderestimatedSchema(shortName);
+    Tablet longNameTablet = createTabletWithUnderestimatedSchema(longName);
+
+    assertEquals(
+        RamUsageEstimator.sizeOf(longName) - RamUsageEstimator.sizeOf(shortName),
+        longNameTablet.ramBytesUsed() - shortNameTablet.ramBytesUsed());
+  }
+
+  @Test
   public void testRamBytesUsedIncludesSchemaNameNotPresentInMeasurementIndex() {
     Tablet tablet = createTextTablet(String.valueOf('s'));
     String replacementName = String.valueOf('m').repeat(65_536);
@@ -160,6 +172,17 @@ public class TabletTest {
         "root.sg.d1",
         Arrays.asList(new MeasurementSchema(measurementName, TSDataType.TEXT, TSEncoding.PLAIN)),
         1);
+  }
+
+  private Tablet createTabletWithUnderestimatedSchema(String measurementName) {
+    MeasurementSchema schema =
+        new MeasurementSchema(measurementName, TSDataType.TEXT, TSEncoding.PLAIN) {
+          @Override
+          public long ramBytesUsed() {
+            return 0;
+          }
+        };
+    return new Tablet("root.sg.d1", Arrays.asList(schema), 1);
   }
 
   private static final TypeService<SampleValueGenerator> SAMPLE_VALUE_SERVICE =

@@ -82,7 +82,8 @@ public class LongZigzagEncoder extends Encoder {
   public void encode(long value, ByteArrayOutputStream out) {
     values.add(value);
     maximumValuesSize = Math.max(maximumValuesSize, values.size());
-    if (value < -128 || value > 127) {
+    if (value < RamUsageEstimator.LONG_CACHE_MIN_VALUE
+        || value > RamUsageEstimator.LONG_CACHE_MAX_VALUE) {
       currentValuesRetainedSize += BOXED_VALUE_SIZE;
     }
   }

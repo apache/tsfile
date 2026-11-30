@@ -59,7 +59,7 @@ public class ValueChunkWriterTest {
     Statistics<?> firstPageStatistics = chunkWriter.getPageWriter().getStatistics();
     chunkWriter.sealCurrentPage();
 
-    long sealedEstimate = chunkWriter.estimateMaxSeriesMemSize();
+    long sealedEstimate = chunkWriter.getRetainedSizeInBytes();
     int pageBufferCapacity = chunkWriter.getPageBuffer().getBuf().length;
     assertSame(firstPageStatistics.getFirstValue(), chunkWriter.getStatistics().getFirstValue());
     assertSame(firstPageStatistics.getLastValue(), chunkWriter.getStatistics().getLastValue());
@@ -79,7 +79,9 @@ public class ValueChunkWriterTest {
     chunkWriter.writeToFileWriter(fileWriter);
 
     assertEquals(0, chunkWriter.getPageBuffer().size());
-    assertTrue(chunkWriter.estimateMaxSeriesMemSize() >= pageBufferCapacity);
+    assertTrue(chunkWriter.estimateMaxSeriesMemSize() < sealedEstimate);
+    assertTrue(chunkWriter.estimateMaxSeriesMemSize() < pageBufferCapacity);
+    assertTrue(chunkWriter.getRetainedSizeInBytes() >= pageBufferCapacity);
   }
 
   @Test

@@ -59,11 +59,13 @@ public abstract class Fire<T extends Comparable<T>> {
   public long getRetainedSizeInBytes() {
     long retainedSize = RamUsageEstimator.shallowSizeOf(this);
     if (delta instanceof Integer value) {
-      if (value < -128 || value > 127) {
+      if (value < RamUsageEstimator.INTEGER_CACHE_MIN_VALUE
+          || value > RamUsageEstimator.INTEGER_CACHE_MAX_VALUE) {
         retainedSize += RamUsageEstimator.shallowSizeOf(delta);
       }
     } else if (delta instanceof Long value) {
-      if (value < -128 || value > 127) {
+      if (value < RamUsageEstimator.LONG_CACHE_MIN_VALUE
+          || value > RamUsageEstimator.LONG_CACHE_MAX_VALUE) {
         retainedSize += RamUsageEstimator.shallowSizeOf(delta);
       }
     } else if (delta != null) {

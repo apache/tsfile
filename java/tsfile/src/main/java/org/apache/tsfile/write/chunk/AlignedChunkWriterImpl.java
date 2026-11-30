@@ -457,6 +457,15 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
     return estimateMaxSeriesMemSize;
   }
 
+  @Override
+  public long getRetainedSizeInBytes() {
+    long retainedSizeInBytes = timeChunkWriter.getRetainedSizeInBytes();
+    for (ValueChunkWriter valueChunkWriter : valueChunkWriterList) {
+      retainedSizeInBytes += valueChunkWriter.getRetainedSizeInBytes();
+    }
+    return retainedSizeInBytes;
+  }
+
   public long getSerializedChunkSize() {
     long currentChunkSize = timeChunkWriter.getCurrentChunkSize();
     for (ValueChunkWriter valueChunkWriter : valueChunkWriterList) {

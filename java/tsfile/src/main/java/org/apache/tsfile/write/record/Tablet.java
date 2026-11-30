@@ -1365,7 +1365,7 @@ public class Tablet implements Accountable {
                 : retainedMeasurementNames.put(measurementName, Boolean.TRUE) == null
                     ? 0
                     : RamUsageEstimator.sizeOf(measurementName);
-        totalSizeInBytes += measurementSchema.ramBytesUsed() - measurementNameSize;
+        totalSizeInBytes += Math.max(0L, measurementSchema.ramBytesUsed() - measurementNameSize);
 
         final TSDataType tsDataType = measurementSchema.getType();
         if (tsDataType == null) {

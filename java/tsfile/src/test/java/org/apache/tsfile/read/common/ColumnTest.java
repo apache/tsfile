@@ -62,7 +62,7 @@ import java.util.Optional;
 public class ColumnTest {
 
   @Test
-  public void tsBlockBuilderRetainedSizeDoesNotCountSharedStatusTwice() {
+  public void tsBlockBuilderRetainedSizeIncludesStatusExactlyOnce() {
     List<TSDataType> types = Arrays.asList(TSDataType.TEXT);
     TsBlockBuilder blockBuilder = new TsBlockBuilder(1, types);
 
@@ -72,7 +72,7 @@ public class ColumnTest {
             + RamUsageEstimator.shallowSizeOfList(types)
             + blockBuilder.getTimeColumnBuilder().getRetainedSizeInBytes()
             + blockBuilder.getColumnBuilder(0).getRetainedSizeInBytes()
-            - RamUsageEstimator.shallowSizeOfInstance(TsBlockBuilderStatus.class);
+            + RamUsageEstimator.shallowSizeOfInstance(TsBlockBuilderStatus.class);
 
     Assert.assertEquals(expectedRetainedSize, blockBuilder.getRetainedSizeInBytes());
   }

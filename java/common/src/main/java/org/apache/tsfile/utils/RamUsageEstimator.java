@@ -126,8 +126,11 @@ public final class RamUsageEstimator {
     SIZE_OF_ARRAYLIST = RamUsageEstimator.shallowSizeOfInstance(ArrayList.class);
   }
 
+  public static final int INTEGER_CACHE_MIN_VALUE = -128;
+  public static final int INTEGER_CACHE_MAX_VALUE;
+
   /** JVMs typically cache small longs. This tries to find out what the range is. */
-  static final long LONG_CACHE_MIN_VALUE, LONG_CACHE_MAX_VALUE;
+  public static final long LONG_CACHE_MIN_VALUE, LONG_CACHE_MAX_VALUE;
 
   static final int LONG_SIZE, STRING_SIZE;
 
@@ -199,6 +202,8 @@ public final class RamUsageEstimator {
     // Object header + BitMap.implementation (reference).
     BIT_MAP_SIZE = alignObjectSize((long) NUM_BYTES_OBJECT_HEADER + NUM_BYTES_OBJECT_REF);
 
+    INTEGER_CACHE_MAX_VALUE = getIntegerCacheMaxValue();
+
     // get min/max value of cached Long class instances:
     long longCacheMinValue = 0;
     while (longCacheMinValue > Long.MIN_VALUE
@@ -214,6 +219,29 @@ public final class RamUsageEstimator {
     LONG_CACHE_MAX_VALUE = longCacheMaxValue;
     LONG_SIZE = (int) shallowSizeOfInstance(Long.class);
     STRING_SIZE = (int) shallowSizeOfInstance(String.class);
+  }
+
+  private static int getIntegerCacheMaxValue() {
+    int lowerBound = 127;
+    long upperBound = 128;
+    while (upperBound < Integer.MAX_VALUE
+        && Integer.valueOf((int) upperBound) == Integer.valueOf((int) upperBound)) {
+      lowerBound = (int) upperBound;
+      upperBound = Math.min((long) Integer.MAX_VALUE, upperBound * 2);
+    }
+    if (upperBound == Integer.MAX_VALUE
+        && Integer.valueOf(Integer.MAX_VALUE) == Integer.valueOf(Integer.MAX_VALUE)) {
+      return Integer.MAX_VALUE;
+    }
+    while (upperBound - lowerBound > 1) {
+      int middle = (int) (lowerBound + (upperBound - lowerBound) / 2);
+      if (Integer.valueOf(middle) == Integer.valueOf(middle)) {
+        lowerBound = middle;
+      } else {
+        upperBound = middle;
+      }
+    }
+    return lowerBound;
   }
 
   /** Approximate memory usage that we assign to a Hashtable / HashMap entry. */

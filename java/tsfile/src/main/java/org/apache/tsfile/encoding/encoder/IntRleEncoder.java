@@ -46,7 +46,12 @@ public class IntRleEncoder extends RleEncoder<Integer> {
 
   @Override
   public void encode(int value, ByteArrayOutputStream out) {
-    recordValueForRetainedSize(value, value < -128 || value > 127 ? BOXED_VALUE_SIZE : 0);
+    recordValueForRetainedSize(
+        value,
+        value < RamUsageEstimator.INTEGER_CACHE_MIN_VALUE
+                || value > RamUsageEstimator.INTEGER_CACHE_MAX_VALUE
+            ? BOXED_VALUE_SIZE
+            : 0);
   }
 
   @Override

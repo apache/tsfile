@@ -32,6 +32,7 @@ import java.lang.reflect.Field;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class EncoderMemoryEstimateTest {
@@ -219,19 +220,37 @@ public class EncoderMemoryEstimateTest {
   public void testSprintzRetainedSizeSkipsCachedBoxedValues() {
     IntSprintzEncoder cachedIntEncoder = new IntSprintzEncoder();
     IntSprintzEncoder uncachedIntEncoder = new IntSprintzEncoder();
-    cachedIntEncoder.encode(1, new ByteArrayOutputStream());
-    uncachedIntEncoder.encode(1000, new ByteArrayOutputStream());
+    cachedIntEncoder.encode(RamUsageEstimator.INTEGER_CACHE_MAX_VALUE, new ByteArrayOutputStream());
+    uncachedIntEncoder.encode(Integer.MAX_VALUE, new ByteArrayOutputStream());
+    long expectedIntValueSize =
+        Integer.MAX_VALUE > RamUsageEstimator.INTEGER_CACHE_MAX_VALUE
+            ? RamUsageEstimator.shallowSizeOfInstance(Integer.class)
+            : 0;
     assertEquals(
-        RamUsageEstimator.shallowSizeOfInstance(Integer.class),
+        expectedIntValueSize,
         uncachedIntEncoder.getRetainedSizeInBytes() - cachedIntEncoder.getRetainedSizeInBytes());
 
     LongSprintzEncoder cachedLongEncoder = new LongSprintzEncoder();
     LongSprintzEncoder uncachedLongEncoder = new LongSprintzEncoder();
-    cachedLongEncoder.encode(1L, new ByteArrayOutputStream());
-    uncachedLongEncoder.encode(1000L, new ByteArrayOutputStream());
+    cachedLongEncoder.encode(RamUsageEstimator.LONG_CACHE_MAX_VALUE, new ByteArrayOutputStream());
+    uncachedLongEncoder.encode(Long.MAX_VALUE, new ByteArrayOutputStream());
     assertEquals(
-        RamUsageEstimator.sizeOf(Long.valueOf(1000L)),
+        RamUsageEstimator.sizeOf(Long.valueOf(Long.MAX_VALUE)),
         uncachedLongEncoder.getRetainedSizeInBytes() - cachedLongEncoder.getRetainedSizeInBytes());
+  }
+
+  @Test
+  public void testIntegerCacheBoundsMatchJvm() {
+    assertTrue(
+        Integer.valueOf(RamUsageEstimator.INTEGER_CACHE_MIN_VALUE)
+            == Integer.valueOf(RamUsageEstimator.INTEGER_CACHE_MIN_VALUE));
+    assertTrue(
+        Integer.valueOf(RamUsageEstimator.INTEGER_CACHE_MAX_VALUE)
+            == Integer.valueOf(RamUsageEstimator.INTEGER_CACHE_MAX_VALUE));
+    if (RamUsageEstimator.INTEGER_CACHE_MAX_VALUE < Integer.MAX_VALUE) {
+      int firstUncachedValue = RamUsageEstimator.INTEGER_CACHE_MAX_VALUE + 1;
+      assertFalse(Integer.valueOf(firstUncachedValue) == Integer.valueOf(firstUncachedValue));
+    }
   }
 
   @Test
@@ -432,9 +451,19 @@ public class EncoderMemoryEstimateTest {
 
     deltaField.set(predictor, delta);
 
-    assertEquals(
-        RamUsageEstimator.shallowSizeOf(delta),
-        encoder.getRetainedSizeInBytes() - retainedSizeWithCachedDelta);
+    long expectedDeltaSize;
+    if (delta instanceof Integer integerValue) {
+      expectedDeltaSize =
+          integerValue < RamUsageEstimator.INTEGER_CACHE_MIN_VALUE
+                  || integerValue > RamUsageEstimator.INTEGER_CACHE_MAX_VALUE
+              ? RamUsageEstimator.shallowSizeOf(delta)
+              : 0;
+    } else if (delta instanceof Long longValue) {
+      expectedDeltaSize = RamUsageEstimator.sizeOf(longValue);
+    } else {
+      expectedDeltaSize = RamUsageEstimator.shallowSizeOf(delta);
+    }
+    assertEquals(expectedDeltaSize, encoder.getRetainedSizeInBytes() - retainedSizeWithCachedDelta);
   }
 
   private static class TrackingByteArrayOutputStream extends ByteArrayOutputStream {

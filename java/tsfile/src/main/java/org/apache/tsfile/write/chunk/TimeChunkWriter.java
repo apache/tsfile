@@ -286,6 +286,13 @@ public class TimeChunkWriter {
   }
 
   public long estimateMaxSeriesMemSize() {
+    return pageBuffer.size()
+        + pageWriter.estimateMaxMemSize()
+        + PageHeader.estimateMaxPageHeaderSizeWithoutStatistics()
+        + pageWriter.getStatistics().getSerializedSize();
+  }
+
+  public long getRetainedSizeInBytes() {
     return RamUsageEstimator.shallowSizeOf(this)
         + RamUsageEstimator.shallowSizeOf(pageBuffer)
         + RamUsageEstimator.sizeOf(pageBuffer.getBuf())
