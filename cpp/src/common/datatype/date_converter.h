@@ -56,13 +56,11 @@ class DateConverter {
             return E_INVALID_ARG;
         }
 
-        const int64_t result =
-            static_cast<int64_t>(year) * 10000 + month * 100 + day;
-        if (result > INT32_MAX || result < INT32_MIN) {
-            return E_OUT_OF_RANGE;
-        }
-
-        out_int = static_cast<int32_t>(result);
+        // year is bounded to 1000..9999 above, so the packed value stays
+        // within int32 range.
+        const int32_t result =
+            static_cast<int32_t>(year * 10000 + month * 100 + day);
+        out_int = result;
         return E_OK;
     }
 

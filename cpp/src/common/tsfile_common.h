@@ -314,7 +314,7 @@ struct ChunkGroupMeta {
 class ITimeseriesIndex {
    public:
     ITimeseriesIndex() {}
-    ~ITimeseriesIndex() {}
+    virtual ~ITimeseriesIndex() = default;
     virtual common::SimpleList<ChunkMeta*>* get_chunk_meta_list() const {
         return nullptr;
     }
