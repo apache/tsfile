@@ -386,10 +386,8 @@ class TimeseriesIndex : public ITimeseriesIndex {
         measurement_name_.reset();
         data_type_ = common::VECTOR;
         chunk_meta_list_serialized_buf_.reset();
-        if (statistic_ != nullptr && !statistic_from_pa_) {
-            StatisticFactory::free(statistic_);
-            statistic_ = nullptr;
-        }
+        replace_statistic(nullptr, false);
+        chunk_meta_list_ = nullptr;
     }
 
     int add_chunk_meta(ChunkMeta* chunk_meta, bool serialize_statistic);
@@ -426,12 +424,7 @@ class TimeseriesIndex : public ITimeseriesIndex {
         return metadata_length_;
     }
     int init_statistic(common::TSDataType data_type) {
-        if (statistic_ != nullptr &&
-            !statistic_from_pa_) {  // clear old statistic
-            StatisticFactory::free(statistic_);
-            statistic_ = nullptr;
-        }
-        statistic_ = StatisticFactory::alloc_statistic(data_type);
+        replace_statistic(StatisticFactory::alloc_statistic(data_type), false);
         if (IS_NULL(statistic_)) {
             return common::E_OOM;
         }
@@ -471,13 +464,8 @@ class TimeseriesIndex : public ITimeseriesIndex {
                        (char&)data_type_, in))) {
         } else if (RET_FAIL(common::SerializationUtil::read_var_uint(
                        chunk_meta_list_data_size_, in))) {
-        } else if (nullptr ==
-                   (statistic_ = StatisticFactory::alloc_statistic_with_pa(
-                        data_type_, pa))) {
-            ret = common::E_OOM;
-        } else if (RET_FAIL(statistic_->deserialize_from(in))) {
+        } else if (RET_FAIL(deserialize_statistic(in, pa))) {
         } else {
-            statistic_from_pa_ = true;
             void* chunk_meta_list_buf = pa->alloc(sizeof(*chunk_meta_list_));
             if (IS_NULL(chunk_meta_list_buf)) {
                 return common::E_OOM;
@@ -508,6 +496,15 @@ class TimeseriesIndex : public ITimeseriesIndex {
         return ret;
     }
 
+    int deserialize_statistic(common::ByteStream& in, common::PageArena* pa) {
+        replace_statistic(
+            StatisticFactory::alloc_statistic_with_pa(data_type_, pa), true);
+        if (IS_NULL(statistic_)) {
+            return common::E_OOM;
+        }
+        return statistic_->deserialize_from(in);
+    }
+
     int clone_from(const TimeseriesIndex& that, common::PageArena* pa) {
         int ret = common::E_OK;
         timeseries_meta_type_ = that.timeseries_meta_type_;
@@ -516,12 +513,13 @@ class TimeseriesIndex : public ITimeseriesIndex {
         metadata_length_ = that.metadata_length_;
         data_type_ = that.data_type_;
 
-        statistic_ = StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-        if (IS_NULL(statistic_)) {
+        Statistic* statistic =
+            StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
+        if (IS_NULL(statistic)) {
             return common::E_OOM;
         }
-        clone_statistic(that.statistic_, this->statistic_, data_type_);
-        statistic_from_pa_ = true;
+        clone_statistic(that.statistic_, statistic, data_type_);
+        replace_statistic(statistic, true);
 
         if (RET_FAIL(measurement_name_.dup_from(that.measurement_name_, *pa))) {
             return ret;
@@ -576,6 +574,14 @@ class TimeseriesIndex : public ITimeseriesIndex {
     }
 #endif
    private:
+    void replace_statistic(Statistic* statistic, bool from_pa) {
+        if (statistic_ != nullptr && !statistic_from_pa_) {
+            StatisticFactory::free(statistic_);
+        }
+        statistic_ = statistic;
+        statistic_from_pa_ = from_pa;
+    }
+
     /*
      * If this timeseries has more than one chunk meta, timeseries_meta_type_
      * is 1. Otherwise timeseries_meta_type_ is 0. It also should OR with mask

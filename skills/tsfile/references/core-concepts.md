@@ -76,8 +76,11 @@ start_time, end_time, result_set)` or Python `query_timeseries()`, the result
 starts with `time` and lists the selected measurements found in the file in
 selection order. Measurements that share a timestamp contribute their values to
 the same row. A measurement with no data in the range keeps its declared
-type and has a NULL value in every returned row. When all selected measurements
-are empty in the range, the result keeps those columns and returns no rows.
+type and has a NULL value in every returned row. If time statistics rule out the
+requested range for every selected series, the result keeps the columns and
+returns zero rows. On an aligned device, the shared time axis can also supply a
+timestamp at which only unselected measurements have values. The query may
+return that timestamp with NULL in every selected measurement column.
 Missing measurements are omitted, so use the result metadata to locate columns.
 Java tree queries with a global time filter also retain selected measurements
 whose data all fall outside the requested range.

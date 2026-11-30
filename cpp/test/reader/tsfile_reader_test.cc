@@ -2450,6 +2450,51 @@ TEST_F(TsFileReaderTest, SinglePathEmptyInRangeKeepsColumnWithNoRows) {
     reader.close();
 }
 
+TEST_F(TsFileReaderTest, AlignedQueryKeepsTimestampWithOnlyUnselectedValues) {
+    const std::string device = "root.aligned";
+    std::vector<MeasurementSchema*> schemas = {
+        new MeasurementSchema("s", INT64, PLAIN, UNCOMPRESSED),
+        new MeasurementSchema("q", INT32, PLAIN, UNCOMPRESSED),
+        new MeasurementSchema("z", INT32, PLAIN, UNCOMPRESSED)};
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries(device, schemas),
+              E_OK);
+    for (int32_t time : {1, 2, 3}) {
+        TsRecord record(time, device);
+        if (time == 2) {
+            record.add_point("z", time);
+        } else {
+            record.add_point("s", static_cast<int64_t>(time));
+            record.add_point("q", time);
+        }
+        ASSERT_EQ(tsfile_writer_->write_record_aligned(record), E_OK);
+    }
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    std::vector<std::string> paths = {device + ".s", device + ".q"};
+    storage::ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(paths, 2, 2, result), E_OK);
+    ASSERT_NE(result, nullptr);
+    auto metadata = result->get_metadata();
+    ASSERT_EQ(metadata->get_column_count(), 3u);
+    EXPECT_EQ(metadata->get_column_name(2), paths[0]);
+    EXPECT_EQ(metadata->get_column_type(2), INT64);
+    EXPECT_EQ(metadata->get_column_name(3), paths[1]);
+    EXPECT_EQ(metadata->get_column_type(3), INT32);
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(result->get_row_record()->get_timestamp(), 2);
+    EXPECT_TRUE(result->is_null(2));
+    EXPECT_TRUE(result->is_null(3));
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(result);
+    reader.close();
+}
+
 TEST_F(TsFileReaderTest, AllSelectedEmptyInRangeKeepColumnsWithNoRows) {
     const std::string device = "root.t";
     ASSERT_EQ(tsfile_writer_->register_timeseries(
