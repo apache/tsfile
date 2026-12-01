@@ -30,6 +30,7 @@
 #endif
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
+#include "reader/read_chunk_header.h"
 
 using namespace common;
 namespace storage {
@@ -245,6 +246,8 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
               << ", " << *value_chunk_meta << std::endl;
 #endif
     /* ================ deserialize time_chunk_header ================*/
+    // The window grows when the chunk header embeds a long measurement name
+    // (see read_chunk_header()).
     // TODO configurable
     file_data_time_buf_size_ = 1024;
     file_data_value_buf_size_ = 1024;
@@ -254,33 +257,21 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
     if (IS_NULL(time_file_data_buf)) {
         return E_OOM;
     }
-    ret = read_file_->read(time_chunk_meta_->offset_of_chunk_header_,
-                           time_file_data_buf, file_data_time_buf_size_,
-                           ret_read_len);
-    if (IS_SUCC(ret) &&
-        ret_read_len <
-            UTIL_MIN(static_cast<int64_t>(file_data_time_buf_size_),
-                     read_file_->file_size() -
-                         time_chunk_meta_->offset_of_chunk_header_)) {
-        ret = E_FILE_READ_ERR;
-    }
-    if (!IS_SUCC(ret)) {
+    ret =
+        read_chunk_header(read_file_, time_chunk_meta_->offset_of_chunk_header_,
+                          time_chunk_header_, time_file_data_buf,
+                          file_data_time_buf_size_, ret_read_len);
+    if (IS_SUCC(ret)) {
+        time_in_stream_.wrap_from(time_file_data_buf, ret_read_len);
+        // read_chunk_header() parses on its own stream, so move this stream's
+        // cursor past the chunk header to the first page header.
+        time_in_stream_.wrapped_buf_advance_read_pos(
+            time_chunk_header_.serialized_size_);
+        time_chunk_visit_offset_ = time_chunk_header_.serialized_size_;
+    } else {
         mem_free(time_file_data_buf);
         return ret;
     }
-    if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        ret = E_TSFILE_CORRUPTED;
-        LOGE("file corrupted, ret=" << ret << ", offset="
-                                    << time_chunk_meta_->offset_of_chunk_header_
-                                    << "read_len=" << ret_read_len);
-        mem_free(time_file_data_buf);
-        return ret;
-    }
-    time_in_stream_.wrap_from(time_file_data_buf, ret_read_len);
-    if (RET_FAIL(time_chunk_header_.deserialize_from(time_in_stream_))) {
-        return ret;
-    }
-    time_chunk_visit_offset_ = time_in_stream_.read_pos();
     /* ================ deserialize value_chunk_header ================*/
     ret_read_len = 0;
     char* value_file_data_buf =
@@ -288,49 +279,34 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
     if (IS_NULL(value_file_data_buf)) {
         return E_OOM;
     }
-    ret = read_file_->read(value_chunk_meta_->offset_of_chunk_header_,
-                           value_file_data_buf, file_data_value_buf_size_,
-                           ret_read_len);
-    if (IS_SUCC(ret) &&
-        ret_read_len <
-            UTIL_MIN(static_cast<int64_t>(file_data_value_buf_size_),
-                     read_file_->file_size() -
-                         value_chunk_meta_->offset_of_chunk_header_)) {
-        ret = E_FILE_READ_ERR;
-    }
-    if (!IS_SUCC(ret)) {
+    ret = read_chunk_header(read_file_,
+                            value_chunk_meta_->offset_of_chunk_header_,
+                            value_chunk_header_, value_file_data_buf,
+                            file_data_value_buf_size_, ret_read_len);
+    if (IS_SUCC(ret)) {
+        value_in_stream_.wrap_from(value_file_data_buf, ret_read_len);
+        value_in_stream_.wrapped_buf_advance_read_pos(
+            value_chunk_header_.serialized_size_);
+        value_chunk_visit_offset_ = value_chunk_header_.serialized_size_;
+    } else {
         mem_free(value_file_data_buf);
         return ret;
     }
-    if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        ret = E_TSFILE_CORRUPTED;
-        LOGE("file corrupted, ret="
-             << ret << ", offset=" << value_chunk_meta_->offset_of_chunk_header_
-             << "read_len=" << ret_read_len);
-        mem_free(value_file_data_buf);
-        return ret;
-    }
-    value_in_stream_.wrap_from(value_file_data_buf, ret_read_len);
-    if (RET_FAIL(value_chunk_header_.deserialize_from(value_in_stream_))) {
-    } else if (RET_FAIL(alloc_compressor_and_decoder(
-                   time_decoder_, time_compressor_,
-                   time_chunk_header_.encoding_type_,
-                   time_chunk_header_.data_type_,
-                   time_chunk_header_.compression_type_))) {
+    if (RET_FAIL(alloc_compressor_and_decoder(
+            time_decoder_, time_compressor_, time_chunk_header_.encoding_type_,
+            time_chunk_header_.data_type_,
+            time_chunk_header_.compression_type_))) {
     } else if (RET_FAIL(alloc_compressor_and_decoder(
                    value_decoder_, value_compressor_,
                    value_chunk_header_.encoding_type_,
                    value_chunk_header_.data_type_,
                    value_chunk_header_.compression_type_))) {
-    } else {
-        value_chunk_visit_offset_ = value_in_stream_.read_pos();
-#if DEBUG_SE
-        std::cout << "AlignedChunkReader::load_by_meta, time_chunk_header="
-                  << time_chunk_header_
-                  << ", value_chunk_header=" << value_chunk_header_
-                  << std::endl;
-#endif
     }
+#if DEBUG_SE
+    std::cout << "AlignedChunkReader::load_by_meta, time_chunk_header="
+              << time_chunk_header_
+              << ", value_chunk_header=" << value_chunk_header_ << std::endl;
+#endif
     return ret;
 }
 
@@ -1246,36 +1222,29 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
     chunk_field_all_match_ = field_all_match;
 
     // ── Load time chunk header ──
+    // The window grows when the chunk header embeds a long measurement name
+    // (see read_chunk_header()).
     file_data_time_buf_size_ = 1024;
     int32_t ret_read_len = 0;
     char* time_file_data_buf =
         (char*)mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER);
     if (IS_NULL(time_file_data_buf)) return E_OOM;
 
-    ret = read_file_->read(time_chunk_meta_->offset_of_chunk_header_,
-                           time_file_data_buf, file_data_time_buf_size_,
-                           ret_read_len);
-    if (IS_SUCC(ret) &&
-        ret_read_len <
-            UTIL_MIN(static_cast<int64_t>(file_data_time_buf_size_),
-                     read_file_->file_size() -
-                         time_chunk_meta_->offset_of_chunk_header_)) {
-        ret = E_FILE_READ_ERR;
-    }
-    if (!IS_SUCC(ret)) {
+    ret =
+        read_chunk_header(read_file_, time_chunk_meta_->offset_of_chunk_header_,
+                          time_chunk_header_, time_file_data_buf,
+                          file_data_time_buf_size_, ret_read_len);
+    if (IS_SUCC(ret)) {
+        time_in_stream_.wrap_from(time_file_data_buf, ret_read_len);
+        // read_chunk_header() parses on its own stream, so move this stream's
+        // cursor past the chunk header to the first page header.
+        time_in_stream_.wrapped_buf_advance_read_pos(
+            time_chunk_header_.serialized_size_);
+        time_chunk_visit_offset_ = time_chunk_header_.serialized_size_;
+    } else {
         mem_free(time_file_data_buf);
         return ret;
     }
-    if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        ret = E_TSFILE_CORRUPTED;
-        mem_free(time_file_data_buf);
-        return ret;
-    }
-    time_in_stream_.wrap_from(time_file_data_buf, ret_read_len);
-    if (RET_FAIL(time_chunk_header_.deserialize_from(time_in_stream_))) {
-        return ret;
-    }
-    time_chunk_visit_offset_ = time_in_stream_.read_pos();
 
     // Alloc time decoder/compressor
     if (IS_SUCC(ret)) {
@@ -1308,29 +1277,17 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
             (char*)mem_alloc(col->file_data_buf_size, MOD_CHUNK_READER);
         if (IS_NULL(vbuf)) return E_OOM;
 
-        ret = read_file_->read(col->chunk_meta->offset_of_chunk_header_, vbuf,
-                               col->file_data_buf_size, ret_read_len);
-        if (IS_SUCC(ret) &&
-            ret_read_len <
-                UTIL_MIN(static_cast<int64_t>(col->file_data_buf_size),
-                         read_file_->file_size() -
-                             col->chunk_meta->offset_of_chunk_header_)) {
-            ret = E_FILE_READ_ERR;
-        }
-        if (!IS_SUCC(ret)) {
+        ret = read_chunk_header(
+            read_file_, col->chunk_meta->offset_of_chunk_header_,
+            col->chunk_header, vbuf, col->file_data_buf_size, ret_read_len);
+        if (IS_FAIL(ret)) {
             mem_free(vbuf);
-            return ret;
-        }
-        if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-            ret = E_TSFILE_CORRUPTED;
-            mem_free(vbuf);
-            return ret;
-        }
-        col->in_stream.wrap_from(vbuf, ret_read_len);
-        if (RET_FAIL(col->chunk_header.deserialize_from(col->in_stream))) {
             break;
         }
-        col->chunk_visit_offset = col->in_stream.read_pos();
+        col->in_stream.wrap_from(vbuf, ret_read_len);
+        col->in_stream.wrapped_buf_advance_read_pos(
+            col->chunk_header.serialized_size_);
+        col->chunk_visit_offset = col->chunk_header.serialized_size_;
         if (RET_FAIL(alloc_compressor_and_decoder(
                 col->decoder, col->compressor, col->chunk_header.encoding_type_,
                 col->chunk_header.data_type_,
