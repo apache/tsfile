@@ -33,8 +33,9 @@ value -- raise ``TypeMismatchError`` instead of being silently narrowed; on
 FLOAT/DOUBLE columns the literal is converted to the column type. Column-aware
 validation (types and exactness) happens when the filter is used in
 ``query_table`` / ``query_table_by_row``, not when the filter object is built.
-Filter trees may be at most 512 levels deep; deeper trees raise ``ValueError``
-at query time.
+Filter trees may be at most 512 levels of AND/OR/BETWEEN height; NOT does not
+add a level because negation preserves height. Deeper trees raise
+``ValueError`` at query time.
 """
 
 from numbers import Integral, Real
@@ -202,7 +203,11 @@ class OrFieldFilter(FieldFilter):
 
 
 class NotFieldFilter(FieldFilter):
-    """Logical NOT of a FIELD filter. NULL cells never satisfy the negation."""
+    """Logical NOT of a FIELD filter.
+
+    A negated comparison never matches NULL cells; NOT(IS NOT NULL) becomes
+    IS NULL and does match them.
+    """
 
     def __init__(self, filter: FieldFilter):
         self.filter = filter

@@ -22,6 +22,12 @@
 #include "utils/db_utils.h"
 
 namespace storage {
+
+// FIELD filter trees deeper than this are rejected by every entry point
+// (C wrapper, Cython builder and this executor): the recursive clone()/bind()/
+// is_valid() traversals would otherwise overflow the stack.
+constexpr int kMaxFieldFilterHeight = 512;
+
 int TableQueryExecutor::query(const std::string& table_name,
                               const std::vector<std::string>& columns,
                               Filter* time_filter, Filter* tag_filter,
@@ -70,6 +76,11 @@ int TableQueryExecutor::query(const std::string& table_name,
     }
     if (auto* aligned_filter =
             dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
+        // Matches the C wrapper limit: deeper caller-built trees would
+        // overflow the recursive clone()/bind()/is_valid() traversals.
+        if (aligned_filter->height() > kMaxFieldFilterHeight) {
+            return common::E_INVALID_ARG;
+        }
         if (!aligned_filter->is_valid()) {
             return common::E_INVALID_ARG;
         }
@@ -161,6 +172,11 @@ int TableQueryExecutor::query(const std::string& table_name,
     }
     if (auto* aligned_filter =
             dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
+        // Matches the C wrapper limit: deeper caller-built trees would
+        // overflow the recursive clone()/bind()/is_valid() traversals.
+        if (aligned_filter->height() > kMaxFieldFilterHeight) {
+            return common::E_INVALID_ARG;
+        }
         if (!aligned_filter->is_valid()) {
             return common::E_INVALID_ARG;
         }

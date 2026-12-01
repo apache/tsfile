@@ -817,13 +817,18 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
                           reader, kTableName, "INT32", FIELD_FILTER_EQ,
                           &int_value, &null_sibling));
     ASSERT_NE(nullptr, null_sibling);
-    EXPECT_EQ(nullptr, tsfile_field_filter_and(null_sibling, nullptr));
+    FieldFilterHandle null_result =
+        tsfile_field_filter_and(null_sibling, nullptr);
+    EXPECT_EQ(nullptr, null_result);
+    tsfile_field_filter_free(null_result);
     FieldFilterHandle aliased = nullptr;
     ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
                           reader, kTableName, "INT32", FIELD_FILTER_EQ,
                           &int_value, &aliased));
     ASSERT_NE(nullptr, aliased);
-    EXPECT_EQ(nullptr, tsfile_field_filter_or(aliased, aliased));
+    FieldFilterHandle alias_result = tsfile_field_filter_or(aliased, aliased);
+    EXPECT_EQ(nullptr, alias_result);
+    tsfile_field_filter_free(alias_result);
 
     // A handle from the TAG family is rejected and consumed.
     TagFilterHandle tag_a =
@@ -834,11 +839,27 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
                           reader, kTableName, "INT32", FIELD_FILTER_EQ,
                           &int_value, &field_for_family));
     ASSERT_NE(nullptr, field_for_family);
-    EXPECT_EQ(nullptr, tsfile_field_filter_and(tag_a, field_for_family));
+    FieldFilterHandle wrong_family =
+        tsfile_field_filter_and(tag_a, field_for_family);
+    EXPECT_EQ(nullptr, wrong_family);
+    tsfile_field_filter_free(wrong_family);
     TagFilterHandle tag_b =
         tsfile_tag_filter_eq(reader, kTableName, "TAG", "devB");
     ASSERT_NE(nullptr, tag_b);
-    EXPECT_EQ(nullptr, tsfile_field_filter_not(tag_b));
+    FieldFilterHandle wrong_not = tsfile_field_filter_not(tag_b);
+    EXPECT_EQ(nullptr, wrong_not);
+    tsfile_field_filter_free(wrong_not);
+    TagFilterHandle tag_d =
+        tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
+    ASSERT_NE(nullptr, tag_d);
+    FieldFilterHandle field_for_or = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_value, &field_for_or));
+    ASSERT_NE(nullptr, field_for_or);
+    FieldFilterHandle wrong_or = tsfile_field_filter_or(tag_d, field_for_or);
+    EXPECT_EQ(nullptr, wrong_or);
+    tsfile_field_filter_free(wrong_or);
     TagFilterHandle tag_c =
         tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
     ASSERT_NE(nullptr, tag_c);
@@ -1026,7 +1047,28 @@ TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
                               reader, kTableName, "INT32", FIELD_FILTER_GTEQ,
                               &threshold, &extra_leaf));
         if (extra_leaf != nullptr) {
-            EXPECT_EQ(nullptr, tsfile_field_filter_and(chain, extra_leaf));
+            FieldFilterHandle over_limit =
+                tsfile_field_filter_and(chain, extra_leaf);
+            EXPECT_EQ(nullptr, over_limit);
+            tsfile_field_filter_free(over_limit);
+        } else {
+            tsfile_field_filter_free(chain);
+        }
+    }
+
+    // The right operand of a composition is depth-checked as well.
+    chain = build_chain(512);
+    EXPECT_NE(nullptr, chain);
+    if (chain != nullptr) {
+        FieldFilterHandle left_leaf = nullptr;
+        EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                              reader, kTableName, "INT32", FIELD_FILTER_GTEQ,
+                              &threshold, &left_leaf));
+        if (left_leaf != nullptr) {
+            FieldFilterHandle right_deep =
+                tsfile_field_filter_or(left_leaf, chain);
+            EXPECT_EQ(nullptr, right_deep);
+            tsfile_field_filter_free(right_deep);
         } else {
             tsfile_field_filter_free(chain);
         }
@@ -1036,7 +1078,9 @@ TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
     chain = build_chain(1);
     EXPECT_NE(nullptr, chain);
     if (chain != nullptr) {
-        EXPECT_EQ(nullptr, tsfile_field_filter_and(chain, chain));
+        FieldFilterHandle alias_result = tsfile_field_filter_and(chain, chain);
+        EXPECT_EQ(nullptr, alias_result);
+        tsfile_field_filter_free(alias_result);
     }
 
     tsfile_reader_close(reader);

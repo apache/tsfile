@@ -3173,8 +3173,9 @@ ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
         }
         // Reject numeric literals that Java-style narrowing would alter on the
         // creating table; the query re-checks them against the queried schema.
-        // Missing or non-FIELD columns are skipped here so bind() below can
-        // report the precise error.
+        // Missing and non-FIELD columns are rejected here with the same codes
+        // bind() would return; the probe bind below additionally validates the
+        // literal type.
         ret = filter->check_exact_literals(*schema);
         if (ret != common::E_OK) {
             return ret;

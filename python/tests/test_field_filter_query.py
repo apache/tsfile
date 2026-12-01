@@ -542,27 +542,31 @@ class TestFieldFilterErrors:
     def test_deep_filter_tree_is_rejected(self):
         # A loop-built chain must not overflow the C stack in the builder or in
         # the native clone()/bind() recursion. 512 leaves is the exact limit.
+        # The threshold is selective so a dropped or mis-negated filter shows
+        # up in the row counts.
         def chain(leaves):
-            f = field_gteq("value", 0.0)
+            f = field_gteq("value", 10.0)
             for _ in range(leaves - 1):
-                f = f & field_gteq("value", 0.0)
+                f = f & field_gteq("value", 10.0)
             return f
 
         with TsFileReader(TSFILE_PATH) as reader:
-            assert len(_query(reader, chain(512))) == 20
+            assert len(_query(reader, chain(512))) == 10
             # NOT preserves the native height, so a maximum-depth tree is
             # still negatable (and an even number of NOTs cancels out).
-            assert _query(reader, ~chain(512)) == []
-            assert len(_query(reader, ~~chain(512))) == 20
+            assert _times(reader, ~chain(512)) == [float(i) for i in range(10)]
+            assert len(_query(reader, ~~chain(512))) == 10
             with pytest.raises(ValueError, match="maximum depth"):
                 _query(reader, chain(513))
             # BETWEEN expands to a native AND, one level deeper than the
-            # builder's count; at the boundary it must still raise ValueError.
+            # builder's count: depth 510 is still valid (native height 512),
+            # and one more AND exceeds the limit.
             between = field_between("value", 0.0, 100.0)
-            for _ in range(511):
+            for _ in range(510):
                 between = between & field_gteq("value", 0.0)
+            assert len(_query(reader, between)) == 20
             with pytest.raises(ValueError, match="maximum depth"):
-                _query(reader, between)
+                _query(reader, between & field_gteq("value", 0.0))
 
     def test_int64_literal_boundaries(self):
         with TsFileReader(TSFILE_PATH) as reader:
@@ -649,9 +653,15 @@ class TestFieldFilterCoverage:
     def test_column_names_accept_sequences(self):
         np = pytest.importorskip("numpy")
         with TsFileReader(TSFILE_PATH) as reader:
-            for columns in (np.array(["value"]), (c for c in ["value"])):
-                with reader.query_table(TABLE_NAME, columns) as result:
-                    rows = 0
-                    while result.next():
-                        rows += 1
-                assert rows == 20
+            for make_columns in (
+                lambda: np.array(["value"]),
+                lambda: (c for c in ["value"]),
+            ):
+                for query in (reader.query_table, reader.query_table_by_row):
+                    with query(TABLE_NAME, make_columns()) as result:
+                        rows = 0
+                        while result.next():
+                            rows += 1
+                    assert rows == 20
+            with pytest.raises(InvalidArgumentError):
+                reader.query_table(TABLE_NAME, iter(()))

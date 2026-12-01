@@ -593,8 +593,12 @@ int TsFileReader::query_table_on_tree(
     for (int i = 0; i < device_max_len; i++) {
         columns_names[i] = "col_" + std::to_string(i);
     }
-    Filter* time_filter = new TimeBetween(star_time, end_time, false);
     ensure_table_query_executor(-1);
+    // The executor adopts the time filter on entry; keep it guarded until the
+    // call so no allocation above can leak it.
+    std::unique_ptr<Filter> time_filter_guard(
+        new TimeBetween(star_time, end_time, false));
+    Filter* time_filter = time_filter_guard.release();
     ret = table_query_executor_->query_on_tree(
         satisfied_device_ids, columns_names, measurement_names_to_query,
         time_filter, result_set);

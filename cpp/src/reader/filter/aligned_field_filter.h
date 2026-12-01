@@ -122,10 +122,16 @@ class AlignedFieldFilter : public Filter {
     // column's declared type of the given schema. Only integral columns
     // (INT32, INT64, DATE, TIMESTAMP) can lose information to the Java-style
     // narrowing in bind(), so only those are rejected; FLOAT and DOUBLE
-    // columns keep bind_literal's rounding semantics. Missing columns return
-    // E_COLUMN_NOT_EXIST and non-FIELD columns E_INVALID_ARG, matching what
-    // bind() reports for them.
+    // columns keep bind_literal's rounding semantics. For comparison nodes,
+    // missing columns return E_COLUMN_NOT_EXIST and non-FIELD columns
+    // E_INVALID_ARG, matching bind(); IS NULL / IS NOT NULL nodes carry no
+    // literal here and are validated by bind().
     int check_exact_literals(TableSchema& schema) const;
+
+    // Tree height (a leaf is 1), computed iteratively. Query paths use this
+    // to reject caller-built trees deep enough to overflow the recursive
+    // clone()/bind()/is_valid()/may_match()/all_match() traversals.
+    int height() const;
 
     // Conservatively decides whether any row in a page can satisfy the filter.
     // Missing or unsupported statistics always return true.

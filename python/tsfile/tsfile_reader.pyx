@@ -486,7 +486,7 @@ cdef class TsFileReaderPy:
             values. The predicate is pushed down natively and disables the
             prepared-series cache for this query.
         :raises InvalidArgumentError: if column_names is empty.
-        :raises ValueError: if field_filter exceeds the 512-level limit.
+        :raises ValueError: if field_filter exceeds the 512-level height limit.
         :return: query result handler.
         """
         cdef ResultSet result
@@ -823,7 +823,12 @@ cdef class TsFileReaderPy:
             # recursion, no depth charge, and an even count cancels out.
             inverted = 0
             inner_filter = field_filter
+            seen_filters = set()
             while isinstance(inner_filter, NotFieldFilter):
+                if id(inner_filter) in seen_filters:
+                    raise ValueError(
+                        "FIELD filter tree contains a NOT cycle")
+                seen_filters.add(id(inner_filter))
                 inverted ^= 1
                 inner_filter = inner_filter.filter
             try:
@@ -843,7 +848,7 @@ cdef class TsFileReaderPy:
         else:
             raise TypeError(f"Unknown field filter type: {type(field_filter)}")
 
-    def query_table_on_tree(self, column_names : List[str],
+    def query_table_on_tree(self, column_names,
                             start_time : int = INT64_MIN, end_time : int = INT64_MAX) -> ResultSetPy:
         """
         Execute a time range query on specified columns on tree structure.
@@ -851,17 +856,20 @@ cdef class TsFileReaderPy:
         """
         cdef ResultSet result;
         ## No need to convert column names to lowercase, as measurement names in the tree model are case-sensitive.
+        column_names = list(column_names)
         result = tsfile_reader_query_table_on_tree_c(self.reader, column_names, start_time, end_time)
         pyresult = ResultSetPy(self, True)
         pyresult.init_c(result, "root")
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
-    def query_tree_by_row(self, device_ids : List[str], measurement_names : List[str],
+    def query_tree_by_row(self, device_ids, measurement_names,
                            offset : int = 0, limit : int = -1) -> ResultSetPy:
         """
         Execute tree-model query by row with offset/limit.
         """
+        device_ids = list(device_ids)
+        measurement_names = list(measurement_names)
         if len(device_ids) == 0:
             raise ValueError("device_ids must not be empty")
         if len(measurement_names) == 0:
@@ -889,7 +897,8 @@ cdef class TsFileReaderPy:
             values, pushed down natively. OFFSET/LIMIT count accepted rows.
         :raises InvalidArgumentError: if column_names is empty or offset is
             negative.
-        :raises ValueError: if field_filter exceeds the 512-level limit.
+        :raises ValueError: if field_filter exceeds the 512-level height
+            limit.
         """
         cdef ResultSet result
         cdef TagFilterHandle c_tag_filter = NULL
@@ -924,12 +933,13 @@ cdef class TsFileReaderPy:
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
-    def query_timeseries(self, device_name : str, sensor_list : List[str], start_time : int = 0,
+    def query_timeseries(self, device_name : str, sensor_list, start_time : int = 0,
                          end_time : int = 0) -> ResultSetPy:
         """
         Execute a time range query on a specify device.
         """
         cdef ResultSet result;
+        sensor_list = list(sensor_list)
         result = tsfile_reader_query_paths_c(self.reader, device_name, sensor_list, start_time, end_time)
         pyresult = ResultSetPy(self, True)
         pyresult.init_c(result, device_name)

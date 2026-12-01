@@ -100,7 +100,9 @@ comparison also excludes NULL cells.
   limit and raises `ValueError` for deeper trees. Pass TAG and FIELD handles
   to `tsfile_query_table_with_filters` or
   `tsfile_reader_query_table_by_row_with_filters`; the query copies the FIELD
-  filter, so the caller keeps ownership of the handle.
+  filter, so the caller keeps ownership of the handle and may free it as soon
+  as the call returns. The TAG handle is not copied: it must stay alive until
+  the result set is closed.
 - C++: build `storage::AlignedFieldFilter` trees with `compare`, `is_null`,
   `is_not_null`, `and_filter`, `or_filter`, and `not_filter` from
   `cpp/src/reader/filter/aligned_field_filter.h`, and pass the filter to the

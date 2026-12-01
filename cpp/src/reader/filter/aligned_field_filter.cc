@@ -526,6 +526,29 @@ int AlignedFieldFilter::check_exact_literals(TableSchema& schema) const {
     return common::E_OK;
 }
 
+int AlignedFieldFilter::height() const {
+    struct Entry {
+        const AlignedFieldFilter* node;
+        int height;
+    };
+    std::vector<Entry> stack;
+    stack.push_back(Entry{this, 1});
+    int max_height = 0;
+    while (!stack.empty()) {
+        Entry entry = stack.back();
+        stack.pop_back();
+        if (entry.node == nullptr) continue;
+        if (entry.height > max_height) max_height = entry.height;
+        if (entry.node->right_ != nullptr) {
+            stack.push_back(Entry{entry.node->right_.get(), entry.height + 1});
+        }
+        if (entry.node->left_ != nullptr) {
+            stack.push_back(Entry{entry.node->left_.get(), entry.height + 1});
+        }
+    }
+    return max_height;
+}
+
 bool AlignedFieldFilter::may_match(
     const std::map<std::string, Statistic*>& statistics,
     int64_t row_count) const {

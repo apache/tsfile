@@ -1021,7 +1021,7 @@ ResultSet tsfile_query_table_with_filters(
  * @param limit [in] Maximum accepted rows to return; < 0 means unlimited.
  * @param batch_size [in] > 0 returns TsBlock batches; <= 0 (including
  *        negative values) selects row-by-row mode.
- * @param err_code [in] Required; must not be NULL.
+ * @param err_code [out] Required; must not be NULL.
  *
  * Ownership matches tsfile_query_table_with_filters().
  */
@@ -1540,7 +1540,8 @@ FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
  *
  * Takes ownership of the input; the caller must not free it afterwards.
  * Returns a new filter that owns it directly. Returns NULL on failure (the
- * input is consumed either way). NULL rows never satisfy a negated predicate.
+ * input is consumed either way). A negated comparison never matches NULL
+ * rows; NOT(IS NOT NULL) becomes IS NULL and does match them.
  */
 FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter);
 
