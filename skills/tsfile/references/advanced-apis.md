@@ -44,6 +44,18 @@ This is process-wide, including Python constructor defaults; avoid conflicting
 writers. Decreases remain invalid. See `properties-filters.md` for the persisted
 policy; CLI `write` has no opt-in.
 
+C++ aligned table writes check each device's first timestamp against its last
+accepted timestamp, including `INT64_MIN`, across tablets and chunk-group flushes.
+Later rows for that device follow the configured order even when other devices'
+rows appear in between. An out-of-order tablet
+returns `E_OUT_OF_ORDER` before writing any of its rows. The writer can then
+accept an ordered tablet and flush or close normally.
+
+When reusing a C++ tablet, keep the row count passed to `Tablet::reset`
+within its allocated capacity. Debug builds assert this limit at reset.
+In release builds, a table write returns `E_OUT_OF_RANGE` for an oversized
+tablet before reading its rows. Reset and refill the tablet to retry.
+
 ## Timeseries Metadata
 
 - C++ `TsFileReader::get_timeseries_metadata()` returns metadata for all
