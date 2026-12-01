@@ -383,6 +383,30 @@ if (ENABLE_SIMD)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/SIMDeDependency.cmake)
 endif()
 
+# Native S3/OSS object-storage reads need an HTTP client with TLS. libcurl is
+# optional: when it is missing the Python and C++ APIs still exist but report
+# that native object-storage support was not built. find_package(CURL) only
+# defines the CURL::libcurl target on CMake 3.12 and newer, so the CMake 3.11
+# baseline keeps the feature disabled rather than relying on a target that the
+# link step cannot resolve.
+option(ENABLE_S3 "Enable native S3/OSS reads when libcurl is available" ON)
+message("cmake using: ENABLE_S3=${ENABLE_S3}")
+set(TSFILE_S3_ENABLED OFF)
+if (ENABLE_S3)
+    find_package(CURL 7.42 QUIET)
+    if (CURL_FOUND AND TARGET CURL::libcurl)
+        message(STATUS "native S3/OSS reads: enabled (libcurl ${CURL_VERSION_STRING})")
+        add_definitions(-DTSFILE_ENABLE_S3)
+        set(TSFILE_S3_ENABLED ON)
+    elseif (CURL_FOUND)
+        message(STATUS "native S3/OSS reads: disabled (CMake does not define CURL::libcurl)")
+    else ()
+        message(STATUS "native S3/OSS reads: disabled (libcurl not found)")
+    endif ()
+else ()
+    message(STATUS "native S3/OSS reads: disabled by ENABLE_S3=OFF")
+endif ()
+
 # All libs will be stored here, including libtsfile, compress-encoding lib.
 set(LIBRARY_OUTPUT_PATH ${PROJECT_BINARY_DIR}/lib)
 
@@ -445,6 +469,9 @@ if (ENABLE_LZMA2)
 endif ()
 if (ENABLE_SIMD)
     list(APPEND _TSFILE_PROJECT_DEPENDENCIES TsFile::SIMDe)
+endif ()
+if (TSFILE_S3_ENABLED)
+    list(APPEND _TSFILE_PROJECT_DEPENDENCIES TsFile::CURL)
 endif ()
 
 if (NOT "${_TSFILE_PROJECT_DEPENDENCIES}" STREQUAL "")

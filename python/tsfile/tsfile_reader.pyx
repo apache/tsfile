@@ -19,8 +19,10 @@
 #cython: language_level=3
 
 import os
+import threading
 import weakref
 from collections import OrderedDict
+from functools import wraps
 from typing import List, Optional, Dict
 
 import pandas as pd
@@ -34,6 +36,7 @@ from libc.stdint cimport INT64_MIN, INT64_MAX, uint32_t, uintptr_t
 from tsfile.schema import TSDataType as TSDataTypePy
 from tsfile.schema import DeviceID, DeviceTimeseriesMetadataGroup
 from tsfile.exceptions import TsFileCorruptedError
+from tsfile.s3 import is_object_uri
 from tsfile.tag_filter import ComparisonTagFilter, BetweenTagFilter, AndTagFilter, OrTagFilter, NotTagFilter, cache_key
 from .date_utils import parse_int_to_date
 from .tsfile_cpp cimport *
@@ -42,6 +45,25 @@ from .tsfile_py_cpp cimport *
 cdef extern from "python_random_access_read_file.h":
     TsFileReader create_tsfile_reader_from_python_file(
         PyObject* source, int32_t* error_code) except? NULL
+
+cdef extern from "python_s3_read_file.h":
+    void* create_tsfile_reader_from_s3(
+        const char* uri, const char* endpoint, const char* region,
+        const char* access_key_id, const char* secret_access_key,
+        const char* session_token, int32_t path_style,
+        int32_t connect_timeout_ms, int32_t request_timeout_ms,
+        int32_t max_retries, int32_t prefetch_threads, char* error_buffer,
+        int32_t error_buffer_size, int32_t* error_code)
+    int s3_native_support_available() nogil
+
+
+def s3_available():
+    """True when this build reads s3:// / oss:// objects natively.
+
+    Native object reads need libcurl at build time; the wheel or source build
+    in use may have been produced without it.
+    """
+    return s3_native_support_available() != 0
 
 
 def _query_cache_size():
@@ -66,6 +88,32 @@ _CACHE_FALLBACK_CODES = frozenset((4, 27, 40, 44, 45, 49, 50))
 # path; keep those queries on the regular path.
 _PREPARED_CACHE_MAX_COLUMNS = 16
 
+# The native reader and its results share metadata and I/O state. Acquiring
+# a Python lock lets other threads run while a reader is doing native I/O.
+def _reader_operation(method):
+    @wraps(method)
+    def locked(TsFileReaderPy self not None, *args, **kwargs):
+        with self._operation_lock:
+            if self.reader == NULL:
+                check_error(4, b"TsFileReader is closed")
+            return method(self, *args, **kwargs)
+    return locked
+
+
+def _result_operation(method):
+    @wraps(method)
+    def locked(ResultSetPy self not None, *args, **kwargs):
+        # Keep the reader alive even if its last external reference is dropped
+        # by a file object's callback while we are inside the native result.
+        reader = self.tsfile_reader()
+        with self._operation_lock:
+            if reader is None:
+                raise Exception("Invalid result set. TsFile Reader not exists")
+            self.check_result_set_invalid()
+            return method(self, *args, **kwargs)
+    return locked
+
+
 cdef class ResultSetPy:
     """
     Get data from a query result. When reader run a query, a query handler will return.
@@ -86,7 +134,11 @@ cdef class ResultSetPy:
     cdef object valid
     # The reader
     cdef object tsfile_reader
+    cdef object _operation_lock
     cdef object is_tree
+
+    def __cinit__(self, TsFileReaderPy tsfile_reader not None, is_tree=False):
+        self._operation_lock = tsfile_reader._operation_lock
 
     def __init__(self, tsfile_reader : TsFileReaderPy, is_tree: bint = False):
         self.result = NULL
@@ -109,6 +161,7 @@ cdef class ResultSetPy:
         finally:
             free_result_set_meta_data(metadata_c)
 
+    @_result_operation
     def next(self):
         """
         Check and get next rows in query result.
@@ -116,7 +169,6 @@ cdef class ResultSetPy:
         """
         cdef ErrorCode code = 0
         cdef bint has_next
-        self.check_result_set_invalid()
         with nogil:
             has_next = tsfile_result_set_next(self.result, &code)
         check_error(code)
@@ -135,12 +187,12 @@ cdef class ResultSetPy:
             )
         }
 
+    @_result_operation
     def read_data_frame(self, max_row_num : int = 1024):
         """
         :param max_row_num: default row num: 1024
         :return: a dataframe contains data from query result.
         """
-        self.check_result_set_invalid()
         column_names = self.metadata.get_column_list()
         column_num = self.metadata.get_column_num()
 
@@ -187,9 +239,9 @@ cdef class ResultSetPy:
         df = df.astype(data_type_dict)
         return df
 
+    @_result_operation
     def read_arrow_record_batch(self):
         """Read one native TsBlock as an Arrow RecordBatch."""
-        self.check_result_set_invalid()
         
         cdef ArrowArray arrow_array
         cdef ArrowSchema arrow_schema
@@ -229,6 +281,7 @@ cdef class ResultSetPy:
             return None
         return pa.Table.from_batches([batch])
 
+    @_result_operation
     def get_value_by_index(self, index : int):
         """
         Get value by index from query result set.
@@ -238,7 +291,6 @@ cdef class ResultSetPy:
         cdef uint8_t * blob = NULL
         cdef uint32_t blob_len = 0
         cdef ErrorCode binary_code = 0
-        self.check_result_set_invalid()
         # Well when we check is null, id from 0, so there index -1.
         if tsfile_result_set_is_null_by_index(self.result, index):
             return None
@@ -278,11 +330,11 @@ cdef class ResultSetPy:
             finally:
                 tsfile_free_buffer(blob)
 
+    @_result_operation
     def get_value_by_name(self, column_name : str):
         """
         Get value by name from query result set.
         """
-        self.check_result_set_invalid()
         if tsfile_result_set_is_null_by_name_c(self.result, column_name.lower()):
             return None
         # get index in metadata, metadata ind from 0.
@@ -291,6 +343,7 @@ cdef class ResultSetPy:
 
     def get_metadata(self):
         return self.metadata
+    @_result_operation
     def is_null_by_index(self, index : int):
         """
         Checks whether the field at the specified index in the result set is null.
@@ -300,23 +353,22 @@ cdef class ResultSetPy:
 
         Index start from 1.
         """
-        self.check_result_set_invalid()
         if index > (len(self.metadata.column_list) + 1) or index < 1:
             raise IndexError(
                 f"Column index {index} out of range (column count: {len(self.metadata.column_list)})"
             )
         return tsfile_result_set_is_null_by_index(self.result, index)
 
+    @_result_operation
     def is_null_by_name(self, name : str):
         """
         Checks whether the field with the specified column name in the result set is null.
         """
-        self.check_result_set_invalid()
         ind = self.metadata.get_column_name_index(name, self.is_tree)
         return self.is_null_by_index(ind)
 
     def check_result_set_invalid(self):
-        if not self.valid:
+        if not self.valid or self.result == NULL:
             raise Exception("Invalid result set. TsFile Reader not exists")
 
     def get_result_set_valid(self):
@@ -327,6 +379,10 @@ cdef class ResultSetPy:
         Close result set, free C resource.
         :return:
         """
+        with self._operation_lock:
+            self._close()
+
+    cdef void _close(self) except *:
         if self.result != NULL:
             free_tsfile_result_set(&self.result)
 
@@ -343,7 +399,6 @@ cdef class ResultSetPy:
         self.valid = False
 
     def set_invalid_result_set(self):
-        self.valid = False
         self.close()
 
     def __dealloc__(self):
@@ -358,23 +413,29 @@ cdef class ResultSetPy:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
 
-cdef class PreparedSeriesPy:
-    """Reusable native metadata parsed from one exact Dataset Index locator."""
-    cdef PreparedSeriesHandle prepared
-
-    def __cinit__(self):
-        self.prepared = NULL
-
-    cdef init_c(self, PreparedSeriesHandle prepared):
-        self.prepared = prepared
-
-    def close(self):
-        if self.prepared != NULL:
-            tsfile_prepared_series_free(self.prepared)
-            self.prepared = NULL
+cdef class _PreparedHandle:
+    cdef PreparedSeriesHandle value
 
     def __dealloc__(self):
-        self.close()
+        if self.value != NULL:
+            tsfile_prepared_series_free(self.value)
+
+
+cdef class PreparedSeriesPy:
+    """Reusable native metadata parsed from one exact Dataset Index locator."""
+    cdef _PreparedHandle _handle
+
+    def __cinit__(self):
+        self._handle = _PreparedHandle()
+
+    cdef _PreparedHandle borrow(self):
+        if self._handle is None or self._handle.value == NULL:
+            raise RuntimeError("PreparedSeries is closed")
+        return self._handle
+
+    def close(self):
+        # A native query on another reader can still hold a reference.
+        self._handle = None
 
     def __enter__(self):
         return self
@@ -393,6 +454,7 @@ cdef class TsFileReaderPy:
     cdef object __weakref__
 
     cdef TsFileReader reader
+    cdef object _operation_lock
     cdef object activate_result_set_list
     # LRU of prepared single-column table queries, keyed by
     # (table, tag-filter key, column). Values are PreparedSeriesPy or None for
@@ -400,18 +462,36 @@ cdef class TsFileReaderPy:
     cdef object _prepared_query_cache
     cdef int _prepared_query_cache_size
 
-    def __init__(self, source):
-        """
-        Initialize from a str/bytes/PathLike path or seekable binary file object.
-        """
-        self.reader = NULL
-        self.activate_result_set_list = weakref.WeakSet()
-        self._prepared_query_cache = OrderedDict()
-        self._prepared_query_cache_size = _query_cache_size()
-        self.init_reader(source)
+    def __cinit__(self):
+        self._operation_lock = threading.RLock()
 
-    cdef init_reader(self, source):
+    def __init__(self, source, s3 = None):
+        """
+        Initialize from a str/bytes/PathLike path, an ``s3://`` / ``oss://``
+        object URI, or a seekable binary file object.
+
+        For object URIs, ``s3`` is an optional mapping with ``endpoint``,
+        ``region``, ``access_key_id``, ``secret_access_key``, ``session_token``,
+        ``path_style``, ``connect_timeout_ms``, ``request_timeout_ms``,
+        ``max_retries`` and ``prefetch_threads``. Missing values fall back to
+        the environment (TSFILE_S3_* / AWS_*); empty credentials select
+        anonymous access.
+        """
+        with self._operation_lock:
+            if self.reader != NULL:
+                self._close()
+            self.activate_result_set_list = weakref.WeakSet()
+            self._prepared_query_cache = OrderedDict()
+            self._prepared_query_cache_size = _query_cache_size()
+            self.init_reader(source, s3)
+
+    cdef init_reader(self, source, s3_config):
         cdef ErrorCode error_code = 0
+        if isinstance(source, str) and is_object_uri(source):
+            if s3_config is not None and not isinstance(s3_config, dict):
+                raise TypeError("s3 must be a dict of connection options")
+            self._open_s3_reader(source, s3_config)
+            return
         if isinstance(source, (str, bytes, os.PathLike)):
             self.reader = tsfile_reader_new_c(os.fspath(source))
             return
@@ -419,6 +499,58 @@ cdef class TsFileReaderPy:
             <PyObject*>source, &error_code)
         check_error(error_code)
 
+    cdef _open_s3_reader(self, str uri, object s3_config):
+        from tsfile.exceptions import get_exception
+        from tsfile.s3 import resolve_s3_options
+
+        options = resolve_s3_options(uri, s3_config)
+        cdef char error_buffer[512]
+        cdef ErrorCode error_code = 0
+        memset(error_buffer, 0, sizeof(error_buffer))
+        cdef bytes b_uri = options["uri"].encode("utf-8")
+        cdef bytes b_endpoint = options["endpoint"].encode("utf-8")
+        cdef bytes b_region = options["region"].encode("utf-8")
+        cdef bytes b_access = options["access_key_id"].encode("utf-8")
+        cdef bytes b_secret = options["secret_access_key"].encode("utf-8")
+        cdef bytes b_token = options["session_token"].encode("utf-8")
+        cdef const char* c_uri = b_uri
+        cdef const char* c_endpoint = b_endpoint
+        cdef const char* c_region = b_region
+        cdef const char* c_access = b_access
+        cdef const char* c_secret = b_secret
+        cdef const char* c_token = b_token
+        cdef int32_t c_path_style = 1 if options["path_style"] else 0
+        cdef int32_t c_connect_timeout = options["connect_timeout_ms"]
+        cdef int32_t c_request_timeout = options["request_timeout_ms"]
+        cdef int32_t c_max_retries = options["max_retries"]
+        cdef int32_t c_prefetch_threads = options["prefetch_threads"]
+        cdef int32_t c_buffer_size = sizeof(error_buffer)
+        cdef TsFileReader handle = NULL
+        # The bridge snapshots configuration under the GIL, then releases it for I/O.
+        handle = create_tsfile_reader_from_s3(
+            c_uri,
+            c_endpoint,
+            c_region,
+            c_access,
+            c_secret,
+            c_token,
+            c_path_style,
+            c_connect_timeout,
+            c_request_timeout,
+            c_max_retries,
+            c_prefetch_threads,
+            error_buffer,
+            c_buffer_size,
+            &error_code,
+        )
+        self.reader = handle
+        if self.reader == NULL:
+            message = error_buffer.decode("utf-8", "replace")
+            if error_code == 0:
+                error_code = 28  # E_FILE_OPEN_ERR
+            raise get_exception(error_code, message or None)
+
+    @_reader_operation
     def query_table(self, table_name : str, column_names : List[str],
                     start_time : int = INT64_MIN, end_time : int = INT64_MAX,
                     tag_filter = None, batch_size : int = 0) -> ResultSetPy:
@@ -486,6 +618,7 @@ cdef class TsFileReaderPy:
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
+    @_reader_operation
     def prepare_table_series(self, table_name : str, column_name : str,
                              tag_filter = None) -> PreparedSeriesPy:
         """
@@ -501,18 +634,17 @@ cdef class TsFileReaderPy:
         :return: reusable prepared series handle.
         """
         cdef TagFilterHandle c_tag_filter = NULL
+        py_prepared = PreparedSeriesPy()
         table = table_name.lower()
         column = column_name.lower()
         if tag_filter is not None:
             c_tag_filter = self._build_c_tag_filter(table, tag_filter)
         try:
-            prepared = tsfile_reader_prepare_table_series_c(
+            py_prepared._handle.value = tsfile_reader_prepare_table_series_c(
                 self.reader, table, column, c_tag_filter)
         finally:
             if c_tag_filter != NULL:
                 tsfile_tag_filter_free(c_tag_filter)
-        py_prepared = PreparedSeriesPy()
-        py_prepared.init_c(prepared)
         return py_prepared
 
     def prepared_query_cache_size(self):
@@ -523,7 +655,8 @@ cdef class TsFileReaderPy:
         """Drop every cached prepared table query."""
         # Clearing drops the cache's references; native handles are released
         # when no in-flight query borrows them anymore.
-        self._prepared_query_cache.clear()
+        with self._operation_lock:
+            self._prepared_query_cache.clear()
 
     cdef object _prepared_query_key(self, str table_name, object column_names,
                                     object tag_filter):
@@ -563,6 +696,7 @@ cdef class TsFileReaderPy:
         while len(self._prepared_query_cache) > self._prepared_query_cache_size:
             self._prepared_query_cache.popitem(last=False)
 
+    @_reader_operation
     def _prepare_series_group(self, table_name, column_names, tag_filter):
         """Prepare every requested column of one single-device query."""
         prepared = []
@@ -654,6 +788,7 @@ cdef class TsFileReaderPy:
                 tsfile_tag_filter_free(inner)
         else:
             raise TypeError(f"Unknown tag filter type: {type(tag_filter)}")
+    @_reader_operation
     def query_table_on_tree(self, column_names : List[str],
                             start_time : int = INT64_MIN, end_time : int = INT64_MAX) -> ResultSetPy:
         """
@@ -668,6 +803,7 @@ cdef class TsFileReaderPy:
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
+    @_reader_operation
     def query_tree_by_row(self, device_ids : List[str], measurement_names : List[str],
                            offset : int = 0, limit : int = -1) -> ResultSetPy:
         """
@@ -686,6 +822,7 @@ cdef class TsFileReaderPy:
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
+    @_reader_operation
     def query_table_by_row(self, table_name : str, column_names : List[str],
                              offset : int = 0, limit : int = -1,
                              tag_filter = None, batch_size : int = 0
@@ -706,6 +843,7 @@ cdef class TsFileReaderPy:
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
+    @_reader_operation
     def query_timeseries(self, device_name : str, sensor_list : List[str], start_time : int = 0,
                          end_time : int = 0) -> ResultSetPy:
         """
@@ -718,24 +856,25 @@ cdef class TsFileReaderPy:
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
+    @_reader_operation
     def prepare_series(self, locator, PreparedSeriesPy time_owner=None,
                        bint trust_index=False) -> PreparedSeriesPy:
         """Prepare a locator, optionally skipping source generation checks."""
         if len(locator) != 11:
             raise ValueError("prepared locator must contain exactly 11 fields")
-        cdef PreparedSeriesHandle prepared = NULL
-        if time_owner is None:
-            prepared = tsfile_reader_prepare_series_c(self.reader, locator, trust_index)
-        else:
-            if time_owner.prepared == NULL:
-                raise RuntimeError("PreparedSeries time owner is closed")
-            prepared = tsfile_reader_prepare_series_with_time_owner_c(
-                self.reader, locator, time_owner.prepared, trust_index)
+        cdef _PreparedHandle owner
         py_prepared = PreparedSeriesPy()
-        py_prepared.init_c(prepared)
+        if time_owner is None:
+            py_prepared._handle.value = tsfile_reader_prepare_series_c(
+                self.reader, locator, trust_index)
+        else:
+            owner = time_owner.borrow()
+            py_prepared._handle.value = tsfile_reader_prepare_series_with_time_owner_c(
+                self.reader, locator, owner.value, trust_index)
         return py_prepared
 
-    def query_prepared(self, PreparedSeriesPy prepared,
+    @_reader_operation
+    def query_prepared(self, PreparedSeriesPy prepared not None,
                        start_time : int = INT64_MIN,
                        end_time : int = INT64_MAX,
                        offset : int = 0, limit : int = -1,
@@ -745,22 +884,22 @@ cdef class TsFileReaderPy:
         ``block_rows`` bounds each returned TsBlock; 0 keeps the native
         default capacity. It does not limit the number of rows returned.
         """
-        if prepared.prepared == NULL:
-            raise RuntimeError("PreparedSeries is closed")
+        cdef _PreparedHandle handle = prepared.borrow()
         cdef ResultSet result
         if block_rows > 0:
             result = tsfile_reader_query_prepared_ex_c(
-                self.reader, prepared.prepared, start_time, end_time, offset,
+                self.reader, handle.value, start_time, end_time, offset,
                 limit, block_rows)
         else:
             result = tsfile_reader_query_prepared_c(
-                self.reader, prepared.prepared, start_time, end_time, offset,
+                self.reader, handle.value, start_time, end_time, offset,
                 limit)
         pyresult = ResultSetPy(self, True)
         pyresult.init_c(result, "prepared")
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
+    @_reader_operation
     def query_prepared_multi(self, prepared_list,
                              start_time : int = INT64_MIN,
                              end_time : int = INT64_MAX,
@@ -774,6 +913,8 @@ cdef class TsFileReaderPy:
         cdef Py_ssize_t count = len(prepared_list)
         cdef Py_ssize_t i
         cdef PreparedSeriesPy prepared
+        cdef _PreparedHandle handle
+        pinned = []
         cdef PreparedSeriesHandle* handles = NULL
         cdef ResultSet result = NULL
         cdef ErrorCode code = 0
@@ -791,9 +932,11 @@ cdef class TsFileReaderPy:
         try:
             for i in range(count):
                 prepared = prepared_list[i]
-                if prepared.prepared == NULL:
-                    raise RuntimeError("PreparedSeries is closed")
-                handles[i] = prepared.prepared
+                if prepared is None:
+                    raise TypeError("expected a PreparedSeries")
+                handle = prepared.borrow()
+                pinned.append(handle)
+                handles[i] = handle.value
             if block_rows > 0:
                 with nogil:
                     result = tsfile_reader_query_prepared_multi_ex(
@@ -821,24 +964,28 @@ cdef class TsFileReaderPy:
         """
         self.activate_result_set_list.discard(result_set)
 
+    @_reader_operation
     def get_table_schema(self, table_name : str):
         """
         Get table's schema with specify table name.
         """
         return get_table_schema(self.reader, table_name)
 
+    @_reader_operation
     def get_all_table_schemas(self):
         """
         Get all tables schemas
         """
         return get_all_table_schema(self.reader)
 
+    @_reader_operation
     def get_all_timeseries_schemas(self):
         """
         Get all timeseries schemas
         """
         return get_all_timeseries_schema(self.reader)
 
+    @_reader_operation
     def get_all_devices(self) -> List[DeviceID]:
         """
         Return all devices (path, table name, segments) as
@@ -846,6 +993,7 @@ cdef class TsFileReaderPy:
         """
         return reader_get_all_devices_c(self.reader)
 
+    @_reader_operation
     def get_timeseries_metadata(
             self, device_ids: Optional[List] = None
     ) -> Dict[tuple, DeviceTimeseriesMetadataGroup]:
@@ -862,6 +1010,7 @@ cdef class TsFileReaderPy:
         """
         return reader_get_timeseries_metadata_c(self.reader, device_ids)
 
+    @_reader_operation
     def get_tsfile_properties(self) -> Dict[str, Optional[bytes]]:
         """
         Return file-level properties as ``dict[str, bytes | None]``.
@@ -905,6 +1054,10 @@ cdef class TsFileReaderPy:
         """
         Close TsFile Reader, if reader has result sets, invalid them.
         """
+        with self._operation_lock:
+            self._close()
+
+    cdef void _close(self) except *:
         if self.reader == NULL:
             return
         if self._prepared_query_cache is not None:
@@ -916,10 +1069,11 @@ cdef class TsFileReaderPy:
         for result_set in result_set_bak:
             result_set.set_invalid_result_set()
 
-        cdef ErrorCode err_code
-        err_code = tsfile_reader_close(self.reader)
-        check_error(err_code)
+        # Closing a remote source can release the GIL while joining workers.
+        # Detach the handle first so another close cannot delete it twice.
+        cdef TsFileReader handle = self.reader
         self.reader = NULL
+        check_error(tsfile_reader_close(handle))
 
     def get_active_query_result(self):
         return self.activate_result_set_list
