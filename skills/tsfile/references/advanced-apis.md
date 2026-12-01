@@ -89,7 +89,8 @@ When the library is built with `ENABLE_S3=ON` and libcurl 7.42 or newer is found
 `open_s3_read_file(S3Options, &error)` returns an object-storage source that
 issues HTTP range GETs with SigV4 signing (also used by the Python `s3://`
 support). Leave both credential fields empty for anonymous access; an
-incomplete key pair is rejected. Region inference recognizes AWS S3 and Alibaba OSS service hosts. Set the region explicitly for other signed endpoints. For Alibaba OSS, use `https://s3.oss-<region>.aliyuncs.com` and
+incomplete key pair is rejected. Region inference recognizes regional AWS S3 and Alibaba OSS service hosts.
+Set the bucket region explicitly when signing requests to S3 Transfer Acceleration or custom endpoints. For Alibaba OSS, use `https://s3.oss-<region>.aliyuncs.com` and
 set `path_style = false`. Virtual-hosted bucket names must consist of DNS
 labels. Object keys retain literal path segments.
 The opening HEAD request and all range GETs use HTTP or HTTPS.

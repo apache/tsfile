@@ -111,8 +111,12 @@ def resolve_s3_options(uri, config=None):
     if any(
         key in config for key in ("access_key_id", "secret_access_key", "session_token")
     ):
-        access_key_id = config.get("access_key_id")
-        secret_access_key = config.get("secret_access_key")
+        if "access_key_id" not in config or "secret_access_key" not in config:
+            raise ValueError(
+                "access_key_id and secret_access_key must be provided together"
+            )
+        access_key_id = config["access_key_id"]
+        secret_access_key = config["secret_access_key"]
         session_token = config.get("session_token")
     else:
         access_key_id = os.environ.get("AWS_ACCESS_KEY_ID")

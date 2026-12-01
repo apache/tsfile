@@ -436,7 +436,7 @@ configured limit (0–64 extra blocks), subject to capacity and transfer-size li
 Opening reports signing failures and HTTP problems through `error`, and
 `read()` retries transient failures `max_retries` times before returning a
 read error. The block cache wrapper is optional but strongly recommended for
-remote sources. Set the signing region explicitly for custom endpoints. HTTP 408 and 429 are
+remote sources. Set the bucket's signing region explicitly for custom and S3 Transfer Acceleration endpoints. HTTP 408 and 429 are
 retryable; other 4xx responses end the request immediately. See `ReadCacheOptions` for block size, capacity and
 read-ahead.
 

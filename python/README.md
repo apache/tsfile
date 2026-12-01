@@ -305,7 +305,9 @@ missing from the mapping fall back to `TSFILE_S3_ENDPOINT`, `AWS_ENDPOINT_URL_S3
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. With an
 OSS or S3 region but no endpoint the reader derives the service address, including
 `s3.oss-<region>.aliyuncs.com` for Alibaba OSS and `amazonaws.com.cn` for AWS China.
-The AWS credential variables apply as a group when all credential fields are omitted. To select anonymous access explicitly, set both keys to empty strings.
+The AWS credential variables apply as a group when all credential fields are omitted.
+If any credential is supplied in `s3`, both key fields are required. Set both
+keys to empty strings to select anonymous access explicitly.
 For explicit signed access, pass the key pair and its optional session token
 together. Opening requires a strong ETag, and each range request uses it with
 `If-Match`. If the object changes, reopen the reader to query the new version. `oss://` URIs are read
@@ -315,7 +317,10 @@ consumes bytes only through the requested end offset. Reading near the end of su
 most of it.
 
 Opening an object reader snapshots its cache configuration. Network reads and worker shutdown
-release the Python GIL. Signed requests to custom endpoints require an explicit region.
+release the Python GIL. Calls on a reader and its results run one at a time.
+Closing the reader waits for the current call and invalidates its results.
+Use separate readers for concurrent queries. For signed requests to custom or
+S3 Transfer Acceleration endpoints, specify the bucket region.
 HTTP 408, 429 and transient server/transport failures can be retried; other 4xx responses end the request immediately.
 
 Single-thread builds perform read-ahead synchronously. With thread support,

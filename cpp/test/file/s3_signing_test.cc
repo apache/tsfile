@@ -128,7 +128,10 @@ TEST(S3SigningTest, DerivesRegionFromAwsEndpoint) {
                                "https://s3-eu-west-1.amazonaws.com"));
     for (const char* endpoint :
          {"https://s3.example.com", "https://bucket.s3.region.example",
-          "https://s3.eu-west-1.amazonaws.com.example"}) {
+          "https://s3.eu-west-1.amazonaws.com.example",
+          "https://s3-accelerate.amazonaws.com",
+          "https://bucket.s3-accelerate.amazonaws.com",
+          "https://bucket.s3-accelerate.dualstack.amazonaws.com"}) {
         EXPECT_TRUE(storage::s3_derive_region_from_endpoint(endpoint).empty());
     }
     // Qualifier labels precede the region on FIPS, dual-stack and access-point

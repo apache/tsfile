@@ -23,7 +23,9 @@ import io
 import os
 import subprocess
 import sys
+import threading
 import weakref
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from typing import Optional
 
@@ -482,6 +484,41 @@ def test_large_unsigned_file_cache_block_setting(device_index_file):
     finally:
         set_tsfile_config(saved)
     assert source.read_sizes == [len(data)]
+
+
+def test_reader_close_waits_for_query_registration():
+    entered = threading.Event()
+    resume = threading.Event()
+    closing = threading.Event()
+
+    class Column(str):
+        def lower(self):
+            entered.set()
+            assert resume.wait(10)
+            return super().lower()
+
+    path = RESOURCES / "simple_table_t1.tsfile"
+    with TsFileReader(path) as reader, TsFileReader(path) as other:
+
+        def close():
+            closing.set()
+            reader.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            query = pool.submit(reader.query_table, "test", [Column("s2")])
+            try:
+                assert entered.wait(10)
+                closed = pool.submit(close)
+                assert closing.wait(10)
+                assert other.get_all_devices()
+                with pytest.raises(TimeoutError):
+                    closed.result(timeout=0.1)
+            finally:
+                resume.set()
+            result = query.result(timeout=10)
+            closed.result(timeout=10)
+        assert not result.get_result_set_valid()
+        assert not reader.get_active_query_result()
 
 
 def test_concurrent_file_object_device_reads_complete(device_index_file):

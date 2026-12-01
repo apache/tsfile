@@ -103,7 +103,9 @@ with TsFileReader("data.tsfile") as reader:
   together. Each range GET requires the strong ETag returned by HEAD. Reopen
   the reader if the object changes. The reader snapshots cache options at open and releases
   the GIL for network I/O and worker shutdown. Cached and in-flight payloads share its byte
-  budget. Set an explicit signing region for custom endpoints. HTTP 408 and 429 can be
+  budget. Calls on one reader and its results are serialized, including close.
+  Use separate readers for concurrent queries. Specify the bucket region for signed
+  requests to custom or S3 Transfer Acceleration endpoints. HTTP 408 and 429 can be
   retried; other 4xx responses end the request immediately.
 - For local paths, `set_file_read_backend(FileReadBackend.MMAP)`
   affects subsequently opened files; PREAD is default. See `advanced-apis.md`

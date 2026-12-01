@@ -440,9 +440,12 @@ def test_explicit_credentials_are_a_single_set(monkeypatch):
     )
     options.update(access_key_id="explicit-id", secret_access_key="explicit-secret")
     assert resolve_s3_options("s3://bucket/key", options)["session_token"] == ""
-    del options["secret_access_key"]
-    with pytest.raises(ValueError, match="together"):
-        resolve_s3_options("s3://bucket/key", options)
+    for key in ("access_key_id", "secret_access_key", "session_token"):
+        for value in ("", "explicit"):
+            with pytest.raises(ValueError, match="together"):
+                resolve_s3_options(
+                    "s3://bucket/key", {"region": "us-east-1", key: value}
+                )
 
 
 def test_resolve_s3_options_validation():
