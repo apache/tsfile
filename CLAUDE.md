@@ -103,13 +103,15 @@ Before pushing, run the checks for the languages and surfaces the change touches
 | --- | --- | --- |
 | `java/**` only | Java build and tests | `./mvnw -P with-java verify` |
 | `cpp/**`, except `cpp/src/cwrapper/**` | C++ build and tests, plus the C++ ASan run | `./mvnw -P with-cpp verify`, then `./mvnw clean verify -P with-cpp -Denable.asan=ON -Dbuild.type=RelWithDebInfo -Denable.lzma2=ON` |
-| `cpp/src/cwrapper/**` or its public headers | The C++ checks above, plus the Python and Go bindings built on that C boundary | the C++ commands, then `./mvnw -P with-python verify` (which rebuilds the ordinary C++ artifacts the Go module links against), then `make -C go test vet` |
+| `cpp/src/cwrapper/**` or its public headers | The C++ checks above, plus the Python and Go bindings built on that C boundary | the C++ commands, then `./mvnw -P with-cpp clean package -DskipTests` to restore a non-sanitized native build, then `./mvnw -P with-python verify`, then `make -C go test vet` |
+| C++ interfaces the Python binding declares directly — any `cdef extern` target in `python/tsfile/*.pxd` or `*.pyx`, such as `common/config/config.h`, `common/global.h`, and the `python_random_access_*_file.h` adapters | The C++ checks above, plus the Python extension build and tests | the C++ commands, then `./mvnw -P with-python verify` |
 | `python/**` only | Python build and tests | `./mvnw -P with-python-only verify` |
 | `go/**` only | Go tests, vet, and formatting | `make -C go test vet`, then `cd go && gofmt -l .` (must print nothing); add `make -C go race` for concurrency or lifetime changes |
 
 - `spotless:check` is bound to each module's Maven lifecycle (Java and C++ in `validate`, Python in `process-sources`), so the `verify` commands above also enforce formatting for those languages. Do not pass `-Dspotless.skip=true` in these runs. Go formatting is not checked by `make test`, `make vet`, or CI, so check it explicitly.
-- `with-python-only` reuses the C++ build under `cpp/target/build` and fails at `validate` when it is missing; produce it first with `./mvnw -P with-cpp -DskipTests package`. The same build provides the native library the Go module links against.
-- cwrapper is the shared C boundary: Python binds to it through Cython and Go through cgo, so a change there is never a C++-only change.
+- `with-python-only` reuses the C++ build under `cpp/target/build` and fails at `validate` when it is missing; produce it first with `./mvnw -P with-cpp -DskipTests package`. The same build provides the native library the Go module links against. If that directory was last produced by the C++ ASan run, clean and rebuild it first: ordinary (non-sanitized) Python and Go processes abort when they load instrumented libraries.
+- cwrapper and the C++ interfaces the Python binding declares directly are shared boundaries: Python binds through Cython (via cwrapper and its own `cdef extern` declarations), Go through cgo, so changes to them are never C++-only changes.
+- The Python binding sanitizer procedure (see `python/SANITIZER.md`) leaves instrumented Cython extensions in the build; clean and rebuild them without `TSFILE_SANITIZER` before running ordinary `pytest` again.
 
 Shared build inputs are not scoped to one language: when a change touches the root `pom.xml`, `mvnw`, `.mvn/**`, `build.sh`, CMake files under `cpp/`, `cpp/third_party/**`, or `.github/workflows/**`, run the union of the rows above for every language those inputs affect.
 
