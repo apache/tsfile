@@ -46,7 +46,7 @@ int TsFileTreeWriter::register_timeseries(std::string& device_id,
 }
 
 int TsFileTreeWriter::register_timeseries(
-    std::string& device_id, std::vector<MeasurementSchema*> schemas) {
+    std::string& device_id, const std::vector<MeasurementSchema*>& schemas) {
     return tsfile_writer_->register_aligned_timeseries(device_id, schemas);
 }
 

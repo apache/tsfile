@@ -1,0 +1,32 @@
+# clang-tidy configuration for Apache TsFile C++.
+# Scope is tsfile's own sources (cpp/src); third_party is excluded by the
+# header filter below and by the run script's file regex.
+#
+# Enabled: clang-analyzer (real bug hunting), bugprone, performance.
+# Disabled noisy groups:
+#   -bugprone-assignment-in-if-condition        RET_FAIL/IS_SUCC macro idiom (717 hits)
+#   -bugprone-branch-clone                      switch tables share bodies (127 hits)
+#   -bugprone-macro-parentheses                 project macro style (59 hits)
+#   -bugprone-multi-level-implicit-pointer-conversion   cwrapper void* pattern (11 hits)
+#   -performance-enum-size                      enum base types are on-disk ABI
+# NOTE: no comment lines inside the folded scalar below; they would be
+# parsed as part of the checks list.
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  performance-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-reserved-identifier,
+  -bugprone-unhandled-self-assignment,
+  -performance-inefficient-string-concatenation,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-branch-clone,
+  -bugprone-macro-parentheses,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -performance-enum-size
+WarningsAsErrors: ''
+HeaderFilterRegex: '^.*/cpp/(src|test)/.*\.h$'
+FormatStyle: none

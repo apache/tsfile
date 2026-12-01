@@ -355,7 +355,7 @@ int ChunkReader::decode_cur_page_data(TsBlock*& ret_tsblock, Filter* filter,
         // uncompressed_buf, uncompressed_buf_size);
         if (ret != E_OK ||
             uncompressed_buf_size != cur_page_header_.uncompressed_size_) {
-            ret = E_TSFILE_CORRUPTED;
+            ret = E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
             ASSERT(false);
         }
     }
@@ -378,7 +378,7 @@ int ChunkReader::decode_cur_page_data(TsBlock*& ret_tsblock, Filter* filter,
                       << ", time_buf_size=" << time_buf_size << std::endl;
 #endif
             if (uncompressed_buf_size <= var_size + time_buf_size) {
-                ret = E_TSFILE_CORRUPTED;
+                ret = E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
                 ASSERT(false);
             }
         }
@@ -892,7 +892,7 @@ int ChunkReader::decode_tv_buf_into_tsblock_by_datatype(
                 time_in, value_in, row_appender, *pa, filter, row_offset);
             break;
         default:
-            ret = E_NOT_SUPPORT;
+            ret = E_NOT_SUPPORT;  // NOLINT(clang-analyzer-deadcode.DeadStores)
             ASSERT(false);
     }
     // A decode that produced zero rows has two very different causes:

@@ -55,7 +55,7 @@ class Filter {
         return false;
     }
     virtual bool satisfyRow(int time,
-                            std::vector<std::string*> segments) const {
+                            const std::vector<std::string*>& segments) const {
         ASSERT(false);
         return false;
     }

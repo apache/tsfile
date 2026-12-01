@@ -40,7 +40,7 @@ FORCE_INLINE std::string filter_type_to_string(FilterType type) {
         }
         default: {
             std::cout << "filter_type_to_string unknown type:" << type
-                      << std::endl;
+                      << '\n';
             return "";
         }
     }

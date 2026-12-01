@@ -220,6 +220,7 @@ int TableQueryExecutor::query_on_tree(
     }
 
     std::vector<common::ColumnSchema> col_schema;
+    col_schema.reserve(tag_columns.size());
     for (auto const& tag : tag_columns) {
         col_schema.emplace_back(tag, common::TSDataType::STRING,
                                 common::ColumnCategory::TAG);

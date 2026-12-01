@@ -35,12 +35,14 @@ namespace storage {
 class LocalRandomAccessReadFile : public RandomAccessReadFile {
    public:
     LocalRandomAccessReadFile();
-    ~LocalRandomAccessReadFile() override { destroy(); }
+    ~LocalRandomAccessReadFile() override {
+        LocalRandomAccessReadFile::destroy();
+    }
     LocalRandomAccessReadFile(const LocalRandomAccessReadFile&) = delete;
     LocalRandomAccessReadFile& operator=(const LocalRandomAccessReadFile&) =
         delete;
 
-    void destroy() { close(); }
+    void destroy() { LocalRandomAccessReadFile::close(); }
 
     int open(const std::string& file_path);
     FORCE_INLINE bool is_opened() const override {

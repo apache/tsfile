@@ -56,7 +56,7 @@ int parse_paths(const std::vector<std::string>& path_list,
 }
 
 int get_all_device_entries(std::vector<DeviceMetaEntry>& entries,
-                           std::shared_ptr<MetaIndexNode> index_node,
+                           const std::shared_ptr<MetaIndexNode>& index_node,
                            RandomAccessReadFile* read_file, PageArena& pa) {
     int ret = E_OK;
     if (index_node == nullptr) {
@@ -586,7 +586,7 @@ std::vector<std::shared_ptr<IDeviceID>> TsFileReader::get_all_devices(
     // The error code is ignored to preserve the legacy interface.
     // New code should use the error-reporting overload and check its return
     // code.
-    get_all_devices(table_name, device_ids);
+    get_all_devices(std::move(table_name), device_ids);
     return device_ids;
 }
 
@@ -650,7 +650,7 @@ int TsFileReader::get_all_devices(
 
 int TsFileReader::get_all_devices(
     std::vector<std::shared_ptr<IDeviceID>>& device_ids,
-    std::shared_ptr<MetaIndexNode> index_node, PageArena& pa) {
+    const std::shared_ptr<MetaIndexNode>& index_node, PageArena& pa) {
     int ret = E_OK;
     if (index_node != nullptr) {
         if (index_node->node_type_ == LEAF_DEVICE) {
@@ -744,7 +744,7 @@ int read_chunk_header_codec(RandomAccessReadFile* read_file,
 }  // namespace
 
 int TsFileReader::get_timeseries_schema(
-    std::shared_ptr<IDeviceID> device_id,
+    const std::shared_ptr<IDeviceID>& device_id,
     std::vector<MeasurementSchema>& result) {
     int ret = E_OK;
     std::vector<ITimeseriesIndex*> timeseries_indexs;
@@ -807,7 +807,7 @@ int TsFileReader::get_timeseries_schema(
 }
 
 int TsFileReader::get_timeseries_metadata_impl(
-    std::shared_ptr<IDeviceID> device_id,
+    const std::shared_ptr<IDeviceID>& device_id,
     std::vector<std::shared_ptr<ITimeseriesIndex>>& result) {
     int ret = E_OK;
     std::vector<ITimeseriesIndex*> timeseries_indexs;
@@ -916,6 +916,7 @@ int TsFileReader::get_timeseries_metadata(DeviceTimeseriesMetadataMap& result) {
             return ret;
         } else {
             std::vector<std::shared_ptr<ITimeseriesIndex>> list;
+            list.reserve(raw_ts_indexes.size());
             for (auto ts_idx : raw_ts_indexes) {
                 list.emplace_back(
                     std::shared_ptr<ITimeseriesIndex>(ts_idx, noop_deleter));

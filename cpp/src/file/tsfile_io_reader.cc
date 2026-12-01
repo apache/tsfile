@@ -86,7 +86,7 @@ void TsFileIOReader::reset() {
     }
 }
 
-int TsFileIOReader::alloc_ssi(std::shared_ptr<IDeviceID> device_id,
+int TsFileIOReader::alloc_ssi(const std::shared_ptr<IDeviceID>& device_id,
                               const std::string& measurement_name,
                               TsFileSeriesScanIterator*& ssi,
                               common::PageArena& pa, Filter* time_filter) {
@@ -94,7 +94,7 @@ int TsFileIOReader::alloc_ssi(std::shared_ptr<IDeviceID> device_id,
                      nullptr);
 }
 
-int TsFileIOReader::alloc_ssi(std::shared_ptr<IDeviceID> device_id,
+int TsFileIOReader::alloc_ssi(const std::shared_ptr<IDeviceID>& device_id,
                               const std::string& measurement_name,
                               TsFileSeriesScanIterator*& ssi,
                               common::PageArena& pa, Filter* time_filter,
@@ -339,7 +339,7 @@ int TsFileIOReader::alloc_prepared_multi_ssi(
 }
 
 int TsFileIOReader::alloc_multi_ssi(
-    std::shared_ptr<IDeviceID> device_id,
+    const std::shared_ptr<IDeviceID>& device_id,
     const std::vector<std::string>& measurement_names,
     TsFileSeriesScanIterator*& ssi, common::PageArena& pa, Filter* time_filter,
     AlignedFieldFilter* field_filter) {
@@ -450,7 +450,7 @@ void TsFileIOReader::revert_ssi(TsFileSeriesScanIterator* ssi) {
 }
 
 int TsFileIOReader::get_device_timeseries_meta_without_chunk_meta(
-    std::shared_ptr<IDeviceID> device_id,
+    const std::shared_ptr<IDeviceID>& device_id,
     std::vector<ITimeseriesIndex*>& timeseries_indexs, PageArena& pa) {
     int ret = E_OK;
     if (RET_FAIL(load_tsfile_meta_if_necessary())) {
@@ -677,7 +677,7 @@ std::string TsFileIOReader::device_node_cache_key(
     return key;
 }
 
-int TsFileIOReader::get_cached_device_node(std::shared_ptr<IDeviceID> device_id,
+int TsFileIOReader::get_cached_device_node(const std::shared_ptr<IDeviceID>& device_id,
                                            common::PageArena& pa,
                                            CachedDeviceNode& out) {
     (void)pa;
@@ -757,7 +757,7 @@ int TsFileIOReader::get_cached_device_node(std::shared_ptr<IDeviceID> device_id,
 }
 
 int TsFileIOReader::load_timeseries_index_for_ssi(
-    std::shared_ptr<IDeviceID> device_id, const std::string& measurement_name,
+    const std::shared_ptr<IDeviceID>& device_id, const std::string& measurement_name,
     TsFileSeriesScanIterator*& ssi) {
     int ret = E_OK;
     auto& pa = ssi->timeseries_index_pa_;
@@ -811,7 +811,7 @@ int TsFileIOReader::load_timeseries_index_for_ssi(
 }
 
 int TsFileIOReader::load_device_index_entry(
-    std::shared_ptr<IComparable> device_name,
+    const std::shared_ptr<IComparable>& device_name,
     std::shared_ptr<IMetaIndexEntry>& device_index_entry, int64_t& end_offset) {
     int ret = E_OK;
     std::shared_ptr<DeviceIDComparable> device_id_comparable =
@@ -846,7 +846,7 @@ int TsFileIOReader::load_device_index_entry(
 
 int TsFileIOReader::load_measurement_index_entry(
     const std::string& measurement_name_str,
-    std::shared_ptr<MetaIndexNode> top_node,
+    const std::shared_ptr<MetaIndexNode>& top_node,
     std::shared_ptr<IMetaIndexEntry>& ret_measurement_index_entry,
     int64_t& ret_end_offset, common::PageArena& result_pa) {
     int ret = E_OK;
@@ -942,7 +942,7 @@ int TsFileIOReader::read_device_meta_index(int64_t start_offset,
 }
 
 int TsFileIOReader::get_timeseries_indexes(
-    std::shared_ptr<IDeviceID> device_id,
+    const std::shared_ptr<IDeviceID>& device_id,
     const std::unordered_set<std::string>& measurement_names,
     std::vector<ITimeseriesIndex*>& timeseries_indexs, common::PageArena& pa) {
     int ret = E_OK;
@@ -1077,8 +1077,8 @@ int TsFileIOReader::get_timeseries_indexes(
  * @index_node  leaf device node or leaf measurement node
  */
 int TsFileIOReader::search_from_leaf_node(
-    std::shared_ptr<IComparable> target_name,
-    std::shared_ptr<MetaIndexNode> index_node,
+    const std::shared_ptr<IComparable>& target_name,
+    const std::shared_ptr<MetaIndexNode>& index_node,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
     int64_t& ret_end_offset) {
     int ret = E_OK;
@@ -1160,8 +1160,8 @@ int TsFileIOReader::get_cached_index_node(int64_t start_offset,
 }
 
 int TsFileIOReader::search_from_internal_node(
-    std::shared_ptr<IComparable> target_name, bool is_device,
-    std::shared_ptr<MetaIndexNode> index_node,
+    const std::shared_ptr<IComparable>& target_name, bool is_device,
+    const std::shared_ptr<MetaIndexNode>& index_node,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry, int64_t& ret_end_offset,
     common::PageArena* result_pa) {
     int ret = E_OK;
@@ -1172,7 +1172,7 @@ int TsFileIOReader::search_from_internal_node(
     ASSERT(index_node->node_type_ == INTERNAL_MEASUREMENT ||
            index_node->node_type_ == INTERNAL_DEVICE);
     if (RET_FAIL(index_node->binary_search_children(
-            target_name, /*exact=*/false, index_entry, end_offset,
+            target_name, /*exact_search=*/false, index_entry, end_offset,
             output_pa))) {
         return ret;
     }
@@ -1199,15 +1199,15 @@ int TsFileIOReader::search_from_internal_node(
         }
         if (cur_level.node->node_type_ == LEAF_DEVICE) {
             return cur_level.node->binary_search_children(
-                target_name, /*exact=*/true, ret_index_entry, ret_end_offset,
+                target_name, /*exact_search=*/true, ret_index_entry, ret_end_offset,
                 output_pa);
         } else if (cur_level.node->node_type_ == LEAF_MEASUREMENT) {
             return cur_level.node->binary_search_children(
-                target_name, /*exact=*/false, ret_index_entry, ret_end_offset,
+                target_name, /*exact_search=*/false, ret_index_entry, ret_end_offset,
                 output_pa);
         } else {
             ret = cur_level.node->binary_search_children(
-                target_name, /*exact=*/false, index_entry, end_offset,
+                target_name, /*exact_search=*/false, index_entry, end_offset,
                 output_pa);
         }
     }
@@ -1215,7 +1215,7 @@ int TsFileIOReader::search_from_internal_node(
 }
 
 bool TsFileIOReader::is_aligned_device(
-    std::shared_ptr<MetaIndexNode> measurement_node) {
+    const std::shared_ptr<MetaIndexNode>& measurement_node) {
     if (measurement_node->children_.empty()) {
         return false;
     }
@@ -1225,7 +1225,7 @@ bool TsFileIOReader::is_aligned_device(
 }
 
 int TsFileIOReader::get_time_column_metadata(
-    std::shared_ptr<MetaIndexNode> measurement_node,
+    const std::shared_ptr<MetaIndexNode>& measurement_node,
     TimeseriesIndex*& ret_timeseries_index, PageArena& pa) {
     int ret = E_OK;
     if (!is_aligned_device(measurement_node)) {
@@ -1486,7 +1486,7 @@ int TsFileIOReader::do_load_all_timeseries_index(
 }
 
 int TsFileIOReader::get_all_leaf(
-    std::shared_ptr<MetaIndexNode> index_node,
+    const std::shared_ptr<MetaIndexNode>& index_node,
     std::vector<std::pair<std::shared_ptr<IMetaIndexEntry>, int64_t>>&
         index_node_entry_list,
     common::PageArena& pa) {

@@ -164,7 +164,7 @@ int TsFileIOWriter::start_file() {
 }
 
 int TsFileIOWriter::start_flush_chunk_group(
-    std::shared_ptr<IDeviceID> device_name, bool is_aligned) {
+    const std::shared_ptr<IDeviceID>& device_name, bool is_aligned) {
     int ret = write_byte(CHUNK_GROUP_HEADER_MARKER);
     if (ret != common::E_OK) {
         return ret;
@@ -320,15 +320,15 @@ int TsFileIOWriter::end_file() {
     OFFSET_DEBUG("before end file");
 
     if (RET_FAIL(write_log_index_range())) {
-        std::cout << "writer range index error, ret =" << ret << std::endl;
+        std::cout << "writer range index error, ret =" << ret << '\n';
     } else if (RET_FAIL(write_file_index())) {
-        std::cout << "writer file index error, ret = " << ret << std::endl;
+        std::cout << "writer file index error, ret = " << ret << '\n';
     } else if (RET_FAIL(write_file_footer())) {
-        std::cout << "writer file footer error, ret = " << ret << std::endl;
+        std::cout << "writer file footer error, ret = " << ret << '\n';
     } else if (g_config_value_.sync_on_close_ && RET_FAIL(sync_file())) {
-        std::cout << "sync file error, ret = " << ret << std::endl;
+        std::cout << "sync file error, ret = " << ret << '\n';
     } else if (RET_FAIL(close_file())) {
-        std::cout << "close file error, ret = " << ret << std::endl;
+        std::cout << "close file error, ret = " << ret << '\n';
     }
 
     return ret;
@@ -341,13 +341,13 @@ int TsFileIOWriter::write_log_index_range() {
     const int64_t max_plan_index = 0;  // 0x8000000000000000;
     //  OFFSET_DEBUG("before writer log index");
     if (RET_FAIL(write_byte(OPERATION_INDEX_RANGE))) {
-        std::cout << "writer byte error " << ret << std::endl;
+        std::cout << "writer byte error " << ret << '\n';
     } else if (RET_FAIL(SerializationUtil::write_i64(min_plan_index,
                                                      write_stream_))) {
-        std::cout << "min index error " << ret << std::endl;
+        std::cout << "min index error " << ret << '\n';
     } else if (RET_FAIL(SerializationUtil::write_i64(max_plan_index,
                                                      write_stream_))) {
-        std::cout << "max index error " << ret << std::endl;
+        std::cout << "max index error " << ret << '\n';
     }
     return ret;
 }
@@ -471,9 +471,9 @@ int TsFileIOWriter::write_file_index() {
             tmp_device_name.dup_from(device_id->get_device_name(),
                                      meta_allocator_);
             // Time column also need add to bloom filter.
-            ret = filter.add_path_entry(tmp_device_name, measurement_name);
-
-            if (RET_FAIL(ts_index.serialize_to(write_stream_))) {
+            if (RET_FAIL(
+                    filter.add_path_entry(tmp_device_name, measurement_name))) {
+            } else if (RET_FAIL(ts_index.serialize_to(write_stream_))) {
             } else {
 #if DEBUG_SE
                 std::cout << "ts_index.serialize. ts_index=" << ts_index
@@ -719,7 +719,7 @@ int TsFileIOWriter::alloc_and_init_meta_index_node(
 }
 
 int TsFileIOWriter::add_cur_index_node_to_queue(
-    std::shared_ptr<MetaIndexNode> node,
+    const std::shared_ptr<MetaIndexNode>& node,
     SimpleList<std::shared_ptr<MetaIndexNode>>* queue) const {
     node->end_offset_ = cur_file_position();
 #if DEBUG_SE
@@ -741,7 +741,7 @@ int TsFileIOWriter::alloc_meta_index_node_queue(
 }
 
 int TsFileIOWriter::add_device_node(
-    DeviceNodeMap& device_map, std::shared_ptr<IDeviceID> device_id,
+    DeviceNodeMap& device_map, const std::shared_ptr<IDeviceID>& device_id,
     common::SimpleList<std::shared_ptr<MetaIndexNode>>*
         measurement_index_node_queue,
     FileIndexWritingMemManager& wmm) {

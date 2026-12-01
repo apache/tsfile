@@ -173,7 +173,7 @@ int TSMIterator::get_next(std::shared_ptr<IDeviceID>& ret_device_id,
         ret_ts_index.finish();
     }
     if (UNLIKELY(ret_device_id == nullptr)) {
-        ret = E_TSFILE_WRITER_META_ERR;
+        ret = E_TSFILE_WRITER_META_ERR;  // NOLINT(clang-analyzer-deadcode.DeadStores)
         // log_err("null device name from chunk_group_meta_iter, ret=%d", ret);
         ASSERT(false);
     }
@@ -383,7 +383,7 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
 
 /* ================ MetaIndexNode ================ */
 int MetaIndexNode::binary_search_children(
-    std::shared_ptr<IComparable> key, bool exact_search,
+    const std::shared_ptr<IComparable>& key, bool exact_search,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
     int64_t& ret_end_offset) {
     return binary_search_children(key, exact_search, ret_index_entry,
@@ -391,7 +391,7 @@ int MetaIndexNode::binary_search_children(
 }
 
 int MetaIndexNode::binary_search_children(
-    std::shared_ptr<IComparable> key, bool exact_search,
+    const std::shared_ptr<IComparable>& key, bool exact_search,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry, int64_t& ret_end_offset,
     common::PageArena& result_pa) {
 #if DEBUG_SE

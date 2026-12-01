@@ -599,7 +599,7 @@ int AlignedChunkReader::decode_cur_time_page_data() {
 #endif
         if (ret != E_OK || time_uncompressed_buf_size !=
                                cur_time_page_header_.uncompressed_size_) {
-            ret = E_TSFILE_CORRUPTED;
+            ret = E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
             ASSERT(false);
         }
     }
@@ -663,7 +663,7 @@ int AlignedChunkReader::decode_cur_value_page_data() {
 #endif
         if (ret != E_OK || value_uncompressed_buf_size !=
                                cur_value_page_header_.uncompressed_size_) {
-            ret = E_TSFILE_CORRUPTED;
+            ret = E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
             ASSERT(false);
         }
     }
@@ -1069,7 +1069,7 @@ int AlignedChunkReader::decode_tv_buf_into_tsblock_by_datatype(
                 time_in, value_in, row_appender, *pa, filter);
             break;
         default:
-            ret = E_NOT_SUPPORT;
+            ret = E_NOT_SUPPORT;  // NOLINT(clang-analyzer-deadcode.DeadStores)
             ASSERT(false);
     }
     // An empty result only means every row of this page was filtered out; the

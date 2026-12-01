@@ -420,7 +420,7 @@ class ByteStream {
         uint32_t write_len = 0;
         while (write_len < len) {
             if (RET_FAIL(prepare_space())) {
-                std::cout << "write_buf error " << ret << std::endl;
+                std::cout << "write_buf error " << ret << '\n';
                 return ret;
             }
             uint32_t remainder = page_size_ - (total_size_.load() & page_mask_);

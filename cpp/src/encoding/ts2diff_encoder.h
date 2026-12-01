@@ -100,7 +100,9 @@ class TS2DIFFEncoder : public Encoder {
    public:
     TS2DIFFEncoder() { init(); }
 
-    ~TS2DIFFEncoder() { destroy(); }
+    // Qualified call: destroy() is virtual, but a destructor must not
+    // dispatch to derived overrides.
+    ~TS2DIFFEncoder() { TS2DIFFEncoder::destroy(); }
 
     void reset() override { write_index_ = -1; }
 

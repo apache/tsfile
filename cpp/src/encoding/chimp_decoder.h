@@ -32,7 +32,7 @@
 
 namespace storage {
 
-static constexpr int8_t CHIMP_LEADING_DECODING[8] = {0,  8,  12, 16,
+static constexpr uint8_t CHIMP_LEADING_DECODING[8] = {0,  8,  12, 16,
                                                      18, 20, 22, 24};
 
 template <typename T>
