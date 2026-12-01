@@ -24,18 +24,20 @@
 
 namespace storage {
 
+// By-value parameters keep the tag-filter virtual interface ABI-compatible.
+// NOLINTBEGIN(performance-unnecessary-value-param)
+
 // TagFilter base class implementation
 TagFilter::TagFilter(int col_idx, std::string tag_value)
     : value_(std::move(tag_value)), value2_(""), col_idx_(col_idx) {}
 
 TagFilter::~TagFilter() = default;
 
-bool TagFilter::satisfyRow(int time,
-                           const std::vector<std::string*>& segments) const {
+bool TagFilter::satisfyRow(int time, std::vector<std::string*> segments) const {
     return satisfyRow(segments);
 }
 
-bool TagFilter::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagFilter::satisfyRow(std::vector<std::string*> segments) const {
     ASSERT(false);
     return false;
 }
@@ -44,7 +46,7 @@ bool TagFilter::satisfyRow(const std::vector<std::string*>& segments) const {
 TagEq::TagEq(int col_idx, std::string tag_value)
     : TagFilter(col_idx, std::move(tag_value)) {}
 
-bool TagEq::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagEq::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     return *segments[col_idx_] == value_;
@@ -54,7 +56,7 @@ bool TagEq::satisfyRow(const std::vector<std::string*>& segments) const {
 TagNeq::TagNeq(int col_idx, std::string tag_value)
     : TagFilter(col_idx, std::move(tag_value)) {}
 
-bool TagNeq::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagNeq::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     return *segments[col_idx_] != value_;
@@ -64,7 +66,7 @@ bool TagNeq::satisfyRow(const std::vector<std::string*>& segments) const {
 TagLt::TagLt(int col_idx, std::string tag_value)
     : TagFilter(col_idx, std::move(tag_value)) {}
 
-bool TagLt::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagLt::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     return *segments[col_idx_] < value_;
@@ -74,7 +76,7 @@ bool TagLt::satisfyRow(const std::vector<std::string*>& segments) const {
 TagLteq::TagLteq(int col_idx, std::string tag_value)
     : TagFilter(col_idx, std::move(tag_value)) {}
 
-bool TagLteq::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagLteq::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     return *segments[col_idx_] <= value_;
@@ -84,7 +86,7 @@ bool TagLteq::satisfyRow(const std::vector<std::string*>& segments) const {
 TagGt::TagGt(int col_idx, std::string tag_value)
     : TagFilter(col_idx, std::move(tag_value)) {}
 
-bool TagGt::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagGt::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     return *segments[col_idx_] > value_;
@@ -94,7 +96,7 @@ bool TagGt::satisfyRow(const std::vector<std::string*>& segments) const {
 TagGteq::TagGteq(int col_idx, std::string tag_value)
     : TagFilter(col_idx, std::move(tag_value)) {}
 
-bool TagGteq::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagGteq::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     return *segments[col_idx_] >= value_;
@@ -111,7 +113,7 @@ TagRegExp::TagRegExp(int col_idx, std::string tag_value)
     }
 }
 
-bool TagRegExp::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagRegExp::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr ||
         !is_valid_pattern_)
         return false;
@@ -133,7 +135,7 @@ TagNotRegExp::TagNotRegExp(int col_idx, std::string tag_value)
     }
 }
 
-bool TagNotRegExp::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagNotRegExp::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr ||
         !is_valid_pattern_)
         return false;
@@ -147,7 +149,7 @@ bool TagNotRegExp::satisfyRow(const std::vector<std::string*>& segments) const {
 // TagIsNull implementation
 TagIsNull::TagIsNull(int col_idx) : TagFilter(col_idx, "") {}
 
-bool TagIsNull::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagIsNull::satisfyRow(std::vector<std::string*> segments) const {
     // A tag is null when its segment is an explicit null pointer or when the
     // device id omits the (trailing) segment entirely.
     return col_idx_ >= segments.size() || segments[col_idx_] == nullptr;
@@ -156,7 +158,7 @@ bool TagIsNull::satisfyRow(const std::vector<std::string*>& segments) const {
 // TagIsNotNull implementation
 TagIsNotNull::TagIsNotNull(int col_idx) : TagFilter(col_idx, "") {}
 
-bool TagIsNotNull::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagIsNotNull::satisfyRow(std::vector<std::string*> segments) const {
     return col_idx_ < segments.size() && segments[col_idx_] != nullptr;
 }
 
@@ -167,7 +169,7 @@ TagBetween::TagBetween(int col_idx, std::string lower_value,
     value2_ = std::move(upper_value);
 }
 
-bool TagBetween::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagBetween::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     const std::string& segment_value = *segments[col_idx_];
@@ -181,8 +183,7 @@ TagNotBetween::TagNotBetween(int col_idx, std::string lower_value,
     value2_ = std::move(upper_value);
 }
 
-bool TagNotBetween::satisfyRow(
-    const std::vector<std::string*>& segments) const {
+bool TagNotBetween::satisfyRow(std::vector<std::string*> segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     const std::string& segment_value = *segments[col_idx_];
@@ -198,7 +199,7 @@ TagAnd::~TagAnd() {
     delete right_;
 }
 
-bool TagAnd::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagAnd::satisfyRow(std::vector<std::string*> segments) const {
     return left_->satisfyRow(segments) && right_->satisfyRow(segments);
 }
 
@@ -211,7 +212,7 @@ TagOr::~TagOr() {
     delete right_;
 }
 
-bool TagOr::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagOr::satisfyRow(std::vector<std::string*> segments) const {
     return left_->satisfyRow(segments) || right_->satisfyRow(segments);
 }
 
@@ -220,7 +221,7 @@ TagNot::TagNot(TagFilter* filter) : TagFilter(-1, ""), filter_(filter) {}
 
 TagNot::~TagNot() { delete filter_; }
 
-bool TagNot::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagNot::satisfyRow(std::vector<std::string*> segments) const {
     return !filter_->satisfyRow(segments);
 }
 
@@ -333,5 +334,7 @@ int TagFilterBuilder::get_tag_column_index(const std::string& columnName) {
     }
     return idColumnOrder + 1;
 }
+
+// NOLINTEND(performance-unnecessary-value-param)
 
 }  // namespace storage

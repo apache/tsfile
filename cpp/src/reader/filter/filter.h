@@ -54,11 +54,15 @@ class Filter {
         ASSERT(false);
         return false;
     }
+    // By-value keeps the virtual interface ABI-compatible: changing the
+    // parameter type would alter the vtable and every override's symbol.
+    // NOLINTBEGIN(performance-unnecessary-value-param)
     virtual bool satisfyRow(int time,
-                            const std::vector<std::string*>& segments) const {
+                            std::vector<std::string*> segments) const {
         ASSERT(false);
         return false;
     }
+    // NOLINTEND(performance-unnecessary-value-param)
     virtual std::vector<TimeRange*>* get_time_ranges() {
         ASSERT(false);
         return nullptr;

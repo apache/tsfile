@@ -86,19 +86,20 @@ void TsFileIOReader::reset() {
     }
 }
 
-int TsFileIOReader::alloc_ssi(const std::shared_ptr<IDeviceID>& device_id,
-                              const std::string& measurement_name,
-                              TsFileSeriesScanIterator*& ssi,
-                              common::PageArena& pa, Filter* time_filter) {
-    return alloc_ssi(device_id, measurement_name, ssi, pa, time_filter,
-                     nullptr);
+int TsFileIOReader::alloc_ssi(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IDeviceID> device_id, const std::string& measurement_name,
+    TsFileSeriesScanIterator*& ssi, common::PageArena& pa,
+    Filter* time_filter) {
+    return alloc_ssi(std::move(device_id), measurement_name, ssi, pa,
+                     time_filter, nullptr);
 }
 
-int TsFileIOReader::alloc_ssi(const std::shared_ptr<IDeviceID>& device_id,
-                              const std::string& measurement_name,
-                              TsFileSeriesScanIterator*& ssi,
-                              common::PageArena& pa, Filter* time_filter,
-                              common::TSDataType* out_series_type) {
+int TsFileIOReader::alloc_ssi(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IDeviceID> device_id, const std::string& measurement_name,
+    TsFileSeriesScanIterator*& ssi, common::PageArena& pa, Filter* time_filter,
+    common::TSDataType* out_series_type) {
     int ret = E_OK;
     if (RET_FAIL(load_tsfile_meta_if_necessary())) {
     } else if (!bloom_filter_contains(device_id->get_device_name(),
@@ -339,7 +340,8 @@ int TsFileIOReader::alloc_prepared_multi_ssi(
 }
 
 int TsFileIOReader::alloc_multi_ssi(
-    const std::shared_ptr<IDeviceID>& device_id,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IDeviceID> device_id,
     const std::vector<std::string>& measurement_names,
     TsFileSeriesScanIterator*& ssi, common::PageArena& pa, Filter* time_filter,
     AlignedFieldFilter* field_filter) {
@@ -450,7 +452,8 @@ void TsFileIOReader::revert_ssi(TsFileSeriesScanIterator* ssi) {
 }
 
 int TsFileIOReader::get_device_timeseries_meta_without_chunk_meta(
-    const std::shared_ptr<IDeviceID>& device_id,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IDeviceID> device_id,
     std::vector<ITimeseriesIndex*>& timeseries_indexs, PageArena& pa) {
     int ret = E_OK;
     if (RET_FAIL(load_tsfile_meta_if_necessary())) {
@@ -811,7 +814,8 @@ int TsFileIOReader::load_timeseries_index_for_ssi(
 }
 
 int TsFileIOReader::load_device_index_entry(
-    const std::shared_ptr<IComparable>& device_name,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IComparable> device_name,
     std::shared_ptr<IMetaIndexEntry>& device_index_entry, int64_t& end_offset) {
     int ret = E_OK;
     std::shared_ptr<DeviceIDComparable> device_id_comparable =
@@ -942,7 +946,8 @@ int TsFileIOReader::read_device_meta_index(int64_t start_offset,
 }
 
 int TsFileIOReader::get_timeseries_indexes(
-    const std::shared_ptr<IDeviceID>& device_id,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IDeviceID> device_id,
     const std::unordered_set<std::string>& measurement_names,
     std::vector<ITimeseriesIndex*>& timeseries_indexs, common::PageArena& pa) {
     int ret = E_OK;

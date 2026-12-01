@@ -164,7 +164,8 @@ int TsFileIOWriter::start_file() {
 }
 
 int TsFileIOWriter::start_flush_chunk_group(
-    const std::shared_ptr<IDeviceID>& device_name, bool is_aligned) {
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IDeviceID> device_name, bool is_aligned) {
     int ret = write_byte(CHUNK_GROUP_HEADER_MARKER);
     if (ret != common::E_OK) {
         return ret;
@@ -487,7 +488,9 @@ int TsFileIOWriter::write_file_index() {
     if (ret == E_NO_MORE_DATA) {
         ret = E_OK;
     }
-    ASSERT(ret == E_OK);
+    // A non-OK value here is a propagated failure (for example a failed
+    // bloom-filter allocation); the guarded finalization below skips
+    // itself and the error is returned to the caller.
     if (IS_SUCC(ret) && cur_index_node != nullptr &&
         cur_index_node_queue != nullptr) {  // iter finish
         ASSERT(cur_index_node != nullptr);

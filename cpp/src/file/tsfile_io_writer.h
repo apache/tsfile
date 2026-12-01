@@ -100,7 +100,7 @@ class TsFileIOWriter {
     int add_tsfile_property(const std::string& key,
                             const std::vector<uint8_t>& value);
     int start_file();
-    int start_flush_chunk_group(const std::shared_ptr<IDeviceID>& device_id,
+    int start_flush_chunk_group(std::shared_ptr<IDeviceID> device_id,
                                 bool is_aligned = false);
     int start_flush_chunk(common::ByteStream& chunk_data,
                           common::ColumnSchema& col_schema,

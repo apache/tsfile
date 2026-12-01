@@ -84,7 +84,7 @@ class TsFileIOReader {
 
     // Backward-compatible overload for callers compiled against the
     // previous signature; forwards a null series-type out-param.
-    int alloc_ssi(const std::shared_ptr<IDeviceID>& device_id,
+    int alloc_ssi(std::shared_ptr<IDeviceID> device_id,
                   const std::string& measurement_name,
                   TsFileSeriesScanIterator*& ssi, common::PageArena& pa,
                   Filter* time_filter = nullptr);
@@ -92,12 +92,12 @@ class TsFileIOReader {
     // out_series_type when the series exists but has no data in the query
     // range. The final argument is required to keep overload resolution
     // unambiguous with the overload above.
-    int alloc_ssi(const std::shared_ptr<IDeviceID>& device_id,
+    int alloc_ssi(std::shared_ptr<IDeviceID> device_id,
                   const std::string& measurement_name,
                   TsFileSeriesScanIterator*& ssi, common::PageArena& pa,
                   Filter* time_filter, common::TSDataType* out_series_type);
 
-    int alloc_multi_ssi(const std::shared_ptr<IDeviceID>& device_id,
+    int alloc_multi_ssi(std::shared_ptr<IDeviceID> device_id,
                         const std::vector<std::string>& measurement_names,
                         TsFileSeriesScanIterator*& ssi, common::PageArena& pa,
                         Filter* time_filter = nullptr,
@@ -141,7 +141,7 @@ class TsFileIOReader {
     }
 
     int get_device_timeseries_meta_without_chunk_meta(
-        const std::shared_ptr<IDeviceID>& device_id,
+        std::shared_ptr<IDeviceID> device_id,
         std::vector<ITimeseriesIndex*>& timeseries_indexs,
         common::PageArena& pa);
 
@@ -151,7 +151,7 @@ class TsFileIOReader {
                                common::PageArena& pa,
                                MetaIndexNode*& device_meta_index, bool leaf);
     int get_timeseries_indexes(
-        const std::shared_ptr<IDeviceID>& device_id,
+        std::shared_ptr<IDeviceID> device_id,
         const std::unordered_set<std::string>& measurement_names,
         std::vector<ITimeseriesIndex*>& timeseries_indexs,
         common::PageArena& pa);
@@ -162,7 +162,7 @@ class TsFileIOReader {
         common::PageArena& pa);
 
     int load_device_index_entry(
-        const std::shared_ptr<IComparable>& target_name,
+        std::shared_ptr<IComparable> target_name,
         std::shared_ptr<IMetaIndexEntry>& device_index_entry,
         int64_t& end_offset);
 

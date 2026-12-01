@@ -384,15 +384,17 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
 
 /* ================ MetaIndexNode ================ */
 int MetaIndexNode::binary_search_children(
-    const std::shared_ptr<IComparable>& key, bool exact_search,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IComparable> key, bool exact_search,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
     int64_t& ret_end_offset) {
-    return binary_search_children(key, exact_search, ret_index_entry,
+    return binary_search_children(std::move(key), exact_search, ret_index_entry,
                                   ret_end_offset, *pa_);
 }
 
 int MetaIndexNode::binary_search_children(
-    const std::shared_ptr<IComparable>& key, bool exact_search,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IComparable> key, bool exact_search,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry, int64_t& ret_end_offset,
     common::PageArena& result_pa) {
 #if DEBUG_SE

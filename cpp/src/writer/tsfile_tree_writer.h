@@ -95,7 +95,7 @@ class TsFileTreeWriter {
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int register_timeseries(std::string& device_id,
-                            const std::vector<MeasurementSchema*>& schemas);
+                            std::vector<MeasurementSchema*> schemas);
 
     /**
      * Writes a batch of data points (tablet) for one or more time series into

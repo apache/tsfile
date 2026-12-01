@@ -1014,14 +1014,14 @@ struct MetaIndexNode {
     }
 
     int binary_search_children(
-        const std::shared_ptr<IComparable>& key, bool exact_search,
+        std::shared_ptr<IComparable> key, bool exact_search,
         std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
         int64_t& ret_end_offset);
 
     // Lookup copies can outlive the source node but must not accumulate in a
     // cached node's arena. The caller keeps result_pa alive with the result.
     int binary_search_children(
-        const std::shared_ptr<IComparable>& key, bool exact_search,
+        std::shared_ptr<IComparable> key, bool exact_search,
         std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
         int64_t& ret_end_offset, common::PageArena& result_pa);
 

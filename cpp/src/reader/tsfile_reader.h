@@ -260,7 +260,7 @@ class TsFileReader {
      * list
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
-    int get_timeseries_schema(const std::shared_ptr<IDeviceID>& device_id,
+    int get_timeseries_schema(std::shared_ptr<IDeviceID> device_id,
                               std::vector<MeasurementSchema>& result);
 
     /**

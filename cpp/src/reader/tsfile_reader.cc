@@ -744,7 +744,8 @@ int read_chunk_header_codec(RandomAccessReadFile* read_file,
 }  // namespace
 
 int TsFileReader::get_timeseries_schema(
-    const std::shared_ptr<IDeviceID>& device_id,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IDeviceID> device_id,
     std::vector<MeasurementSchema>& result) {
     int ret = E_OK;
     std::vector<ITimeseriesIndex*> timeseries_indexs;
@@ -752,7 +753,7 @@ int TsFileReader::get_timeseries_schema(
     pa.init(512, MOD_TSFILE_READER);
     if (RET_FAIL(tsfile_executor_->get_tsfile_io_reader()
                      ->get_device_timeseries_meta_without_chunk_meta(
-                         device_id, timeseries_indexs, pa))) {
+                         std::move(device_id), timeseries_indexs, pa))) {
     } else {
         for (auto timeseries_index : timeseries_indexs) {
             // AlignedTimeseriesIndex::get_data_type() returns the time

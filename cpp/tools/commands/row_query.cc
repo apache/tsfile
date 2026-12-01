@@ -44,8 +44,8 @@ class CliFullMatchTagRegExp : public storage::TagFilter {
     CliFullMatchTagRegExp(int col_idx, const std::string& pattern)
         : storage::TagFilter(col_idx, pattern), pattern_(pattern) {}
 
-    bool satisfyRow(
-        const std::vector<std::string*>& segments) const override {
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // virtual ABI
+    bool satisfyRow(std::vector<std::string*> segments) const override {
         if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr) {
             return false;
         }
