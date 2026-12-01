@@ -599,8 +599,8 @@ int AlignedChunkReader::decode_cur_time_page_data() {
 #endif
         if (ret != E_OK || time_uncompressed_buf_size !=
                                cur_time_page_header_.uncompressed_size_) {
-            ret =
-                E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
+            // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
+            ret = E_TSFILE_CORRUPTED;
             ASSERT(false);
         }
     }
@@ -664,8 +664,8 @@ int AlignedChunkReader::decode_cur_value_page_data() {
 #endif
         if (ret != E_OK || value_uncompressed_buf_size !=
                                cur_value_page_header_.uncompressed_size_) {
-            ret =
-                E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
+            // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
+            ret = E_TSFILE_CORRUPTED;
             ASSERT(false);
         }
     }
