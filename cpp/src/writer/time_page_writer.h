@@ -19,6 +19,8 @@
 #ifndef WRITER_PAGE_TIME_WRITER_H
 #define WRITER_PAGE_TIME_WRITER_H
 
+#include <algorithm>
+
 #include "common/allocator/byte_stream.h"
 #include "common/global.h"
 #include "common/statistic.h"
@@ -85,26 +87,30 @@ class TimePageWriter {
         return ret;
     }
 
+    // Reject a timestamp only when it is strictly less than the previous one
+    // (allow_non_decreasing_timestamps_ enabled), or at most equal to it
+    // (flag disabled, the historical behavior).
+    FORCE_INLINE static bool is_out_of_order(int64_t time, int64_t last_time) {
+        return common::timestamp_out_of_order(time, last_time);
+    }
+
+    static bool is_batch_in_order(const int64_t* times, uint32_t count) {
+        return common::g_config_value_.allow_non_decreasing_timestamps_
+                   ? batch_in_order<true>(times, count)
+                   : batch_in_order<false>(times, count);
+    }
+
     int write_batch(const int64_t* timestamps, uint32_t count) {
-        int ret = common::E_OK;
-        if (count == 0) return ret;
+        if (count == 0) return common::E_OK;
         // Check order: first timestamp vs existing end_time
         if (statistic_->count_ != 0 && is_inited_ &&
             is_out_of_order(timestamps[0], statistic_->end_time_)) {
             return common::E_OUT_OF_ORDER;
         }
-        // Check monotonicity within batch
-        for (uint32_t i = 1; i < count; i++) {
-            if (is_out_of_order(timestamps[i], timestamps[i - 1])) {
-                return common::E_OUT_OF_ORDER;
-            }
+        if (!is_batch_in_order(timestamps, count)) {
+            return common::E_OUT_OF_ORDER;
         }
-        if (RET_FAIL(time_encoder_->encode_batch(timestamps, count,
-                                                 time_out_stream_))) {
-        } else {
-            statistic_->update_time_batch(timestamps, count);
-        }
-        return ret;
+        return encode_ordered_batch(timestamps, count);
     }
 
     FORCE_INLINE uint32_t get_point_numer() const { return statistic_->count_; }
@@ -136,12 +142,35 @@ class TimePageWriter {
     void destroy_page_data() { cur_page_data_.destroy(); }
 
    private:
-    // Reject a timestamp only when it is strictly less than the previous one
-    // (allow_non_decreasing_timestamps_ enabled), or at most equal to it
-    // (flag disabled, the historical behavior).
-    FORCE_INLINE static bool is_out_of_order(int64_t time, int64_t last_time) {
-        return common::timestamp_out_of_order(time, last_time);
+    friend class TimeChunkWriter;
+
+    int encode_ordered_batch(const int64_t* timestamps, uint32_t count) {
+        int ret =
+            time_encoder_->encode_batch(timestamps, count, time_out_stream_);
+        if (ret == common::E_OK) {
+            statistic_->update_time_batch(timestamps, count);
+        }
+        return ret;
     }
+
+    template <bool AllowEqual>
+    static bool batch_in_order(const int64_t* times, uint32_t count) {
+        // Compare directly to avoid signed overflow. Reduce comparisons in
+        // blocks so long ordered ranges vectorize and bad input fails early.
+        while (count > 1) {
+            const uint32_t pairs = std::min<uint32_t>(count - 1, 256);
+            bool invalid = false;
+            for (uint32_t i = 0; i < pairs; ++i) {
+                invalid |= AllowEqual ? times[i + 1] < times[i]
+                                      : times[i + 1] <= times[i];
+            }
+            if (invalid) return false;
+            times += pairs;
+            count -= pairs;
+        }
+        return true;
+    }
+
     FORCE_INLINE int prepare_end_page() {
         int ret = common::E_OK;
         if (RET_FAIL(time_encoder_->flush(time_out_stream_))) {

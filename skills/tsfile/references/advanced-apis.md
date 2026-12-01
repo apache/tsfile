@@ -45,10 +45,22 @@ writers. Decreases remain invalid. On the non-aligned C++ tree paths
 (`TsFileWriter::write_record` and `write_tablet`, also reached from C and
 Python), a violating write is rejected as a whole with `E_OUT_OF_ORDER`
 (`OutOfOrderError` in Python) before any measurement column is written.
-Aligned row/tablet calls check the time column first, so they write no value
-column when rejected; Table-model calls are per device segment and may already
-have written earlier segments. Java has no all-or-nothing guarantee here. See
+Aligned tree row/tablet calls validate the time column first, so a rejected
+call writes no value column. Table-model writes are validated per device before
+writing any row (see below). Java has no all-or-nothing guarantee here. See
 `properties-filters.md` for the persisted policy; CLI `write` has no opt-in.
+
+C++ aligned table writes check each device's first timestamp against its last
+accepted timestamp, including `INT64_MIN`, across tablets and chunk-group flushes.
+Later rows for that device follow the configured order even when other devices'
+rows appear in between. An out-of-order tablet
+returns `E_OUT_OF_ORDER` before writing any of its rows. The writer can then
+accept an ordered tablet and flush or close normally.
+
+When reusing a C++ tablet, keep the row count passed to `Tablet::reset`
+within its allocated capacity. Debug builds assert this limit at reset.
+In release builds, a table write returns `E_OUT_OF_RANGE` for an oversized
+tablet before reading its rows. Reset and refill the tablet to retry.
 
 ## Timeseries Metadata
 
