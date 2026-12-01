@@ -25,9 +25,11 @@ query executor. Comparison filters never match NULL cells -- use
 :func:`field_is_null` / :func:`field_is_not_null` for NULL checks.
 
 Values may be ``bool``, ``int`` (64-bit range), ``float`` or ``str``. Numeric
-literals adapt to the column's declared numeric type; a string literal needs a
-string-like FIELD column and vice versa. The native layer raises
-``TypeMismatchError`` for incompatible combinations.
+literals are compared in the column's declared numeric type; a string literal
+needs a string-like FIELD column and vice versa. Literals the column type
+cannot represent exactly -- a fractional, NaN/inf or out-of-range value on an
+integral column -- raise ``TypeMismatchError`` instead of being silently
+narrowed, so the predicate always compares the value that was written.
 """
 
 from numbers import Integral, Real

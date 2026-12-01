@@ -283,9 +283,13 @@ int TsFileReader::query(const std::string& table_name,
 
     Filter* time_filter = new TimeBetween(start_time, end_time, false);
     ensure_table_query_executor(batch_size);
+    // Compute the lower-case name before handing the filter over: no
+    // allocating expression may remain between release() and the call.
+    const std::string lower_table_name = to_lower(table_name);
+    Filter* field_filter_raw = field_filter_guard.release();
     ret = table_query_executor_->query(
-        to_lower(table_name), columns_names, time_filter, tag_filter,
-        field_filter_guard.release(), offset, limit, result_set);
+        lower_table_name, columns_names, time_filter, tag_filter,
+        field_filter_raw, offset, limit, result_set);
     return ret;
 }
 
@@ -496,10 +500,14 @@ int TsFileReader::queryByRow(const std::string& table_name,
     }
 
     ensure_table_query_executor(batch_size);
-    ret = table_query_executor_->query(to_lower(table_name), column_names,
+    // Compute the lower-case name before handing the filter over: no
+    // allocating expression may remain between release() and the call.
+    const std::string lower_table_name = to_lower(table_name);
+    Filter* field_filter_raw = field_filter_guard.release();
+    ret = table_query_executor_->query(lower_table_name, column_names,
                                        /*time_filter=*/nullptr, tag_filter,
-                                       field_filter_guard.release(), offset,
-                                       limit, result_set);
+                                       field_filter_raw, offset, limit,
+                                       result_set);
     return ret;
 }
 

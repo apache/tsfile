@@ -83,13 +83,16 @@ comparison also excludes NULL cells.
   `field_gt`, `field_gteq`, `field_is_null`, `field_is_not_null`,
   `field_between`, and `field_not_between`. Compose with `&`, `|`, and `~`, then
   pass `field_filter=` to `query_table` or `query_table_by_row`. Values may be
-  `bool`, `int` (64-bit range), `float`, or `str`; numeric literals adapt to the
-  column's numeric type, while string literals require a string-like column and
-  raise `TypeMismatchError` otherwise. `None` is rejected -- use the IS NULL
-  predicates. A `field_filter` disables the prepared-series cache for that
-  query.
+  `bool`, `int` (64-bit range), `float`, or `str`; numeric literals are compared
+  in the column's numeric type, and literals the column type cannot represent
+  exactly (fractional, NaN/inf or out-of-range values on integral columns) raise
+  `TypeMismatchError` instead of being narrowed. String literals require a
+  string-like column and raise `TypeMismatchError` otherwise. `None` is
+  rejected -- use the IS NULL predicates. A `field_filter` disables the
+  prepared-series cache for that query.
 - C wrapper: build handles with `tsfile_field_filter_create_checked`,
-  compose with `tsfile_field_filter_and` / `_or` / `_not`, and release them with
+  compose with `tsfile_field_filter_and` / `_or` / `_not` (each takes ownership
+  of its inputs, like the TAG filter API), and release the result with
   `tsfile_field_filter_free`. Pass TAG and FIELD handles to
   `tsfile_query_table_with_filters` or
   `tsfile_reader_query_table_by_row_with_filters`; the query copies the FIELD

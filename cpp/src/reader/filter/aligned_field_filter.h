@@ -97,6 +97,10 @@ class AlignedFieldFilter : public Filter {
     CompareOp compare_op() const { return compare_op_; }
     const std::string& column() const { return column_; }
     const Literal& literal() const { return literal_; }
+    // Composite operands (null for leaves); used for iterative traversal, e.g.
+    // depth checks before recursing into clone()/bind().
+    const AlignedFieldFilter* left() const { return left_.get(); }
+    const AlignedFieldFilter* right() const { return right_.get(); }
 
     std::vector<std::string> referenced_columns() const;
 

@@ -31,6 +31,8 @@
 #include <unistd.h>
 #endif
 
+#include <cctype>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -3065,6 +3067,88 @@ bool to_field_literal(const FieldFilterValue& value,
     }
 }
 
+// Validates that a numeric literal is exactly representable in the declared
+// column type. AlignedFieldFilter::bind() narrows constants with Java's
+// Number.intValue/longValue rules (low-bit wrap, truncation toward zero,
+// NaN -> 0), which would silently change the predicate the caller wrote, so
+// those literals are rejected up front instead.
+ERRNO validate_exact_literal(const FieldFilterValue& value,
+                             common::TSDataType column_type) {
+    const bool integral_column =
+        column_type == common::INT32 || column_type == common::INT64 ||
+        column_type == common::DATE || column_type == common::TIMESTAMP;
+    if (!integral_column) {
+        return common::E_OK;
+    }
+    if (value.type == FIELD_FILTER_VALUE_INT64) {
+        if ((column_type == common::INT32 || column_type == common::DATE) &&
+            (value.int64_value <
+                 static_cast<int64_t>(std::numeric_limits<int32_t>::min()) ||
+             value.int64_value >
+                 static_cast<int64_t>(std::numeric_limits<int32_t>::max()))) {
+            return common::E_TYPE_NOT_MATCH;
+        }
+        return common::E_OK;
+    }
+    if (value.type == FIELD_FILTER_VALUE_DOUBLE) {
+        const double literal = value.double_value;
+        if (!std::isfinite(literal) || std::trunc(literal) != literal) {
+            return common::E_TYPE_NOT_MATCH;
+        }
+        if (column_type == common::INT32 || column_type == common::DATE) {
+            if (literal <
+                    static_cast<double>(std::numeric_limits<int32_t>::min()) ||
+                literal >
+                    static_cast<double>(std::numeric_limits<int32_t>::max())) {
+                return common::E_TYPE_NOT_MATCH;
+            }
+            return common::E_OK;
+        }
+        // INT64/TIMESTAMP: [-2^63, 2^63) are the doubles that map exactly.
+        constexpr double kInt64Min = -9223372036854775808.0;          // -2^63
+        constexpr double kInt64MaxExclusive = 9223372036854775808.0;  // 2^63
+        if (literal < kInt64Min || literal >= kInt64MaxExclusive) {
+            return common::E_TYPE_NOT_MATCH;
+        }
+    }
+    return common::E_OK;
+}
+
+// Maximum depth of a FIELD filter tree accepted by this API. The native
+// clone()/bind() implementations recurse once per level, so deeper trees are
+// rejected instead of being able to overflow the C stack.
+constexpr int kMaxFieldFilterDepth = 512;
+
+int field_filter_depth(const storage::AlignedFieldFilter* filter) {
+    struct Entry {
+        const storage::AlignedFieldFilter* node;
+        int depth;
+    };
+    std::vector<Entry> stack;
+    stack.push_back(Entry{filter, 1});
+    int max_depth = 0;
+    while (!stack.empty()) {
+        Entry entry = stack.back();
+        stack.pop_back();
+        if (entry.node == nullptr) {
+            continue;
+        }
+        if (entry.depth > max_depth) {
+            max_depth = entry.depth;
+        }
+        if (max_depth > kMaxFieldFilterDepth) {
+            return max_depth;
+        }
+        if (entry.node->left() != nullptr) {
+            stack.push_back(Entry{entry.node->left(), entry.depth + 1});
+        }
+        if (entry.node->right() != nullptr) {
+            stack.push_back(Entry{entry.node->right(), entry.depth + 1});
+        }
+    }
+    return max_depth;
+}
+
 // Copies a FIELD filter handle into a filter owned by the query call. The
 // table query executor (and the result set) owns the filter it receives, so
 // the caller's handle cannot be handed over directly.
@@ -3072,7 +3156,8 @@ storage::Filter* clone_field_filter(FieldFilterHandle field_filter,
                                     ERRNO* err_code) {
     auto* native = dynamic_cast<storage::AlignedFieldFilter*>(
         static_cast<storage::Filter*>(field_filter));
-    if (native == nullptr) {
+    if (native == nullptr ||
+        field_filter_depth(native) > kMaxFieldFilterDepth) {
         *err_code = common::E_INVALID_ARG;
         return nullptr;
     }
@@ -3135,10 +3220,36 @@ ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
         if (filter == nullptr) {
             return common::E_OOM;
         }
-        // Resolve the column and bind the literal against its declared type so
-        // bad column names, non-FIELD columns and type mismatches surface here
-        // instead of during iteration.
-        ret = filter->bind(*schema);
+        // Reject numeric literals that Java-style narrowing would alter before
+        // they can reach the filter (see validate_exact_literal). Binding also
+        // resolves the column, so a missing or non-FIELD column still produces
+        // the precise error from bind() below.
+        if (needs_value) {
+            std::string lookup_name(column_name);
+            for (char& ch : lookup_name) {
+                ch = static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(ch)));
+            }
+            const common::ColumnSchema column_schema =
+                schema->get_column_schema(lookup_name);
+            if (column_schema.is_valid() && column_schema.column_category_ ==
+                                                common::ColumnCategory::FIELD) {
+                ret = validate_exact_literal(*value, column_schema.data_type_);
+                if (ret != common::E_OK) {
+                    return ret;
+                }
+            }
+        }
+        // Validate on a throwaway copy so the reusable handle keeps the
+        // caller's literal. The query-time clone is bound against the schema
+        // of the table actually queried, so a handle reused with a different
+        // schema still compares the original value instead of the creating
+        // schema's narrowed constant.
+        FieldFilter::Ptr probe = filter->clone();
+        if (probe == nullptr) {
+            return common::E_OOM;
+        }
+        ret = probe->bind(*schema);
         if (ret == common::E_NOT_SUPPORT) {
             return common::E_TYPE_NOT_MATCH;
         }
@@ -3159,13 +3270,27 @@ FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
     if (left == nullptr || right == nullptr) {
         return nullptr;
     }
-    // Borrow both inputs: the returned node owns deep copies, so the caller's
-    // handles stay valid and can be freed independently.
+    using FieldFilter = storage::AlignedFieldFilter;
+    auto* left_node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(left));
+    auto* right_node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(right));
+    if (left_node == nullptr || right_node == nullptr ||
+        field_filter_depth(left_node) >= kMaxFieldFilterDepth ||
+        field_filter_depth(right_node) >= kMaxFieldFilterDepth) {
+        // The inputs are consumed either way. Both handle families are Filter
+        // subclasses, so free through the virtual destructor.
+        delete static_cast<storage::Filter*>(left);
+        delete static_cast<storage::Filter*>(right);
+        return nullptr;
+    }
+    // Takes ownership of both inputs on every path, matching the TAG filter
+    // composition API: the returned node adopts them directly, so the caller
+    // must not free the inputs afterwards (even when this returns NULL).
     try {
         return static_cast<void*>(
-            storage::AlignedFieldFilter::and_filter(
-                static_cast<storage::AlignedFieldFilter*>(left)->clone(),
-                static_cast<storage::AlignedFieldFilter*>(right)->clone())
+            FieldFilter::and_filter(FieldFilter::Ptr(left_node),
+                                    FieldFilter::Ptr(right_node))
                 .release());
     } catch (...) {
         return nullptr;
@@ -3177,11 +3302,25 @@ FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
     if (left == nullptr || right == nullptr) {
         return nullptr;
     }
+    using FieldFilter = storage::AlignedFieldFilter;
+    auto* left_node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(left));
+    auto* right_node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(right));
+    if (left_node == nullptr || right_node == nullptr ||
+        field_filter_depth(left_node) >= kMaxFieldFilterDepth ||
+        field_filter_depth(right_node) >= kMaxFieldFilterDepth) {
+        // The inputs are consumed either way; see tsfile_field_filter_and().
+        delete static_cast<storage::Filter*>(left);
+        delete static_cast<storage::Filter*>(right);
+        return nullptr;
+    }
+    // Takes ownership of both inputs on every path; see
+    // tsfile_field_filter_and().
     try {
         return static_cast<void*>(
-            storage::AlignedFieldFilter::or_filter(
-                static_cast<storage::AlignedFieldFilter*>(left)->clone(),
-                static_cast<storage::AlignedFieldFilter*>(right)->clone())
+            FieldFilter::or_filter(FieldFilter::Ptr(left_node),
+                                   FieldFilter::Ptr(right_node))
                 .release());
     } catch (...) {
         return nullptr;
@@ -3192,11 +3331,19 @@ FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter) {
     if (filter == nullptr) {
         return nullptr;
     }
+    using FieldFilter = storage::AlignedFieldFilter;
+    auto* node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(filter));
+    if (node == nullptr || field_filter_depth(node) >= kMaxFieldFilterDepth) {
+        // The input is consumed either way; see tsfile_field_filter_and().
+        delete static_cast<storage::Filter*>(filter);
+        return nullptr;
+    }
+    // Takes ownership of the input on every path; see
+    // tsfile_field_filter_and().
     try {
         return static_cast<void*>(
-            storage::AlignedFieldFilter::not_filter(
-                static_cast<storage::AlignedFieldFilter*>(filter)->clone())
-                .release());
+            FieldFilter::not_filter(FieldFilter::Ptr(node)).release());
     } catch (...) {
         return nullptr;
     }
@@ -3204,7 +3351,9 @@ FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter) {
 
 void tsfile_field_filter_free(FieldFilterHandle filter) {
     if (filter != nullptr) {
-        delete static_cast<storage::AlignedFieldFilter*>(filter);
+        // ~Filter is virtual, so this is also safe for a handle from the other
+        // family (TAG) that was passed by mistake.
+        delete static_cast<storage::Filter*>(filter);
     }
 }
 

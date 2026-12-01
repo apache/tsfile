@@ -26,12 +26,14 @@ int TableQueryExecutor::query(const std::string& table_name,
                               const std::vector<std::string>& columns,
                               Filter* time_filter, Filter* tag_filter,
                               Filter* field_filter, ResultSet*& ret_qds) {
+    // Adopt both filters immediately so every error return and any exception
+    // frees them unless they are handed to the block reader below.
+    std::unique_ptr<Filter> time_filter_guard(time_filter);
+    std::unique_ptr<Filter> field_filter_guard(field_filter);
     int ret = common::E_OK;
     TsFileMeta* file_metadata = nullptr;
     ret_qds = nullptr;
     if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_metadata))) {
-        delete time_filter;
-        delete field_filter;
         return ret;
     }
     common::PageArena pa;
@@ -44,8 +46,6 @@ int TableQueryExecutor::query(const std::string& table_name,
     // not exist".
     if (RET_FAIL(file_metadata->get_table_schema(table_name, table_schema))) {
         ret_qds = nullptr;
-        delete time_filter;
-        delete field_filter;
         return ret;
     }
     file_metadata->get_table_metaindex_node(table_name, table_root);
@@ -64,20 +64,16 @@ int TableQueryExecutor::query(const std::string& table_name,
     for (size_t i = 0; i < lower_case_column_names.size(); ++i) {
         auto ind = table_schema->find_column_index(lower_case_column_names[i]);
         if (ind < 0) {
-            delete time_filter;
-            delete field_filter;
             return common::E_COLUMN_NOT_EXIST;
         }
         data_types.push_back(table_schema->get_data_types()[ind]);
     }
     if (auto* aligned_filter =
-            dynamic_cast<AlignedFieldFilter*>(field_filter)) {
+            dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
         ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
                                                *aligned_filter, *table_schema)
                                          : common::E_INVALID_ARG;
         if (ret != common::E_OK) {
-            delete time_filter;
-            delete field_filter;
             return ret;
         }
     }
@@ -93,12 +89,15 @@ int TableQueryExecutor::query(const std::string& table_name,
             tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
                 new DeviceOrderedTsBlockReader(
                     std::move(device_task_iterator), meta_data_querier_,
-                    block_size_, tsfile_io_reader_, time_filter, field_filter));
+                    block_size_, tsfile_io_reader_, time_filter_guard.get(),
+                    field_filter_guard.get()));
+            // Ownership moves to the reader only after it is constructed, so a
+            // throwing allocation above cannot leak the filters.
+            time_filter_guard.release();
+            field_filter_guard.release();
             break;
         case TableQueryOrdering::TIME:
         default:
-            delete time_filter;
-            delete field_filter;
             ret_qds = nullptr;
             return common::E_UNSUPPORTED_ORDER;
     }
@@ -114,12 +113,14 @@ int TableQueryExecutor::query(const std::string& table_name,
                               Filter* time_filter, Filter* tag_filter,
                               Filter* field_filter, int offset, int limit,
                               ResultSet*& ret_qds) {
+    // Adopt both filters immediately so every error return and any exception
+    // frees them unless they are handed to the block reader below.
+    std::unique_ptr<Filter> time_filter_guard(time_filter);
+    std::unique_ptr<Filter> field_filter_guard(field_filter);
     int ret = common::E_OK;
     TsFileMeta* file_metadata = nullptr;
     ret_qds = nullptr;
     if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_metadata))) {
-        delete time_filter;
-        delete field_filter;
         return ret;
     }
     common::PageArena pa;
@@ -128,8 +129,6 @@ int TableQueryExecutor::query(const std::string& table_name,
     std::shared_ptr<TableSchema> table_schema;
     if (RET_FAIL(file_metadata->get_table_schema(table_name, table_schema))) {
         ret_qds = nullptr;
-        delete time_filter;
-        delete field_filter;
         return ret;
     }
     file_metadata->get_table_metaindex_node(table_name, table_root);
@@ -148,20 +147,16 @@ int TableQueryExecutor::query(const std::string& table_name,
     for (size_t i = 0; i < lower_case_column_names.size(); ++i) {
         auto ind = table_schema->find_column_index(lower_case_column_names[i]);
         if (ind < 0) {
-            delete time_filter;
-            delete field_filter;
             return common::E_COLUMN_NOT_EXIST;
         }
         data_types.push_back(table_schema->get_data_types()[ind]);
     }
     if (auto* aligned_filter =
-            dynamic_cast<AlignedFieldFilter*>(field_filter)) {
+            dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
         ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
                                                *aligned_filter, *table_schema)
                                          : common::E_INVALID_ARG;
         if (ret != common::E_OK) {
-            delete time_filter;
-            delete field_filter;
             return ret;
         }
     }
@@ -175,15 +170,17 @@ int TableQueryExecutor::query(const std::string& table_name,
     switch (table_query_ordering_) {
         case TableQueryOrdering::DEVICE:
             tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
-                new DeviceOrderedTsBlockReader(std::move(device_task_iterator),
-                                               meta_data_querier_, block_size_,
-                                               tsfile_io_reader_, time_filter,
-                                               field_filter, offset, limit));
+                new DeviceOrderedTsBlockReader(
+                    std::move(device_task_iterator), meta_data_querier_,
+                    block_size_, tsfile_io_reader_, time_filter_guard.get(),
+                    field_filter_guard.get(), offset, limit));
+            // Ownership moves to the reader only after it is constructed, so a
+            // throwing allocation above cannot leak the filters.
+            time_filter_guard.release();
+            field_filter_guard.release();
             break;
         case TableQueryOrdering::TIME:
         default:
-            delete time_filter;
-            delete field_filter;
             ret_qds = nullptr;
             return common::E_UNSUPPORTED_ORDER;
     }

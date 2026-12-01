@@ -505,3 +505,80 @@ class TestFieldFilterErrors:
         with TsFileReader(TSFILE_PATH) as reader:
             with pytest.raises(TypeError):
                 reader.query_table(TABLE_NAME, COLUMN_NAMES, field_filter=object())
+
+    def test_lossy_literals_on_integral_column_are_rejected(self):
+        # Java-style narrowing would silently turn these into other constants
+        # (1.5 -> 1, NaN -> 0, 2**32 -> 0), so they must be rejected instead.
+        with TsFileReader(TSFILE_PATH) as reader:
+            for bad_filter in (
+                field_eq("count32", 1.5),
+                field_lt("count32", 2.5),
+                field_between("count32", 1.5, 2.5),
+                field_eq("count32", float("nan")),
+                field_eq("count32", float("inf")),
+                field_eq("count32", 2**32),
+            ):
+                with pytest.raises(TypeMismatchError):
+                    reader.query_table(
+                        TABLE_NAME, COLUMN_NAMES, field_filter=bad_filter
+                    )
+
+    def test_integral_double_is_accepted_on_integral_column(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            assert _times(reader, field_eq("count32", 2.0)) == [2.0]
+            assert _times(reader, field_between("count32", 2.0, 3.0)) == [2.0, 3.0]
+
+    def test_deep_filter_tree_is_rejected(self):
+        # A loop-built chain must not overflow the C stack in the builder or in
+        # the native clone()/bind() recursion.
+        deep = field_eq("value", 1.0)
+        for _ in range(600):
+            deep = deep & field_eq("value", 1.0)
+        with TsFileReader(TSFILE_PATH) as reader:
+            with pytest.raises(ValueError, match="maximum depth"):
+                reader.query_table(TABLE_NAME, COLUMN_NAMES, field_filter=deep)
+
+    def test_validation_independent_of_field_filter(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            for field_filter in (None, field_gt("value", 0.0)):
+                with pytest.raises(InvalidArgumentError):
+                    reader.query_table_by_row(
+                        TABLE_NAME, COLUMN_NAMES, offset=-1, field_filter=field_filter
+                    )
+                with pytest.raises(InvalidArgumentError):
+                    reader.query_table(TABLE_NAME, [], field_filter=field_filter)
+
+
+class TestFieldFilterCoverage:
+    """Paths the original tests did not reach (cache bypass, NULL negation)."""
+
+    def test_cache_bypass_with_tag_and_field_filter(self):
+        # A single-device tag filter plus batch mode would use the prepared
+        # series cache; the field filter must force the regular path instead.
+        with TsFileReader(TSFILE_PATH) as reader:
+            with reader.query_table(
+                TABLE_NAME,
+                ["value"],
+                tag_filter=tag_eq("device", "dev_c"),
+                field_filter=field_eq("value", 13.0),
+                batch_size=2,
+            ) as result:
+                values = []
+                while True:
+                    batch = result.read_arrow_batch()
+                    if batch is None:
+                        break
+                    values.extend(batch.column("value").to_pylist())
+        assert values == [13.0]
+
+    def test_negation_never_matches_null(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            rows = _query(reader, field_not_between("sparse", 5.0, 9.0))
+            assert len(rows) == 8
+            assert all(row[6] is not None for row in rows)
+            rows = _query(reader, ~field_lt("sparse", 8.0))
+            assert len(rows) == 6
+            assert all(row[6] is not None for row in rows)
+            rows = _query(reader, ~field_is_null("sparse"))
+            assert len(rows) == 10
+            assert all(row[6] is not None for row in rows)

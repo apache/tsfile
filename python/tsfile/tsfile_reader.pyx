@@ -33,7 +33,7 @@ from libc.stdint cimport INT64_MIN, INT64_MAX, uint32_t, uintptr_t
 
 from tsfile.schema import TSDataType as TSDataTypePy
 from tsfile.schema import DeviceID, DeviceTimeseriesMetadataGroup
-from tsfile.exceptions import TsFileCorruptedError
+from tsfile.exceptions import InvalidArgumentError, TsFileCorruptedError
 from tsfile.tag_filter import ComparisonTagFilter, BetweenTagFilter, AndTagFilter, OrTagFilter, NotTagFilter, cache_key
 from tsfile.field_filter import ComparisonFieldFilter, BetweenFieldFilter, AndFieldFilter, OrFieldFilter, NotFieldFilter
 from .date_utils import parse_int_to_date
@@ -66,6 +66,11 @@ _CACHE_FALLBACK_CODES = frozenset((4, 27, 40, 44, 45, 49, 50))
 # projection would reload the device index per column and never reach that
 # path; keep those queries on the regular path.
 _PREPARED_CACHE_MAX_COLUMNS = 16
+
+# The native clone()/bind() implementations recurse once per filter-tree level
+# and the builder here recurses too, so depth is capped instead of being able
+# to overflow the C stack.
+_MAX_FIELD_FILTER_DEPTH = 512
 
 cdef FieldFilterHandle _make_field_comparison(
         TsFileReader reader, bytes table_bytes, bytes column_bytes, int op,
@@ -486,6 +491,9 @@ cdef class TsFileReaderPy:
         cdef TagFilterHandle c_tag_filter = NULL
         cdef FieldFilterHandle c_field_filter = NULL
         cdef ResultSetPy pyresult
+        if not column_names:
+            raise InvalidArgumentError(
+                context="column_names must not be empty")
         if (self._prepared_query_cache_size > 0 and batch_size > 0
                 and 0 < len(column_names) < _PREPARED_CACHE_MAX_COLUMNS
                 and tag_filter is not None and field_filter is None):
@@ -519,7 +527,7 @@ cdef class TsFileReaderPy:
         pyresult._tag_filter_handle = c_tag_filter
         if field_filter is not None:
             c_field_filter = self._build_c_field_filter(
-                table_name.lower(), field_filter)
+                table_name.lower(), field_filter, 0)
         pyresult._field_filter_handle = c_field_filter
         if field_filter is not None:
             result = tsfile_query_table_with_filters_c(
@@ -710,13 +718,12 @@ cdef class TsFileReaderPy:
         else:
             raise TypeError(f"Unknown tag filter type: {type(tag_filter)}")
 
-    cdef FieldFilterHandle _build_c_field_filter(self, str table_name, object field_filter):
+    cdef FieldFilterHandle _build_c_field_filter(self, str table_name, object field_filter, int depth):
         """Recursively build a C FieldFilterHandle from a Python FieldFilter tree.
 
-        The native composition helpers borrow their inputs and return a new
-        filter owning deep copies, so every intermediate handle built here is
-        released in the ``finally`` block and only the returned handle is
-        transferred to the caller.
+        The native composition helpers take ownership of their inputs, so every
+        intermediate handle is handed over and cleared here; only the returned
+        handle is transferred to the caller.
         """
         cdef FieldFilterHandle handle = NULL
         cdef FieldFilterHandle left = NULL
@@ -725,6 +732,11 @@ cdef class TsFileReaderPy:
         cdef FieldFilterHandle out = NULL
         cdef bytes table_bytes
         cdef bytes col_bytes
+
+        if depth >= _MAX_FIELD_FILTER_DEPTH:
+            raise ValueError(
+                f"FIELD filter tree exceeds the maximum depth of "
+                f"{_MAX_FIELD_FILTER_DEPTH}")
 
         table_bytes = table_name.encode('utf-8')
         if isinstance(field_filter, ComparisonFieldFilter):
@@ -744,10 +756,13 @@ cdef class TsFileReaderPy:
                     ComparisonFieldFilter.LTEQ,
                     field_filter.upper, field_filter.upper_type)
                 handle = tsfile_field_filter_and(left, right)
+                left = NULL
+                right = NULL
                 if handle == NULL:
                     raise MemoryError("Unable to allocate BETWEEN field filter")
                 if field_filter.is_not:
                     out = tsfile_field_filter_not(handle)
+                    handle = NULL
                     if out == NULL:
                         raise MemoryError(
                             "Unable to allocate NOT BETWEEN field filter")
@@ -761,9 +776,13 @@ cdef class TsFileReaderPy:
                 tsfile_field_filter_free(handle)
         elif isinstance(field_filter, AndFieldFilter):
             try:
-                left = self._build_c_field_filter(table_name, field_filter.left)
-                right = self._build_c_field_filter(table_name, field_filter.right)
+                left = self._build_c_field_filter(
+                    table_name, field_filter.left, depth + 1)
+                right = self._build_c_field_filter(
+                    table_name, field_filter.right, depth + 1)
                 out = tsfile_field_filter_and(left, right)
+                left = NULL
+                right = NULL
                 if out == NULL:
                     raise MemoryError("Unable to allocate compound field filter")
                 return out
@@ -772,9 +791,13 @@ cdef class TsFileReaderPy:
                 tsfile_field_filter_free(right)
         elif isinstance(field_filter, OrFieldFilter):
             try:
-                left = self._build_c_field_filter(table_name, field_filter.left)
-                right = self._build_c_field_filter(table_name, field_filter.right)
+                left = self._build_c_field_filter(
+                    table_name, field_filter.left, depth + 1)
+                right = self._build_c_field_filter(
+                    table_name, field_filter.right, depth + 1)
                 out = tsfile_field_filter_or(left, right)
+                left = NULL
+                right = NULL
                 if out == NULL:
                     raise MemoryError("Unable to allocate compound field filter")
                 return out
@@ -783,8 +806,10 @@ cdef class TsFileReaderPy:
                 tsfile_field_filter_free(right)
         elif isinstance(field_filter, NotFieldFilter):
             try:
-                inner = self._build_c_field_filter(table_name, field_filter.filter)
+                inner = self._build_c_field_filter(
+                    table_name, field_filter.filter, depth + 1)
                 out = tsfile_field_filter_not(inner)
+                inner = NULL
                 if out == NULL:
                     raise MemoryError("Unable to allocate compound field filter")
                 return out
@@ -841,12 +866,18 @@ cdef class TsFileReaderPy:
         cdef TagFilterHandle c_tag_filter = NULL
         cdef FieldFilterHandle c_field_filter = NULL
         pyresult = ResultSetPy(self)
+        if not column_names:
+            raise InvalidArgumentError(
+                context="column_names must not be empty")
+        if offset < 0:
+            raise InvalidArgumentError(
+                context=f"offset must be >= 0, got {offset}")
         if tag_filter is not None:
             c_tag_filter = self._build_c_tag_filter(table_name.lower(), tag_filter)
         pyresult._tag_filter_handle = c_tag_filter
         if field_filter is not None:
             c_field_filter = self._build_c_field_filter(
-                table_name.lower(), field_filter)
+                table_name.lower(), field_filter, 0)
         pyresult._field_filter_handle = c_field_filter
         if field_filter is not None:
             result = tsfile_reader_query_table_by_row_with_filters_c(

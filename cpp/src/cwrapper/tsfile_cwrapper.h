@@ -989,7 +989,7 @@ ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
  *
  * Both filters are optional. FIELD predicates are pushed down into the table
  * query executor: aligned devices use batch/page evaluation, non-aligned
- * devices evaluate merged rows. The FIELD filter never matches NULL values;
+ * devices evaluate merged rows. FIELD comparisons never match NULL values;
  * use FIELD_FILTER_IS_NULL / FIELD_FILTER_IS_NOT_NULL for that.
  *
  * @param start_time [in] Inclusive lower time bound.
@@ -1422,10 +1422,15 @@ ResultSet tsfile_query_table_with_tag_filter(
 // FIELD_FILTER_IS_NOT_NULL for NULL checks.
 //
 // Ownership: every create/compose function returns an owning handle. Free it
-// with tsfile_field_filter_free(). The and/or/not functions borrow their
-// inputs and return a new filter owning deep copies, so every input handle
-// stays owned by the caller. Query functions borrow the handle and copy it
-// before execution, so a handle may be reused and must be freed by the caller.
+// with tsfile_field_filter_free(). The and/or/not functions take ownership of
+// their inputs, like the TAG filter API above: the caller must not free the
+// inputs afterwards, whether or not the call succeeds. Query functions borrow
+// the handle and copy it before execution, so a handle may be reused and must
+// be freed by the caller.
+//
+// Only FIELD handles are accepted by the compose functions: a handle from the
+// TAG family (or any other non-FIELD filter) is rejected and consumed, and
+// trees deeper than 512 levels are rejected the same way.
 
 /**
  * @brief FIELD filter comparison operators.
@@ -1454,9 +1459,13 @@ typedef enum {
 /**
  * @brief Comparison literal for tsfile_field_filter_create_checked().
  *
- * Only the member selected by @c type is read. @c string_value is borrowed
- * for the duration of the call. INT64 and DOUBLE literals bind to any numeric
- * FIELD type using Java's number-narrowing rules.
+ * Only the member selected by @c type is read; for FIELD_FILTER_VALUE_STRING,
+ * @c string_value and @c string_length (the byte length of the payload, no
+ * terminator; 0 means the empty string) are used. @c string_value is borrowed
+ * for the duration of the call. INT64 and DOUBLE literals must be exactly
+ * representable in the column's declared numeric type; the creation call
+ * rejects lossy values (fractional, NaN/inf or out-of-range constants on
+ * integral columns) with E_TYPE_NOT_MATCH instead of narrowing them.
  */
 typedef struct {
     FieldFilterValueType type;
@@ -1480,7 +1489,8 @@ typedef struct {
  * @return E_OK on success, E_INVALID_ARG for a bad handle/name/operator or a
  *         non-FIELD column, E_COLUMN_NOT_EXIST for an unknown column,
  *         E_TYPE_NOT_MATCH when the literal type cannot bind to the column
- *         type, E_TABLE_NOT_EXIST for an unknown table.
+ *         type or a numeric literal is not exactly representable in it,
+ *         E_TABLE_NOT_EXIST for an unknown table.
  */
 ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
                                          const char* table_name,
@@ -1492,8 +1502,9 @@ ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
 /**
  * @brief Logical AND of two FIELD filters.
  *
- * Borrows both inputs and returns a new filter that owns deep copies, so the
- * caller keeps and must still free both handles. Returns NULL on failure.
+ * Takes ownership of both inputs; the caller must not free them afterwards.
+ * Returns a new filter that owns them directly. Returns NULL on failure
+ * (the inputs are consumed either way).
  */
 FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
                                           FieldFilterHandle right);
@@ -1501,8 +1512,9 @@ FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
 /**
  * @brief Logical OR of two FIELD filters.
  *
- * Borrows both inputs and returns a new filter that owns deep copies, so the
- * caller keeps and must still free both handles. Returns NULL on failure.
+ * Takes ownership of both inputs; the caller must not free them afterwards.
+ * Returns a new filter that owns them directly. Returns NULL on failure
+ * (the inputs are consumed either way).
  */
 FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
                                          FieldFilterHandle right);
@@ -1510,9 +1522,9 @@ FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
 /**
  * @brief Logical NOT of a FIELD filter.
  *
- * Borrows the input and returns a new filter that owns a deep copy, so the
- * caller keeps and must still free the handle. Returns NULL on failure. NULL
- * rows never satisfy a negated predicate.
+ * Takes ownership of the input; the caller must not free it afterwards.
+ * Returns a new filter that owns it directly. Returns NULL on failure (the
+ * input is consumed either way). NULL rows never satisfy a negated predicate.
  */
 FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter);
 
