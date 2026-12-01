@@ -76,7 +76,7 @@ public class DictionaryEncoder extends Encoder {
               indexEntry.add(v);
               mapSize += v.getLength();
               dictionaryEntriesRetainedSize += v.ramBytesUsed();
-              if (index > 127) {
+              if (index > RamUsageEstimator.INTEGER_CACHE_MAX_VALUE) {
                 dictionaryEntriesRetainedSize += BOXED_INDEX_SIZE;
               }
               maximumDictionarySize = Math.max(maximumDictionarySize, indexEntry.size());

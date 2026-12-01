@@ -217,6 +217,29 @@ public class EncoderMemoryEstimateTest {
   }
 
   @Test
+  public void testDictionaryRetainedSizeUsesIntegerCacheBound()
+      throws ReflectiveOperationException {
+    DictionaryEncoder encoder = new DictionaryEncoder();
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    Field retainedSizeField =
+        DictionaryEncoder.class.getDeclaredField("dictionaryEntriesRetainedSize");
+    retainedSizeField.setAccessible(true);
+    int lastIndex = Math.max(128, Math.min(RamUsageEstimator.INTEGER_CACHE_MAX_VALUE, 1024) + 1);
+    long expectedRetainedSize = 0;
+
+    for (int index = 0; index <= lastIndex; index++) {
+      Binary value = new Binary(new byte[] {(byte) index, (byte) (index >>> 8)});
+      encoder.encode(value, output);
+      expectedRetainedSize += value.ramBytesUsed();
+      if (index > RamUsageEstimator.INTEGER_CACHE_MAX_VALUE) {
+        expectedRetainedSize += RamUsageEstimator.shallowSizeOfInstance(Integer.class);
+      }
+    }
+
+    assertEquals(expectedRetainedSize, retainedSizeField.getLong(encoder));
+  }
+
+  @Test
   public void testSprintzRetainedSizeSkipsCachedBoxedValues() {
     IntSprintzEncoder cachedIntEncoder = new IntSprintzEncoder();
     IntSprintzEncoder uncachedIntEncoder = new IntSprintzEncoder();
