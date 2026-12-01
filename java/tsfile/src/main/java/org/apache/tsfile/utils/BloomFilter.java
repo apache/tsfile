@@ -141,8 +141,12 @@ public class BloomFilter {
    * ith measurement in iteration order. A null measurement has a clear bit. An empty measurement
    * tests the device's time-column path. For an empty device, both path forms (with and without the
    * leading separator) are checked.
+   *
+   * @throws NullPointerException if the device or the measurement collection is null
    */
   public BitSet mightContainBatch(IDeviceID device, Collection<String> measurements) {
+    Objects.requireNonNull(device);
+    Objects.requireNonNull(measurements);
     BitSet matches = new BitSet(measurements.size());
     if (measurements.isEmpty()) {
       return matches;

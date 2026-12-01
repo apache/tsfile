@@ -62,8 +62,11 @@ try (ITsFileTreeReader reader =
 
 ## Checking multiple measurements of one device
 
-Pass an `IDeviceID` and the pending measurement names to
-`filter.mightContainBatch(device, measurements)`. Bit positions in the returned
+Use `TsFileSequenceReader.readBloomFilter()` to obtain the file's
+`org.apache.tsfile.utils.BloomFilter`. If it returns `null`, check the file's
+metadata for all requested measurements. Otherwise, pass a non-null `IDeviceID`
+and a non-null collection to `filter.mightContainBatch(device, measurements)`.
+An individual `null` name has a clear bit. Bit positions in the returned
 `BitSet` follow the collection's iteration order. A clear bit rules out the
 corresponding measurement. A set bit requires checking the file's metadata.
 Use an ordered collection when matching positions back to measurement names.

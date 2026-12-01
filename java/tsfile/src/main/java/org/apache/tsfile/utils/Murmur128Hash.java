@@ -84,13 +84,14 @@ public class Murmur128Hash {
     return k;
   }
 
-  private static long innerHash(byte[] key, int offset, int length, long seed) {
-    return innerHash(key, offset, length, seed, seed);
+  static long innerHash(byte[] key, int offset, int length, long seed) {
+    return innerHash(key, offset, length, length, seed, seed);
   }
 
-  // offset is the number of complete prefix bytes already mixed into h1 and h2.
-  private static long innerHash(byte[] key, int offset, int length, long h1, long h2) {
-    final int nblocks = (length - offset) >> 4; // Process as 128-bit blocks.
+  // totalLength includes any complete prefix blocks already mixed into h1 and h2.
+  private static long innerHash(
+      byte[] key, int offset, int length, int totalLength, long h1, long h2) {
+    final int nblocks = length >> 4; // Process as 128-bit blocks.
     // ----------
     // body
     for (int i = 0; i < nblocks; i++) {
@@ -165,8 +166,8 @@ public class Murmur128Hash {
     }
     // ----------
     // finalization
-    h1 ^= length;
-    h2 ^= length;
+    h1 ^= totalLength;
+    h2 ^= totalLength;
     h1 += h2;
     h2 += h1;
     h1 = fmix(h1);
@@ -201,35 +202,40 @@ public class Murmur128Hash {
     private final long[] prefixH1;
     private final long[] prefixH2;
     private final byte[] prefix;
+    private final int prefixBlockBytes;
     private final int[] seeds;
     private final boolean[] initialized;
     private byte[] buffer;
-    private int length;
+    private int totalLength;
 
     PrefixHasher(byte[] prefix, int[] seeds, int seedCount) {
       this.prefix = prefix;
       this.seeds = seeds;
-      buffer = prefix;
+      prefixBlockBytes = prefix.length - (prefix.length % 16);
+      totalLength = prefix.length;
+      buffer = Arrays.copyOfRange(prefix, prefixBlockBytes, prefix.length);
       prefixH1 = new long[seedCount];
       prefixH2 = new long[seedCount];
       initialized = new boolean[seedCount];
     }
 
     void setSuffix(byte[] suffix) {
-      length = Math.addExact(prefix.length, suffix.length);
-      if (buffer.length < length) {
-        int capacity = Math.max(length, buffer.length + (buffer.length >>> 1));
-        buffer = Arrays.copyOf(prefix, capacity);
+      totalLength = Math.addExact(prefix.length, suffix.length);
+      int remaining = totalLength - prefixBlockBytes;
+      int prefixTailLength = prefix.length - prefixBlockBytes;
+      if (buffer.length < remaining) {
+        int capacity = Math.max(remaining, buffer.length + (buffer.length >>> 1));
+        buffer = new byte[capacity];
+        System.arraycopy(prefix, prefixBlockBytes, buffer, 0, prefixTailLength);
       }
-      System.arraycopy(suffix, 0, buffer, prefix.length, suffix.length);
+      System.arraycopy(suffix, 0, buffer, prefixTailLength, suffix.length);
     }
 
     int hash(int seedIndex) {
-      int blocks = prefix.length / 16;
       if (!initialized[seedIndex]) {
         long h1 = seeds[seedIndex];
         long h2 = h1;
-        for (int block = 0; block < blocks; block++) {
+        for (int block = 0; block < prefixBlockBytes / 16; block++) {
           h1 = mixH1(h1, h2, getBlock(prefix, 0, block * 2));
           h2 = mixH2(h1, h2, getBlock(prefix, 0, block * 2 + 1));
         }
@@ -237,7 +243,14 @@ public class Murmur128Hash {
         prefixH2[seedIndex] = h2;
         initialized[seedIndex] = true;
       }
-      return (int) innerHash(buffer, blocks * 16, length, prefixH1[seedIndex], prefixH2[seedIndex]);
+      return (int)
+          innerHash(
+              buffer,
+              0,
+              totalLength - prefixBlockBytes,
+              totalLength,
+              prefixH1[seedIndex],
+              prefixH2[seedIndex]);
     }
   }
 }

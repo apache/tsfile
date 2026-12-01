@@ -34,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -107,6 +108,15 @@ public class BloomFilterTest {
   }
 
   @Test
+  public void testBatchRejectsNullArguments() {
+    BloomFilter filter = BloomFilter.getEmptyBloomFilter(0.05, 10);
+    IDeviceID device = IDeviceID.Factory.DEFAULT_FACTORY.create("root.d");
+    assertThrows(NullPointerException.class, () -> filter.mightContainBatch(null, List.of()));
+    assertThrows(NullPointerException.class, () -> filter.mightContainBatch(null, List.of("s1")));
+    assertThrows(NullPointerException.class, () -> filter.mightContainBatch(device, null));
+  }
+
+  @Test
   public void testBatchChecksBothEmptyDevicePathForms() {
     IDeviceID device = IDeviceID.Factory.DEFAULT_FACTORY.create("");
     List<String> measurements = Arrays.asList("s1", "", null, "missing", "s1");
@@ -137,9 +147,23 @@ public class BloomFilterTest {
   }
 
   @Test
+  public void testHashByteSlices() {
+    byte[] data = new byte[65];
+    for (int i = 0; i < data.length; i++) {
+      data[i] = (byte) (i * 31);
+    }
+    for (int offset = 0; offset <= data.length; offset++) {
+      for (int length = 0; length <= data.length - offset; length++) {
+        byte[] slice = Arrays.copyOfRange(data, offset, offset + length);
+        assertEquals(
+            Murmur128Hash.innerHash(slice, 0, slice.length, 5),
+            Murmur128Hash.innerHash(data, offset, length, 5));
+      }
+    }
+  }
+
+  @Test
   public void testPrefixHashAtBlockBoundaries() {
-    // The optimized reader is used when the scalar API encodes paths as UTF-8.
-    assumeTrue(StandardCharsets.UTF_8.equals(Charset.defaultCharset()));
     int[] seeds = {5, 7, 11, 19, 31, 37, 43, 59};
     for (int i = 0; i < 48; i++) {
       String prefix = "区域." + "p".repeat(i) + ".";
@@ -147,10 +171,10 @@ public class BloomFilterTest {
           new Murmur128Hash.PrefixHasher(
               prefix.getBytes(StandardCharsets.UTF_8), seeds, seeds.length);
       for (int j = 31; j >= 0; j--) {
-        String measurement = "é".repeat(j) + "温度";
+        String measurement = "é".repeat(j) + "温度🌡";
         hasher.setSuffix(measurement.getBytes(StandardCharsets.UTF_8));
         for (int k = 0; k < seeds.length; k++) {
-          assertEquals(Murmur128Hash.hash(prefix + measurement, seeds[k]), hasher.hash(k));
+          assertEquals(hashUtf8(prefix + measurement, seeds[k]), hasher.hash(k));
         }
       }
     }
@@ -158,7 +182,6 @@ public class BloomFilterTest {
 
   @Test
   public void testGrowingSuffixesWithLateSeedLookup() {
-    assumeTrue(StandardCharsets.UTF_8.equals(Charset.defaultCharset()));
     String prefix = "p".repeat(159) + ".";
     int[] seeds = {5, 7};
     Murmur128Hash.PrefixHasher hasher =
@@ -167,11 +190,16 @@ public class BloomFilterTest {
     for (int length = 1; length <= 64; length++) {
       String suffix = "s".repeat(length);
       hasher.setSuffix(suffix.getBytes(StandardCharsets.UTF_8));
-      assertEquals(Murmur128Hash.hash(prefix + suffix, seeds[0]), hasher.hash(0));
+      assertEquals(hashUtf8(prefix + suffix, seeds[0]), hasher.hash(0));
     }
     hasher.setSuffix(new byte[0]);
-    assertEquals(Murmur128Hash.hash(prefix, seeds[1]), hasher.hash(1));
-    assertEquals(Murmur128Hash.hash(prefix, seeds[0]), hasher.hash(0));
+    assertEquals(hashUtf8(prefix, seeds[1]), hasher.hash(1));
+    assertEquals(hashUtf8(prefix, seeds[0]), hasher.hash(0));
+  }
+
+  private static int hashUtf8(String value, int seed) {
+    byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+    return (int) Murmur128Hash.innerHash(bytes, 0, bytes.length, seed);
   }
 
   @Test
