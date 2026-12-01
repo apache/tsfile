@@ -95,9 +95,24 @@ class CachedRandomAccessReadFile : public RandomAccessReadFile {
     void close() override;
 
    private:
+    // One contiguous allocation per inner read. Its reservation follows every
+    // block slice, including evicted slices still pinned by a reader.
+    struct Transfer {
+        Transfer(CachedRandomAccessReadFile& owner, size_t count);
+        ~Transfer();
+        CachedRandomAccessReadFile& owner;
+        const size_t count;
+        std::vector<char> bytes;
+    };
     struct Block {
-        Block() : valid_bytes(0), loading(true), load_status(0) {}
-        std::vector<char> data;
+        explicit Block(const std::shared_ptr<Transfer>& transfer)
+            : transfer(transfer),
+              data(nullptr),
+              valid_bytes(0),
+              loading(true),
+              load_status(0) {}
+        std::shared_ptr<Transfer> transfer;
+        const char* data;
         int32_t valid_bytes;
         bool loading;
         int load_status;
@@ -109,14 +124,14 @@ class CachedRandomAccessReadFile : public RandomAccessReadFile {
     // Serve block @p index, loading it (and possibly a read-ahead run) on a
     // miss.  @p lock is the caller's held lock; it is released while the inner
     // source is read and re-acquired before returning.
-    int acquire_block_locked(std::unique_lock<std::mutex>& lock, int64_t index,
-                             std::shared_ptr<Block>& block);
+    int acquire_block_locked(std::unique_lock<std::recursive_mutex>& lock,
+                             int64_t index, std::shared_ptr<Block>& block);
     // Read [first_block * block_size, end) from the inner source and publish
     // the given placeholder blocks.  Called without holding the lock.
     int load_blocks(const std::vector<int64_t>& indices,
                     const std::vector<std::shared_ptr<Block>>& blocks);
     void note_access_locked(int64_t index);
-    void evict_locked();
+    void evict_oldest_locked();
     // Publish (or drop, on failure) a finished load and wake the waiters.
     void finish_load_locked(const std::vector<int64_t>& indices,
                             const std::vector<std::shared_ptr<Block>>& blocks,
@@ -137,8 +152,10 @@ class CachedRandomAccessReadFile : public RandomAccessReadFile {
     const int32_t max_readahead_blocks_;
     const int64_t file_size_;
 
-    mutable std::mutex mutex_;
-    std::condition_variable condition_;
+    // Eviction can release the final Transfer while the cache lock is held.
+    mutable std::recursive_mutex mutex_;
+    std::condition_variable_any condition_;
+    int64_t reserved_blocks_ = 0;
     std::unordered_map<int64_t, std::shared_ptr<Block>> blocks_;
     // Most recently used blocks at the front.
     std::list<int64_t> lru_;

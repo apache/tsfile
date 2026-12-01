@@ -20,6 +20,8 @@
 import hashlib
 import hmac
 import http.server
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -36,6 +38,7 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
     data = b""
     requests = []
     fail_next_gets = 0
+    failure_status = 500
     etag = '"local-test-etag"'
     replace_after_head = False
     ignore_range = False
@@ -67,7 +70,7 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
             return
         if self.command == "GET" and type(self).fail_next_gets > 0:
             type(self).fail_next_gets -= 1
-            self.send_response(500)
+            self.send_response(self.failure_status)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -109,6 +112,22 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):  # keep pytest output clean
         pass
+
+
+@pytest.fixture(autouse=True)
+def isolate_s3_environment(monkeypatch):
+    for name in (
+        "TSFILE_S3_ENDPOINT",
+        "AWS_ENDPOINT_URL_S3",
+        "AWS_ENDPOINT_URL",
+        "TSFILE_S3_REGION",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture()
@@ -167,6 +186,65 @@ def test_s3_reader_matches_local_read(http_origin):
 
 
 @requires_native_s3
+@pytest.mark.parametrize(
+    "cache,block_size", [(False, 4096), (True, 4096), (True, 1 << 31)]
+)
+def test_metadata_reads_allow_python_http_server_to_respond(
+    http_origin, device_index_file, cache, block_size
+):
+    port, handler = http_origin
+    handler.data = device_index_file.read_bytes()
+    options = {
+        "read_cache_enabled_": cache,
+        "read_cache_block_size_": block_size,
+        "read_cache_capacity_": (64 << 20) if block_size > 4096 else 4096,
+    }
+    saved = {key: get_tsfile_config()[key] for key in options}
+    try:
+        set_tsfile_config(options)
+        with TsFileReader(
+            "s3://bucket/devices",
+            s3={
+                "endpoint": f"http://127.0.0.1:{port}",
+                "request_timeout_ms": 3000,
+                "max_retries": 0,
+            },
+        ) as reader:
+            after_open = len(handler.requests)
+            assert len(reader.get_all_devices()) == 513
+            if block_size == 4096:
+                assert len(handler.requests) > after_open
+            else:
+                assert [r[0] for r in handler.requests] == ["HEAD", "GET"]
+    finally:
+        set_tsfile_config(saved)
+
+
+@requires_native_s3
+def test_concurrent_first_s3_open(http_origin):
+    port, _ = http_origin
+    script = """
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from tsfile import TsFileReader
+start = Barrier(4)
+def read(_):
+    start.wait()
+    with TsFileReader("s3://bucket/test", s3={"endpoint": sys.argv[1]}) as reader:
+        assert reader.get_all_devices()
+with ThreadPoolExecutor(max_workers=4) as workers:
+    list(workers.map(read, range(4)))
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, f"http://127.0.0.1:{port}"],
+        cwd=Path(__file__).parents[1],
+        check=True,
+        timeout=30,
+    )
+
+
+@requires_native_s3
 def test_s3_reader_signs_requests_when_credentials_are_set(http_origin):
     port, handler = http_origin
     with TsFileReader(
@@ -187,8 +265,10 @@ def test_s3_reader_signs_requests_when_credentials_are_set(http_origin):
 
 
 @requires_native_s3
-def test_s3_reader_retries_transient_failures(http_origin):
+@pytest.mark.parametrize("status", [408, 429, 500])
+def test_s3_reader_retries_transient_failures(http_origin, status):
     port, handler = http_origin
+    handler.failure_status = status
     handler.fail_next_gets = 2
     with TsFileReader(
         "s3://bucket/simple_table_t1.tsfile",
@@ -206,12 +286,25 @@ def test_s3_reader_retries_transient_failures(http_origin):
 
 @requires_native_s3
 def test_s3_reader_reports_missing_object(http_origin):
-    port, _ = http_origin
+    port, handler = http_origin
     with pytest.raises(FileOpenError):
         TsFileReader(
             "s3://bucket/missing.tsfile",
             s3={"endpoint": f"http://127.0.0.1:{port}", "region": "us-east-1"},
         )
+
+    assert [r[0] for r in handler.requests] == ["HEAD"]
+
+
+@requires_native_s3
+@pytest.mark.parametrize("status", [403, 404])
+def test_permanent_get_error_is_not_retried(http_origin, status):
+    port, handler = http_origin
+    handler.failure_status = status
+    handler.fail_next_gets = 4
+    with pytest.raises((FileOpenError, FileReadError)):
+        TsFileReader("s3://bucket/table", s3={"endpoint": f"http://127.0.0.1:{port}"})
+    assert [r[0] for r in handler.requests] == ["HEAD", "GET"]
 
 
 @requires_native_s3

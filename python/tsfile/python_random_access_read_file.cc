@@ -30,8 +30,8 @@
 
 #include "common/config/config.h"
 #include "common/global.h"
-#include "file/cached_random_access_read_file.h"
 #include "file/random_access_read_file.h"
+#include "python_reader_source.h"
 #include "reader/tsfile_reader.h"
 #include "utils/errno_define.h"
 
@@ -240,50 +240,6 @@ class PythonRandomAccessReadFile : public storage::RandomAccessReadFile {
     mutable std::mutex mutex_;
 };
 
-// Cython metadata calls may enter with the GIL, while native decode workers
-// enter without it. Never hold the GIL while waiting for a cache load: its
-// owner may be inside the Python file object's read() and need the GIL back.
-class ReleaseGILIfHeld {
-   public:
-    ReleaseGILIfHeld()
-        : state_(PyGILState_Check() ? PyEval_SaveThread() : nullptr) {}
-    ~ReleaseGILIfHeld() {
-        if (state_ != nullptr) PyEval_RestoreThread(state_);
-    }
-
-   private:
-    PyThreadState* state_;
-};
-
-class PythonFileCache : public storage::RandomAccessReadFile {
-   public:
-    explicit PythonFileCache(
-        std::unique_ptr<storage::RandomAccessReadFile> source,
-        const storage::ReadCacheOptions& options)
-        : cache_(storage::make_cached_read_file(std::move(source), options)) {}
-
-    bool is_opened() const override {
-        ReleaseGILIfHeld release;
-        return cache_->is_opened();
-    }
-    int64_t file_size() const override { return cache_->file_size(); }
-    const std::string& file_path() const override {
-        return cache_->file_path();
-    }
-    int generation(uint64_t& size, uint64_t& fingerprint) const override {
-        return cache_->generation(size, fingerprint);
-    }
-    int read(int64_t offset, char* buffer, int32_t size,
-             int32_t& read_size) override {
-        ReleaseGILIfHeld release;
-        return cache_->read(offset, buffer, size, read_size);
-    }
-    void close() override { cache_->close(); }
-
-   private:
-    std::unique_ptr<storage::RandomAccessReadFile> cache_;
-};
-
 }  // namespace
 
 void* create_tsfile_reader_from_python_file(PyObject* source,
@@ -341,16 +297,10 @@ void* create_tsfile_reader_from_python_file(PyObject* source,
         }
         std::unique_ptr<storage::RandomAccessReadFile> random_access_read_file(
             new PythonRandomAccessReadFile(source, size, source_name(source)));
-        if (common::g_config_value_.read_cache_enabled_) {
-            storage::ReadCacheOptions options;
-            options.block_size = static_cast<int32_t>(
-                common::g_config_value_.read_cache_block_size_);
-            options.capacity_bytes = static_cast<int64_t>(
-                common::g_config_value_.read_cache_capacity_);
-            options.max_readahead_blocks = static_cast<int32_t>(
-                common::g_config_value_.read_cache_max_readahead_blocks_);
-            random_access_read_file.reset(new PythonFileCache(
-                std::move(random_access_read_file), options));
+        const auto cache_options = tsfile_python::read_cache_options();
+        if (cache_options.capacity_bytes > 0) {
+            random_access_read_file.reset(new tsfile_python::PythonReaderSource(
+                std::move(random_access_read_file), cache_options));
         }
         std::unique_ptr<storage::TsFileReader> reader(
             new storage::TsFileReader());

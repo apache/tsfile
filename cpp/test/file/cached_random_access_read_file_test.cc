@@ -21,6 +21,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -268,6 +269,52 @@ TEST(CachedRandomAccessReadFileTest, ConcurrentMissesShareOneLoad) {
     EXPECT_EQ(0, failures.load());
     EXPECT_EQ(1, raw->requests()) << "concurrent misses must be coalesced";
 }
+
+TEST(CachedRandomAccessReadFileTest, ConcurrentMissesRespectOneBlockCapacity) {
+    const int block = 4096;
+    for (int workers : {0, 4}) {
+        MockSource* raw;
+        auto file = wrap(&raw, 16 * block, block, block, 8, 10, workers);
+        std::vector<std::thread> readers;
+        std::atomic<bool> start(false);
+        for (int i = 0; i < 8; ++i) {
+            readers.emplace_back([&, i] {
+                while (!start.load()) std::this_thread::yield();
+                EXPECT_EQ(expected_range(i * block, 16),
+                          read_range(*file, i * block, 16));
+            });
+        }
+        start.store(true);
+        for (auto& reader : readers) reader.join();
+        EXPECT_EQ(1, raw->max_active());
+    }
+}
+
+TEST(CachedRandomAccessReadFileTest, SequentialWindowCanExceedSixteenBlocks) {
+    const int block = 4096;
+    MockSource* raw;
+    auto file = wrap(&raw, 256 * block, block, 256 * block, 64);
+    for (int i = 0; i < 256; ++i) {
+        EXPECT_EQ(expected_range(i * block, 8),
+                  read_range(*file, i * block, 8));
+    }
+    const auto sizes = raw->sizes();
+    EXPECT_EQ(65 * block, *std::max_element(sizes.begin(), sizes.end()));
+}
+
+#ifdef ENABLE_THREADS
+TEST(CachedRandomAccessReadFileTest, BackgroundWindowCanFillLargeGroups) {
+    const int block = 4096;
+    MockSource* raw;
+    auto file = wrap(&raw, 1024 * block, block, 1024 * block, 64, 0, 4);
+    for (int i = 0; i < 1024; ++i) {
+        EXPECT_EQ(expected_range(i * block, 8),
+                  read_range(*file, i * block, 8));
+    }
+    const auto sizes = raw->sizes();
+    EXPECT_EQ(64 * block, *std::max_element(sizes.begin(), sizes.end()));
+}
+#endif
 
 TEST(CachedRandomAccessReadFileTest, ParallelPrefetchOverlapsRequests) {
     const int64_t size = 64 * 4096;

@@ -99,6 +99,12 @@ TEST(S3SigningTest, UriEncodeFollowsRfc3986) {
 }
 
 TEST(S3SigningTest, DerivesRegionFromOssEndpoint) {
+    EXPECT_EQ("cn-hangzhou",
+              storage::s3_derive_region_from_endpoint(
+                  "https://my-oss-data.s3.oss-cn-hangzhou.aliyuncs.com:443"));
+    EXPECT_TRUE(storage::s3_derive_region_from_endpoint(
+                    "https://oss-test.aliyuncs.com.example")
+                    .empty());
     EXPECT_EQ("cn-beijing", storage::s3_derive_region_from_endpoint(
                                 "https://oss-cn-beijing.aliyuncs.com"));
     EXPECT_EQ("cn-hangzhou", storage::s3_derive_region_from_endpoint(
@@ -115,6 +121,16 @@ TEST(S3SigningTest, DerivesRegionFromAwsEndpoint) {
                                "https://s3.amazonaws.com"));
     EXPECT_EQ("ap-east-1", storage::s3_derive_region_from_endpoint(
                                "https://s3.ap-east-1.amazonaws.com"));
+    EXPECT_EQ("cn-north-1",
+              storage::s3_derive_region_from_endpoint(
+                  "https://bucket.s3.cn-north-1.amazonaws.com.cn:443/path"));
+    EXPECT_EQ("eu-west-1", storage::s3_derive_region_from_endpoint(
+                               "https://s3-eu-west-1.amazonaws.com"));
+    for (const char* endpoint :
+         {"https://s3.example.com", "https://bucket.s3.region.example",
+          "https://s3.eu-west-1.amazonaws.com.example"}) {
+        EXPECT_TRUE(storage::s3_derive_region_from_endpoint(endpoint).empty());
+    }
     // Qualifier labels precede the region on FIPS, dual-stack and access-point
     // endpoints; returning the label itself would sign for a bogus region.
     EXPECT_EQ("us-east-1", storage::s3_derive_region_from_endpoint(

@@ -98,10 +98,9 @@ std::string host_from_endpoint(const std::string& endpoint) {
     if (scheme != std::string::npos) {
         host = host.substr(scheme + 3);
     }
-    const size_t slash = host.find('/');
-    if (slash != std::string::npos) {
-        host.erase(slash);
-    }
+    const size_t end = host.find_first_of("/:?#");
+    if (end != std::string::npos) host.erase(end);
+    if (!host.empty() && host.back() == '.') host.pop_back();
     return lower_copy(host);
 }
 
@@ -206,65 +205,52 @@ std::string s3_authorization_header(const S3CanonicalRequest& request,
 
 std::string s3_derive_region_from_endpoint(const std::string& endpoint) {
     const std::string host = host_from_endpoint(endpoint);
-    if (host.empty()) {
-        return std::string();
-    }
-    // Alibaba Cloud OSS: oss-<region>.aliyuncs.com, optionally -internal.
-    const size_t oss = host.find("oss-");
-    if (oss != std::string::npos &&
-        host.find("aliyuncs.com") != std::string::npos) {
-        std::string region = host.substr(oss + 4);
-        const size_t dot = region.find('.');
-        if (dot != std::string::npos) {
-            region.erase(dot);
-        }
+    // Walk from the provider suffix towards the bucket. A dotted bucket can
+    // itself contain labels resembling a service or region.
+    const std::string oss_domain = ".aliyuncs.com";
+    const size_t suffix = host.rfind(oss_domain);
+    if (suffix != std::string::npos &&
+        suffix + oss_domain.size() == host.size()) {
+        const std::string service = host.substr(0, suffix);
+        const std::string label = service.substr(service.rfind('.') + 1);
+        if (label.compare(0, 4, "oss-") != 0) return {};
+        std::string region = label.substr(4);
         const std::string internal = "-internal";
-        if (region.size() > internal.size() &&
+        if (region.size() >= internal.size() &&
             region.compare(region.size() - internal.size(), internal.size(),
                            internal) == 0) {
-            region.erase(region.size() - internal.size());
+            region.resize(region.size() - internal.size());
         }
         return region;
     }
-    // AWS: bucket.s3.<region>.amazonaws.com, s3.<region>.amazonaws.com,
-    // s3-<region>.amazonaws.com, or the legacy s3.amazonaws.com (us-east-1).
-    const size_t s3_dot = host.find(".s3.");
-    std::string remainder;
-    if (s3_dot != std::string::npos) {
-        remainder = host.substr(s3_dot + 4);
-    } else if (host.compare(0, 3, "s3.") == 0) {
-        remainder = host.substr(3);
-    } else if (host.compare(0, 3, "s3-") == 0) {
-        // s3-<region> is the legacy form; s3-fips[.dualstack].<region> and
-        // s3-accesspoint.<region> name the region after a qualifier label.
-        remainder = host.substr(3);
-        for (;;) {
-            const size_t dot = remainder.find('.');
-            const std::string label =
-                dot == std::string::npos ? remainder : remainder.substr(0, dot);
-            if (label != "fips" && label != "dualstack" &&
-                label != "accesspoint" && label != "object-lambda") {
-                return label;
-            }
-            if (dot == std::string::npos) {
-                return std::string();
-            }
-            remainder = remainder.substr(dot + 1);
+    std::string prefix;
+    for (const std::string domain : {".amazonaws.com", ".amazonaws.com.cn"}) {
+        if (host.size() > domain.size() &&
+            host.compare(host.size() - domain.size(), domain.size(), domain) ==
+                0) {
+            prefix = host.substr(0, host.size() - domain.size());
+            break;
         }
-    } else {
-        return std::string();
     }
-    if (remainder.compare(0, 10, "dualstack.") == 0) {
-        remainder = remainder.substr(10);
+    if (prefix.empty()) return {};
+    const size_t last_dot = prefix.rfind('.');
+    const std::string region = prefix.substr(last_dot + 1);
+    if (region == "s3") return "us-east-1";
+    if (region.compare(0, 3, "s3-") == 0) return region.substr(3);
+    if (last_dot == std::string::npos) return {};
+    std::string service = prefix.substr(0, last_dot);
+    std::string label = service.substr(service.rfind('.') + 1);
+    if (label == "dualstack") {
+        const size_t dot = service.rfind('.');
+        if (dot == std::string::npos) return {};
+        service.resize(dot);
+        label = service.substr(service.rfind('.') + 1);
     }
-    if (remainder.compare(0, 9, "amazonaws") == 0) {
-        return "us-east-1";
+    if (label == "s3" || label == "s3-fips" || label == "s3-accesspoint" ||
+        label == "s3-object-lambda") {
+        return region;
     }
-    const size_t dot = remainder.find('.');
-    if (dot != std::string::npos) {
-        remainder.erase(dot);
-    }
-    return remainder;
+    return {};
 }
 
 bool s3_parse_uri(const std::string& uri, std::string& bucket, std::string& key,

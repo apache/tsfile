@@ -211,7 +211,7 @@ struct TransferContext {
     int64_t want;
     int64_t copied;
     CURL* handle;
-    long status;
+    long status = 0;
     int64_t content_length;
     bool overflow;
     std::string etag;
@@ -221,6 +221,10 @@ struct TransferContext {
     bool range_matches = false;
     bool completed_prefix = false;
 };
+
+bool permanent_client_error(long status) {
+    return status >= 400 && status < 500 && status != 408 && status != 429;
+}
 
 size_t write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     TransferContext* ctx = static_cast<TransferContext*>(userdata);
@@ -585,6 +589,7 @@ int S3ReadFile::open(std::string* error_message) {
                           display_path_.c_str(), context.status);
             last_error = buffer;
         }
+        if (permanent_client_error(context.status)) break;
         if (attempt < options_.max_retries) {
             std::this_thread::sleep_for(std::chrono::milliseconds(
                 50 * (1 << (attempt < 5 ? attempt : 5))));
@@ -639,6 +644,7 @@ int S3ReadFile::read(int64_t offset, char* buffer, int32_t size,
             read_size = want;
             return common::E_OK;
         }
+        if (permanent_client_error(context.status)) break;
         if (attempt < options_.max_retries) {
             std::this_thread::sleep_for(std::chrono::milliseconds(
                 50 * (1 << (attempt < 5 ? attempt : 5))));

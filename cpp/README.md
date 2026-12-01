@@ -429,13 +429,15 @@ Opening requires a strong ETag. Every range GET uses it with `If-Match`.
 A 206 response must identify the requested offsets and object size in
 `Content-Range`. For a 200 response the reader consumes the prefix through the
 requested range and ends the transfer there. Single-thread builds perform
-read-ahead synchronously. Reopen the reader to read a replacement object. The cache capacity applies
-to both synchronous and background reads.
+read-ahead synchronously. Reopen the reader to read a replacement object. The cache capacity includes in-flight range buffers and blocks held by active reads.
+When the budget is full, a new cache miss waits for space. Sequential read-ahead grows up to the
+configured limit (0–64 extra blocks), subject to capacity and transfer-size limits.
 
 Opening reports signing failures and HTTP problems through `error`, and
 `read()` retries transient failures `max_retries` times before returning a
 read error. The block cache wrapper is optional but strongly recommended for
-remote sources; see `ReadCacheOptions` for block size, capacity and
+remote sources. Set the signing region explicitly for custom endpoints. HTTP 408 and 429 are
+retryable; other 4xx responses end the request immediately. See `ReadCacheOptions` for block size, capacity and
 read-ahead.
 
 ## Use TsFile

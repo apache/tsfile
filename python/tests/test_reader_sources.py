@@ -463,19 +463,25 @@ def test_metadata_read_failure_is_not_an_empty_result(method, uncached_sources):
     assert source.close_calls == 0
 
 
-@pytest.fixture
-def device_index_file(tmp_path):
-    # More than two default index nodes (256 children each), so a failure in
-    # the second node must not be hidden by a successful read of the third.
-    path = tmp_path / "device_index.tsfile"
-    with TsFileWriter(str(path)) as writer:
-        for index in range(513):
-            device = f"root.sg.d{index:04d}"
-            writer.register_timeseries(device, TimeseriesSchema("s", TSDataType.INT64))
-            writer.write_row_record(
-                RowRecord(device, 0, [Field("s", index, TSDataType.INT64)])
-            )
-    return path
+def test_large_unsigned_file_cache_block_setting(device_index_file):
+    from tsfile import get_tsfile_config, set_tsfile_config
+
+    data = device_index_file.read_bytes()
+    assert 4096 < len(data) < 64 << 20
+    source = TrackingBytesIO(data)
+    options = {
+        "read_cache_block_size_": 1 << 31,
+        "read_cache_capacity_": 64 << 20,
+        "read_cache_enabled_": True,
+    }
+    saved = {key: get_tsfile_config()[key] for key in options}
+    try:
+        set_tsfile_config(options)
+        with TsFileReader(source) as reader:
+            assert len(reader.get_all_devices()) == 513
+    finally:
+        set_tsfile_config(saved)
+    assert source.read_sizes == [len(data)]
 
 
 def test_concurrent_file_object_device_reads_complete(device_index_file):

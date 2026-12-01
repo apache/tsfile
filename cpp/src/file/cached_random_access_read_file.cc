@@ -107,7 +107,7 @@ CachedRandomAccessReadFile::CachedRandomAccessReadFile(
 CachedRandomAccessReadFile::~CachedRandomAccessReadFile() { close(); }
 
 bool CachedRandomAccessReadFile::is_opened() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return !closed_ && inner_ != nullptr && inner_->is_opened();
 }
 
@@ -132,7 +132,7 @@ void CachedRandomAccessReadFile::close() {
 #endif
     std::unique_ptr<RandomAccessReadFile> inner;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
         if (closed_) {
             return;
         }
@@ -179,11 +179,23 @@ void CachedRandomAccessReadFile::note_access_locked(int64_t index) {
     lru_.splice(lru_.begin(), lru_, it->second->lru_it);
 }
 
-void CachedRandomAccessReadFile::evict_locked() {
-    while (static_cast<int64_t>(lru_.size()) > max_blocks_) {
-        blocks_.erase(lru_.back());
-        lru_.pop_back();
-    }
+CachedRandomAccessReadFile::Transfer::Transfer(
+    CachedRandomAccessReadFile& owner, size_t count)
+    : owner(owner), count(count) {
+    owner.reserved_blocks_ += count;
+}
+
+CachedRandomAccessReadFile::Transfer::~Transfer() {
+    // Release the allocation before admitting another transfer.
+    std::vector<char>().swap(bytes);
+    std::lock_guard<std::recursive_mutex> lock(owner.mutex_);
+    owner.reserved_blocks_ -= count;
+    owner.condition_.notify_all();
+}
+
+void CachedRandomAccessReadFile::evict_oldest_locked() {
+    blocks_.erase(lru_.back());
+    lru_.pop_back();
 }
 
 int CachedRandomAccessReadFile::load_blocks(
@@ -198,7 +210,8 @@ int CachedRandomAccessReadFile::load_blocks(
     if (length <= 0) {
         return common::E_FILE_READ_ERR;
     }
-    std::vector<char> buffer(static_cast<size_t>(length));
+    auto& buffer = blocks.front()->transfer->bytes;
+    buffer.resize(static_cast<size_t>(length));
     int32_t read_len = 0;
     int ret = inner_->read(start, buffer.data(), static_cast<int32_t>(length),
                            read_len);
@@ -213,12 +226,7 @@ int CachedRandomAccessReadFile::load_blocks(
     for (size_t k = 0; k < indices.size(); k++) {
         const int64_t block_start = indices[k] * block_size_;
         const int32_t valid = block_valid_bytes(indices[k]);
-        blocks[k]->data.resize(static_cast<size_t>(valid));
-        if (valid > 0) {
-            std::memcpy(blocks[k]->data.data(),
-                        buffer.data() + (block_start - start),
-                        static_cast<size_t>(valid));
-        }
+        blocks[k]->data = buffer.data() + (block_start - start);
         blocks[k]->valid_bytes = valid;
     }
     return common::E_OK;
@@ -229,8 +237,16 @@ int CachedRandomAccessReadFile::load_blocks(
 }
 
 int CachedRandomAccessReadFile::acquire_block_locked(
-    std::unique_lock<std::mutex>& lock, int64_t index,
+    std::unique_lock<std::recursive_mutex>& lock, int64_t index,
     std::shared_ptr<Block>& block) try {
+    while (!closed_ && reserved_blocks_ == max_blocks_ &&
+           !blocks_.count(index)) {
+        if (!lru_.empty()) {
+            evict_oldest_locked();
+        } else {
+            condition_.wait(lock);
+        }
+    }
     if (closed_ || inner_ == nullptr) {
         return common::E_FILE_READ_ERR;
     }
@@ -250,8 +266,7 @@ int CachedRandomAccessReadFile::acquire_block_locked(
                                           : max_readahead_blocks_;
         int64_t run = 1;
         if (readahead_cap > 0 && sequential_streak_ > 0) {
-            const int64_t shift =
-                sequential_streak_ < 5 ? sequential_streak_ : 5;
+            const int64_t shift = std::min<int64_t>(sequential_streak_, 9);
             int64_t extra = 1LL << (shift - 1);
             if (extra > readahead_cap) {
                 extra = readahead_cap;
@@ -284,17 +299,31 @@ int CachedRandomAccessReadFile::acquire_block_locked(
             }
             indices.push_back(i);
         }
+        while (max_blocks_ - reserved_blocks_ <
+                   static_cast<int64_t>(indices.size()) &&
+               !lru_.empty()) {
+            evict_oldest_locked();
+        }
+        indices.resize(
+            std::min<size_t>(indices.size(), max_blocks_ - reserved_blocks_));
+        const size_t group =
+            prefetch_threads_ > 0
+                ? static_cast<size_t>(std::max(1, max_readahead_blocks_))
+                : indices.size();
         std::vector<std::shared_ptr<Block>> placeholders;
         placeholders.reserve(indices.size());
-        for (size_t k = 0; k < indices.size(); ++k) {
-            placeholders.push_back(std::make_shared<Block>());
+        for (size_t first = 0; first < indices.size(); first += group) {
+            const size_t count = std::min(group, indices.size() - first);
+            auto transfer = std::make_shared<Transfer>(*this, count);
+            for (size_t k = 0; k < count; ++k) {
+                placeholders.push_back(std::make_shared<Block>(transfer));
+            }
         }
 #ifdef ENABLE_THREADS
         // Allocate the entire batch before publishing placeholders. Moving the
         // batch to the workers must not leave an unqueued block on failure.
         std::list<PrefetchTask> pending;
         if (prefetch_threads_ > 0) {
-            const size_t group = std::max(1, max_readahead_blocks_);
             for (size_t first = 0; first < indices.size(); first += group) {
                 const size_t last = std::min(indices.size(), first + group);
                 pending.emplace_back();
@@ -358,7 +387,6 @@ void CachedRandomAccessReadFile::finish_load_locked(
         }
         blocks_.erase(indices[k]);
     }
-    evict_locked();
     condition_.notify_all();
 }
 
@@ -419,7 +447,7 @@ void CachedRandomAccessReadFile::prefetch_worker_loop() {
         }
         const int ret = load_blocks(task.indices, task.blocks);
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::recursive_mutex> lock(mutex_);
             finish_load_locked(task.indices, task.blocks, ret);
         }
     }
@@ -464,10 +492,9 @@ int CachedRandomAccessReadFile::read(int64_t offset, char* buffer, int32_t size,
                 const int64_t block_end = block_start + cached->valid_bytes;
                 int64_t copy_end = fast_end < block_end ? fast_end : block_end;
                 if (copy_end > copy_start) {
-                    std::memcpy(
-                        buffer + (copy_start - offset),
-                        cached->data.data() + (copy_start - block_start),
-                        static_cast<size_t>(copy_end - copy_start));
+                    std::memcpy(buffer + (copy_start - offset),
+                                cached->data + (copy_start - block_start),
+                                static_cast<size_t>(copy_end - copy_start));
                     read_size = static_cast<int32_t>(copy_end - copy_start);
                 }
                 return common::E_OK;
@@ -475,7 +502,7 @@ int CachedRandomAccessReadFile::read(int64_t offset, char* buffer, int32_t size,
         }
     }
 
-    std::unique_lock<std::mutex> lock(mutex_);
+    std::unique_lock<std::recursive_mutex> lock(mutex_);
     if (closed_ || inner_ == nullptr) {
         return common::E_FILE_READ_ERR;
     }
@@ -501,7 +528,7 @@ int CachedRandomAccessReadFile::read(int64_t offset, char* buffer, int32_t size,
         lock.unlock();
         if (copy_end > copy_start) {
             std::memcpy(buffer + (copy_start - offset),
-                        block->data.data() + (copy_start - block_start),
+                        block->data + (copy_start - block_start),
                         static_cast<size_t>(copy_end - copy_start));
             read_size = static_cast<int32_t>(copy_end - copy_start);
         }
@@ -529,7 +556,7 @@ int CachedRandomAccessReadFile::read(int64_t offset, char* buffer, int32_t size,
         int64_t copy_end = end < block_end ? end : block_end;
         if (copy_end > copy_start) {
             std::memcpy(buffer + (copy_start - offset),
-                        block->data.data() + (copy_start - block_start),
+                        block->data + (copy_start - block_start),
                         static_cast<size_t>(copy_end - copy_start));
             copied += copy_end - copy_start;
         }

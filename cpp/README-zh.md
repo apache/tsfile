@@ -213,7 +213,7 @@ reader 打开期间不得修改或截断文件。
 从 S3 兼容对象存储（AWS S3、阿里云 OSS、MinIO 等）读取 TsFile，内部通过带
 SigV4 签名的 HTTP Range 请求完成。可用 `s3_support_available()` 判断当前构建
 是否包含该能力。打开对象时需要强 ETag，每次 Range GET 都会携带对应的
-`If-Match`。对象被覆盖后，请重新打开 reader 以读取新版本。同步读取和后台预取使用相同的缓存容量上限。
+`If-Match`。对象被覆盖后，请重新打开 reader 以读取新版本。缓存容量同时计入驻留块、正在传输的数据和活跃读取持有的块。预算用尽时，新的缓存未命中会等待空间。
 
 ```cpp
 #include "file/cached_random_access_read_file.h"
@@ -242,7 +242,8 @@ reader.open(std::move(source));
 
 每次范围读取都使用打开时取得的强 ETag。对于 HTTP 206，读取器会核对起止偏移和对象总大小。
 若服务返回 HTTP 200，读取器跳过目标区间之前的字节，取得所需数据后即可结束传输。
-使用 `ENABLE_THREADS=OFF` 构建时，预读同步执行。
+使用 `ENABLE_THREADS=OFF` 构建时，预读同步执行。顺序预读按配置增长（最多额外 64 块），并受缓存容量和单次传输上限约束。
+自定义端点签名时请显式指定区域。HTTP 408 和 429 可重试，其他 4xx 响应会立即结束该请求。
 
 打开阶段的签名和 HTTP 错误通过 `error` 返回；`read()` 会按 `max_retries`
 重试瞬时失败，重试耗尽后返回读取错误。块缓存层对远程源强烈建议启用；块大小、

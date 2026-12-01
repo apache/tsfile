@@ -235,8 +235,8 @@ afterwards:
 |-----|---------|---------|
 | `read_cache_enabled_` | `True` | Serve file-object sources through the block cache |
 | `read_cache_block_size_` | `262144` | Block size in bytes, clamped to 4 KiB..64 MiB |
-| `read_cache_capacity_` | `268435456` | Cache budget in bytes; below one block disables the cache |
-| `read_cache_max_readahead_blocks_` | `8` | Extra blocks coalesced into one request while access stays sequential |
+| `read_cache_capacity_` | `268435456` | Per-reader byte budget shared by cached blocks and in-flight transfers; below one block disables the cache |
+| `read_cache_max_readahead_blocks_` | `8` | Maximum sequential read-ahead in extra blocks (0–64) |
 
 ```python
 from tsfile import set_tsfile_config
@@ -313,6 +313,10 @@ through the same S3-compatible API. Partial responses must describe the requeste
 byte range and object size. When the server sends a full response, the reader
 consumes bytes only through the requested end offset. Reading near the end of such an object can require transferring
 most of it.
+
+Opening an object reader snapshots its cache configuration. Network reads and worker shutdown
+release the Python GIL. Signed requests to custom endpoints require an explicit region.
+HTTP 408, 429 and transient server/transport failures can be retried; other 4xx responses end the request immediately.
 
 Single-thread builds perform read-ahead synchronously. With thread support,
 object reads reuse the block cache described above and add background

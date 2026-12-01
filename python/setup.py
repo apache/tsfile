@@ -412,6 +412,7 @@ exts = [
         depends=[
             "tsfile/python_random_access_read_file.h",
             "tsfile/python_s3_read_file.h",
+            "tsfile/python_reader_source.h",
         ],
         **common,
     ),

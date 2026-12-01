@@ -101,8 +101,10 @@ with TsFileReader("data.tsfile") as reader:
   fields. To select anonymous access explicitly, pass both keys as empty
   strings. Provide an explicit credential pair and its optional session token
   together. Each range GET requires the strong ETag returned by HEAD. Reopen
-  the reader if the object changes. The same cache capacity applies with
-  synchronous and background reads.
+  the reader if the object changes. The reader snapshots cache options at open and releases
+  the GIL for network I/O and worker shutdown. Cached and in-flight payloads share its byte
+  budget. Set an explicit signing region for custom endpoints. HTTP 408 and 429 can be
+  retried; other 4xx responses end the request immediately.
 - For local paths, `set_file_read_backend(FileReadBackend.MMAP)`
   affects subsequently opened files; PREAD is default. See `advanced-apis.md`
   for backend semantics. File objects do not use this setting.

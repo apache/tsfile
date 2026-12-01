@@ -2193,28 +2193,36 @@ int AlignedChunkReader::decode_all_planned_pages() {
         // column per chunk (thousands per query).  Group the columns into a
         // small multiple of the worker count instead: each task still owns
         // whole columns, so no two workers touch the same per-column state.
+        std::vector<uint32_t> filter_columns;
+        if (field_filter_ != nullptr) {
+            for (uint32_t c = 0; c < value_columns_.size(); ++c) {
+                if (filter_column_mask_[c]) filter_columns.push_back(c);
+            }
+        }
+        const size_t active_count =
+            field_filter_ ? filter_columns.size() : value_columns_.size();
         const size_t value_task_count = std::min<size_t>(
-            value_columns_.size(), std::max<size_t>(1, worker_count * 2));
+            active_count, std::max<size_t>(1, worker_count * 2));
         std::vector<int> group_rets(value_task_count, E_OK);
         for (size_t g = 0; g < value_task_count; g++) {
             int* group_ret = &group_rets[g];
-            futures.push_back(decode_pool_->submit([this, g, group_ret,
-                                                    value_task_count]() {
-                for (uint32_t c = static_cast<uint32_t>(g);
-                     c < value_columns_.size();
-                     c += static_cast<uint32_t>(value_task_count)) {
-                    if (field_filter_ != nullptr && !filter_column_mask_[c]) {
-                        continue;
-                    }
-                    for (size_t p = 0; p < chunk_pages_.size(); p++) {
-                        int r = decode_value_page_for_slot(c, p);
-                        if (IS_FAIL(r)) {
-                            *group_ret = r;
-                            return;
+            futures.push_back(
+                decode_pool_->submit([this, g, group_ret, value_task_count,
+                                      active_count, &filter_columns]() {
+                    for (size_t i = g; i < active_count;
+                         i += value_task_count) {
+                        const uint32_t c = filter_columns.empty()
+                                               ? static_cast<uint32_t>(i)
+                                               : filter_columns[i];
+                        for (size_t p = 0; p < chunk_pages_.size(); p++) {
+                            int r = decode_value_page_for_slot(c, p);
+                            if (IS_FAIL(r)) {
+                                *group_ret = r;
+                                return;
+                            }
                         }
                     }
-                }
-            }));
+                }));
         }
         // Time pages dispatched in worker-sized chunks (one task per worker)
         // to amortize submit/wait overhead.  Stride for load balance.

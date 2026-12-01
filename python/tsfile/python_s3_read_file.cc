@@ -27,9 +27,9 @@
 
 #include "common/config/config.h"
 #include "common/global.h"
-#include "file/cached_random_access_read_file.h"
 #include "file/s3_random_access_read_file.h"
 #include "file/s3_signing.h"
+#include "python_reader_source.h"
 #include "reader/tsfile_reader.h"
 #include "utils/errno_define.h"
 
@@ -105,6 +105,9 @@ void* create_tsfile_reader_from_s3(
                       "failed to initialize the native TsFile runtime");
             return nullptr;
         }
+        auto cache_options = tsfile_python::read_cache_options();
+        cache_options.prefetch_threads = prefetch_threads;
+        tsfile_python::ReleaseGILIfHeld release;
         std::string open_error;
         std::unique_ptr<storage::RandomAccessReadFile> source =
             storage::open_s3_read_file(options, &open_error);
@@ -113,18 +116,8 @@ void* create_tsfile_reader_from_s3(
             set_error(error_buffer, error_buffer_size, open_error);
             return nullptr;
         }
-        storage::ReadCacheOptions cache_options;
-        cache_options.block_size = static_cast<int32_t>(
-            common::g_config_value_.read_cache_block_size_);
-        cache_options.capacity_bytes =
-            static_cast<int64_t>(common::g_config_value_.read_cache_capacity_);
-        cache_options.max_readahead_blocks = static_cast<int32_t>(
-            common::g_config_value_.read_cache_max_readahead_blocks_);
-        cache_options.prefetch_threads = prefetch_threads;
-        if (common::g_config_value_.read_cache_enabled_) {
-            source = storage::make_cached_read_file(std::move(source),
-                                                    cache_options);
-        }
+        source.reset(new tsfile_python::PythonReaderSource(std::move(source),
+                                                           cache_options));
         std::unique_ptr<storage::TsFileReader> reader(
             new storage::TsFileReader());
         *error_code = reader->open(std::move(source));

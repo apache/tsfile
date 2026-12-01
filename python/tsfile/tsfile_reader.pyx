@@ -51,7 +51,7 @@ cdef extern from "python_s3_read_file.h":
         const char* session_token, int32_t path_style,
         int32_t connect_timeout_ms, int32_t request_timeout_ms,
         int32_t max_retries, int32_t prefetch_threads, char* error_buffer,
-        int32_t error_buffer_size, int32_t* error_code) nogil
+        int32_t error_buffer_size, int32_t* error_code)
     int s3_native_support_available() nogil
 
 
@@ -479,25 +479,23 @@ cdef class TsFileReaderPy:
         cdef int32_t c_prefetch_threads = options["prefetch_threads"]
         cdef int32_t c_buffer_size = sizeof(error_buffer)
         cdef TsFileReader handle = NULL
-        # Opening performs a blocking HEAD request; other Python threads must
-        # keep running while it is in flight.
-        with nogil:
-            handle = create_tsfile_reader_from_s3(
-                c_uri,
-                c_endpoint,
-                c_region,
-                c_access,
-                c_secret,
-                c_token,
-                c_path_style,
-                c_connect_timeout,
-                c_request_timeout,
-                c_max_retries,
-                c_prefetch_threads,
-                error_buffer,
-                c_buffer_size,
-                &error_code,
-            )
+        # The bridge snapshots configuration under the GIL, then releases it for I/O.
+        handle = create_tsfile_reader_from_s3(
+            c_uri,
+            c_endpoint,
+            c_region,
+            c_access,
+            c_secret,
+            c_token,
+            c_path_style,
+            c_connect_timeout,
+            c_request_timeout,
+            c_max_retries,
+            c_prefetch_threads,
+            error_buffer,
+            c_buffer_size,
+            &error_code,
+        )
         self.reader = handle
         if self.reader == NULL:
             message = error_buffer.decode("utf-8", "replace")
@@ -1002,10 +1000,11 @@ cdef class TsFileReaderPy:
         for result_set in result_set_bak:
             result_set.set_invalid_result_set()
 
-        cdef ErrorCode err_code
-        err_code = tsfile_reader_close(self.reader)
-        check_error(err_code)
+        # Closing a remote source can release the GIL while joining workers.
+        # Detach the handle first so another close cannot delete it twice.
+        cdef TsFileReader handle = self.reader
         self.reader = NULL
+        check_error(tsfile_reader_close(handle))
 
     def get_active_query_result(self):
         return self.activate_result_set_list

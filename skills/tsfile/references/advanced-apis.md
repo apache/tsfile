@@ -89,8 +89,7 @@ When the library is built with `ENABLE_S3=ON` and libcurl 7.42 or newer is found
 `open_s3_read_file(S3Options, &error)` returns an object-storage source that
 issues HTTP range GETs with SigV4 signing (also used by the Python `s3://`
 support). Leave both credential fields empty for anonymous access; an
-incomplete key pair is rejected. The region is derived from the endpoint host
-when omitted. For Alibaba OSS, use `https://s3.oss-<region>.aliyuncs.com` and
+incomplete key pair is rejected. Region inference recognizes AWS S3 and Alibaba OSS service hosts. Set the region explicitly for other signed endpoints. For Alibaba OSS, use `https://s3.oss-<region>.aliyuncs.com` and
 set `path_style = false`. Virtual-hosted bucket names must consist of DNS
 labels. Object keys retain literal path segments.
 Opening requires a strong ETag, and each GET uses that ETag with `If-Match`.
@@ -99,7 +98,9 @@ response it consumes the prefix through the requested range. If the object
 changes, reopen the reader to query the replacement. Wrap it in `make_cached_read_file` for block
 caching: `ReadCacheOptions.prefetch_threads > 0` moves read-ahead onto
 background workers (one contiguous block group per request) so several range
-GETs are in flight at once. With `ENABLE_THREADS=OFF`, reads and read-ahead run synchronously. `s3_support_available()` reports whether the build
+GETs are in flight at once. Cached and in-flight payloads share one per-reader byte budget.
+A miss waits when that budget is exhausted. HEAD and GET retry HTTP 408, 429, and transient
+failures; other 4xx responses return immediately. With `ENABLE_THREADS=OFF`, reads and read-ahead run synchronously. `s3_support_available()` reports whether the build
 includes the backend.
 
 ## C++ Recovery and Append

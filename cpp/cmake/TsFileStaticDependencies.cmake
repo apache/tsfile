@@ -155,7 +155,13 @@ tsfile_install_static_dependency(ZLIB "${TSFILE_ZLIB_SOURCE}" ZLIB::ZLIB
         "find_dependency(ZLIB ${TSFILE_ZLIB_MIN_VERSION})")
 if (TSFILE_S3_ENABLED)
     tsfile_install_static_dependency(CURL "SYSTEM" CURL::libcurl
-            "find_dependency(CURL)")
+            [=[find_dependency(CURL 7.42)
+if (NOT TARGET CURL::libcurl)
+    add_library(CURL::libcurl INTERFACE IMPORTED)
+    set_target_properties(CURL::libcurl PROPERTIES
+            INTERFACE_INCLUDE_DIRECTORIES "${CURL_INCLUDE_DIRS}"
+            INTERFACE_LINK_LIBRARIES "${CURL_LIBRARIES}")
+endif ()]=])
 endif ()
 tsfile_install_static_dependency(ZSTD "${TSFILE_ZSTD_SOURCE}"
         "${TSFILE_ZSTD_SYSTEM_TARGET}"
