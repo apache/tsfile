@@ -65,7 +65,7 @@ cd python && pytest tests/                                # Python tests
 ./mvnw -P with-java verify     # Java changes
 ```
 
-These are smoke checks for a branch in flight. The full pre-push requirements — including the `clean` full-suite build, the C++ ASan run, Python binding sanitizer coverage and `spotless:check` — are defined under [Required Checks Before Pushing](#required-checks-before-pushing) and are not replaced by the commands above.
+These are smoke checks for a branch in flight. The checks required before pushing are scoped to the languages and surfaces you changed — including the C++ ASan run, Python binding sanitizer coverage where applicable, and formatting — and are defined under [Required Checks Before Pushing](#required-checks-before-pushing); they are not replaced by the commands above.
 
 CI compiles, links, and packages through Maven, so running the test binary alone does not reproduce that pipeline. For example, a `constexpr` constant without an out-of-class definition links fine on macOS with the directly built binary but fails under Linux/LTO in CI.
 
@@ -97,28 +97,30 @@ CI compiles, links, and packages through Maven, so running the test binary alone
 
 ## Required Checks Before Pushing
 
-Before pushing code, executable scripts, or build/test configuration changes to a remote, run the full Maven test suite from the repository root and verify that all required checks pass for the changes being pushed.
+Before pushing, run the checks for the languages and surfaces the change touches. The GitHub Actions workflows under `.github/workflows/` are split by language with path filters, so local verification mirrors that split. A change that touches several surfaces must satisfy every affected row.
 
-Pure documentation-only changes are exempt from full Maven builds, tests, and sanitizer runs. For these changes, review the documentation for accuracy and consistency, verify referenced paths and commands, and run `git diff --check`. A change that also modifies code, executable scripts, or build/test configuration does not qualify for this exemption.
+| Changed surface | What must pass | Command (from the repository root) |
+| --- | --- | --- |
+| `java/**` only | Java build and tests | `./mvnw -P with-java verify` |
+| `cpp/**`, except `cpp/src/cwrapper/**` | C++ build and tests, plus the C++ ASan run | `./mvnw -P with-cpp verify`, then `./mvnw clean verify -P with-cpp -Denable.asan=ON -Dbuild.type=RelWithDebInfo -Denable.lzma2=ON` |
+| `cpp/src/cwrapper/**` or its public headers | The C++ checks above, plus the Python and Go bindings built on that C boundary | the C++ commands, then `./mvnw -P with-python verify` (which rebuilds the ordinary C++ artifacts the Go module links against), then `make -C go test vet` |
+| `python/**` only | Python build and tests | `./mvnw -P with-python-only verify` |
+| `go/**` only | Go tests, vet, and formatting | `make -C go test vet`, then `cd go && gofmt -l .` (must print nothing); add `make -C go race` for concurrency or lifetime changes |
 
-For changes requiring full verification, run:
+- `spotless:check` is bound to each module's Maven lifecycle (Java and C++ in `validate`, Python in `process-sources`), so the `verify` commands above also enforce formatting for those languages. Do not pass `-Dspotless.skip=true` in these runs. Go formatting is not checked by `make test`, `make vet`, or CI, so check it explicitly.
+- `with-python-only` reuses the C++ build under `cpp/target/build` and fails at `validate` when it is missing; produce it first with `./mvnw -P with-cpp -DskipTests package`. The same build provides the native library the Go module links against.
+- cwrapper is the shared C boundary: Python binds to it through Cython and Go through cgo, so a change there is never a C++-only change.
 
-```bash
-# Full Java, C++, and Python build, unit tests, and integration tests.
-# with-python includes C++; enable LZMA2 as in the C++ CI jobs (CMake 3.20+).
-./mvnw clean verify -P with-java,with-python -Denable.lzma2=ON
+Shared build inputs are not scoped to one language: when a change touches the root `pom.xml`, `mvnw`, `.mvn/**`, `build.sh`, CMake files under `cpp/`, `cpp/third_party/**`, or `.github/workflows/**`, run the union of the rows above for every language those inputs affect.
 
-# C++ AddressSanitizer run, in addition to the ordinary full test suite.
-./mvnw clean verify -P with-cpp -Denable.asan=ON \
-  -Dbuild.type=RelWithDebInfo -Denable.lzma2=ON
+Pure documentation-only changes are exempt from builds, tests, and sanitizer runs. For these changes, review the documentation for accuracy and consistency, verify referenced paths and commands, and run `git diff --check`. A change that also modifies code, executable scripts, or build/test configuration does not qualify for this exemption.
 
-# Explicit formatting check across all three language modules.
-./mvnw spotless:check -P with-java,with-python
-```
+General rules apply to every run:
 
-- Do not substitute focused tests, a build-only command, or an earlier revision's results for the full suite. Do not bypass tests, formatting, or other validation with skip flags in these verification runs.
-- Inspect the applicable workflows in `.github/workflows/` and verify their additional checks, including Python binding ASan/LSan coverage as documented in `python/SANITIZER.md`, compatibility tests, and static analysis. A successful ordinary Maven run does not establish that sanitizer checks passed; the Python sanitizer build also requires its separate instrumentation check and ownership test run.
-- Check the actual test reports and exit statuses for Maven, ASan, formatting, and other required checks. Record the commands and results before pushing. If a required check fails, is skipped, or cannot run in the current environment, report the blocker and do not push until it has passed on a supported environment.
+- Do not substitute focused tests, a build-only command, or an earlier revision's results for the required checks, and do not bypass tests, formatting, or other validation with skip flags in these verification runs.
+- Inspect the applicable workflows in `.github/workflows/` for additional checks. When a change touches Python binding or ownership code, run the Python binding ASan/LSan procedure documented in `python/SANITIZER.md`; a successful ordinary Maven run does not establish that sanitizer checks passed.
+- Codec and file-format changes keep the obligations in [Codec and File-Format Compatibility](#codec-and-file-format-compatibility); scoping the build checks does not relax the Java ↔ C++ cross-language verification.
+- Check the actual test reports and exit statuses for the checks you ran. Record the commands and results before pushing. If a required check fails, is skipped, or cannot run in the current environment, report the blocker and do not push until it has passed on a supported environment.
 
 ## CI Path Filters
 
