@@ -86,6 +86,19 @@ from .tag_filter import (
     tag_between,
     tag_not_between,
 )
+from .field_filter import (
+    FieldFilter,
+    field_eq,
+    field_neq,
+    field_lt,
+    field_lteq,
+    field_gt,
+    field_gteq,
+    field_is_null,
+    field_is_not_null,
+    field_between,
+    field_not_between,
+)
 from .tsfile_writer import TsFileWriterPy as TsFileWriter
 from .tsfile_py_cpp import (
     get_file_read_backend,

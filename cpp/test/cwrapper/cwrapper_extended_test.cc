@@ -26,9 +26,11 @@
 #endif
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -524,6 +526,562 @@ TEST(CWrapperExtendedTest, TagFilterCombinations) {
 
     EXPECT_EQ(nullptr, tsfile_tag_filter_and(nullptr, nullptr));
     EXPECT_EQ(nullptr, tsfile_tag_filter_not(nullptr));
+
+    tsfile_reader_close(reader);
+    std::remove(path.c_str());
+}
+
+TEST(CWrapperExtendedTest, FieldFilterSelectsRowsAndComposes) {
+    const std::string path = unique_path("cwrapper_ext_field");
+    write_table_file(path);
+
+    ERRNO err = RET_OK;
+    TsFileReader reader = tsfile_reader_new(path.c_str(), &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, reader);
+    CStrArray columns(kTableColumns);
+
+    // INT32 >= 2 leaves rows 2,3,4 of each device.
+    FieldFilterValue int_value{};
+    int_value.type = FIELD_FILTER_VALUE_INT64;
+    int_value.int64_value = 2;
+    FieldFilterHandle int_ge_two = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_GTEQ,
+                          &int_value, &int_ge_two));
+    ASSERT_NE(nullptr, int_ge_two);
+
+    ResultSet filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, int_ge_two, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    std::vector<RowIdentity> rows = collect_row_identities(filtered, &err);
+    ASSERT_EQ(6u, rows.size());
+    for (const auto& row : rows) {
+        EXPECT_GE(row.value, 2);
+    }
+    free_tsfile_result_set(&filtered);
+
+    // The query copies the FIELD filter, so the same handle can serve another
+    // query and stays owned by the caller. A negative batch size must select
+    // row-by-row mode, matching queries without a FIELD filter.
+    filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, int_ge_two, -1, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    EXPECT_EQ(6, count_result_rows(filtered, &err));
+    free_tsfile_result_set(&filtered);
+
+    FieldFilterValue int_eq_two{};
+    int_eq_two.type = FIELD_FILTER_VALUE_INT64;
+    int_eq_two.int64_value = 2;
+    FieldFilterHandle int_two = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_eq_two, &int_two));
+    ASSERT_NE(nullptr, int_two);
+    filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, int_two, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    rows = collect_row_identities(filtered, &err);
+    ASSERT_EQ(2u, rows.size());
+    for (const auto& row : rows) {
+        EXPECT_EQ(2, row.value);
+    }
+    free_tsfile_result_set(&filtered);
+
+    // NOT(INT32 == 2) keeps the remaining 8 rows.
+    FieldFilterHandle int_not_two = tsfile_field_filter_not(int_two);
+    ASSERT_NE(nullptr, int_not_two);
+    filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, int_not_two, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    rows = collect_row_identities(filtered, &err);
+    ASSERT_EQ(8u, rows.size());
+    for (const auto& row : rows) {
+        EXPECT_NE(2, row.value);
+    }
+    free_tsfile_result_set(&filtered);
+
+    // A DOUBLE literal binds to the FLOAT column (0.5 offset per row).
+    FieldFilterValue float_value{};
+    float_value.type = FIELD_FILTER_VALUE_DOUBLE;
+    float_value.double_value = 3.5;
+    FieldFilterHandle float_eq = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "FLOAT", FIELD_FILTER_EQ,
+                          &float_value, &float_eq));
+    ASSERT_NE(nullptr, float_eq);
+    filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, float_eq, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    rows = collect_row_identities(filtered, &err);
+    ASSERT_EQ(2u, rows.size());
+    for (const auto& row : rows) {
+        EXPECT_EQ(3, row.value);
+    }
+    free_tsfile_result_set(&filtered);
+
+    // DOUBLE is NULL on each device's last row: IS NOT NULL keeps 4 rows per
+    // device, and a comparison never matches the NULL cells.
+    FieldFilterHandle double_not_null = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "DOUBLE",
+                          FIELD_FILTER_IS_NOT_NULL, nullptr, &double_not_null));
+    ASSERT_NE(nullptr, double_not_null);
+    filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, double_not_null, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    EXPECT_EQ(8, count_result_rows(filtered, &err));
+    free_tsfile_result_set(&filtered);
+
+    // AND composition with a BOOLEAN predicate: INT32 >= 2 and even rows.
+    FieldFilterValue bool_value{};
+    bool_value.type = FIELD_FILTER_VALUE_BOOL;
+    bool_value.bool_value = true;
+    FieldFilterHandle flag_true = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "BOOLEAN", FIELD_FILTER_EQ,
+                          &bool_value, &flag_true));
+    ASSERT_NE(nullptr, flag_true);
+    FieldFilterHandle combined = tsfile_field_filter_and(int_ge_two, flag_true);
+    ASSERT_NE(nullptr, combined);
+    filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, combined, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, filtered);
+    rows = collect_row_identities(filtered, &err);
+    ASSERT_EQ(4u, rows.size());
+    for (const auto& row : rows) {
+        EXPECT_GE(row.value, 2);
+        EXPECT_EQ(0, row.value % 2);
+    }
+    free_tsfile_result_set(&filtered);
+
+    // The by-row entry point applies OFFSET/LIMIT to accepted rows.
+    FieldFilterValue int_ge_one{};
+    int_ge_one.type = FIELD_FILTER_VALUE_INT64;
+    int_ge_one.int64_value = 1;
+    FieldFilterHandle int_ge_one_filter = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_GTEQ,
+                          &int_ge_one, &int_ge_one_filter));
+    ASSERT_NE(nullptr, int_ge_one_filter);
+    ResultSet paged = tsfile_reader_query_table_by_row_with_filters(
+        reader, kTableName, columns.data(), static_cast<int>(columns.size()), 1,
+        2, nullptr, int_ge_one_filter, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, paged);
+    rows = collect_row_identities(paged, &err);
+    ASSERT_EQ(2u, rows.size());
+    // OFFSET counts accepted rows: INT32 1,2,3,4 per device, skip 1 -> 2,3.
+    EXPECT_EQ(2, rows[0].value);
+    EXPECT_EQ(3, rows[1].value);
+    free_tsfile_result_set(&paged);
+
+    // OFFSET carries across devices: skipping 5 accepted rows lands on the
+    // second device. A per-device reset would return 0 rows here, and
+    // ignoring OFFSET entirely would return all 8.
+    ResultSet crossed = tsfile_reader_query_table_by_row_with_filters(
+        reader, kTableName, columns.data(), static_cast<int>(columns.size()), 5,
+        -1, nullptr, int_ge_one_filter, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, crossed);
+    rows = collect_row_identities(crossed, &err);
+    ASSERT_EQ(3u, rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) {
+        EXPECT_EQ(static_cast<int32_t>(2 + i), rows[i].value);
+    }
+    free_tsfile_result_set(&crossed);
+
+    // OR composition through the same entry (row mode; batch-mode pushdown is
+    // covered by the Python Arrow tests).
+    FieldFilterValue int_eq_two_again{};
+    int_eq_two_again.type = FIELD_FILTER_VALUE_INT64;
+    int_eq_two_again.int64_value = 2;
+    FieldFilterHandle or_left = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_eq_two_again, &or_left));
+    FieldFilterValue int_eq_four{};
+    int_eq_four.type = FIELD_FILTER_VALUE_INT64;
+    int_eq_four.int64_value = 4;
+    FieldFilterHandle or_right = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_eq_four, &or_right));
+    FieldFilterHandle either = tsfile_field_filter_or(or_left, or_right);
+    ASSERT_NE(nullptr, either);
+    ResultSet or_filtered = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+        nullptr, either, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, or_filtered);
+    EXPECT_EQ(4, count_result_rows(or_filtered, &err));
+    free_tsfile_result_set(&or_filtered);
+    tsfile_field_filter_free(either);
+
+    tsfile_field_filter_free(int_ge_one_filter);
+    tsfile_field_filter_free(double_not_null);
+    tsfile_field_filter_free(float_eq);
+    tsfile_field_filter_free(int_not_two);
+    // Composition takes ownership of its inputs: int_two was consumed by
+    // tsfile_field_filter_not, and int_ge_two / flag_true by
+    // tsfile_field_filter_and, so only the composed handle is freed here.
+    tsfile_field_filter_free(combined);
+
+    tsfile_reader_close(reader);
+    std::remove(path.c_str());
+}
+
+TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
+    const std::string path = unique_path("cwrapper_ext_field_err");
+    write_table_file(path);
+
+    ERRNO err = RET_OK;
+    TsFileReader reader = tsfile_reader_new(path.c_str(), &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, reader);
+
+    FieldFilterValue int_value{};
+    int_value.type = FIELD_FILTER_VALUE_INT64;
+    int_value.int64_value = 1;
+    FieldFilterValue string_value{};
+    string_value.type = FIELD_FILTER_VALUE_STRING;
+    string_value.string_value = "not-an-int";
+    string_value.string_length =
+        static_cast<uint32_t>(std::strlen(string_value.string_value));
+
+    FieldFilterHandle handle = nullptr;
+    // A string literal cannot bind to an INT32 column.
+    EXPECT_EQ(RET_TYPE_NOT_MATCH, tsfile_field_filter_create_checked(
+                                      reader, kTableName, "INT32",
+                                      FIELD_FILTER_EQ, &string_value, &handle));
+    EXPECT_EQ(nullptr, handle);
+
+    // A TAG column is not a FIELD predicate target.
+    EXPECT_EQ(RET_INVALID_ARG, tsfile_field_filter_create_checked(
+                                   reader, kTableName, "TAG", FIELD_FILTER_EQ,
+                                   &string_value, &handle));
+    EXPECT_EQ(nullptr, handle);
+
+    EXPECT_EQ(RET_COLUMN_NOT_EXIST, tsfile_field_filter_create_checked(
+                                        reader, kTableName, "MISSING",
+                                        FIELD_FILTER_EQ, &int_value, &handle));
+    EXPECT_EQ(RET_TABLE_NOT_EXIST, tsfile_field_filter_create_checked(
+                                       reader, "missing_table", "INT32",
+                                       FIELD_FILTER_EQ, &int_value, &handle));
+
+    // Argument validation.
+    EXPECT_EQ(RET_INVALID_ARG, tsfile_field_filter_create_checked(
+                                   nullptr, kTableName, "INT32",
+                                   FIELD_FILTER_EQ, &int_value, &handle));
+    EXPECT_EQ(RET_INVALID_ARG, tsfile_field_filter_create_checked(
+                                   reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                                   nullptr, &handle));
+    EXPECT_EQ(RET_INVALID_ARG, tsfile_field_filter_create_checked(
+                                   reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                                   &int_value, nullptr));
+    EXPECT_EQ(nullptr, tsfile_field_filter_and(nullptr, nullptr));
+    EXPECT_EQ(nullptr, tsfile_field_filter_not(nullptr));
+
+    // Malformed inputs are rejected.
+    EXPECT_EQ(RET_INVALID_ARG,
+              tsfile_field_filter_create_checked(reader, kTableName, "INT32",
+                                                 static_cast<FieldFilterOp>(99),
+                                                 &int_value, &handle));
+    EXPECT_EQ(nullptr, handle);
+    FieldFilterValue null_string{};
+    null_string.type = FIELD_FILTER_VALUE_STRING;
+    null_string.string_value = nullptr;
+    EXPECT_EQ(RET_INVALID_ARG, tsfile_field_filter_create_checked(
+                                   reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                                   &null_string, &handle));
+    EXPECT_EQ(nullptr, handle);
+
+    // A NULL sibling consumes the other handle; an aliased pair is rejected
+    // and freed once (ASan verifies both).
+    FieldFilterHandle null_sibling = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_value, &null_sibling));
+    ASSERT_NE(nullptr, null_sibling);
+    FieldFilterHandle null_result =
+        tsfile_field_filter_and(null_sibling, nullptr);
+    EXPECT_EQ(nullptr, null_result);
+    tsfile_field_filter_free(null_result);
+    FieldFilterHandle aliased = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_value, &aliased));
+    ASSERT_NE(nullptr, aliased);
+    FieldFilterHandle alias_result = tsfile_field_filter_or(aliased, aliased);
+    EXPECT_EQ(nullptr, alias_result);
+    tsfile_field_filter_free(alias_result);
+
+    // A handle from the TAG family is rejected and consumed.
+    TagFilterHandle tag_a =
+        tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
+    ASSERT_NE(nullptr, tag_a);
+    FieldFilterHandle field_for_family = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_value, &field_for_family));
+    ASSERT_NE(nullptr, field_for_family);
+    FieldFilterHandle wrong_family =
+        tsfile_field_filter_and(tag_a, field_for_family);
+    EXPECT_EQ(nullptr, wrong_family);
+    tsfile_field_filter_free(wrong_family);
+    TagFilterHandle tag_b =
+        tsfile_tag_filter_eq(reader, kTableName, "TAG", "devB");
+    ASSERT_NE(nullptr, tag_b);
+    FieldFilterHandle wrong_not = tsfile_field_filter_not(tag_b);
+    EXPECT_EQ(nullptr, wrong_not);
+    tsfile_field_filter_free(wrong_not);
+    TagFilterHandle tag_d =
+        tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
+    ASSERT_NE(nullptr, tag_d);
+    FieldFilterHandle field_for_or = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_value, &field_for_or));
+    ASSERT_NE(nullptr, field_for_or);
+    FieldFilterHandle wrong_or = tsfile_field_filter_or(tag_d, field_for_or);
+    EXPECT_EQ(nullptr, wrong_or);
+    tsfile_field_filter_free(wrong_or);
+    TagFilterHandle tag_c =
+        tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
+    ASSERT_NE(nullptr, tag_c);
+    tsfile_field_filter_free(tag_c);  // safe through the virtual destructor
+
+    // Integral boundaries: exact edges pass, one step beyond is rejected.
+    FieldFilterValue int32_max{};
+    int32_max.type = FIELD_FILTER_VALUE_DOUBLE;
+    int32_max.double_value = 2147483647.0;
+    EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int32_max, &handle));
+    EXPECT_NE(nullptr, handle);
+    tsfile_field_filter_free(handle);
+    handle = nullptr;
+    FieldFilterValue int32_over{};
+    int32_over.type = FIELD_FILTER_VALUE_DOUBLE;
+    int32_over.double_value = 2147483648.0;
+    EXPECT_EQ(RET_TYPE_NOT_MATCH, tsfile_field_filter_create_checked(
+                                      reader, kTableName, "INT32",
+                                      FIELD_FILTER_EQ, &int32_over, &handle));
+    EXPECT_EQ(nullptr, handle);
+    // INT64 column: fractional literals are rejected, exact edges accepted.
+    FieldFilterValue int64_fractional{};
+    int64_fractional.type = FIELD_FILTER_VALUE_DOUBLE;
+    int64_fractional.double_value = 2.5;
+    EXPECT_EQ(RET_TYPE_NOT_MATCH,
+              tsfile_field_filter_create_checked(reader, kTableName, "INT64",
+                                                 FIELD_FILTER_EQ,
+                                                 &int64_fractional, &handle));
+    EXPECT_EQ(nullptr, handle);
+    FieldFilterValue int64_edge{};
+    int64_edge.type = FIELD_FILTER_VALUE_DOUBLE;
+    int64_edge.double_value = -9223372036854775808.0;
+    EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT64", FIELD_FILTER_GTEQ,
+                          &int64_edge, &handle));
+    EXPECT_NE(nullptr, handle);
+    tsfile_field_filter_free(handle);
+    handle = nullptr;
+    FieldFilterValue int64_over{};
+    int64_over.type = FIELD_FILTER_VALUE_DOUBLE;
+    int64_over.double_value = 9223372036854775808.0;
+    EXPECT_EQ(RET_TYPE_NOT_MATCH, tsfile_field_filter_create_checked(
+                                      reader, kTableName, "INT64",
+                                      FIELD_FILTER_EQ, &int64_over, &handle));
+    EXPECT_EQ(nullptr, handle);
+
+    // Lossy literals on integral columns are rejected instead of narrowed.
+    FieldFilterValue fractional{};
+    fractional.type = FIELD_FILTER_VALUE_DOUBLE;
+    fractional.double_value = 1.5;
+    EXPECT_EQ(RET_TYPE_NOT_MATCH, tsfile_field_filter_create_checked(
+                                      reader, kTableName, "INT32",
+                                      FIELD_FILTER_EQ, &fractional, &handle));
+    EXPECT_EQ(nullptr, handle);
+    FieldFilterValue nan_value{};
+    nan_value.type = FIELD_FILTER_VALUE_DOUBLE;
+    nan_value.double_value = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(RET_TYPE_NOT_MATCH, tsfile_field_filter_create_checked(
+                                      reader, kTableName, "INT32",
+                                      FIELD_FILTER_EQ, &nan_value, &handle));
+    EXPECT_EQ(nullptr, handle);
+    FieldFilterValue wrapped{};
+    wrapped.type = FIELD_FILTER_VALUE_INT64;
+    wrapped.int64_value = (int64_t{1} << 32) + 1;  // would wrap to 1 in INT32
+    EXPECT_EQ(RET_TYPE_NOT_MATCH, tsfile_field_filter_create_checked(
+                                      reader, kTableName, "INT32",
+                                      FIELD_FILTER_EQ, &wrapped, &handle));
+    EXPECT_EQ(nullptr, handle);
+    // An integral DOUBLE is exactly representable and stays accepted.
+    FieldFilterValue integral_double{};
+    integral_double.type = FIELD_FILTER_VALUE_DOUBLE;
+    integral_double.double_value = 2.0;
+    EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &integral_double, &handle));
+    ASSERT_NE(nullptr, handle);
+    tsfile_field_filter_free(handle);
+    handle = nullptr;
+
+    // A deliberately empty time range still yields an empty result set.
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_GTEQ,
+                          &int_value, &handle));
+    ASSERT_NE(nullptr, handle);
+    CStrArray columns(kTableColumns);
+    ResultSet empty = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 100, 0, 0, -1,
+        nullptr, handle, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, empty);
+    EXPECT_EQ(0, count_result_rows(empty, &err));
+    free_tsfile_result_set(&empty);
+    tsfile_field_filter_free(handle);
+
+    // Query-level argument validation on the new entry points.
+    EXPECT_EQ(nullptr, tsfile_query_table_with_filters(
+                           reader, kTableName, columns.data(), columns.size(),
+                           0, 100, -1, -1, nullptr, nullptr, 0, &err));
+    EXPECT_EQ(RET_INVALID_ARG, err);
+    EXPECT_EQ(nullptr, tsfile_query_table_with_filters(
+                           reader, kTableName, columns.data(), 0, 0, 100, 0, -1,
+                           nullptr, nullptr, 0, &err));
+    EXPECT_EQ(RET_INVALID_ARG, err);
+    EXPECT_EQ(nullptr, tsfile_reader_query_table_by_row_with_filters(
+                           reader, kTableName, columns.data(),
+                           static_cast<int>(columns.size()), -1, -1, nullptr,
+                           nullptr, 0, &err));
+    EXPECT_EQ(RET_INVALID_ARG, err);
+    EXPECT_EQ(nullptr, tsfile_reader_query_table_by_row_with_filters(
+                           reader, kTableName, columns.data(), 0, 0, -1,
+                           nullptr, nullptr, 0, &err));
+    EXPECT_EQ(RET_INVALID_ARG, err);
+
+    tsfile_reader_close(reader);
+    std::remove(path.c_str());
+}
+
+TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
+    const std::string path = unique_path("cwrapper_ext_depth");
+    write_table_file(path);
+
+    ERRNO err = RET_OK;
+    TsFileReader reader = tsfile_reader_new(path.c_str(), &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, reader);
+    CStrArray columns(kTableColumns);
+
+    FieldFilterValue threshold{};
+    threshold.type = FIELD_FILTER_VALUE_INT64;
+    threshold.int64_value = 3;  // selects rows 3 and 4 of each device
+
+    auto build_chain = [&](int leaves) {
+        FieldFilterHandle chain = nullptr;
+        for (int i = 0; i < leaves; ++i) {
+            FieldFilterHandle leaf = nullptr;
+            EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                                  reader, kTableName, "INT32",
+                                  FIELD_FILTER_GTEQ, &threshold, &leaf));
+            chain =
+                chain == nullptr ? leaf : tsfile_field_filter_and(chain, leaf);
+            EXPECT_NE(nullptr, chain);
+        }
+        return chain;
+    };
+
+    // A 512-level tree is accepted and queryable; the selective predicate
+    // makes the row count depend on the filter actually being evaluated.
+    FieldFilterHandle chain = build_chain(512);
+    EXPECT_NE(nullptr, chain);
+    if (chain != nullptr) {
+        ResultSet deep = tsfile_query_table_with_filters(
+            reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+            nullptr, chain, 0, &err);
+        EXPECT_EQ(RET_OK, err);
+        if (deep != nullptr) {
+            EXPECT_EQ(4, count_result_rows(deep, &err));
+            free_tsfile_result_set(&deep);
+        }
+
+        // Negation preserves height, so a 512-level tree stays negatable and
+        // the negated tree is still evaluated.
+        FieldFilterHandle negated = tsfile_field_filter_not(chain);
+        EXPECT_NE(nullptr, negated);
+        if (negated != nullptr) {
+            ResultSet inverted = tsfile_query_table_with_filters(
+                reader, kTableName, columns.data(), columns.size(), 0, 100, 0,
+                -1, nullptr, negated, 0, &err);
+            EXPECT_EQ(RET_OK, err);
+            if (inverted != nullptr) {
+                EXPECT_EQ(6, count_result_rows(inverted, &err));
+                free_tsfile_result_set(&inverted);
+            }
+            tsfile_field_filter_free(negated);
+        }
+    }
+
+    // One more composition exceeds the limit; both inputs are consumed.
+    chain = build_chain(512);
+    EXPECT_NE(nullptr, chain);
+    if (chain != nullptr) {
+        FieldFilterHandle extra_leaf = nullptr;
+        EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                              reader, kTableName, "INT32", FIELD_FILTER_GTEQ,
+                              &threshold, &extra_leaf));
+        if (extra_leaf != nullptr) {
+            FieldFilterHandle over_limit =
+                tsfile_field_filter_and(chain, extra_leaf);
+            EXPECT_EQ(nullptr, over_limit);
+            tsfile_field_filter_free(over_limit);
+        } else {
+            tsfile_field_filter_free(chain);
+        }
+    }
+
+    // The right operand of a composition is depth-checked as well.
+    chain = build_chain(512);
+    EXPECT_NE(nullptr, chain);
+    if (chain != nullptr) {
+        FieldFilterHandle left_leaf = nullptr;
+        EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                              reader, kTableName, "INT32", FIELD_FILTER_GTEQ,
+                              &threshold, &left_leaf));
+        if (left_leaf != nullptr) {
+            FieldFilterHandle right_deep =
+                tsfile_field_filter_or(left_leaf, chain);
+            EXPECT_EQ(nullptr, right_deep);
+            tsfile_field_filter_free(right_deep);
+        } else {
+            tsfile_field_filter_free(chain);
+        }
+    }
+
+    // An aliased pair is rejected and freed once (ASan-verified).
+    chain = build_chain(1);
+    EXPECT_NE(nullptr, chain);
+    if (chain != nullptr) {
+        FieldFilterHandle alias_result = tsfile_field_filter_and(chain, chain);
+        EXPECT_EQ(nullptr, alias_result);
+        tsfile_field_filter_free(alias_result);
+    }
 
     tsfile_reader_close(reader);
     std::remove(path.c_str());

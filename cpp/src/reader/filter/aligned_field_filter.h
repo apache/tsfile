@@ -87,10 +87,20 @@ class AlignedFieldFilter : public Filter {
     static Ptr or_filter(Ptr left, Ptr right);
     static Ptr not_filter(Ptr child);
 
+    // Deep copy, including the bound literal and negation state. The table
+    // query executor takes ownership of the filter it runs, so a caller that
+    // keeps its own filter (for example a C binding handle reused across
+    // queries) must hand over a clone instead of the original.
+    Ptr clone() const;
+
     Kind kind() const { return kind_; }
     CompareOp compare_op() const { return compare_op_; }
     const std::string& column() const { return column_; }
     const Literal& literal() const { return literal_; }
+    // Composite operands (null for leaves); used for iterative traversal, e.g.
+    // depth checks before recursing into clone()/bind().
+    const AlignedFieldFilter* left() const { return left_.get(); }
+    const AlignedFieldFilter* right() const { return right_.get(); }
 
     std::vector<std::string> referenced_columns() const;
 
@@ -103,8 +113,25 @@ class AlignedFieldFilter : public Filter {
     // and convert numeric constants to the declared column type using Java's
     // Number.intValue/longValue/floatValue/doubleValue rules. Comparisons and
     // statistics pruning then use the same normalized constant, even on empty
-    // or all-NULL inputs.
+    // or all-NULL inputs. Table queries additionally call
+    // check_exact_literals() first and reject constants that this narrowing
+    // would alter on integral columns; bind() itself keeps the Java rules.
     int bind(TableSchema& schema);
+
+    // Verifies that every comparison literal is exactly representable in the
+    // column's declared type of the given schema. Only integral columns
+    // (INT32, INT64, DATE, TIMESTAMP) can lose information to the Java-style
+    // narrowing in bind(), so only those are rejected; FLOAT and DOUBLE
+    // columns keep bind_literal's rounding semantics. For comparison nodes,
+    // missing columns return E_COLUMN_NOT_EXIST and non-FIELD columns
+    // E_INVALID_ARG, matching bind(); IS NULL / IS NOT NULL nodes carry no
+    // literal here and are validated by bind().
+    int check_exact_literals(TableSchema& schema) const;
+
+    // Tree height (a leaf is 1), computed iteratively. Query paths use this
+    // to reject caller-built trees deep enough to overflow the recursive
+    // clone()/bind()/is_valid()/may_match()/all_match() traversals.
+    int height() const;
 
     // Conservatively decides whether any row in a page can satisfy the filter.
     // Missing or unsupported statistics always return true.

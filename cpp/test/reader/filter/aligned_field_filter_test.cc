@@ -473,5 +473,88 @@ TEST(AlignedFieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
     }
 }
 
+TEST(AlignedFieldFilterTest, ExactLiteralsAreValidatedAgainstSchema) {
+    using namespace common;
+    using A = AlignedFieldFilter;
+    TableSchema schema(
+        "t", {{"i", INT32, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"l", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"tag", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::TAG}});
+
+    // Lossy constants are rejected on integral columns.
+    EXPECT_EQ(A::compare("i", A::CompareOp::EQ, A::Literal::float64(1.5))
+                  ->check_exact_literals(schema),
+              E_TYPE_NOT_MATCH);
+    EXPECT_EQ(A::compare("i", A::CompareOp::EQ, A::Literal::int64(1LL << 40))
+                  ->check_exact_literals(schema),
+              E_TYPE_NOT_MATCH);
+    // A TIMESTAMP-typed source literal is a 64-bit constant as well.
+    A::Literal timestamp_literal;
+    timestamp_literal.type = TIMESTAMP;
+    timestamp_literal.int64_value = 1LL << 40;
+    EXPECT_EQ(A::compare("i", A::CompareOp::EQ, timestamp_literal)
+                  ->check_exact_literals(schema),
+              E_TYPE_NOT_MATCH);
+    // In range, the same literal type is accepted.
+    timestamp_literal.int64_value = 5;
+    EXPECT_EQ(A::compare("i", A::CompareOp::EQ, timestamp_literal)
+                  ->check_exact_literals(schema),
+              E_OK);
+    // FLOAT-typed source literals follow the same integral rules.
+    EXPECT_EQ(A::compare("i", A::CompareOp::EQ, A::Literal::float32(1.5F))
+                  ->check_exact_literals(schema),
+              E_TYPE_NOT_MATCH);
+    EXPECT_EQ(A::compare("i", A::CompareOp::EQ, A::Literal::float32(2.0F))
+                  ->check_exact_literals(schema),
+              E_OK);
+
+    // Exactly representable constants pass, including the boundaries and
+    // widening across integral columns.
+    EXPECT_EQ(A::compare("i", A::CompareOp::EQ, A::Literal::float64(2.0))
+                  ->check_exact_literals(schema),
+              E_OK);
+    EXPECT_EQ(
+        A::compare("i", A::CompareOp::EQ, A::Literal::float64(2147483647.0))
+            ->check_exact_literals(schema),
+        E_OK);
+    EXPECT_EQ(A::compare("l", A::CompareOp::EQ,
+                         A::Literal::float64(-9223372036854775808.0))
+                  ->check_exact_literals(schema),
+              E_OK);
+    EXPECT_EQ(A::compare("i", A::CompareOp::EQ, A::Literal::int64(5))
+                  ->check_exact_literals(schema),
+              E_OK);
+
+    // Missing and non-FIELD columns report the same codes as bind().
+    EXPECT_EQ(A::compare("missing", A::CompareOp::EQ, A::Literal::int64(1))
+                  ->check_exact_literals(schema),
+              E_COLUMN_NOT_EXIST);
+    EXPECT_EQ(A::compare("tag", A::CompareOp::EQ, A::Literal::string("x"))
+                  ->check_exact_literals(schema),
+              E_INVALID_ARG);
+
+    // Composite trees validate every comparison leaf.
+    auto tree = A::and_filter(
+        A::compare("i", A::CompareOp::GE, A::Literal::float64(1.0)),
+        A::compare("l", A::CompareOp::LT, A::Literal::float64(2.5)));
+    EXPECT_EQ(tree->check_exact_literals(schema), E_TYPE_NOT_MATCH);
+}
+
+TEST(AlignedFieldFilterTest, HeightCountsTreeLevels) {
+    using namespace common;
+    using A = AlignedFieldFilter;
+    auto make_leaf = [] {
+        return A::compare("v", A::CompareOp::EQ, A::Literal::int64(1));
+    };
+    EXPECT_EQ(make_leaf()->height(), 1);
+    auto pair = A::and_filter(make_leaf(), make_leaf());
+    EXPECT_EQ(pair->height(), 2);
+    A::Ptr chain = make_leaf();
+    for (int i = 1; i < 600; ++i) {
+        chain = A::and_filter(std::move(chain), make_leaf());
+    }
+    EXPECT_EQ(chain->height(), 600);
+}
+
 }  // namespace
 }  // namespace storage

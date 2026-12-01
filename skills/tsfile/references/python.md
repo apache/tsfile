@@ -71,6 +71,11 @@ with TsFileReader("data.tsfile") as reader:
         frame = result.read_data_frame(max_row_num=10)
 ```
 
+`query_table` and `query_table_by_row` also accept a `field_filter=` built from
+the `field_eq` / `field_gt` / `field_between` / `field_is_null` family, and
+`tag_filter=` for TAG predicates; both push down natively. See
+`properties-filters.md` for FIELD predicate semantics and NULL handling.
+
 ## Guidance
 
 - Writers accept `allow_non_decreasing_timestamps=False`; this is process-wide.

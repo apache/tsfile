@@ -43,6 +43,7 @@
 #include "common/statistic.h"
 #include "common/tablet.h"
 #include "common/tsfile_common.h"
+#include "reader/filter/aligned_field_filter.h"
 #include "reader/filter/tag_filter.h"
 #include "reader/result_set.h"
 #include "reader/table_result_set.h"
@@ -3008,6 +3009,420 @@ ResultSet tsfile_query_table_with_tag_filter(
                          table_result_set,
                          static_cast<storage::Filter*>(tag_filter), batch_size);
     return table_result_set;
+}
+
+// ============== Field Filter API Implementation ==============
+
+namespace {
+
+storage::AlignedFieldFilter::CompareOp to_field_compare_op(FieldFilterOp op,
+                                                           bool* valid) {
+    using CompareOp = storage::AlignedFieldFilter::CompareOp;
+    *valid = true;
+    switch (op) {
+        case FIELD_FILTER_EQ:
+            return CompareOp::EQ;
+        case FIELD_FILTER_NEQ:
+            return CompareOp::NE;
+        case FIELD_FILTER_LT:
+            return CompareOp::LT;
+        case FIELD_FILTER_LTEQ:
+            return CompareOp::LE;
+        case FIELD_FILTER_GT:
+            return CompareOp::GT;
+        case FIELD_FILTER_GTEQ:
+            return CompareOp::GE;
+        default:
+            *valid = false;
+            return CompareOp::EQ;
+    }
+}
+
+// Builds the native literal for a comparison. Returns false for an unknown
+// literal type or a NULL string payload.
+bool to_field_literal(const FieldFilterValue& value,
+                      storage::AlignedFieldFilter::Literal* literal) {
+    using Literal = storage::AlignedFieldFilter::Literal;
+    switch (value.type) {
+        case FIELD_FILTER_VALUE_BOOL:
+            *literal = Literal::boolean(value.bool_value);
+            return true;
+        case FIELD_FILTER_VALUE_INT64:
+            *literal = Literal::int64(value.int64_value);
+            return true;
+        case FIELD_FILTER_VALUE_DOUBLE:
+            *literal = Literal::float64(value.double_value);
+            return true;
+        case FIELD_FILTER_VALUE_STRING:
+            if (value.string_value == nullptr) {
+                return false;
+            }
+            *literal = Literal::string(
+                std::string(value.string_value, value.string_length));
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Maximum depth of a FIELD filter tree accepted by this API. The native
+// clone()/bind() implementations recurse once per level, so deeper trees are
+// rejected instead of being able to overflow the C stack.
+constexpr int kMaxFieldFilterDepth = 512;
+
+int field_filter_depth(const storage::AlignedFieldFilter* filter) {
+    struct Entry {
+        const storage::AlignedFieldFilter* node;
+        int depth;
+    };
+    std::vector<Entry> stack;
+    stack.push_back(Entry{filter, 1});
+    int max_depth = 0;
+    while (!stack.empty()) {
+        Entry entry = stack.back();
+        stack.pop_back();
+        if (entry.node == nullptr) {
+            continue;
+        }
+        if (entry.depth > max_depth) {
+            max_depth = entry.depth;
+        }
+        if (max_depth > kMaxFieldFilterDepth) {
+            return max_depth;
+        }
+        if (entry.node->left() != nullptr) {
+            stack.push_back(Entry{entry.node->left(), entry.depth + 1});
+        }
+        if (entry.node->right() != nullptr) {
+            stack.push_back(Entry{entry.node->right(), entry.depth + 1});
+        }
+    }
+    return max_depth;
+}
+
+// Copies a FIELD filter handle into a filter owned by the query call. The
+// table query executor (and the result set) owns the filter it receives, so
+// the caller's handle cannot be handed over directly.
+storage::Filter* clone_field_filter(FieldFilterHandle field_filter,
+                                    ERRNO* err_code) {
+    auto* native = dynamic_cast<storage::AlignedFieldFilter*>(
+        static_cast<storage::Filter*>(field_filter));
+    if (native == nullptr ||
+        field_filter_depth(native) > kMaxFieldFilterDepth) {
+        *err_code = common::E_INVALID_ARG;
+        return nullptr;
+    }
+    // clone() reports allocation failure by throwing, which the caller turns
+    // into E_OOM.
+    return native->clone().release();
+}
+
+}  // namespace
+
+ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
+                                         const char* table_name,
+                                         const char* column_name,
+                                         FieldFilterOp op,
+                                         const FieldFilterValue* value,
+                                         FieldFilterHandle* out_filter) {
+    if (out_filter != nullptr) {
+        *out_filter = nullptr;
+    }
+    if (reader == nullptr || table_name == nullptr || column_name == nullptr ||
+        out_filter == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    const bool needs_value =
+        op != FIELD_FILTER_IS_NULL && op != FIELD_FILTER_IS_NOT_NULL;
+    if (needs_value && value == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    using FieldFilter = storage::AlignedFieldFilter;
+    try {
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        std::shared_ptr<storage::TableSchema> schema;
+        int ret = r->get_table_schema(table_name, schema);
+        if (ret != common::E_OK) {
+            return ret;
+        }
+        if (schema == nullptr) {
+            return common::E_TABLE_NOT_EXIST;
+        }
+
+        FieldFilter::Ptr filter;
+        if (op == FIELD_FILTER_IS_NULL) {
+            filter = FieldFilter::is_null(column_name);
+        } else if (op == FIELD_FILTER_IS_NOT_NULL) {
+            filter = FieldFilter::is_not_null(column_name);
+        } else {
+            bool valid_op = true;
+            const FieldFilter::CompareOp compare_op =
+                to_field_compare_op(op, &valid_op);
+            if (!valid_op) {
+                return common::E_INVALID_ARG;
+            }
+            FieldFilter::Literal literal;
+            if (!to_field_literal(*value, &literal)) {
+                return common::E_INVALID_ARG;
+            }
+            filter = FieldFilter::compare(column_name, compare_op,
+                                          std::move(literal));
+        }
+        if (filter == nullptr) {
+            return common::E_OOM;
+        }
+        // Reject numeric literals that Java-style narrowing would alter on the
+        // creating table; the query re-checks them against the queried schema.
+        // Missing and non-FIELD columns are rejected here with the same codes
+        // bind() would return; the probe bind below additionally validates the
+        // literal type.
+        ret = filter->check_exact_literals(*schema);
+        if (ret != common::E_OK) {
+            return ret;
+        }
+        // Validate on a throwaway copy so the reusable handle keeps the
+        // caller's literal; the query-time clone is checked and bound against
+        // the schema of the table actually queried.
+        FieldFilter::Ptr probe = filter->clone();
+        if (probe == nullptr) {
+            return common::E_OOM;
+        }
+        ret = probe->bind(*schema);
+        if (ret == common::E_NOT_SUPPORT) {
+            return common::E_TYPE_NOT_MATCH;
+        }
+        if (ret != common::E_OK) {
+            return ret;
+        }
+        *out_filter = static_cast<void*>(filter.release());
+        return common::E_OK;
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    } catch (...) {
+        return common::E_FILE_READ_ERR;
+    }
+}
+
+FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
+                                          FieldFilterHandle right) {
+    if (left == nullptr || right == nullptr) {
+        // A NULL sibling still consumes the other input: delete on a null
+        // pointer is a no-op for the missing side.
+        delete static_cast<storage::Filter*>(left);
+        delete static_cast<storage::Filter*>(right);
+        return nullptr;
+    }
+    if (left == right) {
+        // Operands must be distinct; an aliased pair is rejected and the one
+        // handle is consumed exactly once.
+        delete static_cast<storage::Filter*>(left);
+        return nullptr;
+    }
+    using FieldFilter = storage::AlignedFieldFilter;
+    auto* left_node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(left));
+    auto* right_node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(right));
+    if (left_node == nullptr || right_node == nullptr) {
+        // Both handle families are Filter subclasses, so free through the
+        // virtual destructor.
+        delete static_cast<storage::Filter*>(left);
+        delete static_cast<storage::Filter*>(right);
+        return nullptr;
+    }
+    // Takes ownership of both inputs on every path: the returned node adopts
+    // them directly, so the caller must not free the inputs afterwards (even
+    // when this returns NULL).
+    try {
+        FieldFilter::Ptr left_ptr(left_node);
+        FieldFilter::Ptr right_ptr(right_node);
+        if (field_filter_depth(left_node) >= kMaxFieldFilterDepth ||
+            field_filter_depth(right_node) >= kMaxFieldFilterDepth) {
+            return nullptr;
+        }
+        return static_cast<void*>(
+            FieldFilter::and_filter(std::move(left_ptr), std::move(right_ptr))
+                .release());
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
+                                         FieldFilterHandle right) {
+    if (left == nullptr || right == nullptr) {
+        delete static_cast<storage::Filter*>(left);
+        delete static_cast<storage::Filter*>(right);
+        return nullptr;
+    }
+    if (left == right) {
+        delete static_cast<storage::Filter*>(left);
+        return nullptr;
+    }
+    using FieldFilter = storage::AlignedFieldFilter;
+    auto* left_node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(left));
+    auto* right_node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(right));
+    if (left_node == nullptr || right_node == nullptr) {
+        delete static_cast<storage::Filter*>(left);
+        delete static_cast<storage::Filter*>(right);
+        return nullptr;
+    }
+    // Takes ownership of both inputs on every path; see
+    // tsfile_field_filter_and().
+    try {
+        FieldFilter::Ptr left_ptr(left_node);
+        FieldFilter::Ptr right_ptr(right_node);
+        if (field_filter_depth(left_node) >= kMaxFieldFilterDepth ||
+            field_filter_depth(right_node) >= kMaxFieldFilterDepth) {
+            return nullptr;
+        }
+        return static_cast<void*>(
+            FieldFilter::or_filter(std::move(left_ptr), std::move(right_ptr))
+                .release());
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter) {
+    if (filter == nullptr) {
+        return nullptr;
+    }
+    using FieldFilter = storage::AlignedFieldFilter;
+    auto* node =
+        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(filter));
+    if (node == nullptr) {
+        delete static_cast<storage::Filter*>(filter);
+        return nullptr;
+    }
+    // Takes ownership of the input on every path; see
+    // tsfile_field_filter_and().
+    try {
+        FieldFilter::Ptr node_ptr(node);
+        // Negation preserves the tree height, so a tree at the maximum size
+        // remains valid.
+        if (field_filter_depth(node) > kMaxFieldFilterDepth) {
+            return nullptr;
+        }
+        return static_cast<void*>(
+            FieldFilter::not_filter(std::move(node_ptr)).release());
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void tsfile_field_filter_free(FieldFilterHandle filter) {
+    if (filter != nullptr) {
+        // ~Filter is virtual, so this is also safe for a handle from the other
+        // family (TAG) that was passed by mistake.
+        delete static_cast<storage::Filter*>(filter);
+    }
+}
+
+ResultSet tsfile_query_table_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, Timestamp start_time, Timestamp end_time, int offset,
+    int limit, TagFilterHandle tag_filter, FieldFilterHandle field_filter,
+    int batch_size, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || table_name == nullptr || columns == nullptr ||
+        column_num == 0 || offset < 0) {
+        return nullptr;
+    }
+    try {
+        std::vector<std::string> column_names;
+        column_names.reserve(column_num);
+        for (uint32_t i = 0; i < column_num; ++i) {
+            if (columns[i] == nullptr) {
+                return nullptr;
+            }
+            column_names.emplace_back(columns[i]);
+        }
+        storage::ResultSet* result_set = nullptr;
+        const int normalized_limit = limit < 0 ? -1 : limit;
+        // batch_size <= 0 selects row-by-row mode, matching query_table's
+        // behavior without a FIELD filter; clamp negatives so both paths agree.
+        const int normalized_batch_size = batch_size < 0 ? 0 : batch_size;
+        // Materialise the table name before taking ownership of the clone so a
+        // throwing string construction cannot leak it.
+        const std::string table(table_name);
+        storage::Filter* field_copy = nullptr;
+        if (field_filter != nullptr) {
+            field_copy = clone_field_filter(field_filter, err_code);
+            if (field_copy == nullptr) {
+                return nullptr;
+            }
+        }
+        *err_code = static_cast<storage::TsFileReader*>(reader)->query(
+            table, column_names, start_time, end_time, offset, normalized_limit,
+            result_set, static_cast<storage::Filter*>(tag_filter), field_copy,
+            normalized_batch_size);
+        if (*err_code != common::E_OK) {
+            return nullptr;
+        }
+        return result_set;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    } catch (...) {
+        *err_code = common::E_FILE_READ_ERR;
+        return nullptr;
+    }
+}
+
+ResultSet tsfile_reader_query_table_by_row_with_filters(
+    TsFileReader reader, const char* table_name, char** column_names,
+    int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
+    FieldFilterHandle field_filter, int batch_size, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || table_name == nullptr || column_names == nullptr ||
+        column_names_len <= 0 || offset < 0) {
+        return nullptr;
+    }
+    try {
+        std::vector<std::string> columns;
+        columns.reserve(static_cast<size_t>(column_names_len));
+        for (int i = 0; i < column_names_len; ++i) {
+            if (column_names[i] == nullptr) {
+                return nullptr;
+            }
+            columns.emplace_back(column_names[i]);
+        }
+        storage::ResultSet* result_set = nullptr;
+        const int normalized_batch_size = batch_size < 0 ? 0 : batch_size;
+        // Materialise the table name before taking ownership of the clone so a
+        // throwing string construction cannot leak it.
+        const std::string table(table_name);
+        storage::Filter* field_copy = nullptr;
+        if (field_filter != nullptr) {
+            field_copy = clone_field_filter(field_filter, err_code);
+            if (field_copy == nullptr) {
+                return nullptr;
+            }
+        }
+        *err_code = static_cast<storage::TsFileReader*>(reader)->queryByRow(
+            table, columns, offset, limit, result_set,
+            static_cast<storage::Filter*>(tag_filter), field_copy,
+            normalized_batch_size);
+        if (*err_code != common::E_OK) {
+            return nullptr;
+        }
+        return result_set;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    } catch (...) {
+        *err_code = common::E_FILE_READ_ERR;
+        return nullptr;
+    }
 }
 
 #ifdef __cplusplus

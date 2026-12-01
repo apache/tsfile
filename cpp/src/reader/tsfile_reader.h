@@ -135,6 +135,22 @@ class TsFileReader {
               Filter* tag_filter = nullptr, int batch_size = 0);
 
     /**
+     * @brief Table query with both TAG and FIELD filter pushdown.
+     *
+     * FIELD predicates are bound against the table schema and evaluated by
+     * the table query executor (aligned and non-aligned devices).
+     *
+     * @param tag_filter   Borrowed; must outlive the result set.
+     * @param field_filter Ownership is transferred. The reader deletes it on
+     *        every path that does not hand it to the executor; on success the
+     *        result set owns and eventually deletes it.
+     */
+    int query(const std::string& table_name,
+              const std::vector<std::string>& columns_names, int64_t start_time,
+              int64_t end_time, int offset, int limit, ResultSet*& result_set,
+              Filter* tag_filter, Filter* field_filter, int batch_size = 0);
+
+    /**
      * @brief Query tree-model time series by row with offset and limit.
      *
      * @param path_list  Full paths (device.measurement) to query.
@@ -200,6 +216,13 @@ class TsFileReader {
                    const std::vector<std::string>& column_names, int offset,
                    int limit, ResultSet*& result_set,
                    Filter* tag_filter = nullptr, int batch_size = 0);
+
+    // Same as the overload above, plus a FIELD filter whose ownership is
+    // transferred exactly as in query(..., tag_filter, field_filter, ...).
+    int queryByRow(const std::string& table_name,
+                   const std::vector<std::string>& column_names, int offset,
+                   int limit, ResultSet*& result_set, Filter* tag_filter,
+                   Filter* field_filter, int batch_size = 0);
 
     int query_table_on_tree(const std::vector<std::string>& measurement_names,
                             int64_t star_time, int64_t end_time,

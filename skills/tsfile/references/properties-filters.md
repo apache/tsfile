@@ -70,14 +70,55 @@ arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
 Do not translate operator names mechanically across bindings: Java additionally
 exposes LIKE, while current C++/Python expose explicit null predicates.
 
+## Table FIELD Filters
+
+FIELD predicates select rows by FIELD-column values and compose with TAG
+predicates. They are pushed down into the table query executor: aligned devices
+use batch/page evaluation, non-aligned devices evaluate merged rows. A
+comparison never matches NULL cells; use the explicit IS NULL / IS NOT NULL
+predicates for that. NOT is pushed down into the leaves, so a negated
+comparison also excludes NULL cells.
+
+- Python factories: `field_eq`, `field_neq`, `field_lt`, `field_lteq`,
+  `field_gt`, `field_gteq`, `field_is_null`, `field_is_not_null`,
+  `field_between`, and `field_not_between`. Compose with `&`, `|`, and `~`, then
+  pass `field_filter=` to `query_table` or `query_table_by_row`. Values may be
+  `bool`, `int` (64-bit range), `float`, or `str`; numeric literals are compared
+  in the column's numeric type, and literals the column type cannot represent
+  exactly (fractional, NaN/inf or out-of-range values on integral columns) raise
+  `TypeMismatchError` instead of being narrowed. String literals require a
+  string-like column and raise `TypeMismatchError` otherwise. `None` is
+  rejected -- use the IS NULL predicates. A `field_filter` disables the
+  prepared-series cache for that query.
+- C wrapper: build handles with `tsfile_field_filter_create_checked`,
+  compose with `tsfile_field_filter_and` / `_or` / `_not` (each consumes its
+  non-NULL inputs whether or not it succeeds -- unlike the TAG API, which keeps
+  them on failure -- and requires distinct handles), and release the result
+  with `tsfile_field_filter_free`. `and`/`or` reject an operand at 512 levels
+  (the result would be 513 deep); `not` accepts a 512-level tree because
+  negation preserves its height. The Python builder applies the same height
+  limit and raises `ValueError` for deeper trees. Pass TAG and FIELD handles
+  to `tsfile_query_table_with_filters` or
+  `tsfile_reader_query_table_by_row_with_filters`; the query copies the FIELD
+  filter, so the caller keeps ownership of the handle and may free it as soon
+  as the call returns. The TAG handle is not copied: it must stay alive until
+  the result set is closed.
+- C++: build `storage::AlignedFieldFilter` trees with `compare`, `is_null`,
+  `is_not_null`, `and_filter`, `or_filter`, and `not_filter` from
+  `cpp/src/reader/filter/aligned_field_filter.h`, and pass the filter to the
+  `TsFileReader::query` / `queryByRow` overloads that take a field filter;
+  those overloads take ownership of it.
+
 ## Source Anchors
 
 - Java: `java/tsfile/src/main/java/org/apache/tsfile/read/filter/factory/TagFilterBuilder.java`,
   `java/tsfile/src/main/java/org/apache/tsfile/read/v4/ITsFileReader.java`, and
   `java/examples/src/main/java/org/apache/tsfile/v4/TagFilterExample.java`
-- Python: `python/tsfile/tag_filter.py`, `python/tsfile/tsfile_reader.pyx`, and
-  `python/tests/test_tag_filter*.py`
+- Python: `python/tsfile/tag_filter.py`, `python/tsfile/field_filter.py`,
+  `python/tsfile/tsfile_reader.pyx`, and `python/tests/test_tag_filter*.py` plus
+  `python/tests/test_field_filter*.py`
 - C/C++: `cpp/src/reader/filter/tag_filter.h`,
+  `cpp/src/reader/filter/aligned_field_filter.h`,
   `cpp/src/reader/tsfile_reader.h`, and `cpp/src/cwrapper/tsfile_cwrapper.h`
 - Properties: the current writer/reader interfaces plus
   `python/tests/test_tsfile_properties.py` and

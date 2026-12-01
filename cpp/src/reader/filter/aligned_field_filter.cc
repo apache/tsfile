@@ -229,6 +229,59 @@ std::string normalize_column_name(const std::string& column) {
     return normalized;
 }
 
+bool is_integral_column_type(common::TSDataType type) {
+    return type == common::INT32 || type == common::INT64 ||
+           type == common::DATE || type == common::TIMESTAMP;
+}
+
+// True when Java-style narrowing of a floating-point constant into the
+// integral column type is value-preserving (no truncation, NaN/inf or
+// saturation).
+bool floating_fits_integral(double value, common::TSDataType column_type) {
+    if (!std::isfinite(value) || std::trunc(value) != value) {
+        return false;
+    }
+    if (column_type == common::INT32 || column_type == common::DATE) {
+        return value >=
+                   static_cast<double>(std::numeric_limits<int32_t>::min()) &&
+               value <=
+                   static_cast<double>(std::numeric_limits<int32_t>::max());
+    }
+    // INT64/TIMESTAMP: [-2^63, 2^63) are the doubles that map exactly.
+    constexpr double kInt64Min = -9223372036854775808.0;          // -2^63
+    constexpr double kInt64MaxExclusive = 9223372036854775808.0;  // 2^63
+    return value >= kInt64Min && value < kInt64MaxExclusive;
+}
+
+int check_exact_literal(const AlignedFieldFilter::Literal& literal,
+                        common::TSDataType column_type) {
+    if (!is_integral_column_type(column_type)) {
+        return common::E_OK;
+    }
+    if (literal.type == common::INT64 || literal.type == common::TIMESTAMP) {
+        if ((column_type == common::INT32 || column_type == common::DATE) &&
+            (literal.int64_value <
+                 static_cast<int64_t>(std::numeric_limits<int32_t>::min()) ||
+             literal.int64_value >
+                 static_cast<int64_t>(std::numeric_limits<int32_t>::max()))) {
+            return common::E_TYPE_NOT_MATCH;
+        }
+        return common::E_OK;
+    }
+    if (literal.type == common::DOUBLE) {
+        return floating_fits_integral(literal.double_value, column_type)
+                   ? common::E_OK
+                   : common::E_TYPE_NOT_MATCH;
+    }
+    if (literal.type == common::FLOAT) {
+        return floating_fits_integral(static_cast<double>(literal.float_value),
+                                      column_type)
+                   ? common::E_OK
+                   : common::E_TYPE_NOT_MATCH;
+    }
+    return common::E_OK;
+}
+
 }  // namespace
 
 AlignedFieldFilter::Literal AlignedFieldFilter::Literal::boolean(bool value) {
@@ -363,6 +416,24 @@ AlignedFieldFilter::Ptr AlignedFieldFilter::negate(Ptr node) {
     return node;
 }
 
+AlignedFieldFilter::Ptr AlignedFieldFilter::clone() const {
+    switch (kind_) {
+        case Kind::COMPARISON:
+        case Kind::IS_NULL:
+        case Kind::IS_NOT_NULL:
+            return Ptr(new AlignedFieldFilter(kind_, column_, compare_op_,
+                                              literal_, negated_));
+        case Kind::AND:
+        case Kind::OR:
+            return Ptr(
+                new AlignedFieldFilter(kind_, left_ ? left_->clone() : nullptr,
+                                       right_ ? right_->clone() : nullptr));
+        case Kind::NOT:
+            return Ptr(new AlignedFieldFilter(Kind::NOT, nullptr, nullptr));
+    }
+    return Ptr(new AlignedFieldFilter(Kind::NOT, nullptr, nullptr));
+}
+
 std::vector<std::string> AlignedFieldFilter::referenced_columns() const {
     std::vector<std::string> columns;
     std::set<std::string> seen_columns;
@@ -425,6 +496,57 @@ int AlignedFieldFilter::bind(TableSchema& schema) {
         negated_ = false;
     }
     return common::E_OK;
+}
+
+int AlignedFieldFilter::check_exact_literals(TableSchema& schema) const {
+    // Iterative walk: this check runs on every query, and must not add another
+    // recursion level to the tree traversals.
+    std::vector<const AlignedFieldFilter*> stack{this};
+    while (!stack.empty()) {
+        const AlignedFieldFilter* node = stack.back();
+        stack.pop_back();
+        if (node == nullptr) continue;
+        if (node->kind_ == Kind::AND || node->kind_ == Kind::OR) {
+            if (node->right_) stack.push_back(node->right_.get());
+            if (node->left_) stack.push_back(node->left_.get());
+            continue;
+        }
+        if (node->kind_ != Kind::COMPARISON) continue;
+        const common::ColumnSchema column =
+            schema.get_column_schema(node->column_);
+        if (!column.is_valid()) {
+            return common::E_COLUMN_NOT_EXIST;
+        }
+        if (column.column_category_ != common::ColumnCategory::FIELD) {
+            return common::E_INVALID_ARG;
+        }
+        const int ret = check_exact_literal(node->literal_, column.data_type_);
+        if (ret != common::E_OK) return ret;
+    }
+    return common::E_OK;
+}
+
+int AlignedFieldFilter::height() const {
+    struct Entry {
+        const AlignedFieldFilter* node;
+        int height;
+    };
+    std::vector<Entry> stack;
+    stack.push_back(Entry{this, 1});
+    int max_height = 0;
+    while (!stack.empty()) {
+        Entry entry = stack.back();
+        stack.pop_back();
+        if (entry.node == nullptr) continue;
+        if (entry.height > max_height) max_height = entry.height;
+        if (entry.node->right_ != nullptr) {
+            stack.push_back(Entry{entry.node->right_.get(), entry.height + 1});
+        }
+        if (entry.node->left_ != nullptr) {
+            stack.push_back(Entry{entry.node->left_.get(), entry.height + 1});
+        }
+    }
+    return max_height;
 }
 
 bool AlignedFieldFilter::may_match(

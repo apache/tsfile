@@ -88,6 +88,15 @@ cdef public api ResultSet tsfile_reader_query_table_with_tag_filter_c(TsFileRead
                                                                       int64_t end_time, void* tag_filter,
                                                                       int batch_size)
 
+cdef public api ResultSet tsfile_query_table_with_filters_c(
+    TsFileReader reader, object table_name, object column_list,
+    int64_t start_time, int64_t end_time, int offset, int limit,
+    void* tag_filter, void* field_filter, int batch_size)
+
+cdef public api ResultSet tsfile_reader_query_table_by_row_with_filters_c(
+    TsFileReader reader, object table_name, object column_list, int offset,
+    int limit, void* tag_filter, void* field_filter, int batch_size)
+
 cdef public api object get_table_schema(TsFileReader reader, object table_name)
 cdef public api object get_all_table_schema(TsFileReader reader)
 cdef public api object get_all_timeseries_schema(TsFileReader reader)

@@ -293,6 +293,7 @@ typedef void* TsRecord;
 
 typedef void* ResultSet;
 typedef void* TagFilterHandle;
+typedef void* FieldFilterHandle;
 typedef void* PreparedSeriesHandle;
 
 typedef struct TsFilePreparedLocator {
@@ -983,6 +984,52 @@ ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
                                     TagFilterHandle tag_filter, int batch_size,
                                     ERRNO* err_code);
 
+/**
+ * @brief Query table data with TAG and FIELD filters.
+ *
+ * Both filters are optional. FIELD predicates are pushed down into the table
+ * query executor: aligned devices use batch/page evaluation, non-aligned
+ * devices evaluate merged rows. FIELD comparisons never match NULL values;
+ * use FIELD_FILTER_IS_NULL / FIELD_FILTER_IS_NOT_NULL for that.
+ *
+ * @param start_time [in] Inclusive lower time bound.
+ * @param end_time [in] Inclusive upper time bound.
+ * @param offset [in] Number of leading result rows to skip (>= 0).
+ * @param limit [in] Maximum rows to return; < 0 means unlimited.
+ * @param tag_filter [in] Optional TAG filter, borrowed for the duration of the
+ *        query and the returned result set. Free it with
+ *        tsfile_tag_filter_free() after the result set is closed.
+ * @param field_filter [in] Optional FIELD filter. The handle is borrowed: the
+ *        wrapper copies it, so the caller keeps ownership and must free it
+ *        with tsfile_field_filter_free().
+ * @param batch_size [in] > 0 returns TsBlock batches of that size; <= 0
+ *        (including negative values) selects row-by-row mode.
+ * @return ResultSet handle on success; NULL on failure with *err_code set.
+ */
+ResultSet tsfile_query_table_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, Timestamp start_time, Timestamp end_time, int offset,
+    int limit, TagFilterHandle tag_filter, FieldFilterHandle field_filter,
+    int batch_size, ERRNO* err_code);
+
+/**
+ * @brief Row-limit table query with TAG and FIELD filters.
+ *
+ * Both filters are optional and may be NULL.
+ *
+ * @param offset [in] Number of leading accepted rows to skip (>= 0).
+ * @param limit [in] Maximum accepted rows to return; < 0 means unlimited.
+ * @param batch_size [in] > 0 returns TsBlock batches; <= 0 (including
+ *        negative values) selects row-by-row mode.
+ * @param err_code [out] Required; must not be NULL.
+ *
+ * Ownership matches tsfile_query_table_with_filters().
+ */
+ResultSet tsfile_reader_query_table_by_row_with_filters(
+    TsFileReader reader, const char* table_name, char** column_names,
+    int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
+    FieldFilterHandle field_filter, int batch_size, ERRNO* err_code);
+
 ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
                                    char** columns, uint32_t column_num,
                                    Timestamp start_time, Timestamp end_time,
@@ -1369,6 +1416,139 @@ ResultSet tsfile_query_table_with_tag_filter(
     TsFileReader reader, const char* table_name, char** columns,
     uint32_t column_num, Timestamp start_time, Timestamp end_time,
     TagFilterHandle tag_filter, int batch_size, ERRNO* err_code);
+
+// ---------- FIELD Filter API ----------
+//
+// FIELD filters select table rows by FIELD-column values. They compose with
+// TAG filters and are evaluated by the native table query executor. A
+// comparison never matches NULL; use FIELD_FILTER_IS_NULL /
+// FIELD_FILTER_IS_NOT_NULL for NULL checks.
+//
+// Ownership: every create/compose function returns an owning handle. Free it
+// with tsfile_field_filter_free(). The and/or/not functions CONSUME their
+// inputs on every path: non-NULL inputs are freed even when the call fails
+// (wrong handle family, too-deep operand, allocation failure), and an aliased
+// pair (the same handle passed twice) is rejected and freed once. This differs
+// from the TAG API above, which keeps the inputs when composition fails.
+// Inputs must be distinct handles and must not be reused after the call.
+// Query functions borrow the handle and copy it before execution, so a handle
+// may be reused and must be freed by the caller.
+//
+// Only FIELD handles are accepted by the compose functions: a handle from the
+// TAG family (or any other non-FIELD filter) is rejected and consumed. and/or
+// reject an operand at 512 levels (the result would be 513 deep); NOT accepts
+// a tree of 512 levels because negation preserves its height. A composed tree
+// may therefore reach 512 levels.
+
+/**
+ * @brief FIELD filter comparison operators.
+ */
+typedef enum {
+    FIELD_FILTER_EQ = 0,
+    FIELD_FILTER_NEQ = 1,
+    FIELD_FILTER_LT = 2,
+    FIELD_FILTER_LTEQ = 3,
+    FIELD_FILTER_GT = 4,
+    FIELD_FILTER_GTEQ = 5,
+    FIELD_FILTER_IS_NULL = 6,
+    FIELD_FILTER_IS_NOT_NULL = 7,
+} FieldFilterOp;
+
+/**
+ * @brief Literal type carried by a FieldFilterValue.
+ */
+typedef enum {
+    FIELD_FILTER_VALUE_BOOL = 0,
+    FIELD_FILTER_VALUE_INT64 = 1,
+    FIELD_FILTER_VALUE_DOUBLE = 2,
+    FIELD_FILTER_VALUE_STRING = 3,
+} FieldFilterValueType;
+
+/**
+ * @brief Comparison literal for tsfile_field_filter_create_checked().
+ *
+ * Only the member selected by @c type is read; for FIELD_FILTER_VALUE_STRING,
+ * @c string_value (which must not be NULL; use a valid pointer with
+ * @c string_length 0 for the empty string) and @c string_length (the byte
+ * length of the payload, no terminator) are used. @c string_value is borrowed
+ * for the duration of the call. On integral FIELD columns (INT32, INT64, DATE,
+ * TIMESTAMP), INT64/DOUBLE literals must be exactly representable in the
+ * column's declared type: the creation call, and every query that binds the
+ * handle, rejects lossy values (fractional, NaN/inf or out-of-range constants)
+ * with E_TYPE_NOT_MATCH instead of narrowing them. On FLOAT/DOUBLE columns an
+ * INT64 or DOUBLE literal is converted to the column type; a BOOL literal
+ * requires a BOOLEAN column and a STRING literal a string-like column. Other
+ * binding mismatches on a reused handle surface from the query with bind()'s
+ * code (for example E_NOT_SUPPORT).
+ */
+typedef struct {
+    FieldFilterValueType type;
+    bool bool_value;
+    int64_t int64_value;
+    double double_value;
+    const char* string_value;
+    uint32_t string_length;
+} FieldFilterValue;
+
+/**
+ * @brief Create a FIELD predicate and return the error code directly.
+ *
+ * @param reader [in] Reader handle used to resolve the table schema.
+ * @param table_name [in] Table whose schema declares the FIELD column.
+ * @param column_name [in] Case-insensitive FIELD column name.
+ * @param op [in] Comparison operator (FieldFilterOp).
+ * @param value [in] Comparison literal. Ignored and may be NULL for
+ *        FIELD_FILTER_IS_NULL / FIELD_FILTER_IS_NOT_NULL.
+ * @param out_filter [out] Required; set to NULL on failure.
+ * @return E_OK on success, E_INVALID_ARG for a bad handle/name/operator, a
+ *         non-FIELD column, or a NULL value for a value-carrying operator,
+ *         E_COLUMN_NOT_EXIST for an unknown column, E_TYPE_NOT_MATCH when the
+ *         literal type cannot bind to the column type or a numeric literal is
+ *         not exactly representable in it, E_TABLE_NOT_EXIST for an unknown
+ *         table, E_OOM on allocation failure, and E_FILE_READ_ERR (or an
+ *         underlying metadata-read error) when the file cannot be read.
+ */
+ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
+                                         const char* table_name,
+                                         const char* column_name,
+                                         FieldFilterOp op,
+                                         const FieldFilterValue* value,
+                                         FieldFilterHandle* out_filter);
+
+/**
+ * @brief Logical AND of two FIELD filters.
+ *
+ * Takes ownership of both inputs; the caller must not free them afterwards.
+ * Returns a new filter that owns them directly. Returns NULL on failure
+ * (the inputs are consumed either way).
+ */
+FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
+                                          FieldFilterHandle right);
+
+/**
+ * @brief Logical OR of two FIELD filters.
+ *
+ * Takes ownership of both inputs; the caller must not free them afterwards.
+ * Returns a new filter that owns them directly. Returns NULL on failure
+ * (the inputs are consumed either way).
+ */
+FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
+                                         FieldFilterHandle right);
+
+/**
+ * @brief Logical NOT of a FIELD filter.
+ *
+ * Takes ownership of the input; the caller must not free it afterwards.
+ * Returns a new filter that owns it directly. Returns NULL on failure (the
+ * input is consumed either way). A negated comparison never matches NULL
+ * rows; NOT(IS NOT NULL) becomes IS NULL and does match them.
+ */
+FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter);
+
+/**
+ * @brief Free a FIELD filter handle.
+ */
+void tsfile_field_filter_free(FieldFilterHandle filter);
 
 // Close and free resource.
 void free_tablet(Tablet* tablet);
