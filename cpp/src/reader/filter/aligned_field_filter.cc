@@ -258,7 +258,7 @@ int check_exact_literal(const AlignedFieldFilter::Literal& literal,
     if (!is_integral_column_type(column_type)) {
         return common::E_OK;
     }
-    if (literal.type == common::INT64) {
+    if (literal.type == common::INT64 || literal.type == common::TIMESTAMP) {
         if ((column_type == common::INT32 || column_type == common::DATE) &&
             (literal.int64_value <
                  static_cast<int64_t>(std::numeric_limits<int32_t>::min()) ||
@@ -514,9 +514,11 @@ int AlignedFieldFilter::check_exact_literals(TableSchema& schema) const {
         if (node->kind_ != Kind::COMPARISON) continue;
         const common::ColumnSchema column =
             schema.get_column_schema(node->column_);
-        if (!column.is_valid() ||
-            column.column_category_ != common::ColumnCategory::FIELD) {
-            continue;
+        if (!column.is_valid()) {
+            return common::E_COLUMN_NOT_EXIST;
+        }
+        if (column.column_category_ != common::ColumnCategory::FIELD) {
+            return common::E_INVALID_ARG;
         }
         const int ret = check_exact_literal(node->literal_, column.data_type_);
         if (ret != common::E_OK) return ret;

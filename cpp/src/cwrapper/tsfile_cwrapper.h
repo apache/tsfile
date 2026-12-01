@@ -1015,10 +1015,13 @@ ResultSet tsfile_query_table_with_filters(
 /**
  * @brief Row-limit table query with TAG and FIELD filters.
  *
+ * Both filters are optional and may be NULL.
+ *
  * @param offset [in] Number of leading accepted rows to skip (>= 0).
  * @param limit [in] Maximum accepted rows to return; < 0 means unlimited.
  * @param batch_size [in] > 0 returns TsBlock batches; <= 0 (including
  *        negative values) selects row-by-row mode.
+ * @param err_code [in] Required; must not be NULL.
  *
  * Ownership matches tsfile_query_table_with_filters().
  */
@@ -1432,9 +1435,10 @@ ResultSet tsfile_query_table_with_tag_filter(
 // may be reused and must be freed by the caller.
 //
 // Only FIELD handles are accepted by the compose functions: a handle from the
-// TAG family (or any other non-FIELD filter) is rejected and consumed.
-// Operands at or beyond 512 levels are rejected the same way (a composed tree
-// may reach 512 levels; NOT preserves the input height).
+// TAG family (or any other non-FIELD filter) is rejected and consumed. and/or
+// reject an operand at 512 levels (the result would be 513 deep); NOT accepts
+// a tree of 512 levels because negation preserves its height. A composed tree
+// may therefore reach 512 levels.
 
 /**
  * @brief FIELD filter comparison operators.
@@ -1464,14 +1468,18 @@ typedef enum {
  * @brief Comparison literal for tsfile_field_filter_create_checked().
  *
  * Only the member selected by @c type is read; for FIELD_FILTER_VALUE_STRING,
- * @c string_value and @c string_length (the byte length of the payload, no
- * terminator; 0 means the empty string) are used. @c string_value is borrowed
+ * @c string_value (which must not be NULL; use a valid pointer with
+ * @c string_length 0 for the empty string) and @c string_length (the byte
+ * length of the payload, no terminator) are used. @c string_value is borrowed
  * for the duration of the call. On integral FIELD columns (INT32, INT64, DATE,
- * TIMESTAMP), INT64 and DOUBLE literals must be exactly representable in the
+ * TIMESTAMP), INT64/DOUBLE literals must be exactly representable in the
  * column's declared type: the creation call, and every query that binds the
  * handle, rejects lossy values (fractional, NaN/inf or out-of-range constants)
- * with E_TYPE_NOT_MATCH instead of narrowing them. On FLOAT/DOUBLE columns the
- * literal adapts to the column type.
+ * with E_TYPE_NOT_MATCH instead of narrowing them. On FLOAT/DOUBLE columns an
+ * INT64 or DOUBLE literal is converted to the column type; a BOOL literal
+ * requires a BOOLEAN column and a STRING literal a string-like column. Other
+ * binding mismatches on a reused handle surface from the query with bind()'s
+ * code (for example E_NOT_SUPPORT).
  */
 typedef struct {
     FieldFilterValueType type;
@@ -1492,11 +1500,13 @@ typedef struct {
  * @param value [in] Comparison literal. Ignored and may be NULL for
  *        FIELD_FILTER_IS_NULL / FIELD_FILTER_IS_NOT_NULL.
  * @param out_filter [out] Required; set to NULL on failure.
- * @return E_OK on success, E_INVALID_ARG for a bad handle/name/operator or a
- *         non-FIELD column, E_COLUMN_NOT_EXIST for an unknown column,
- *         E_TYPE_NOT_MATCH when the literal type cannot bind to the column
- *         type or a numeric literal is not exactly representable in it,
- *         E_TABLE_NOT_EXIST for an unknown table.
+ * @return E_OK on success, E_INVALID_ARG for a bad handle/name/operator, a
+ *         non-FIELD column, or a NULL value for a value-carrying operator,
+ *         E_COLUMN_NOT_EXIST for an unknown column, E_TYPE_NOT_MATCH when the
+ *         literal type cannot bind to the column type or a numeric literal is
+ *         not exactly representable in it, E_TABLE_NOT_EXIST for an unknown
+ *         table, E_OOM on allocation failure, and E_FILE_READ_ERR (or an
+ *         underlying metadata-read error) when the file cannot be read.
  */
 ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
                                          const char* table_name,

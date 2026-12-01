@@ -550,6 +550,10 @@ class TestFieldFilterErrors:
 
         with TsFileReader(TSFILE_PATH) as reader:
             assert len(_query(reader, chain(512))) == 20
+            # NOT preserves the native height, so a maximum-depth tree is
+            # still negatable (and an even number of NOTs cancels out).
+            assert _query(reader, ~chain(512)) == []
+            assert len(_query(reader, ~~chain(512))) == 20
             with pytest.raises(ValueError, match="maximum depth"):
                 _query(reader, chain(513))
             # BETWEEN expands to a native AND, one level deeper than the
@@ -609,6 +613,12 @@ class TestFieldFilterCoverage:
                     values.extend(batch.column("value").to_pylist())
             assert sorted(values) == [10.0, 11.0, 12.0, 13.0, 14.0]
             assert reader.prepared_query_cache_size() > 0
+            # Prove the prepared form really exists for this fixture: a
+            # negative cache entry would also bump the size counter.
+            prepared = reader.prepare_table_series(
+                TABLE_NAME, "value", tag_eq("device", "dev_c")
+            )
+            prepared.close()
             with reader.query_table(
                 TABLE_NAME,
                 ["value"],
@@ -635,3 +645,13 @@ class TestFieldFilterCoverage:
             rows = _query(reader, ~field_is_null("sparse"))
             assert len(rows) == 10
             assert all(row[6] is not None for row in rows)
+
+    def test_column_names_accept_sequences(self):
+        np = pytest.importorskip("numpy")
+        with TsFileReader(TSFILE_PATH) as reader:
+            for columns in (np.array(["value"]), (c for c in ["value"])):
+                with reader.query_table(TABLE_NAME, columns) as result:
+                    rows = 0
+                    while result.next():
+                        rows += 1
+                assert rows == 20

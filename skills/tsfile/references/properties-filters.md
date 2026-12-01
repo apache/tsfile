@@ -94,10 +94,11 @@ comparison also excludes NULL cells.
   compose with `tsfile_field_filter_and` / `_or` / `_not` (each consumes its
   non-NULL inputs whether or not it succeeds -- unlike the TAG API, which keeps
   them on failure -- and requires distinct handles), and release the result
-  with `tsfile_field_filter_free`. Operands at or beyond 512 levels are
-  rejected and consumed; the Python builder raises `ValueError` at the same
-  limit. Pass TAG and FIELD handles to
-  `tsfile_query_table_with_filters` or
+  with `tsfile_field_filter_free`. `and`/`or` reject an operand at 512 levels
+  (the result would be 513 deep); `not` accepts a 512-level tree because
+  negation preserves its height. The Python builder applies the same height
+  limit and raises `ValueError` for deeper trees. Pass TAG and FIELD handles
+  to `tsfile_query_table_with_filters` or
   `tsfile_reader_query_table_by_row_with_filters`; the query copies the FIELD
   filter, so the caller keeps ownership of the handle.
 - C++: build `storage::AlignedFieldFilter` trees with `compare`, `is_null`,

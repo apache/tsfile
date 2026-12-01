@@ -113,15 +113,18 @@ class AlignedFieldFilter : public Filter {
     // and convert numeric constants to the declared column type using Java's
     // Number.intValue/longValue/floatValue/doubleValue rules. Comparisons and
     // statistics pruning then use the same normalized constant, even on empty
-    // or all-NULL inputs.
+    // or all-NULL inputs. Table queries additionally call
+    // check_exact_literals() first and reject constants that this narrowing
+    // would alter on integral columns; bind() itself keeps the Java rules.
     int bind(TableSchema& schema);
 
     // Verifies that every comparison literal is exactly representable in the
     // column's declared type of the given schema. Only integral columns
     // (INT32, INT64, DATE, TIMESTAMP) can lose information to the Java-style
     // narrowing in bind(), so only those are rejected; FLOAT and DOUBLE
-    // columns keep bind_literal's rounding semantics. Missing or non-FIELD
-    // columns are skipped: bind() reports the precise error for them.
+    // columns keep bind_literal's rounding semantics. Missing columns return
+    // E_COLUMN_NOT_EXIST and non-FIELD columns E_INVALID_ARG, matching what
+    // bind() reports for them.
     int check_exact_literals(TableSchema& schema) const;
 
     // Conservatively decides whether any row in a page can satisfy the filter.

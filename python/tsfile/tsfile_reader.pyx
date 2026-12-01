@@ -464,7 +464,7 @@ cdef class TsFileReaderPy:
             <PyObject*>source, &error_code)
         check_error(error_code)
 
-    def query_table(self, table_name : str, column_names : List[str],
+    def query_table(self, table_name : str, column_names,
                     start_time : int = INT64_MIN, end_time : int = INT64_MAX,
                     tag_filter = None, batch_size : int = 0,
                     field_filter = None) -> ResultSetPy:
@@ -486,13 +486,16 @@ cdef class TsFileReaderPy:
             values. The predicate is pushed down natively and disables the
             prepared-series cache for this query.
         :raises InvalidArgumentError: if column_names is empty.
+        :raises ValueError: if field_filter exceeds the 512-level limit.
         :return: query result handler.
         """
         cdef ResultSet result
         cdef TagFilterHandle c_tag_filter = NULL
         cdef FieldFilterHandle c_field_filter = NULL
         cdef ResultSetPy pyresult
-        # len() rather than truthiness so numpy arrays / pandas Index work.
+        # len() rather than truthiness so numpy arrays / pandas Index work;
+        # materialise once so unsized iterables (generators) keep working.
+        column_names = list(column_names)
         if len(column_names) == 0:
             raise InvalidArgumentError(
                 context="column_names must not be empty")
@@ -732,6 +735,8 @@ cdef class TsFileReaderPy:
         cdef FieldFilterHandle right = NULL
         cdef FieldFilterHandle inner = NULL
         cdef FieldFilterHandle out = NULL
+        cdef object inner_filter = None
+        cdef int inverted = 0
         cdef bytes table_bytes
         cdef bytes col_bytes
 
@@ -813,9 +818,21 @@ cdef class TsFileReaderPy:
                 tsfile_field_filter_free(left)
                 tsfile_field_filter_free(right)
         elif isinstance(field_filter, NotFieldFilter):
+            # Native negation is pushed into the leaves and preserves the tree
+            # height, so unwrap consecutive NOTs iteratively: no builder
+            # recursion, no depth charge, and an even count cancels out.
+            inverted = 0
+            inner_filter = field_filter
+            while isinstance(inner_filter, NotFieldFilter):
+                inverted ^= 1
+                inner_filter = inner_filter.filter
             try:
                 inner = self._build_c_field_filter(
-                    table_name, field_filter.filter, depth + 1)
+                    table_name, inner_filter, depth)
+                if not inverted:
+                    out = inner
+                    inner = NULL
+                    return out
                 out = tsfile_field_filter_not(inner)
                 inner = NULL
                 if out == NULL:
@@ -858,7 +875,7 @@ cdef class TsFileReaderPy:
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
-    def query_table_by_row(self, table_name : str, column_names : List[str],
+    def query_table_by_row(self, table_name : str, column_names,
                              offset : int = 0, limit : int = -1,
                              tag_filter = None, batch_size : int = 0,
                              field_filter = None
@@ -872,12 +889,15 @@ cdef class TsFileReaderPy:
             values, pushed down natively. OFFSET/LIMIT count accepted rows.
         :raises InvalidArgumentError: if column_names is empty or offset is
             negative.
+        :raises ValueError: if field_filter exceeds the 512-level limit.
         """
         cdef ResultSet result
         cdef TagFilterHandle c_tag_filter = NULL
         cdef FieldFilterHandle c_field_filter = NULL
         pyresult = ResultSetPy(self)
-        # len() rather than truthiness so numpy arrays / pandas Index work.
+        # len() rather than truthiness so numpy arrays / pandas Index work;
+        # materialise once so unsized iterables (generators) keep working.
+        column_names = list(column_names)
         if len(column_names) == 0:
             raise InvalidArgumentError(
                 context="column_names must not be empty")

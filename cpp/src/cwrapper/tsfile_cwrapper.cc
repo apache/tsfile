@@ -31,8 +31,6 @@
 #include <unistd.h>
 #endif
 
-#include <cctype>
-#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>

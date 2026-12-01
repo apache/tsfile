@@ -1216,6 +1216,8 @@ cdef ResultSet tsfile_reader_query_tree_by_row_c(TsFileReader reader,
     cdef ErrorCode code = 0
 
     if device_ids_c == NULL or measurement_names_c == NULL:
+        free(device_ids_c)
+        free(measurement_names_c)
         raise MemoryError("Failed to allocate memory for tree by-row query arrays")
     memset(device_ids_c, 0, sizeof(char *) * device_num)
     memset(measurement_names_c, 0, sizeof(char *) * measurement_num)

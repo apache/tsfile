@@ -70,15 +70,17 @@ int TableQueryExecutor::query(const std::string& table_name,
     }
     if (auto* aligned_filter =
             dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
+        if (!aligned_filter->is_valid()) {
+            return common::E_INVALID_ARG;
+        }
         // The filter may have been created against another schema; reject
         // literals that the queried schema would silently narrow.
         ret = aligned_filter->check_exact_literals(*table_schema);
         if (ret != common::E_OK) {
             return ret;
         }
-        ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
-                                               *aligned_filter, *table_schema)
-                                         : common::E_INVALID_ARG;
+        ret =
+            column_mapping->add_filter_columns(*aligned_filter, *table_schema);
         if (ret != common::E_OK) {
             return ret;
         }
@@ -159,15 +161,17 @@ int TableQueryExecutor::query(const std::string& table_name,
     }
     if (auto* aligned_filter =
             dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
+        if (!aligned_filter->is_valid()) {
+            return common::E_INVALID_ARG;
+        }
         // The filter may have been created against another schema; reject
         // literals that the queried schema would silently narrow.
         ret = aligned_filter->check_exact_literals(*table_schema);
         if (ret != common::E_OK) {
             return ret;
         }
-        ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
-                                               *aligned_filter, *table_schema)
-                                         : common::E_INVALID_ARG;
+        ret =
+            column_mapping->add_filter_columns(*aligned_filter, *table_schema);
         if (ret != common::E_OK) {
             return ret;
         }
@@ -208,13 +212,15 @@ int TableQueryExecutor::query_on_tree(
     const std::vector<std::string>& tag_columns,
     const std::vector<std::string>& field_columns, Filter* time_filter,
     ResultSet*& ret_qds) {
+    // Adopt the time filter immediately so every error return and any
+    // exception frees it unless it is handed to the block reader below.
+    std::unique_ptr<Filter> time_filter_guard(time_filter);
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
     int ret = common::E_OK;
     ret_qds = nullptr;
     TsFileMeta* file_meta = nullptr;
     if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_meta))) {
-        delete time_filter;
         return ret;
     }
     std::unordered_set<MetaIndexNode*> table_inodes;
@@ -222,7 +228,6 @@ int TableQueryExecutor::query_on_tree(
         MetaIndexNode* table_inode = nullptr;
         if (RET_FAIL(file_meta->get_table_metaindex_node(
                 device->get_table_name(), table_inode))) {
-            delete time_filter;
             return ret;
         }
         table_inodes.insert(table_inode);
@@ -304,11 +309,14 @@ int TableQueryExecutor::query_on_tree(
             tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
                 new DeviceOrderedTsBlockReader(
                     std::move(device_task_iterator), meta_data_querier_,
-                    block_size_, tsfile_io_reader_, time_filter, nullptr));
+                    block_size_, tsfile_io_reader_, time_filter_guard.get(),
+                    nullptr));
+            // Ownership moves to the reader only after it is constructed.
+            time_filter_guard.release();
             break;
         case TableQueryOrdering::TIME:
         default:
-            ret = common::E_UNSUPPORTED_ORDER;
+            return common::E_UNSUPPORTED_ORDER;
     }
     assert(tsblock_reader != nullptr);
     ret_qds = new TableResultSet(std::move(tsblock_reader),

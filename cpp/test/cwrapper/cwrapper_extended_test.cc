@@ -691,7 +691,8 @@ TEST(CWrapperExtendedTest, FieldFilterSelectsRowsAndComposes) {
     free_tsfile_result_set(&paged);
 
     // OFFSET carries across devices: skipping 5 accepted rows lands on the
-    // second device (a per-device reset would return 8 rows here).
+    // second device. A per-device reset would return 0 rows here, and
+    // ignoring OFFSET entirely would return all 8.
     ResultSet crossed = tsfile_reader_query_table_by_row_with_filters(
         reader, kTableName, columns.data(), static_cast<int>(columns.size()), 5,
         -1, nullptr, int_ge_one_filter, 0, &err);
@@ -824,6 +825,25 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
     ASSERT_NE(nullptr, aliased);
     EXPECT_EQ(nullptr, tsfile_field_filter_or(aliased, aliased));
 
+    // A handle from the TAG family is rejected and consumed.
+    TagFilterHandle tag_a =
+        tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
+    ASSERT_NE(nullptr, tag_a);
+    FieldFilterHandle field_for_family = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                          reader, kTableName, "INT32", FIELD_FILTER_EQ,
+                          &int_value, &field_for_family));
+    ASSERT_NE(nullptr, field_for_family);
+    EXPECT_EQ(nullptr, tsfile_field_filter_and(tag_a, field_for_family));
+    TagFilterHandle tag_b =
+        tsfile_tag_filter_eq(reader, kTableName, "TAG", "devB");
+    ASSERT_NE(nullptr, tag_b);
+    EXPECT_EQ(nullptr, tsfile_field_filter_not(tag_b));
+    TagFilterHandle tag_c =
+        tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
+    ASSERT_NE(nullptr, tag_c);
+    tsfile_field_filter_free(tag_c);  // safe through the virtual destructor
+
     // Integral boundaries: exact edges pass, one step beyond is rejected.
     FieldFilterValue int32_max{};
     int32_max.type = FIELD_FILTER_VALUE_DOUBLE;
@@ -948,9 +968,9 @@ TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
     ASSERT_NE(nullptr, reader);
     CStrArray columns(kTableColumns);
 
-    FieldFilterValue zero{};
-    zero.type = FIELD_FILTER_VALUE_INT64;
-    zero.int64_value = 0;
+    FieldFilterValue threshold{};
+    threshold.type = FIELD_FILTER_VALUE_INT64;
+    threshold.int64_value = 3;  // selects rows 3 and 4 of each device
 
     auto build_chain = [&](int leaves) {
         FieldFilterHandle chain = nullptr;
@@ -958,7 +978,7 @@ TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
             FieldFilterHandle leaf = nullptr;
             EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
                                   reader, kTableName, "INT32",
-                                  FIELD_FILTER_GTEQ, &zero, &leaf));
+                                  FIELD_FILTER_GTEQ, &threshold, &leaf));
             chain =
                 chain == nullptr ? leaf : tsfile_field_filter_and(chain, leaf);
             EXPECT_NE(nullptr, chain);
@@ -966,34 +986,58 @@ TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
         return chain;
     };
 
-    // A 512-level tree is accepted, queryable, and negatable.
+    // A 512-level tree is accepted and queryable; the selective predicate
+    // makes the row count depend on the filter actually being evaluated.
     FieldFilterHandle chain = build_chain(512);
-    ASSERT_NE(nullptr, chain);
-    ResultSet deep = tsfile_query_table_with_filters(
-        reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
-        nullptr, chain, 0, &err);
-    ASSERT_EQ(RET_OK, err);
-    ASSERT_NE(nullptr, deep);
-    EXPECT_EQ(10, count_result_rows(deep, &err));
-    free_tsfile_result_set(&deep);
-    FieldFilterHandle negated = tsfile_field_filter_not(chain);
-    ASSERT_NE(nullptr, negated);
-    tsfile_field_filter_free(negated);
+    EXPECT_NE(nullptr, chain);
+    if (chain != nullptr) {
+        ResultSet deep = tsfile_query_table_with_filters(
+            reader, kTableName, columns.data(), columns.size(), 0, 100, 0, -1,
+            nullptr, chain, 0, &err);
+        EXPECT_EQ(RET_OK, err);
+        if (deep != nullptr) {
+            EXPECT_EQ(4, count_result_rows(deep, &err));
+            free_tsfile_result_set(&deep);
+        }
+
+        // Negation preserves height, so a 512-level tree stays negatable and
+        // the negated tree is still evaluated.
+        FieldFilterHandle negated = tsfile_field_filter_not(chain);
+        EXPECT_NE(nullptr, negated);
+        if (negated != nullptr) {
+            ResultSet inverted = tsfile_query_table_with_filters(
+                reader, kTableName, columns.data(), columns.size(), 0, 100, 0,
+                -1, nullptr, negated, 0, &err);
+            EXPECT_EQ(RET_OK, err);
+            if (inverted != nullptr) {
+                EXPECT_EQ(6, count_result_rows(inverted, &err));
+                free_tsfile_result_set(&inverted);
+            }
+            tsfile_field_filter_free(negated);
+        }
+    }
 
     // One more composition exceeds the limit; both inputs are consumed.
     chain = build_chain(512);
-    ASSERT_NE(nullptr, chain);
-    FieldFilterHandle extra_leaf = nullptr;
-    ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
-                          reader, kTableName, "INT32", FIELD_FILTER_GTEQ, &zero,
-                          &extra_leaf));
-    ASSERT_NE(nullptr, extra_leaf);
-    EXPECT_EQ(nullptr, tsfile_field_filter_and(chain, extra_leaf));
+    EXPECT_NE(nullptr, chain);
+    if (chain != nullptr) {
+        FieldFilterHandle extra_leaf = nullptr;
+        EXPECT_EQ(RET_OK, tsfile_field_filter_create_checked(
+                              reader, kTableName, "INT32", FIELD_FILTER_GTEQ,
+                              &threshold, &extra_leaf));
+        if (extra_leaf != nullptr) {
+            EXPECT_EQ(nullptr, tsfile_field_filter_and(chain, extra_leaf));
+        } else {
+            tsfile_field_filter_free(chain);
+        }
+    }
 
     // An aliased pair is rejected and freed once (ASan-verified).
     chain = build_chain(1);
-    ASSERT_NE(nullptr, chain);
-    EXPECT_EQ(nullptr, tsfile_field_filter_and(chain, chain));
+    EXPECT_NE(nullptr, chain);
+    if (chain != nullptr) {
+        EXPECT_EQ(nullptr, tsfile_field_filter_and(chain, chain));
+    }
 
     tsfile_reader_close(reader);
     std::remove(path.c_str());

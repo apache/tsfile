@@ -24,13 +24,17 @@ A ``FieldFilter`` selects table rows by the values of FIELD columns. Pass it as
 query executor. Comparison filters never match NULL cells -- use
 :func:`field_is_null` / :func:`field_is_not_null` for NULL checks.
 
-Values may be ``bool``, ``int`` (64-bit range), ``float`` or ``str``. Numeric
-literals are compared in the column's declared numeric type; a string literal
-needs a string-like FIELD column and vice versa. On integral columns
-(INT32/INT64/DATE/TIMESTAMP), literals the column type cannot represent
-exactly -- a fractional, NaN/inf or out-of-range value -- raise
-``TypeMismatchError`` instead of being silently narrowed. On FLOAT/DOUBLE
-columns the literal is converted to the column type.
+Values may be ``bool``, ``int`` (64-bit range), ``float`` or ``str``. A bool
+literal binds only to a BOOLEAN column; a string literal needs a string-like
+FIELD column. INT64 and DOUBLE literals are compared in the column's declared
+numeric type: on integral columns (INT32/INT64/DATE/TIMESTAMP), literals the
+column type cannot represent exactly -- a fractional, NaN/inf or out-of-range
+value -- raise ``TypeMismatchError`` instead of being silently narrowed; on
+FLOAT/DOUBLE columns the literal is converted to the column type. Column-aware
+validation (types and exactness) happens when the filter is used in
+``query_table`` / ``query_table_by_row``, not when the filter object is built.
+Filter trees may be at most 512 levels deep; deeper trees raise ``ValueError``
+at query time.
 """
 
 from numbers import Integral, Real
