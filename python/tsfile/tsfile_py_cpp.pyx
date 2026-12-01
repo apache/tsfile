@@ -1150,31 +1150,9 @@ cdef bint tsfile_result_set_is_null_by_name_c(ResultSet result_set, object name)
 
 cdef ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
                                            int64_t start_time, int64_t end_time):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    memset(columns, 0, sizeof(char *) * column_num)
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table(reader, table_name_c, columns, column_num, start_time, end_time, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                free(<void *> columns[i])
-                columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return tsfile_query_table_with_filters_c(reader, table_name, column_list,
+        start_time, end_time, 0, -1, NULL, NULL, 0)
+
 
 cdef ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object column_list,
                                                    int64_t start_time, int64_t end_time):
@@ -1260,68 +1238,16 @@ cdef ResultSet tsfile_reader_query_table_by_row_c(TsFileReader reader,
                                                    int offset, int limit,
                                                    void* tag_filter,
                                                    int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef ErrorCode code = 0
+    return tsfile_reader_query_table_by_row_with_filters_c(reader, table_name,
+        column_list, offset, limit, tag_filter, NULL, batch_size)
 
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for table by-row query columns")
-    memset(columns, 0, sizeof(char *) * column_num)
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-
-        result = tsfile_reader_query_table_by_row(reader,
-                                                   table_name_c, columns, column_num,
-                                                   offset, limit, tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
 
 cdef ResultSet tsfile_reader_query_table_batch_c(TsFileReader reader, object table_name, object column_list,
                                                  int64_t start_time, int64_t end_time, void* tag_filter,
                                                  int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    memset(columns, 0, sizeof(char *) * column_num)
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_batch(reader, table_name_c, columns,
-                                          column_num, start_time, end_time,
-                                          tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return tsfile_query_table_with_filters_c(reader, table_name, column_list,
+        start_time, end_time, 0, -1, tag_filter, NULL, batch_size)
+
 
 cdef ResultSet tsfile_reader_query_paths_c(TsFileReader reader, object device_name, object sensor_list,
                                            int64_t start_time,
@@ -1358,97 +1284,55 @@ cdef ResultSet tsfile_reader_query_table_with_tag_filter_c(TsFileReader reader, 
                                                                object column_list, int64_t start_time,
                                                                int64_t end_time, void* tag_filter,
                                                                int batch_size):
+    return tsfile_query_table_with_filters_c(reader, table_name, column_list,
+        start_time, end_time, 0, -1, tag_filter, NULL, batch_size)
+
+
+cdef ResultSet _query_table(TsFileReader reader, object table_name, object column_list,
+                            bint by_row, int64_t start_time, int64_t end_time,
+                            int offset, int limit, void* tag_filter, void* field_filter,
+                            int batch_size):
     cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
+    cdef int count = len(column_list)
+    cdef bytes table = table_name.encode('utf-8')
+    cdef list names = [name.encode('utf-8') for name in column_list]
+    cdef char** columns = NULL
     cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    memset(columns, 0, sizeof(char *) * column_num)
+    cdef int i
+    if count:
+        columns = <char**> malloc(sizeof(char*) * count)
+        if columns == NULL:
+            raise MemoryError("Failed to allocate table query columns")
     try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_with_tag_filter(reader, table_name_c, columns, column_num,
-                                                     start_time, end_time, tag_filter, batch_size, &code)
+        for i in range(count):
+            columns[i] = <bytes>names[i]
+        if by_row:
+            result = tsfile_reader_query_table_by_row_with_filters(
+                reader, table, columns, count, offset, limit, tag_filter,
+                field_filter, batch_size, &code)
+        else:
+            result = tsfile_query_table_with_filters(
+                reader, table, columns, count, start_time, end_time, offset,
+                limit, tag_filter, field_filter, batch_size, &code)
         check_error(code)
         return result
     finally:
-        if columns != NULL:
-            for i in range(column_num):
-                free(<void *> columns[i])
-                columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+        free(columns)
 
 cdef ResultSet tsfile_query_table_with_filters_c(
         TsFileReader reader, object table_name, object column_list,
         int64_t start_time, int64_t end_time, int offset, int limit,
         void* tag_filter, void* field_filter, int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    memset(columns, 0, sizeof(char *) * column_num)
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_with_filters(
-            reader, table_name_c, columns, column_num, start_time, end_time,
-            offset, limit, tag_filter, field_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return _query_table(reader, table_name, column_list, False, start_time, end_time,
+                        offset, limit, tag_filter, field_filter, batch_size)
+
 
 cdef ResultSet tsfile_reader_query_table_by_row_with_filters_c(
         TsFileReader reader, object table_name, object column_list, int offset,
         int limit, void* tag_filter, void* field_filter, int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for table by-row query columns")
-    memset(columns, 0, sizeof(char *) * column_num)
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_reader_query_table_by_row_with_filters(
-            reader, table_name_c, columns, column_num, offset, limit,
-            tag_filter, field_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return _query_table(reader, table_name, column_list, True, 0, 0,
+                        offset, limit, tag_filter, field_filter, batch_size)
+
 
 cdef object get_table_schema(TsFileReader reader, object table_name):
     cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)

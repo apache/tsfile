@@ -166,18 +166,14 @@ int TsFileReader::open_source(std::unique_ptr<RandomAccessReadFile> read_file,
 unsigned char TsFileReader::get_file_version() const { return file_version_; }
 
 int TsFileReader::ensure_table_query_executor(int batch_size) {
-    if (table_query_executor_ != nullptr &&
-        table_query_executor_batch_size_ == batch_size) {
-        return E_OK;
+    if (batch_size < 0) batch_size = 0;
+    if (table_query_executor_ == nullptr) {
+        table_query_executor_ =
+            new TableQueryExecutor(read_file_.get(), batch_size);
+    } else if (table_query_executor_batch_size_ != batch_size) {
+        // Active result sets borrow this executor's metadata and I/O readers.
+        table_query_executor_->set_batch_size(batch_size);
     }
-
-    if (table_query_executor_ != nullptr) {
-        delete table_query_executor_;
-        table_query_executor_ = nullptr;
-    }
-
-    table_query_executor_ =
-        new TableQueryExecutor(read_file_.get(), batch_size);
     table_query_executor_batch_size_ = batch_size;
     return E_OK;
 }

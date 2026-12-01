@@ -590,10 +590,44 @@ class TestFieldFilterErrors:
                     reader.query_table_by_row(
                         TABLE_NAME, COLUMN_NAMES, offset=-1, field_filter=field_filter
                     )
-                with pytest.raises(InvalidArgumentError):
-                    reader.query_table_by_row(TABLE_NAME, [], field_filter=field_filter)
-                with pytest.raises(InvalidArgumentError):
-                    reader.query_table(TABLE_NAME, [], field_filter=field_filter)
+
+    @pytest.mark.parametrize("by_row", [False, True])
+    @pytest.mark.parametrize("batch_size", [-1, 0, 3])
+    def test_time_only_projection(self, by_row, batch_size):
+        with TsFileReader(TSFILE_PATH) as reader:
+            query = reader.query_table_by_row if by_row else reader.query_table
+            for predicate, expected in [
+                (None, range(20)),
+                (field_gt("value", 16), range(17, 20)),
+            ]:
+                with query(
+                    TABLE_NAME, iter(()), field_filter=predicate, batch_size=batch_size
+                ) as result:
+                    times = []
+                    if batch_size > 0:
+                        while (batch := result.read_arrow_batch()) is not None:
+                            assert batch.num_columns == 1
+                            times.extend(batch.column(0).to_pylist())
+                    else:
+                        while result.next():
+                            times.append(result.get_value_by_index(1))
+                    assert sorted(times) == list(expected)
+
+    def test_active_results_keep_their_batch_mode(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            with reader.query_table(TABLE_NAME, ["value"], batch_size=-1) as rows:
+                with reader.query_table_by_row(
+                    TABLE_NAME,
+                    ["value"],
+                    batch_size=2,
+                    field_filter=field_gt("value", 16),
+                ) as batches:
+                    assert rows.next()
+                    assert sum(1 for _ in iter(rows.next, False)) == 19
+                    values = []
+                    while (batch := batches.read_arrow_batch()) is not None:
+                        values.extend(batch.column("value").to_pylist())
+                    assert sorted(values) == [17, 18, 19]
 
 
 class TestFieldFilterCoverage:
@@ -663,5 +697,3 @@ class TestFieldFilterCoverage:
                         while result.next():
                             rows += 1
                     assert rows == 20
-            with pytest.raises(InvalidArgumentError):
-                reader.query_table(TABLE_NAME, iter(()))

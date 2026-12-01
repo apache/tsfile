@@ -810,8 +810,7 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
                                    &null_string, &handle));
     EXPECT_EQ(nullptr, handle);
 
-    // A NULL sibling consumes the other handle; an aliased pair is rejected
-    // and freed once (ASan verifies both).
+    // Rejected compositions leave every distinct input with the caller.
     FieldFilterHandle null_sibling = nullptr;
     ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
                           reader, kTableName, "INT32", FIELD_FILTER_EQ,
@@ -820,7 +819,7 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
     FieldFilterHandle null_result =
         tsfile_field_filter_and(null_sibling, nullptr);
     EXPECT_EQ(nullptr, null_result);
-    tsfile_field_filter_free(null_result);
+    tsfile_field_filter_free(null_sibling);
     FieldFilterHandle aliased = nullptr;
     ASSERT_EQ(RET_OK, tsfile_field_filter_create_checked(
                           reader, kTableName, "INT32", FIELD_FILTER_EQ,
@@ -828,9 +827,9 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
     ASSERT_NE(nullptr, aliased);
     FieldFilterHandle alias_result = tsfile_field_filter_or(aliased, aliased);
     EXPECT_EQ(nullptr, alias_result);
-    tsfile_field_filter_free(alias_result);
+    tsfile_field_filter_free(aliased);
 
-    // A handle from the TAG family is rejected and consumed.
+    // A handle from the TAG family remains owned by its caller.
     TagFilterHandle tag_a =
         tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
     ASSERT_NE(nullptr, tag_a);
@@ -842,13 +841,14 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
     FieldFilterHandle wrong_family =
         tsfile_field_filter_and(tag_a, field_for_family);
     EXPECT_EQ(nullptr, wrong_family);
-    tsfile_field_filter_free(wrong_family);
+    tsfile_tag_filter_free(tag_a);
+    tsfile_field_filter_free(field_for_family);
     TagFilterHandle tag_b =
         tsfile_tag_filter_eq(reader, kTableName, "TAG", "devB");
     ASSERT_NE(nullptr, tag_b);
     FieldFilterHandle wrong_not = tsfile_field_filter_not(tag_b);
     EXPECT_EQ(nullptr, wrong_not);
-    tsfile_field_filter_free(wrong_not);
+    tsfile_tag_filter_free(tag_b);
     TagFilterHandle tag_d =
         tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
     ASSERT_NE(nullptr, tag_d);
@@ -859,7 +859,8 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
     ASSERT_NE(nullptr, field_for_or);
     FieldFilterHandle wrong_or = tsfile_field_filter_or(tag_d, field_for_or);
     EXPECT_EQ(nullptr, wrong_or);
-    tsfile_field_filter_free(wrong_or);
+    tsfile_tag_filter_free(tag_d);
+    tsfile_field_filter_free(field_for_or);
     TagFilterHandle tag_c =
         tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
     ASSERT_NE(nullptr, tag_c);
@@ -962,7 +963,7 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
                            0, 100, -1, -1, nullptr, nullptr, 0, &err));
     EXPECT_EQ(RET_INVALID_ARG, err);
     EXPECT_EQ(nullptr, tsfile_query_table_with_filters(
-                           reader, kTableName, columns.data(), 0, 0, 100, 0, -1,
+                           reader, kTableName, nullptr, 1, 0, 100, 0, -1,
                            nullptr, nullptr, 0, &err));
     EXPECT_EQ(RET_INVALID_ARG, err);
     EXPECT_EQ(nullptr, tsfile_reader_query_table_by_row_with_filters(
@@ -971,7 +972,7 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
                            nullptr, 0, &err));
     EXPECT_EQ(RET_INVALID_ARG, err);
     EXPECT_EQ(nullptr, tsfile_reader_query_table_by_row_with_filters(
-                           reader, kTableName, columns.data(), 0, 0, -1,
+                           reader, kTableName, columns.data(), -1, 0, -1,
                            nullptr, nullptr, 0, &err));
     EXPECT_EQ(RET_INVALID_ARG, err);
 
@@ -1038,7 +1039,7 @@ TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
         }
     }
 
-    // One more composition exceeds the limit; both inputs are consumed.
+    // One more composition exceeds the limit; both inputs remain usable.
     chain = build_chain(512);
     EXPECT_NE(nullptr, chain);
     if (chain != nullptr) {
@@ -1050,10 +1051,9 @@ TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
             FieldFilterHandle over_limit =
                 tsfile_field_filter_and(chain, extra_leaf);
             EXPECT_EQ(nullptr, over_limit);
-            tsfile_field_filter_free(over_limit);
-        } else {
-            tsfile_field_filter_free(chain);
+            tsfile_field_filter_free(extra_leaf);
         }
+        tsfile_field_filter_free(chain);
     }
 
     // The right operand of a composition is depth-checked as well.
@@ -1068,19 +1068,18 @@ TEST(CWrapperExtendedTest, FieldFilterDepthLimit) {
             FieldFilterHandle right_deep =
                 tsfile_field_filter_or(left_leaf, chain);
             EXPECT_EQ(nullptr, right_deep);
-            tsfile_field_filter_free(right_deep);
-        } else {
-            tsfile_field_filter_free(chain);
+            tsfile_field_filter_free(left_leaf);
         }
+        tsfile_field_filter_free(chain);
     }
 
-    // An aliased pair is rejected and freed once (ASan-verified).
+    // An aliased pair is rejected; the caller still owns one handle.
     chain = build_chain(1);
     EXPECT_NE(nullptr, chain);
     if (chain != nullptr) {
         FieldFilterHandle alias_result = tsfile_field_filter_and(chain, chain);
         EXPECT_EQ(nullptr, alias_result);
-        tsfile_field_filter_free(alias_result);
+        tsfile_field_filter_free(chain);
     }
 
     tsfile_reader_close(reader);

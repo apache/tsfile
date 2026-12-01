@@ -70,7 +70,9 @@ _PREPARED_CACHE_MAX_COLUMNS = 16
 # The native clone()/bind() implementations recurse once per filter-tree level
 # and the builder here recurses too, so depth is capped instead of being able
 # to overflow the C stack.
-_MAX_FIELD_FILTER_DEPTH = 512
+cdef extern from "reader/filter/aligned_field_filter.h":
+    enum:
+        _MAX_FIELD_FILTER_DEPTH "storage::AlignedFieldFilter::MAX_HEIGHT"
 
 cdef FieldFilterHandle _make_field_comparison(
         TsFileReader reader, bytes table_bytes, bytes column_bytes, int op,
@@ -118,10 +120,6 @@ cdef class ResultSetPy:
     # Tag filter handle owned by this result set (freed on close).
     cdef TagFilterHandle _tag_filter_handle
 
-    # Field filter handle owned by this result set (freed on close). The native
-    # query receives a copy, so the handle can be released with the result.
-    cdef FieldFilterHandle _field_filter_handle
-
     # ResultSet is valid or not, if the reader is closed, valid will be False.
     cdef object valid
     # The reader
@@ -135,7 +133,6 @@ cdef class ResultSetPy:
         self.tsfile_reader = weakref.ref(tsfile_reader)
         self.is_tree = is_tree
         self._tag_filter_handle = NULL
-        self._field_filter_handle = NULL
 
     cdef init_c(self, ResultSet result, object device_name):
         """
@@ -375,10 +372,6 @@ cdef class ResultSetPy:
             tsfile_tag_filter_free(self._tag_filter_handle)
             self._tag_filter_handle = NULL
 
-        if self._field_filter_handle != NULL:
-            tsfile_field_filter_free(self._field_filter_handle)
-            self._field_filter_handle = NULL
-
         if self.tsfile_reader is not None:
             reader = self.tsfile_reader()
             if reader is not None:
@@ -485,7 +478,7 @@ cdef class TsFileReaderPy:
         :param field_filter: Optional FieldFilter to filter by FIELD column
             values. The predicate is pushed down natively and disables the
             prepared-series cache for this query.
-        :raises InvalidArgumentError: if column_names is empty.
+        :param column_names: Projected columns. An empty sequence selects only time.
         :raises ValueError: if field_filter exceeds the 512-level height limit.
         :return: query result handler.
         """
@@ -493,12 +486,7 @@ cdef class TsFileReaderPy:
         cdef TagFilterHandle c_tag_filter = NULL
         cdef FieldFilterHandle c_field_filter = NULL
         cdef ResultSetPy pyresult
-        # len() rather than truthiness so numpy arrays / pandas Index work;
-        # materialise once so unsized iterables (generators) keep working.
         column_names = list(column_names)
-        if len(column_names) == 0:
-            raise InvalidArgumentError(
-                context="column_names must not be empty")
         if (self._prepared_query_cache_size > 0 and batch_size > 0
                 and 0 < len(column_names) < _PREPARED_CACHE_MAX_COLUMNS
                 and tag_filter is not None and field_filter is None):
@@ -533,23 +521,13 @@ cdef class TsFileReaderPy:
         if field_filter is not None:
             c_field_filter = self._build_c_field_filter(
                 table_name.lower(), field_filter, 0)
-        pyresult._field_filter_handle = c_field_filter
-        if field_filter is not None:
+        try:
             result = tsfile_query_table_with_filters_c(
                 self.reader, table_name.lower(),
-                [column_name.lower() for column_name in column_names],
-                start_time, end_time, 0, -1, c_tag_filter, c_field_filter,
-                batch_size)
-        elif batch_size <= 0:
-            result = tsfile_reader_query_table_with_tag_filter_c(
-                self.reader, table_name.lower(),
-                [column_name.lower() for column_name in column_names],
-                start_time, end_time, c_tag_filter, batch_size)
-        else:
-            result = tsfile_reader_query_table_batch_c(
-                self.reader, table_name.lower(),
-                [column_name.lower() for column_name in column_names],
-                start_time, end_time, c_tag_filter, batch_size)
+                [column.lower() for column in column_names],
+                start_time, end_time, 0, -1, c_tag_filter, c_field_filter, batch_size)
+        finally:
+            tsfile_field_filter_free(c_field_filter)
         pyresult.init_c(result, table_name)
         self.activate_result_set_list.add(pyresult)
         return pyresult
@@ -769,16 +747,16 @@ cdef class TsFileReaderPy:
                     ComparisonFieldFilter.LTEQ,
                     field_filter.upper, field_filter.upper_type)
                 handle = tsfile_field_filter_and(left, right)
-                left = NULL
-                right = NULL
                 if handle == NULL:
                     raise MemoryError("Unable to allocate BETWEEN field filter")
+                left = NULL
+                right = NULL
                 if field_filter.is_not:
                     out = tsfile_field_filter_not(handle)
-                    handle = NULL
                     if out == NULL:
                         raise MemoryError(
                             "Unable to allocate NOT BETWEEN field filter")
+                    handle = NULL
                 else:
                     out = handle
                     handle = NULL
@@ -787,32 +765,20 @@ cdef class TsFileReaderPy:
                 tsfile_field_filter_free(left)
                 tsfile_field_filter_free(right)
                 tsfile_field_filter_free(handle)
-        elif isinstance(field_filter, AndFieldFilter):
+        elif isinstance(field_filter, (AndFieldFilter, OrFieldFilter)):
             try:
                 left = self._build_c_field_filter(
                     table_name, field_filter.left, depth + 1)
                 right = self._build_c_field_filter(
                     table_name, field_filter.right, depth + 1)
-                out = tsfile_field_filter_and(left, right)
-                left = NULL
-                right = NULL
+                if isinstance(field_filter, AndFieldFilter):
+                    out = tsfile_field_filter_and(left, right)
+                else:
+                    out = tsfile_field_filter_or(left, right)
                 if out == NULL:
                     raise MemoryError("Unable to allocate compound field filter")
-                return out
-            finally:
-                tsfile_field_filter_free(left)
-                tsfile_field_filter_free(right)
-        elif isinstance(field_filter, OrFieldFilter):
-            try:
-                left = self._build_c_field_filter(
-                    table_name, field_filter.left, depth + 1)
-                right = self._build_c_field_filter(
-                    table_name, field_filter.right, depth + 1)
-                out = tsfile_field_filter_or(left, right)
                 left = NULL
                 right = NULL
-                if out == NULL:
-                    raise MemoryError("Unable to allocate compound field filter")
                 return out
             finally:
                 tsfile_field_filter_free(left)
@@ -839,9 +805,9 @@ cdef class TsFileReaderPy:
                     inner = NULL
                     return out
                 out = tsfile_field_filter_not(inner)
-                inner = NULL
                 if out == NULL:
                     raise MemoryError("Unable to allocate compound field filter")
+                inner = NULL
                 return out
             finally:
                 tsfile_field_filter_free(inner)
@@ -895,8 +861,8 @@ cdef class TsFileReaderPy:
         :param tag_filter: Optional TagFilter to filter by TAG column values.
         :param field_filter: Optional FieldFilter to filter by FIELD column
             values, pushed down natively. OFFSET/LIMIT count accepted rows.
-        :raises InvalidArgumentError: if column_names is empty or offset is
-            negative.
+        :param column_names: Projected columns. An empty sequence selects only time.
+        :raises InvalidArgumentError: if offset is negative.
         :raises ValueError: if field_filter exceeds the 512-level height
             limit.
         """
@@ -904,12 +870,7 @@ cdef class TsFileReaderPy:
         cdef TagFilterHandle c_tag_filter = NULL
         cdef FieldFilterHandle c_field_filter = NULL
         pyresult = ResultSetPy(self)
-        # len() rather than truthiness so numpy arrays / pandas Index work;
-        # materialise once so unsized iterables (generators) keep working.
         column_names = list(column_names)
-        if len(column_names) == 0:
-            raise InvalidArgumentError(
-                context="column_names must not be empty")
         if offset < 0:
             raise InvalidArgumentError(
                 context=f"offset must be >= 0, got {offset}")
@@ -919,16 +880,13 @@ cdef class TsFileReaderPy:
         if field_filter is not None:
             c_field_filter = self._build_c_field_filter(
                 table_name.lower(), field_filter, 0)
-        pyresult._field_filter_handle = c_field_filter
-        if field_filter is not None:
+        try:
             result = tsfile_reader_query_table_by_row_with_filters_c(
                 self.reader, table_name.lower(),
-                [column_name.lower() for column_name in column_names],
+                [column.lower() for column in column_names],
                 offset, limit, c_tag_filter, c_field_filter, batch_size)
-        else:
-            result = tsfile_reader_query_table_by_row_c(self.reader, table_name.lower(),
-                                                          [column_name.lower() for column_name in column_names],
-                                                          offset, limit, c_tag_filter, batch_size)
+        finally:
+            tsfile_field_filter_free(c_field_filter)
         pyresult.init_c(result, table_name)
         self.activate_result_set_list.add(pyresult)
         return pyresult

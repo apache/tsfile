@@ -53,6 +53,10 @@ class TableQueryExecutor {
         tsfile_io_reader_->init(read_file);
         meta_data_querier_ = new MetadataQuerier(tsfile_io_reader_);
         table_query_ordering_ = TableQueryOrdering::DEVICE;
+        set_batch_size(batch_size);
+    }
+    // Readers copy the block size and return mode when a query is created.
+    void set_batch_size(int batch_size) {
         if (batch_size <= 0) {
             block_size_ = 1024;
             return_mode_ = RETURN_ROW;

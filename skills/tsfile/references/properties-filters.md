@@ -89,12 +89,13 @@ comparison also excludes NULL cells.
   `TypeMismatchError` instead of being narrowed. String literals require a
   string-like column and raise `TypeMismatchError` otherwise. `None` is
   rejected -- use the IS NULL predicates. A `field_filter` disables the
-  prepared-series cache for that query.
+  prepared-series cache for that query. An empty projection returns only
+  timestamps, including when a FIELD predicate is supplied.
 - C wrapper: build handles with `tsfile_field_filter_create_checked`,
-  compose with `tsfile_field_filter_and` / `_or` / `_not` (each consumes its
-  non-NULL inputs whether or not it succeeds -- unlike the TAG API, which keeps
-  them on failure -- and requires distinct handles), and release the result
-  with `tsfile_field_filter_free`. `and`/`or` reject an operand at 512 levels
+  compose with `tsfile_field_filter_and` / `_or` / `_not` and release the result
+  with `tsfile_field_filter_free`. As with TAG, a successful composition takes
+  ownership of its inputs. On failure the caller retains each handle. Binary
+  operands must be distinct. `and`/`or` reject an operand at 512 levels
   (the result would be 513 deep); `not` accepts a 512-level tree because
   negation preserves its height. The Python builder applies the same height
   limit and raises `ValueError` for deeper trees. Pass TAG and FIELD handles

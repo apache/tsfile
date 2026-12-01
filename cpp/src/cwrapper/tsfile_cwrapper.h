@@ -987,10 +987,11 @@ ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
 /**
  * @brief Query table data with TAG and FIELD filters.
  *
- * Both filters are optional. FIELD predicates are pushed down into the table
- * query executor: aligned devices use batch/page evaluation, non-aligned
- * devices evaluate merged rows. FIELD comparisons never match NULL values;
- * use FIELD_FILTER_IS_NULL / FIELD_FILTER_IS_NOT_NULL for that.
+ * An empty projection returns only timestamps. Both filters are optional. FIELD
+ * predicates are pushed down into the table query executor: aligned devices use
+ * batch/page evaluation, non-aligned devices evaluate merged rows. FIELD
+ * comparisons never match NULL values; use FIELD_FILTER_IS_NULL /
+ * FIELD_FILTER_IS_NOT_NULL for that.
  *
  * @param start_time [in] Inclusive lower time bound.
  * @param end_time [in] Inclusive upper time bound.
@@ -1424,21 +1425,12 @@ ResultSet tsfile_query_table_with_tag_filter(
 // comparison never matches NULL; use FIELD_FILTER_IS_NULL /
 // FIELD_FILTER_IS_NOT_NULL for NULL checks.
 //
-// Ownership: every create/compose function returns an owning handle. Free it
-// with tsfile_field_filter_free(). The and/or/not functions CONSUME their
-// inputs on every path: non-NULL inputs are freed even when the call fails
-// (wrong handle family, too-deep operand, allocation failure), and an aliased
-// pair (the same handle passed twice) is rejected and freed once. This differs
-// from the TAG API above, which keeps the inputs when composition fails.
-// Inputs must be distinct handles and must not be reused after the call.
-// Query functions borrow the handle and copy it before execution, so a handle
-// may be reused and must be freed by the caller.
-//
-// Only FIELD handles are accepted by the compose functions: a handle from the
-// TAG family (or any other non-FIELD filter) is rejected and consumed. and/or
-// reject an operand at 512 levels (the result would be 513 deep); NOT accepts
-// a tree of 512 levels because negation preserves its height. A composed tree
-// may therefore reach 512 levels.
+// Each successful create/compose returns an owning handle. As with TAG,
+// and/or/not take ownership of their inputs only on success. On failure the
+// caller retains every input. Binary operands must be distinct FIELD handles.
+// Query functions borrow the FIELD handle and copy it before execution.
+// and/or reject trees whose combined height would exceed 512 levels. NOT
+// preserves height.
 
 /**
  * @brief FIELD filter comparison operators.
@@ -1518,9 +1510,8 @@ ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
 /**
  * @brief Logical AND of two FIELD filters.
  *
- * Takes ownership of both inputs; the caller must not free them afterwards.
- * Returns a new filter that owns them directly. Returns NULL on failure
- * (the inputs are consumed either way).
+ * Takes ownership of both inputs on success. Returns NULL on failure;
+ * the caller still owns the inputs.
  */
 FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
                                           FieldFilterHandle right);
@@ -1528,9 +1519,8 @@ FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
 /**
  * @brief Logical OR of two FIELD filters.
  *
- * Takes ownership of both inputs; the caller must not free them afterwards.
- * Returns a new filter that owns them directly. Returns NULL on failure
- * (the inputs are consumed either way).
+ * Takes ownership of both inputs on success. Returns NULL on failure;
+ * the caller still owns the inputs.
  */
 FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
                                          FieldFilterHandle right);
@@ -1538,9 +1528,8 @@ FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
 /**
  * @brief Logical NOT of a FIELD filter.
  *
- * Takes ownership of the input; the caller must not free it afterwards.
- * Returns a new filter that owns it directly. Returns NULL on failure (the
- * input is consumed either way). A negated comparison never matches NULL
+ * Takes ownership of the input on success. Returns NULL on failure;
+ * the caller still owns the input. A negated comparison never matches NULL
  * rows; NOT(IS NOT NULL) becomes IS NULL and does match them.
  */
 FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter);

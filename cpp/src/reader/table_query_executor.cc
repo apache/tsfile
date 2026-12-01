@@ -23,108 +23,12 @@
 
 namespace storage {
 
-// FIELD filter trees deeper than this are rejected by every entry point
-// (C wrapper, Cython builder and this executor): the recursive clone()/bind()/
-// is_valid() traversals would otherwise overflow the stack.
-constexpr int kMaxFieldFilterHeight = 512;
-
 int TableQueryExecutor::query(const std::string& table_name,
                               const std::vector<std::string>& columns,
                               Filter* time_filter, Filter* tag_filter,
                               Filter* field_filter, ResultSet*& ret_qds) {
-    // Adopt both filters immediately so every error return and any exception
-    // frees them unless they are handed to the block reader below.
-    std::unique_ptr<Filter> time_filter_guard(time_filter);
-    std::unique_ptr<Filter> field_filter_guard(field_filter);
-    int ret = common::E_OK;
-    TsFileMeta* file_metadata = nullptr;
-    ret_qds = nullptr;
-    if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_metadata))) {
-        return ret;
-    }
-    common::PageArena pa;
-    pa.init(512, common::MOD_TSFILE_READER);
-    MetaIndexNode* table_root = nullptr;
-    std::shared_ptr<TableSchema> table_schema;
-    // A schema-only table has no device-level index.  Resolve the schema
-    // first, then leave table_root null so DeviceMetaIterator yields an empty
-    // result set with the correct columns instead of reporting "table does
-    // not exist".
-    if (RET_FAIL(file_metadata->get_table_schema(table_name, table_schema))) {
-        ret_qds = nullptr;
-        return ret;
-    }
-    file_metadata->get_table_metaindex_node(table_name, table_root);
-    std::vector<std::string> lower_case_column_names(columns);
-    for (auto& column : lower_case_column_names) {
-        to_lowercase_inplace(column);
-    }
-    std::shared_ptr<ColumnMapping> column_mapping =
-        std::make_shared<ColumnMapping>();
-    for (size_t i = 0; i < lower_case_column_names.size(); ++i) {
-        column_mapping->add(lower_case_column_names[i], static_cast<int>(i),
-                            *table_schema);
-    }
-    std::vector<common::TSDataType> data_types;
-    data_types.reserve(lower_case_column_names.size());
-    for (size_t i = 0; i < lower_case_column_names.size(); ++i) {
-        auto ind = table_schema->find_column_index(lower_case_column_names[i]);
-        if (ind < 0) {
-            return common::E_COLUMN_NOT_EXIST;
-        }
-        data_types.push_back(table_schema->get_data_types()[ind]);
-    }
-    if (auto* aligned_filter =
-            dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
-        // Matches the C wrapper limit: deeper caller-built trees would
-        // overflow the recursive clone()/bind()/is_valid() traversals.
-        if (aligned_filter->height() > kMaxFieldFilterHeight) {
-            return common::E_INVALID_ARG;
-        }
-        if (!aligned_filter->is_valid()) {
-            return common::E_INVALID_ARG;
-        }
-        // The filter may have been created against another schema; reject
-        // literals that the queried schema would silently narrow.
-        ret = aligned_filter->check_exact_literals(*table_schema);
-        if (ret != common::E_OK) {
-            return ret;
-        }
-        ret =
-            column_mapping->add_filter_columns(*aligned_filter, *table_schema);
-        if (ret != common::E_OK) {
-            return ret;
-        }
-    }
-
-    auto device_task_iterator =
-        std::unique_ptr<DeviceTaskIterator>(new DeviceTaskIterator(
-            lower_case_column_names, table_root, column_mapping,
-            meta_data_querier_, tag_filter, table_schema));
-
-    std::unique_ptr<TsBlockReader> tsblock_reader;
-    switch (table_query_ordering_) {
-        case TableQueryOrdering::DEVICE:
-            tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
-                new DeviceOrderedTsBlockReader(
-                    std::move(device_task_iterator), meta_data_querier_,
-                    block_size_, tsfile_io_reader_, time_filter_guard.get(),
-                    field_filter_guard.get()));
-            // Ownership moves to the reader only after it is constructed, so a
-            // throwing allocation above cannot leak the filters.
-            time_filter_guard.release();
-            field_filter_guard.release();
-            break;
-        case TableQueryOrdering::TIME:
-        default:
-            ret_qds = nullptr;
-            return common::E_UNSUPPORTED_ORDER;
-    }
-    assert(tsblock_reader != nullptr);
-    ret_qds =
-        new TableResultSet(std::move(tsblock_reader), lower_case_column_names,
-                           data_types, return_mode_);
-    return ret;
+    return query(table_name, columns, time_filter, tag_filter, field_filter, 0,
+                 -1, ret_qds);
 }
 
 int TableQueryExecutor::query(const std::string& table_name,
@@ -174,7 +78,7 @@ int TableQueryExecutor::query(const std::string& table_name,
             dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
         // Matches the C wrapper limit: deeper caller-built trees would
         // overflow the recursive clone()/bind()/is_valid() traversals.
-        if (aligned_filter->height() > kMaxFieldFilterHeight) {
+        if (aligned_filter->height() > AlignedFieldFilter::MAX_HEIGHT) {
             return common::E_INVALID_ARG;
         }
         if (!aligned_filter->is_valid()) {

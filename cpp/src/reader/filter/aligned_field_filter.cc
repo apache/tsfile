@@ -369,51 +369,49 @@ AlignedFieldFilter::Ptr AlignedFieldFilter::or_filter(Ptr left, Ptr right) {
         new AlignedFieldFilter(Kind::OR, std::move(left), std::move(right)));
 }
 
-AlignedFieldFilter::Ptr AlignedFieldFilter::not_filter(Ptr child) {
-    return negate(std::move(child));
+AlignedFieldFilter::Ptr AlignedFieldFilter::adopt_binary(
+    bool conjunction, AlignedFieldFilter* left, AlignedFieldFilter* right) {
+    Ptr parent(new AlignedFieldFilter(conjunction ? Kind::AND : Kind::OR,
+                                      nullptr, nullptr));
+    parent->left_.reset(left);
+    parent->right_.reset(right);
+    return parent;
 }
 
-AlignedFieldFilter::Ptr AlignedFieldFilter::negate(Ptr node) {
-    if (node == nullptr) {
-        // Preserve the invalid operand so query validation cannot mistake
-        // this predicate for the optional "no FIELD filter" argument.
+AlignedFieldFilter::Ptr AlignedFieldFilter::not_filter(Ptr child) {
+    if (!child) {
         return Ptr(new AlignedFieldFilter(Kind::NOT, nullptr, nullptr));
     }
-    switch (node->kind_) {
-        case Kind::COMPARISON: {
-            // The literal type does not identify the column type: an integer
-            // constant can bind to a floating-point column. Preserve ordered
-            // negation until binding so NOT (NaN < 5) remains true, while NULL
-            // remains unknown. Equality can still flip its operator directly.
-            const bool ordered = node->compare_op_ == CompareOp::LT ||
-                                 node->compare_op_ == CompareOp::LE ||
-                                 node->compare_op_ == CompareOp::GT ||
-                                 node->compare_op_ == CompareOp::GE;
-            if (ordered) {
-                return Ptr(new AlignedFieldFilter(
-                    Kind::COMPARISON, node->column_, node->compare_op_,
-                    node->literal_, !node->negated_));
+    child->negate();
+    return child;
+}
+
+void AlignedFieldFilter::negate() noexcept {
+    switch (kind_) {
+        case Kind::COMPARISON:
+            // Ordered comparisons need explicit negation until binding, as
+            // flipping the operator changes the result for floating-point NaNs.
+            if (compare_op_ == CompareOp::EQ || compare_op_ == CompareOp::NE) {
+                compare_op_ = negate_comparison(compare_op_);
+            } else {
+                negated_ = !negated_;
             }
-            return Ptr(new AlignedFieldFilter(
-                Kind::COMPARISON, node->column_,
-                negate_comparison(node->compare_op_), node->literal_));
-        }
+            break;
         case Kind::IS_NULL:
-            return is_not_null(node->column_);
+            kind_ = Kind::IS_NOT_NULL;
+            break;
         case Kind::IS_NOT_NULL:
-            return is_null(node->column_);
-        case Kind::NOT:
-            // Only invalid markers remain after NOT pushdown. Repeated
-            // negation must preserve them instead of erasing an invalid tree.
-            return node;
+            kind_ = Kind::IS_NULL;
+            break;
         case Kind::AND:
-            return or_filter(negate(std::move(node->left_)),
-                             negate(std::move(node->right_)));
         case Kind::OR:
-            return and_filter(negate(std::move(node->left_)),
-                              negate(std::move(node->right_)));
+            kind_ = kind_ == Kind::AND ? Kind::OR : Kind::AND;
+            if (left_) left_->negate();
+            if (right_) right_->negate();
+            break;
+        case Kind::NOT:
+            break;  // Invalid operand marker.
     }
-    return node;
 }
 
 AlignedFieldFilter::Ptr AlignedFieldFilter::clone() const {

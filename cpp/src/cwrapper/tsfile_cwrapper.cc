@@ -843,15 +843,9 @@ ResultSet tsfile_query_table(TsFileReader reader, const char* table_name,
                              char** columns, uint32_t column_num,
                              Timestamp start_time, Timestamp end_time,
                              ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* table_result_set = nullptr;
-    std::vector<std::string> column_names;
-    for (uint32_t i = 0; i < column_num; i++) {
-        column_names.emplace_back(columns[i]);
-    }
-    *err_code = r->query(table_name, column_names, start_time, end_time,
-                         table_result_set);
-    return table_result_set;
+    return tsfile_query_table_with_filters(reader, table_name, columns,
+                                           column_num, start_time, end_time, 0,
+                                           -1, nullptr, nullptr, 0, err_code);
 }
 
 ResultSet tsfile_query_table_on_tree(TsFileReader reader, char** columns,
@@ -934,22 +928,9 @@ ResultSet tsfile_reader_query_table_by_row(
     TsFileReader reader, const char* table_name, char** column_names,
     int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
     int batch_size, ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* result_set = nullptr;
-
-    std::vector<std::string> columns;
-    if (column_names_len > 0) {
-        columns.reserve(static_cast<size_t>(column_names_len));
-    }
-    for (int i = 0; i < column_names_len; i++) {
-        const char* name = column_names[i];
-        columns.emplace_back(name == nullptr ? "" : std::string(name));
-    }
-
-    *err_code = r->queryByRow(
-        table_name == nullptr ? "" : table_name, columns, offset, limit,
-        result_set, static_cast<storage::Filter*>(tag_filter), batch_size);
-    return result_set;
+    return tsfile_reader_query_table_by_row_with_filters(
+        reader, table_name, column_names, column_names_len, offset, limit,
+        tag_filter, nullptr, batch_size, err_code);
 }
 
 ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
@@ -959,36 +940,14 @@ ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
                                     int offset, int limit,
                                     TagFilterHandle tag_filter, int batch_size,
                                     ERRNO* err_code) {
-    if (err_code == nullptr) {
+    // This checked API requires a projection and a nonnegative batch size.
+    if (column_names_len == 0 || batch_size < 0) {
+        if (err_code) *err_code = common::E_INVALID_ARG;
         return nullptr;
     }
-    *err_code = common::E_INVALID_ARG;
-    if (reader == nullptr || table_name == nullptr || column_names == nullptr ||
-        column_names_len == 0 || offset < 0 || batch_size < 0) {
-        return nullptr;
-    }
-    try {
-        std::vector<std::string> columns;
-        columns.reserve(column_names_len);
-        for (uint32_t i = 0; i < column_names_len; ++i) {
-            if (column_names[i] == nullptr) {
-                return nullptr;
-            }
-            columns.emplace_back(column_names[i]);
-        }
-        storage::ResultSet* result_set = nullptr;
-        const int normalized_limit = limit < 0 ? -1 : limit;
-        *err_code = static_cast<storage::TsFileReader*>(reader)->query(
-            table_name, columns, start_time, end_time, offset, normalized_limit,
-            result_set, static_cast<storage::Filter*>(tag_filter), batch_size);
-        return result_set;
-    } catch (const std::bad_alloc&) {
-        *err_code = common::E_OOM;
-        return nullptr;
-    } catch (...) {
-        *err_code = common::E_FILE_READ_ERR;
-        return nullptr;
-    }
+    return tsfile_query_table_with_filters(
+        reader, table_name, column_names, column_names_len, start_time,
+        end_time, offset, limit, tag_filter, nullptr, batch_size, err_code);
 }
 
 ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
@@ -996,16 +955,9 @@ ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
                                    Timestamp start_time, Timestamp end_time,
                                    TagFilterHandle tag_filter, int batch_size,
                                    ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* table_result_set = nullptr;
-    std::vector<std::string> column_names;
-    for (uint32_t i = 0; i < column_num; i++) {
-        column_names.emplace_back(columns[i]);
-    }
-    *err_code = r->query(table_name, column_names, start_time, end_time,
-                         table_result_set,
-                         static_cast<storage::Filter*>(tag_filter), batch_size);
-    return table_result_set;
+    return tsfile_query_table_with_filters(
+        reader, table_name, columns, column_num, start_time, end_time, 0, -1,
+        tag_filter, nullptr, batch_size, err_code);
 }
 
 bool tsfile_result_set_next(ResultSet result_set, ERRNO* err_code) {
@@ -2999,16 +2951,9 @@ ResultSet tsfile_query_table_with_tag_filter(
     TsFileReader reader, const char* table_name, char** columns,
     uint32_t column_num, Timestamp start_time, Timestamp end_time,
     TagFilterHandle tag_filter, int batch_size, ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* table_result_set = nullptr;
-    std::vector<std::string> column_names;
-    for (uint32_t i = 0; i < column_num; i++) {
-        column_names.emplace_back(columns[i]);
-    }
-    *err_code = r->query(table_name, column_names, start_time, end_time,
-                         table_result_set,
-                         static_cast<storage::Filter*>(tag_filter), batch_size);
-    return table_result_set;
+    return tsfile_query_table_with_filters(
+        reader, table_name, columns, column_num, start_time, end_time, 0, -1,
+        tag_filter, nullptr, batch_size, err_code);
 }
 
 // ============== Field Filter API Implementation ==============
@@ -3065,39 +3010,26 @@ bool to_field_literal(const FieldFilterValue& value,
     }
 }
 
-// Maximum depth of a FIELD filter tree accepted by this API. The native
-// clone()/bind() implementations recurse once per level, so deeper trees are
-// rejected instead of being able to overflow the C stack.
-constexpr int kMaxFieldFilterDepth = 512;
+using FieldFilter = storage::AlignedFieldFilter;
 
-int field_filter_depth(const storage::AlignedFieldFilter* filter) {
-    struct Entry {
-        const storage::AlignedFieldFilter* node;
-        int depth;
-    };
-    std::vector<Entry> stack;
-    stack.push_back(Entry{filter, 1});
-    int max_depth = 0;
-    while (!stack.empty()) {
-        Entry entry = stack.back();
-        stack.pop_back();
-        if (entry.node == nullptr) {
-            continue;
-        }
-        if (entry.depth > max_depth) {
-            max_depth = entry.depth;
-        }
-        if (max_depth > kMaxFieldFilterDepth) {
-            return max_depth;
-        }
-        if (entry.node->left() != nullptr) {
-            stack.push_back(Entry{entry.node->left(), entry.depth + 1});
-        }
-        if (entry.node->right() != nullptr) {
-            stack.push_back(Entry{entry.node->right(), entry.depth + 1});
-        }
+FieldFilter* as_field_filter(FieldFilterHandle handle) {
+    return dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(handle));
+}
+
+FieldFilterHandle combine_field_filters(FieldFilterHandle left,
+                                        FieldFilterHandle right,
+                                        bool conjunction) {
+    auto* lhs = as_field_filter(left);
+    auto* rhs = as_field_filter(right);
+    if (!lhs || !rhs || lhs == rhs) return nullptr;
+    try {
+        if (lhs->height() >= FieldFilter::MAX_HEIGHT ||
+            rhs->height() >= FieldFilter::MAX_HEIGHT)
+            return nullptr;
+        return FieldFilter::adopt_binary(conjunction, lhs, rhs).release();
+    } catch (...) {
+        return nullptr;
     }
-    return max_depth;
 }
 
 // Copies a FIELD filter handle into a filter owned by the query call. The
@@ -3105,10 +3037,8 @@ int field_filter_depth(const storage::AlignedFieldFilter* filter) {
 // the caller's handle cannot be handed over directly.
 storage::Filter* clone_field_filter(FieldFilterHandle field_filter,
                                     ERRNO* err_code) {
-    auto* native = dynamic_cast<storage::AlignedFieldFilter*>(
-        static_cast<storage::Filter*>(field_filter));
-    if (native == nullptr ||
-        field_filter_depth(native) > kMaxFieldFilterDepth) {
+    auto* native = as_field_filter(field_filter);
+    if (native == nullptr || native->height() > FieldFilter::MAX_HEIGHT) {
         *err_code = common::E_INVALID_ARG;
         return nullptr;
     }
@@ -3205,109 +3135,21 @@ ERRNO tsfile_field_filter_create_checked(TsFileReader reader,
 
 FieldFilterHandle tsfile_field_filter_and(FieldFilterHandle left,
                                           FieldFilterHandle right) {
-    if (left == nullptr || right == nullptr) {
-        // A NULL sibling still consumes the other input: delete on a null
-        // pointer is a no-op for the missing side.
-        delete static_cast<storage::Filter*>(left);
-        delete static_cast<storage::Filter*>(right);
-        return nullptr;
-    }
-    if (left == right) {
-        // Operands must be distinct; an aliased pair is rejected and the one
-        // handle is consumed exactly once.
-        delete static_cast<storage::Filter*>(left);
-        return nullptr;
-    }
-    using FieldFilter = storage::AlignedFieldFilter;
-    auto* left_node =
-        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(left));
-    auto* right_node =
-        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(right));
-    if (left_node == nullptr || right_node == nullptr) {
-        // Both handle families are Filter subclasses, so free through the
-        // virtual destructor.
-        delete static_cast<storage::Filter*>(left);
-        delete static_cast<storage::Filter*>(right);
-        return nullptr;
-    }
-    // Takes ownership of both inputs on every path: the returned node adopts
-    // them directly, so the caller must not free the inputs afterwards (even
-    // when this returns NULL).
-    try {
-        FieldFilter::Ptr left_ptr(left_node);
-        FieldFilter::Ptr right_ptr(right_node);
-        if (field_filter_depth(left_node) >= kMaxFieldFilterDepth ||
-            field_filter_depth(right_node) >= kMaxFieldFilterDepth) {
-            return nullptr;
-        }
-        return static_cast<void*>(
-            FieldFilter::and_filter(std::move(left_ptr), std::move(right_ptr))
-                .release());
-    } catch (...) {
-        return nullptr;
-    }
+    return combine_field_filters(left, right, true);
 }
 
 FieldFilterHandle tsfile_field_filter_or(FieldFilterHandle left,
                                          FieldFilterHandle right) {
-    if (left == nullptr || right == nullptr) {
-        delete static_cast<storage::Filter*>(left);
-        delete static_cast<storage::Filter*>(right);
-        return nullptr;
-    }
-    if (left == right) {
-        delete static_cast<storage::Filter*>(left);
-        return nullptr;
-    }
-    using FieldFilter = storage::AlignedFieldFilter;
-    auto* left_node =
-        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(left));
-    auto* right_node =
-        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(right));
-    if (left_node == nullptr || right_node == nullptr) {
-        delete static_cast<storage::Filter*>(left);
-        delete static_cast<storage::Filter*>(right);
-        return nullptr;
-    }
-    // Takes ownership of both inputs on every path; see
-    // tsfile_field_filter_and().
-    try {
-        FieldFilter::Ptr left_ptr(left_node);
-        FieldFilter::Ptr right_ptr(right_node);
-        if (field_filter_depth(left_node) >= kMaxFieldFilterDepth ||
-            field_filter_depth(right_node) >= kMaxFieldFilterDepth) {
-            return nullptr;
-        }
-        return static_cast<void*>(
-            FieldFilter::or_filter(std::move(left_ptr), std::move(right_ptr))
-                .release());
-    } catch (...) {
-        return nullptr;
-    }
+    return combine_field_filters(left, right, false);
 }
 
 FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter) {
-    if (filter == nullptr) {
-        return nullptr;
-    }
-    using FieldFilter = storage::AlignedFieldFilter;
-    auto* node =
-        dynamic_cast<FieldFilter*>(static_cast<storage::Filter*>(filter));
-    if (node == nullptr) {
-        delete static_cast<storage::Filter*>(filter);
-        return nullptr;
-    }
-    // Takes ownership of the input on every path; see
-    // tsfile_field_filter_and().
+    auto* node = as_field_filter(filter);
+    if (!node) return nullptr;
     try {
-        FieldFilter::Ptr node_ptr(node);
-        // Negation preserves the tree height, so a tree at the maximum size
-        // remains valid.
-        if (field_filter_depth(node) > kMaxFieldFilterDepth) {
-            return nullptr;
-        }
-        return static_cast<void*>(
-            FieldFilter::not_filter(std::move(node_ptr)).release());
+        if (node->height() > FieldFilter::MAX_HEIGHT) return nullptr;
+        // Negation of a non-null tree rewrites it in place without allocation.
+        return FieldFilter::not_filter(FieldFilter::Ptr(node)).release();
     } catch (...) {
         return nullptr;
     }
@@ -3321,108 +3163,75 @@ void tsfile_field_filter_free(FieldFilterHandle filter) {
     }
 }
 
+namespace {
+
+ResultSet query_table_with_filters(TsFileReader reader, const char* table_name,
+                                   char** columns, uint32_t column_num,
+                                   const Timestamp* time_range, int offset,
+                                   int limit, TagFilterHandle tag_filter,
+                                   FieldFilterHandle field_filter,
+                                   int batch_size, ERRNO* err_code) {
+    if (!err_code) return nullptr;
+    *err_code = common::E_INVALID_ARG;
+    if (!reader || !table_name || (column_num && !columns) || offset < 0)
+        return nullptr;
+    try {
+        std::vector<std::string> names;
+        names.reserve(column_num);
+        for (uint32_t i = 0; i < column_num; ++i) {
+            if (!columns[i]) return nullptr;
+            names.emplace_back(columns[i]);
+        }
+        const std::string table(table_name);
+        storage::Filter* copy = nullptr;
+        if (field_filter) {
+            copy = clone_field_filter(field_filter, err_code);
+            if (!copy) return nullptr;
+        }
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        auto* tag = static_cast<storage::Filter*>(tag_filter);
+        storage::ResultSet* result = nullptr;
+        if (time_range) {
+            *err_code = r->query(table, names, time_range[0], time_range[1],
+                                 offset, limit, result, tag, copy, batch_size);
+        } else {
+            *err_code = r->queryByRow(table, names, offset, limit, result, tag,
+                                      copy, batch_size);
+        }
+        return *err_code == common::E_OK ? result : nullptr;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+    } catch (...) {
+        *err_code = common::E_FILE_READ_ERR;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 ResultSet tsfile_query_table_with_filters(
     TsFileReader reader, const char* table_name, char** columns,
     uint32_t column_num, Timestamp start_time, Timestamp end_time, int offset,
     int limit, TagFilterHandle tag_filter, FieldFilterHandle field_filter,
     int batch_size, ERRNO* err_code) {
-    if (err_code == nullptr) {
-        return nullptr;
-    }
-    *err_code = common::E_INVALID_ARG;
-    if (reader == nullptr || table_name == nullptr || columns == nullptr ||
-        column_num == 0 || offset < 0) {
-        return nullptr;
-    }
-    try {
-        std::vector<std::string> column_names;
-        column_names.reserve(column_num);
-        for (uint32_t i = 0; i < column_num; ++i) {
-            if (columns[i] == nullptr) {
-                return nullptr;
-            }
-            column_names.emplace_back(columns[i]);
-        }
-        storage::ResultSet* result_set = nullptr;
-        const int normalized_limit = limit < 0 ? -1 : limit;
-        // batch_size <= 0 selects row-by-row mode, matching query_table's
-        // behavior without a FIELD filter; clamp negatives so both paths agree.
-        const int normalized_batch_size = batch_size < 0 ? 0 : batch_size;
-        // Materialise the table name before taking ownership of the clone so a
-        // throwing string construction cannot leak it.
-        const std::string table(table_name);
-        storage::Filter* field_copy = nullptr;
-        if (field_filter != nullptr) {
-            field_copy = clone_field_filter(field_filter, err_code);
-            if (field_copy == nullptr) {
-                return nullptr;
-            }
-        }
-        *err_code = static_cast<storage::TsFileReader*>(reader)->query(
-            table, column_names, start_time, end_time, offset, normalized_limit,
-            result_set, static_cast<storage::Filter*>(tag_filter), field_copy,
-            normalized_batch_size);
-        if (*err_code != common::E_OK) {
-            return nullptr;
-        }
-        return result_set;
-    } catch (const std::bad_alloc&) {
-        *err_code = common::E_OOM;
-        return nullptr;
-    } catch (...) {
-        *err_code = common::E_FILE_READ_ERR;
-        return nullptr;
-    }
+    const Timestamp range[] = {start_time, end_time};
+    return query_table_with_filters(reader, table_name, columns, column_num,
+                                    range, offset, limit, tag_filter,
+                                    field_filter, batch_size, err_code);
 }
 
 ResultSet tsfile_reader_query_table_by_row_with_filters(
     TsFileReader reader, const char* table_name, char** column_names,
     int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
     FieldFilterHandle field_filter, int batch_size, ERRNO* err_code) {
-    if (err_code == nullptr) {
+    if (column_names_len < 0) {
+        if (err_code) *err_code = common::E_INVALID_ARG;
         return nullptr;
     }
-    *err_code = common::E_INVALID_ARG;
-    if (reader == nullptr || table_name == nullptr || column_names == nullptr ||
-        column_names_len <= 0 || offset < 0) {
-        return nullptr;
-    }
-    try {
-        std::vector<std::string> columns;
-        columns.reserve(static_cast<size_t>(column_names_len));
-        for (int i = 0; i < column_names_len; ++i) {
-            if (column_names[i] == nullptr) {
-                return nullptr;
-            }
-            columns.emplace_back(column_names[i]);
-        }
-        storage::ResultSet* result_set = nullptr;
-        const int normalized_batch_size = batch_size < 0 ? 0 : batch_size;
-        // Materialise the table name before taking ownership of the clone so a
-        // throwing string construction cannot leak it.
-        const std::string table(table_name);
-        storage::Filter* field_copy = nullptr;
-        if (field_filter != nullptr) {
-            field_copy = clone_field_filter(field_filter, err_code);
-            if (field_copy == nullptr) {
-                return nullptr;
-            }
-        }
-        *err_code = static_cast<storage::TsFileReader*>(reader)->queryByRow(
-            table, columns, offset, limit, result_set,
-            static_cast<storage::Filter*>(tag_filter), field_copy,
-            normalized_batch_size);
-        if (*err_code != common::E_OK) {
-            return nullptr;
-        }
-        return result_set;
-    } catch (const std::bad_alloc&) {
-        *err_code = common::E_OOM;
-        return nullptr;
-    } catch (...) {
-        *err_code = common::E_FILE_READ_ERR;
-        return nullptr;
-    }
+    return query_table_with_filters(reader, table_name, column_names,
+                                    static_cast<uint32_t>(column_names_len),
+                                    nullptr, offset, limit, tag_filter,
+                                    field_filter, batch_size, err_code);
 }
 
 #ifdef __cplusplus
