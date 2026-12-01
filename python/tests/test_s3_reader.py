@@ -169,8 +169,10 @@ requires_native_s3 = pytest.mark.skipif(
 
 
 @requires_native_s3
-def test_s3_reader_matches_local_read(http_origin):
+@pytest.mark.parametrize("range_unit", ["bytes", "ByTeS"])
+def test_s3_reader_matches_local_read(http_origin, range_unit):
     port, handler = http_origin
+    handler.content_range = range_unit + " {start}-{end}/{size}"
     expected = _table_rows(TsFileReader(str(RESOURCES / "simple_table_t1.tsfile")))
     with TsFileReader(
         "s3://bucket/simple_table_t1.tsfile",
@@ -337,6 +339,8 @@ def test_reads_literal_key_with_etag(http_origin, ignore_range):
     "content_range",
     [
         None,
+        "items {start}-{end}/{size}",
+        "byte",
         "bytes 1-{end}/{size}",
         "bytes {start}-0/{size}",
         "bytes {start}-{end}/1",

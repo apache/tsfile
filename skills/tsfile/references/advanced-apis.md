@@ -92,6 +92,7 @@ support). Leave both credential fields empty for anonymous access; an
 incomplete key pair is rejected. Region inference recognizes AWS S3 and Alibaba OSS service hosts. Set the region explicitly for other signed endpoints. For Alibaba OSS, use `https://s3.oss-<region>.aliyuncs.com` and
 set `path_style = false`. Virtual-hosted bucket names must consist of DNS
 labels. Object keys retain literal path segments.
+The opening HEAD request and all range GETs use HTTP or HTTPS.
 Opening requires a strong ETag, and each GET uses that ETag with `If-Match`.
 The reader checks the offsets and total size in each 206 response. For a 200
 response it consumes the prefix through the requested range. If the object

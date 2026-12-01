@@ -34,7 +34,6 @@
 
 #include "file/s3_signing.h"
 #include "utils/errno_define.h"
-#include "utils/util_define.h"
 
 #if defined(TSFILE_ENABLE_S3)
 #include <curl/curl.h>
@@ -266,15 +265,8 @@ size_t write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
 bool header_name_is(const char* line, size_t length, const char* name,
                     size_t* value_start) {
     const size_t name_length = std::strlen(name);
-    if (length < name_length + 1) {
-        return false;
-    }
-    for (size_t i = 0; i < name_length; i++) {
-        if (std::tolower(static_cast<unsigned char>(line[i])) != name[i]) {
-            return false;
-        }
-    }
-    if (line[name_length] != ':') {
+    if (length <= name_length || line[name_length] != ':' ||
+        !curl_strnequal(line, name, name_length)) {
         return false;
     }
     size_t start = name_length + 1;
@@ -287,7 +279,7 @@ bool header_name_is(const char* line, size_t length, const char* name,
 
 bool matches_content_range(const char* value, const char* end,
                            const TransferContext& ctx) {
-    if (end - value < 6 || strncasecmp(value, "bytes ", 6) != 0) return false;
+    if (end - value < 6 || !curl_strnequal(value, "bytes ", 6)) return false;
     value += 6;
     int64_t first, last, total;
     return read_decimal(value, end, first) && value != end && *value++ == '-' &&
@@ -465,6 +457,12 @@ int S3ReadFile::perform(int64_t offset, int32_t size, char* buffer,
     curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS,
                      static_cast<long>(options_.request_timeout_ms));
     curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 0L);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(handle, CURLOPT_PROTOCOLS_STR, "http,https");
+#else
+    curl_easy_setopt(handle, CURLOPT_PROTOCOLS,
+                     static_cast<long>(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
     curl_easy_setopt(handle, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, context);
@@ -483,12 +481,6 @@ int S3ReadFile::perform(int64_t offset, int32_t size, char* buffer,
                       static_cast<long long>(offset),
                       static_cast<long long>(end));
         curl_easy_setopt(handle, CURLOPT_RANGE, range);
-#if LIBCURL_VERSION_NUM >= 0x075500
-        curl_easy_setopt(handle, CURLOPT_PROTOCOLS_STR, "http,https");
-#else
-        curl_easy_setopt(handle, CURLOPT_PROTOCOLS,
-                         static_cast<long>(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-#endif
     }
 
     struct curl_slist* headers = nullptr;
