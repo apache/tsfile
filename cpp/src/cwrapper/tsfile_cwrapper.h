@@ -1422,15 +1422,19 @@ ResultSet tsfile_query_table_with_tag_filter(
 // FIELD_FILTER_IS_NOT_NULL for NULL checks.
 //
 // Ownership: every create/compose function returns an owning handle. Free it
-// with tsfile_field_filter_free(). The and/or/not functions take ownership of
-// their inputs, like the TAG filter API above: the caller must not free the
-// inputs afterwards, whether or not the call succeeds. Query functions borrow
-// the handle and copy it before execution, so a handle may be reused and must
-// be freed by the caller.
+// with tsfile_field_filter_free(). The and/or/not functions CONSUME their
+// inputs on every path: non-NULL inputs are freed even when the call fails
+// (wrong handle family, too-deep operand, allocation failure), and an aliased
+// pair (the same handle passed twice) is rejected and freed once. This differs
+// from the TAG API above, which keeps the inputs when composition fails.
+// Inputs must be distinct handles and must not be reused after the call.
+// Query functions borrow the handle and copy it before execution, so a handle
+// may be reused and must be freed by the caller.
 //
 // Only FIELD handles are accepted by the compose functions: a handle from the
-// TAG family (or any other non-FIELD filter) is rejected and consumed, and
-// trees deeper than 512 levels are rejected the same way.
+// TAG family (or any other non-FIELD filter) is rejected and consumed.
+// Operands at or beyond 512 levels are rejected the same way (a composed tree
+// may reach 512 levels; NOT preserves the input height).
 
 /**
  * @brief FIELD filter comparison operators.
@@ -1462,10 +1466,12 @@ typedef enum {
  * Only the member selected by @c type is read; for FIELD_FILTER_VALUE_STRING,
  * @c string_value and @c string_length (the byte length of the payload, no
  * terminator; 0 means the empty string) are used. @c string_value is borrowed
- * for the duration of the call. INT64 and DOUBLE literals must be exactly
- * representable in the column's declared numeric type; the creation call
- * rejects lossy values (fractional, NaN/inf or out-of-range constants on
- * integral columns) with E_TYPE_NOT_MATCH instead of narrowing them.
+ * for the duration of the call. On integral FIELD columns (INT32, INT64, DATE,
+ * TIMESTAMP), INT64 and DOUBLE literals must be exactly representable in the
+ * column's declared type: the creation call, and every query that binds the
+ * handle, rejects lossy values (fractional, NaN/inf or out-of-range constants)
+ * with E_TYPE_NOT_MATCH instead of narrowing them. On FLOAT/DOUBLE columns the
+ * literal adapts to the column type.
  */
 typedef struct {
     FieldFilterValueType type;

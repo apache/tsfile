@@ -427,6 +427,17 @@ class TestFieldFilterArrow:
         assert len(scalar) == len(arrow) == 7
         assert sorted(row[2] for row in scalar) == sorted(row[2] for row in arrow)
 
+    def test_or_composition(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            with reader.query_table(
+                TABLE_NAME,
+                COLUMN_NAMES,
+                field_filter=field_eq("value", 0.0) | field_eq("value", 19.0),
+                batch_size=2,
+            ) as result:
+                rows = _arrow_rows(result)
+        assert sorted(row[2] for row in rows) == [0.0, 19.0]
+
 
 # ===========================================================================
 # By-row queries
@@ -530,13 +541,39 @@ class TestFieldFilterErrors:
 
     def test_deep_filter_tree_is_rejected(self):
         # A loop-built chain must not overflow the C stack in the builder or in
-        # the native clone()/bind() recursion.
-        deep = field_eq("value", 1.0)
-        for _ in range(600):
-            deep = deep & field_eq("value", 1.0)
+        # the native clone()/bind() recursion. 512 leaves is the exact limit.
+        def chain(leaves):
+            f = field_gteq("value", 0.0)
+            for _ in range(leaves - 1):
+                f = f & field_gteq("value", 0.0)
+            return f
+
         with TsFileReader(TSFILE_PATH) as reader:
+            assert len(_query(reader, chain(512))) == 20
             with pytest.raises(ValueError, match="maximum depth"):
-                reader.query_table(TABLE_NAME, COLUMN_NAMES, field_filter=deep)
+                _query(reader, chain(513))
+            # BETWEEN expands to a native AND, one level deeper than the
+            # builder's count; at the boundary it must still raise ValueError.
+            between = field_between("value", 0.0, 100.0)
+            for _ in range(511):
+                between = between & field_gteq("value", 0.0)
+            with pytest.raises(ValueError, match="maximum depth"):
+                _query(reader, between)
+
+    def test_int64_literal_boundaries(self):
+        with TsFileReader(TSFILE_PATH) as reader:
+            with pytest.raises(TypeMismatchError):
+                reader.query_table(
+                    TABLE_NAME, COLUMN_NAMES, field_filter=field_eq("count", 2.5)
+                )
+            with pytest.raises(TypeMismatchError):
+                reader.query_table(
+                    TABLE_NAME,
+                    COLUMN_NAMES,
+                    field_filter=field_eq("count", float(2**63)),
+                )
+            assert _times(reader, field_eq("count", float(-(2**63)))) == []
+            assert _times(reader, field_eq("count", 50.0)) == [5.0]
 
     def test_validation_independent_of_field_filter(self):
         with TsFileReader(TSFILE_PATH) as reader:
@@ -546,6 +583,8 @@ class TestFieldFilterErrors:
                         TABLE_NAME, COLUMN_NAMES, offset=-1, field_filter=field_filter
                     )
                 with pytest.raises(InvalidArgumentError):
+                    reader.query_table_by_row(TABLE_NAME, [], field_filter=field_filter)
+                with pytest.raises(InvalidArgumentError):
                     reader.query_table(TABLE_NAME, [], field_filter=field_filter)
 
 
@@ -553,9 +592,23 @@ class TestFieldFilterCoverage:
     """Paths the original tests did not reach (cache bypass, NULL negation)."""
 
     def test_cache_bypass_with_tag_and_field_filter(self):
-        # A single-device tag filter plus batch mode would use the prepared
-        # series cache; the field filter must force the regular path instead.
+        # Warm the prepared-series cache with the same tag filter, then verify
+        # that adding a field filter still forces the regular path.
         with TsFileReader(TSFILE_PATH) as reader:
+            with reader.query_table(
+                TABLE_NAME,
+                ["value"],
+                tag_filter=tag_eq("device", "dev_c"),
+                batch_size=2,
+            ) as result:
+                values = []
+                while True:
+                    batch = result.read_arrow_batch()
+                    if batch is None:
+                        break
+                    values.extend(batch.column("value").to_pylist())
+            assert sorted(values) == [10.0, 11.0, 12.0, 13.0, 14.0]
+            assert reader.prepared_query_cache_size() > 0
             with reader.query_table(
                 TABLE_NAME,
                 ["value"],

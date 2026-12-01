@@ -116,6 +116,14 @@ class AlignedFieldFilter : public Filter {
     // or all-NULL inputs.
     int bind(TableSchema& schema);
 
+    // Verifies that every comparison literal is exactly representable in the
+    // column's declared type of the given schema. Only integral columns
+    // (INT32, INT64, DATE, TIMESTAMP) can lose information to the Java-style
+    // narrowing in bind(), so only those are rejected; FLOAT and DOUBLE
+    // columns keep bind_literal's rounding semantics. Missing or non-FIELD
+    // columns are skipped: bind() reports the precise error for them.
+    int check_exact_literals(TableSchema& schema) const;
+
     // Conservatively decides whether any row in a page can satisfy the filter.
     // Missing or unsupported statistics always return true.
     bool may_match(const std::map<std::string, Statistic*>& statistics,

@@ -70,6 +70,12 @@ int TableQueryExecutor::query(const std::string& table_name,
     }
     if (auto* aligned_filter =
             dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
+        // The filter may have been created against another schema; reject
+        // literals that the queried schema would silently narrow.
+        ret = aligned_filter->check_exact_literals(*table_schema);
+        if (ret != common::E_OK) {
+            return ret;
+        }
         ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
                                                *aligned_filter, *table_schema)
                                          : common::E_INVALID_ARG;
@@ -153,6 +159,12 @@ int TableQueryExecutor::query(const std::string& table_name,
     }
     if (auto* aligned_filter =
             dynamic_cast<AlignedFieldFilter*>(field_filter_guard.get())) {
+        // The filter may have been created against another schema; reject
+        // literals that the queried schema would silently narrow.
+        ret = aligned_filter->check_exact_literals(*table_schema);
+        if (ret != common::E_OK) {
+            return ret;
+        }
         ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
                                                *aligned_filter, *table_schema)
                                          : common::E_INVALID_ARG;

@@ -91,9 +91,12 @@ comparison also excludes NULL cells.
   rejected -- use the IS NULL predicates. A `field_filter` disables the
   prepared-series cache for that query.
 - C wrapper: build handles with `tsfile_field_filter_create_checked`,
-  compose with `tsfile_field_filter_and` / `_or` / `_not` (each takes ownership
-  of its inputs, like the TAG filter API), and release the result with
-  `tsfile_field_filter_free`. Pass TAG and FIELD handles to
+  compose with `tsfile_field_filter_and` / `_or` / `_not` (each consumes its
+  non-NULL inputs whether or not it succeeds -- unlike the TAG API, which keeps
+  them on failure -- and requires distinct handles), and release the result
+  with `tsfile_field_filter_free`. Operands at or beyond 512 levels are
+  rejected and consumed; the Python builder raises `ValueError` at the same
+  limit. Pass TAG and FIELD handles to
   `tsfile_query_table_with_filters` or
   `tsfile_reader_query_table_by_row_with_filters`; the query copies the FIELD
   filter, so the caller keeps ownership of the handle.

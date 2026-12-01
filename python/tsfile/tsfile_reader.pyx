@@ -485,13 +485,15 @@ cdef class TsFileReaderPy:
         :param field_filter: Optional FieldFilter to filter by FIELD column
             values. The predicate is pushed down natively and disables the
             prepared-series cache for this query.
+        :raises InvalidArgumentError: if column_names is empty.
         :return: query result handler.
         """
         cdef ResultSet result
         cdef TagFilterHandle c_tag_filter = NULL
         cdef FieldFilterHandle c_field_filter = NULL
         cdef ResultSetPy pyresult
-        if not column_names:
+        # len() rather than truthiness so numpy arrays / pandas Index work.
+        if len(column_names) == 0:
             raise InvalidArgumentError(
                 context="column_names must not be empty")
         if (self._prepared_query_cache_size > 0 and batch_size > 0
@@ -745,6 +747,12 @@ cdef class TsFileReaderPy:
                 self.reader, table_bytes, col_bytes, field_filter.op,
                 field_filter.value, field_filter.value_type)
         elif isinstance(field_filter, BetweenFieldFilter):
+            # BETWEEN expands to a native AND of two comparisons, one level
+            # deeper than this node, so charge the extra level here.
+            if depth + 1 >= _MAX_FIELD_FILTER_DEPTH:
+                raise ValueError(
+                    f"FIELD filter tree exceeds the maximum depth of "
+                    f"{_MAX_FIELD_FILTER_DEPTH}")
             col_bytes = field_filter.column_name.encode('utf-8')
             try:
                 left = _make_field_comparison(
@@ -858,15 +866,19 @@ cdef class TsFileReaderPy:
         """
         Execute table-model query by row with offset/limit.
 
+        :param offset: Number of leading accepted rows to skip (>= 0).
         :param tag_filter: Optional TagFilter to filter by TAG column values.
         :param field_filter: Optional FieldFilter to filter by FIELD column
             values, pushed down natively. OFFSET/LIMIT count accepted rows.
+        :raises InvalidArgumentError: if column_names is empty or offset is
+            negative.
         """
         cdef ResultSet result
         cdef TagFilterHandle c_tag_filter = NULL
         cdef FieldFilterHandle c_field_filter = NULL
         pyresult = ResultSetPy(self)
-        if not column_names:
+        # len() rather than truthiness so numpy arrays / pandas Index work.
+        if len(column_names) == 0:
             raise InvalidArgumentError(
                 context="column_names must not be empty")
         if offset < 0:

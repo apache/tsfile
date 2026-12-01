@@ -26,10 +26,11 @@ query executor. Comparison filters never match NULL cells -- use
 
 Values may be ``bool``, ``int`` (64-bit range), ``float`` or ``str``. Numeric
 literals are compared in the column's declared numeric type; a string literal
-needs a string-like FIELD column and vice versa. Literals the column type
-cannot represent exactly -- a fractional, NaN/inf or out-of-range value on an
-integral column -- raise ``TypeMismatchError`` instead of being silently
-narrowed, so the predicate always compares the value that was written.
+needs a string-like FIELD column and vice versa. On integral columns
+(INT32/INT64/DATE/TIMESTAMP), literals the column type cannot represent
+exactly -- a fractional, NaN/inf or out-of-range value -- raise
+``TypeMismatchError`` instead of being silently narrowed. On FLOAT/DOUBLE
+columns the literal is converted to the column type.
 """
 
 from numbers import Integral, Real
