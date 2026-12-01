@@ -101,9 +101,7 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
     std::cout << "ChunkReader::load_by_meta, meta=" << *meta << std::endl;
 #endif
     /* ================ Step 1: reader data from file ================*/
-    // At least the chunk header and the first page header are read. The
-    // window grows when the chunk header embeds a long measurement name (see
-    // read_chunk_header()).
+    // at least, we can reader the chunk header and the first page header.
     // TODO configurable
     file_data_buf_size_ = 1024;
     int32_t ret_read_len = 0;
@@ -112,28 +110,33 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
     if (IS_NULL(file_data_buf)) {
         return E_OOM;
     }
-
-    /* ================ Step 2: deserialize chunk_header ================*/
     ret = read_chunk_header(read_file_, chunk_meta_->offset_of_chunk_header_,
                             chunk_header_, file_data_buf, file_data_buf_size_,
                             ret_read_len);
+    if (!IS_SUCC(ret)) {
+        if (ret == E_TSFILE_CORRUPTED || ret == E_PARTIAL_READ) {
+            LOGE("file corrupted, ret=" << ret << ", offset="
+                                        << chunk_meta_->offset_of_chunk_header_
+                                        << "read_len=" << ret_read_len);
+        }
+        mem_free(file_data_buf);
+    }
+
+    /* ================ Step 2: deserialize chunk_header ================*/
     if (IS_SUCC(ret)) {
         in_stream_.wrap_from(file_data_buf, ret_read_len);
-        // read_chunk_header() parses on its own stream, so move this stream's
-        // cursor past the chunk header to the first page header.
         in_stream_.wrapped_buf_advance_read_pos(chunk_header_.serialized_size_);
-        chunk_visit_offset_ =
-            chunk_header_.serialized_size_;  // end of chunk_header_
         if (RET_FAIL(alloc_compressor_and_value_decoder(
                 chunk_header_.encoding_type_, chunk_header_.data_type_,
                 chunk_header_.compression_type_))) {
-        }
+        } else {
+            chunk_visit_offset_ =
+                in_stream_.read_pos();  // point to end of chunk_header_
 #if DEBUG_SE
-        std::cout << "ChunkReader::load_by_meta, chunk_header=" << chunk_header_
-                  << std::endl;
+            std::cout << "ChunkReader::load_by_meta, chunk_header="
+                      << chunk_header_ << std::endl;
 #endif
-    } else {
-        mem_free(file_data_buf);
+        }
     }
     return ret;
 }
