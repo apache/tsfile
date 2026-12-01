@@ -38,6 +38,7 @@ python/tsfile/*.h
 python/tsfile/*.cpp
 python/tsfile/**/*.cpp
 python/tsfile/**/*so*
+!python/tsfile/python_reader_source.h
 python/data
 python/venv/*
 python/tests/__pycache__/*

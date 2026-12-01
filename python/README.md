@@ -178,6 +178,10 @@ set_tsfile_config({"file_read_backend_": FileReadBackend.AUTO})
 The setting only affects readers opened afterward. Do not modify or truncate a
 file while it is open through the memory-mapped backend.
 
+For large column scans on local files, `MMAP` (or `AUTO`) avoids one page-cache
+copy per page read and measured about 25% higher scan throughput than the
+default `PREAD` path in our profiling runs; remote sources are unaffected.
+
 ## Parallel read, write and worker pool
 
 ```python
@@ -220,6 +224,33 @@ The object must provide `seek()`, `tell()`, and explicitly sized binary
 alive while in use, preserves its cursor position, and does not close it.
 The local `FileReadBackend` setting does not apply to file objects.
 
+File-object sources are served through a block cache, so a remote object is
+read in block-sized ranges with sequential read-ahead instead of one small
+request per page header or page. A full scan issues roughly
+`file_size / block_size` requests. The cache is configured process-wide through
+`get_tsfile_config()` / `set_tsfile_config()` and applies to readers opened
+afterwards:
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `read_cache_enabled_` | `True` | Serve file-object sources through the block cache |
+| `read_cache_block_size_` | `262144` | Block size in bytes, clamped to 4 KiB..64 MiB |
+| `read_cache_capacity_` | `268435456` | Per-reader byte budget shared by cached blocks and in-flight transfers; below one block disables the cache |
+| `read_cache_max_readahead_blocks_` | `8` | Maximum sequential read-ahead in extra blocks (0–64) |
+
+```python
+from tsfile import set_tsfile_config
+
+# 1 MiB blocks, 64 MiB budget, and up to four extra blocks of read-ahead.
+set_tsfile_config({
+    "read_cache_block_size_": 1 << 20,
+    "read_cache_capacity_": 64 << 20,
+    "read_cache_max_readahead_blocks_": 4,
+})
+```
+
+Local paths are not routed through the cache; they are served by pread/mmap.
+
 `TsFileWriter` accepts a writable binary file object as well, which lets a
 TsFile be written straight to an object store:
 
@@ -241,6 +272,63 @@ existing content is discarded; a forward-only stream (for example a pipe) is
 accepted only while it is positioned at 0. A failing `flush()` is reported as
 `FileSyncError` instead of being ignored. As with the reader, the caller owns
 the object and closes it.
+
+## Object storage (`s3://` and `oss://`)
+
+When the library is built with libcurl 7.42 or newer, `TsFileReader` can read
+an object using HTTP range requests and SigV4 signing. Use `s3_available()` to
+check support at runtime.
+
+```python
+from tsfile import TsFileReader, s3_available
+
+if s3_available():
+    with TsFileReader(
+        "oss://bucket/path/example.tsfile",
+        s3={
+            "region": "cn-beijing",
+            "access_key_id": "...",
+            "secret_access_key": "...",
+        },
+    ) as reader:
+        result = reader.query_table("table_name", ["column_name"])
+```
+
+The `s3` mapping accepts `endpoint`, `region`, `access_key_id`,
+`secret_access_key`, `session_token`, `path_style`, `connect_timeout_ms`,
+`request_timeout_ms`, `max_retries` and
+`prefetch_threads` (default `4`). Set `prefetch_threads=0` for synchronous
+reads. By default, `oss://` uses virtual-hosted addressing and `s3://` uses
+path-style addressing. The `path_style` option overrides either default. Values
+missing from the mapping fall back to `TSFILE_S3_ENDPOINT`, `AWS_ENDPOINT_URL_S3`,
+`AWS_ENDPOINT_URL`, `TSFILE_S3_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. With an
+OSS or S3 region but no endpoint the reader derives the service address, including
+`s3.oss-<region>.aliyuncs.com` for Alibaba OSS and `amazonaws.com.cn` for AWS China.
+The AWS credential variables apply as a group when all credential fields are omitted.
+If any credential is supplied in `s3`, both key fields are required. Set both
+keys to empty strings to select anonymous access explicitly.
+For explicit signed access, pass the key pair and its optional session token
+together. Opening requires a strong ETag, and each range request uses it with
+`If-Match`. If the object changes, reopen the reader to query the new version. `oss://` URIs are read
+through the same S3-compatible API. Partial responses must describe the requested
+byte range and object size. When the server sends a full response, the reader
+consumes bytes only through the requested end offset. Reading near the end of such an object can require transferring
+most of it.
+
+Opening an object reader snapshots its cache configuration. Network reads and worker shutdown
+release the Python GIL. Calls on a reader and its results run one at a time.
+Closing the reader waits for the current call and invalidates its results.
+Use separate readers for concurrent queries. For signed requests to custom or
+S3 Transfer Acceleration endpoints, specify the bucket region.
+HTTP 408, 429 and transient server/transport failures can be retried; other 4xx responses end the request immediately.
+
+Single-thread builds perform read-ahead synchronously. With thread support,
+object reads reuse the block cache described above and add background
+prefetch: while a scan moves forward, `prefetch_threads` workers fetch
+contiguous block groups in parallel, so a full scan issues roughly
+`file_size / (block_size × max_readahead_blocks)` requests with several in
+flight.
 
 ## Repeated point queries
 
