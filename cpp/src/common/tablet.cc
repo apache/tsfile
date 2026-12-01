@@ -531,9 +531,10 @@ int Tablet::add_value(uint32_t row_index, const std::string& measurement_name,
 }
 
 template <>
-int Tablet::add_value(uint32_t row_index, const std::string& measurement_name,
-                      // Signature must match the primary template (T val).
-                      std::string val) {  // NOLINT(performance-unnecessary-value-param)
+int Tablet::add_value(
+    uint32_t row_index, const std::string& measurement_name,
+    // Signature must match the primary template (T val).
+    std::string val) {  // NOLINT(performance-unnecessary-value-param)
     return add_value(row_index, measurement_name, String(val));
 }
 

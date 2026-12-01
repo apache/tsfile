@@ -286,8 +286,7 @@ AlignedFieldFilter::AlignedFieldFilter(Kind kind, std::string column,
 AlignedFieldFilter::AlignedFieldFilter(Kind kind, Ptr left, Ptr right)
     : kind_(kind), left_(std::move(left)), right_(std::move(right)) {}
 
-AlignedFieldFilter::Ptr AlignedFieldFilter::compare(
-    const std::string& column,
+AlignedFieldFilter::Ptr AlignedFieldFilter::compare(const std::string& column,
                                                     CompareOp op,
                                                     Literal literal) {
     return Ptr(new AlignedFieldFilter(Kind::COMPARISON,
@@ -295,8 +294,7 @@ AlignedFieldFilter::Ptr AlignedFieldFilter::compare(
                                       std::move(literal)));
 }
 
-AlignedFieldFilter::Ptr AlignedFieldFilter::is_null(
-    const std::string& column) {
+AlignedFieldFilter::Ptr AlignedFieldFilter::is_null(const std::string& column) {
     return Ptr(new AlignedFieldFilter(Kind::IS_NULL,
                                       normalize_column_name(column),
                                       CompareOp::EQ, Literal()));

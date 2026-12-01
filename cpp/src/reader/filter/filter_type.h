@@ -39,8 +39,7 @@ FORCE_INLINE std::string filter_type_to_string(FilterType type) {
             return std::string("group by");
         }
         default: {
-            std::cout << "filter_type_to_string unknown type:" << type
-                      << '\n';
+            std::cout << "filter_type_to_string unknown type:" << type << '\n';
             return "";
         }
     }

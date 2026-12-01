@@ -78,7 +78,8 @@ class AlignedFieldFilter : public Filter {
 
     ~AlignedFieldFilter() override = default;
 
-    static Ptr compare(const std::string& column, CompareOp op, Literal literal);
+    static Ptr compare(const std::string& column, CompareOp op,
+                       Literal literal);
     static Ptr is_null(const std::string& column);
     static Ptr is_not_null(const std::string& column);
     // Logical operands must be non-null. A missing operand remains an invalid

@@ -30,7 +30,8 @@ TagFilter::TagFilter(int col_idx, std::string tag_value)
 
 TagFilter::~TagFilter() = default;
 
-bool TagFilter::satisfyRow(int time, const std::vector<std::string*>& segments) const {
+bool TagFilter::satisfyRow(int time,
+                           const std::vector<std::string*>& segments) const {
     return satisfyRow(segments);
 }
 
@@ -180,7 +181,8 @@ TagNotBetween::TagNotBetween(int col_idx, std::string lower_value,
     value2_ = std::move(upper_value);
 }
 
-bool TagNotBetween::satisfyRow(const std::vector<std::string*>& segments) const {
+bool TagNotBetween::satisfyRow(
+    const std::vector<std::string*>& segments) const {
     if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
         return false;
     const std::string& segment_value = *segments[col_idx_];

@@ -184,7 +184,8 @@ class TsFileIOReader {
         std::vector<std::pair<std::shared_ptr<IMetaIndexEntry>, int64_t>>&
             ret_measurement_index_entry);
 
-    bool is_aligned_device(const std::shared_ptr<MetaIndexNode>& measurement_node);
+    bool is_aligned_device(
+        const std::shared_ptr<MetaIndexNode>& measurement_node);
 
     int get_time_column_metadata(
         const std::shared_ptr<MetaIndexNode>& measurement_node,
@@ -210,9 +211,9 @@ class TsFileIOReader {
         int64_t start_offset, int64_t end_offset, common::PageArena& pa,
         std::vector<ITimeseriesIndex*>& ts_indexs);
 
-    int load_timeseries_index_for_ssi(const std::shared_ptr<IDeviceID>& device_id,
-                                      const std::string& measurement_name,
-                                      TsFileSeriesScanIterator*& ssi);
+    int load_timeseries_index_for_ssi(
+        const std::shared_ptr<IDeviceID>& device_id,
+        const std::string& measurement_name, TsFileSeriesScanIterator*& ssi);
 
     int search_from_leaf_node(const std::shared_ptr<IComparable>& target_name,
                               const std::shared_ptr<MetaIndexNode>& index_node,

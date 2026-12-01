@@ -2055,7 +2055,8 @@ ERRNO populate_c_metadata_map_from_cpp(
                 // slot stays below timeseries_count: the array is sized
                 // by the non-null count and incremented once per entry.
                 TimeseriesMetadata& m =
-                    e.timeseries[slot];  // NOLINT(clang-analyzer-security.ArrayBound)
+                    e.timeseries
+                        [slot];  // NOLINT(clang-analyzer-security.ArrayBound)
                 common::String mn = idx->get_measurement_name();
                 m.measurement_name = strdup(mn.to_std_string().c_str());
                 if (m.measurement_name == nullptr) {

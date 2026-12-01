@@ -173,7 +173,8 @@ int TSMIterator::get_next(std::shared_ptr<IDeviceID>& ret_device_id,
         ret_ts_index.finish();
     }
     if (UNLIKELY(ret_device_id == nullptr)) {
-        ret = E_TSFILE_WRITER_META_ERR;  // NOLINT(clang-analyzer-deadcode.DeadStores)
+        ret =
+            E_TSFILE_WRITER_META_ERR;  // NOLINT(clang-analyzer-deadcode.DeadStores)
         // log_err("null device name from chunk_group_meta_iter, ret=%d", ret);
         ASSERT(false);
     }

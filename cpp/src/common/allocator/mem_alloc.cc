@@ -231,8 +231,7 @@ void ModStat::print_stat() {
     double kb = total / 1024.0;
     double mb = kb / 1024.0;
     std::cout << " TOTAL: " << total << " bytes / " << std::fixed
-              << std::setprecision(2) << kb << " KB / " << mb << " MB"
-              << '\n';
+              << std::setprecision(2) << kb << " KB / " << mb << " MB" << '\n';
     std::cout << "=========================" << '\n';
 }
 

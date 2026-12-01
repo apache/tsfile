@@ -1160,8 +1160,7 @@ struct MetaIndexNode {
 
     FORCE_INLINE bool is_empty() const { return children_.size() == 0; }
 
-    FORCE_INLINE int push_entry(
-        const std::shared_ptr<IMetaIndexEntry>& entry) {
+    FORCE_INLINE int push_entry(const std::shared_ptr<IMetaIndexEntry>& entry) {
 #if DEBUG_SE
         std::cout << "MetaIndexNode.push_entry(" << *entry << ")" << std::endl;
 #endif

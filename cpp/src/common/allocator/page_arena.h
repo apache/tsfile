@@ -89,7 +89,8 @@ class PageArena {
             // pessimizes aliasing analysis).
             const uintptr_t misalignment =
                 reinterpret_cast<uintptr_t>(cur_alloc_) & (alignment - 1);
-            const uintptr_t padding = (alignment - misalignment) & (alignment - 1);
+            const uintptr_t padding =
+                (alignment - misalignment) & (alignment - 1);
             char* ret = cur_alloc_ + padding;
             if (ret + size > page_end_) {
                 return nullptr;

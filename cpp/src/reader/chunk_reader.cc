@@ -355,7 +355,8 @@ int ChunkReader::decode_cur_page_data(TsBlock*& ret_tsblock, Filter* filter,
         // uncompressed_buf, uncompressed_buf_size);
         if (ret != E_OK ||
             uncompressed_buf_size != cur_page_header_.uncompressed_size_) {
-            ret = E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
+            ret =
+                E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
             ASSERT(false);
         }
     }
@@ -378,7 +379,8 @@ int ChunkReader::decode_cur_page_data(TsBlock*& ret_tsblock, Filter* filter,
                       << ", time_buf_size=" << time_buf_size << std::endl;
 #endif
             if (uncompressed_buf_size <= var_size + time_buf_size) {
-                ret = E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
+                ret =
+                    E_TSFILE_CORRUPTED;  // NOLINT(clang-analyzer-deadcode.DeadStores)
                 ASSERT(false);
             }
         }
