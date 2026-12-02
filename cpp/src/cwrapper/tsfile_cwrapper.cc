@@ -2836,7 +2836,7 @@ ERRNO tsfile_tag_filter_create_checked(TsFileReader reader,
         if (ret != common::E_OK) {
             return ret;
         }
-        storage::TagFilterBuilder builder(schema.get());
+        auto builder = storage::TagFilterBuilder::for_query(schema.get());
         storage::Filter* filter = nullptr;
         switch (op) {
             case TAG_FILTER_EQ:
@@ -2921,7 +2921,7 @@ ERRNO tsfile_tag_filter_between_checked(TsFileReader reader,
         if (ret != common::E_OK) {
             return ret;
         }
-        storage::TagFilterBuilder builder(schema.get());
+        auto builder = storage::TagFilterBuilder::for_query(schema.get());
         storage::Filter* filter =
             is_not ? builder.not_between_and(column_name, lower, upper)
                    : builder.between_and(column_name, lower, upper);

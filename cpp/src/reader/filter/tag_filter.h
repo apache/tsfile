@@ -26,12 +26,17 @@
 
 #include "common/allocator/my_string.h"
 #include "common/schema.h"
-#include "reader/filter/table_predicate.h"
+#include "reader/filter/bound_predicate.h"
 
 struct table_schema;
 namespace storage {
-class TagFilter : public TablePredicate {
+class TagFilter : public BoundPredicate {
    public:
+    static int bind(const Expression& expr, TableSchema& schema,
+                    std::unique_ptr<TagFilter>& out);
+
+    static int bind_for_query(const Filter* filter, TableSchema& schema,
+                              std::unique_ptr<TagFilter>& bound);
     TagFilter(int col_idx, std::string tag_value);
     ~TagFilter() override;
 
@@ -49,6 +54,8 @@ class TagFilter : public TablePredicate {
     TagFilter(Kind kind, TagFilter* left, TagFilter* right);
 
    private:
+    friend class TagFilterBuilder;
+    Expression::Ptr source_;
     const TagFilter* left_tag() const {
         return static_cast<const TagFilter*>(left());
     }
@@ -159,9 +166,17 @@ class TagNot : public TagFilter {
 
 class TagFilterBuilder {
     TableSchema* table_schema_;
+    bool bind_for_standalone_use_ = true;
 
    public:
     explicit TagFilterBuilder(TableSchema* schema);
+    // Checked handles validate names immediately and bind indices in the
+    // reader.
+    static TagFilterBuilder for_query(TableSchema* schema) {
+        TagFilterBuilder builder(schema);
+        builder.bind_for_standalone_use_ = false;
+        return builder;
+    }
 
     Filter* eq(const std::string& columnName, const std::string& value);
     Filter* neq(const std::string& columnName, const std::string& value);
@@ -185,7 +200,7 @@ class TagFilterBuilder {
     static Filter* not_filter(Filter* filter);
 
    private:
-    int get_tag_column_index(const std::string& columnName);
+    Filter* build(Expression::Ptr expression);
 };
 
 }  // namespace storage

@@ -22,16 +22,67 @@
 #include <algorithm>
 #include <utility>
 
+#include "reader/filter/bind_expression.h"
+
 namespace storage {
+
+int TagFilter::bind(const Expression& expr, TableSchema& schema,
+                    std::unique_ptr<TagFilter>& out) {
+    using Ptr = std::unique_ptr<TagFilter>;
+    auto leaf = [&](ExpressionType type, const Expression::Operand& operand,
+                    Ptr& result) -> int {
+        const int order = schema.find_id_column_order(operand.reference);
+        if (order < 0) return common::E_COLUMN_NOT_EXIST;
+        const int index = order + 1;
+        if (type == ExpressionType::IS_NULL ||
+            type == ExpressionType::IS_NOT_NULL) {
+            result.reset(new TagFilter(type, index, ""));
+            return common::E_OK;
+        }
+        if (operand.literal.type != common::STRING)
+            return common::E_NOT_SUPPORT;
+        const auto& value = operand.literal.string_value;
+        if ((type == Kind::BETWEEN || type == Kind::NOT_BETWEEN) &&
+            operand.upper.type != common::STRING)
+            return common::E_NOT_SUPPORT;
+        switch (type) {
+            case ExpressionType::COMPARISON:
+                result.reset(new TagFilter(Kind::COMPARISON, index, value,
+                                           operand.comparison));
+                break;
+            case ExpressionType::BETWEEN:
+                result.reset(
+                    new TagBetween(index, value, operand.upper.string_value));
+                break;
+            case ExpressionType::NOT_BETWEEN:
+                result.reset(new TagNotBetween(index, value,
+                                               operand.upper.string_value));
+                break;
+            case ExpressionType::REGEXP:
+                result.reset(new TagRegExp(index, value));
+                break;
+            case ExpressionType::NOT_REGEXP:
+                result.reset(new TagNotRegExp(index, value));
+                break;
+            default:
+                return common::E_NOT_SUPPORT;
+        }
+        return common::E_OK;
+    };
+    return bind_expression(
+        expr, out, leaf, [](ExpressionType type, Ptr left, Ptr right) {
+            return Ptr(new TagFilter(type, left.release(), right.release()));
+        });
+}
 
 TagFilter::TagFilter(int col_idx, std::string value)
     : TagFilter(Kind::CUSTOM, col_idx, std::move(value)) {}
 
 TagFilter::TagFilter(Kind kind, int col_idx, std::string value, CompareOp op)
-    : TablePredicate(kind, op), value_(std::move(value)), col_idx_(col_idx) {}
+    : BoundPredicate(kind, op), value_(std::move(value)), col_idx_(col_idx) {}
 
 TagFilter::TagFilter(Kind kind, TagFilter* left, TagFilter* right)
-    : TablePredicate(kind, std::unique_ptr<TagFilter>(left),
+    : BoundPredicate(kind, std::unique_ptr<TagFilter>(left),
                      std::unique_ptr<TagFilter>(right)),
       col_idx_(-1) {}
 
@@ -70,6 +121,9 @@ bool TagFilter::satisfyRow(std::vector<std::string*> segments) const {
         case Kind::REGEXP:
         case Kind::NOT_REGEXP:
         case Kind::CUSTOM:
+        case SERIES_EXPR:
+        case GLOBALTIME_EXPR:
+        case INVALID_EXPR:
             ASSERT(false);
             return false;
     }
@@ -166,88 +220,91 @@ TagNot::TagNot(TagFilter* child) : TagFilter(Kind::NOT, child, nullptr) {}
 TagFilterBuilder::TagFilterBuilder(TableSchema* schema)
     : table_schema_(schema) {}
 
+Filter* TagFilterBuilder::build(Expression::Ptr expression) {
+    // The legacy builder also returns an immediately evaluable Filter.
+    // Keep the named operand for readers that bind against a different schema.
+    std::unique_ptr<TagFilter> bound;
+    if (bind_for_standalone_use_) {
+        if (TagFilter::bind(*expression, *table_schema_, bound) != common::E_OK)
+            return nullptr;
+    } else {
+        if (table_schema_->find_id_column_order(
+                expression->operand()->reference) < 0)
+            return nullptr;
+        bound.reset(new TagFilter(-1, ""));
+    }
+    bound->source_ = std::move(expression);
+    return bound.release();
+}
+
 Filter* TagFilterBuilder::eq(const std::string& columnName,
                              const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagEq(idx, value);
+    return build(Expression::compare(columnName, Expression::CompareOp::EQ,
+                                     Expression::Literal::string(value)));
 }
 
 Filter* TagFilterBuilder::neq(const std::string& columnName,
                               const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagNeq(idx, value);
+    return build(Expression::compare(columnName, Expression::CompareOp::NE,
+                                     Expression::Literal::string(value)));
 }
 
 Filter* TagFilterBuilder::lt(const std::string& columnName,
                              const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagLt(idx, value);
+    return build(Expression::compare(columnName, Expression::CompareOp::LT,
+                                     Expression::Literal::string(value)));
 }
 
 Filter* TagFilterBuilder::lteq(const std::string& columnName,
                                const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagLteq(idx, value);
+    return build(Expression::compare(columnName, Expression::CompareOp::LE,
+                                     Expression::Literal::string(value)));
 }
 
 Filter* TagFilterBuilder::gt(const std::string& columnName,
                              const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagGt(idx, value);
+    return build(Expression::compare(columnName, Expression::CompareOp::GT,
+                                     Expression::Literal::string(value)));
 }
 
 Filter* TagFilterBuilder::gteq(const std::string& columnName,
                                const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagGteq(idx, value);
+    return build(Expression::compare(columnName, Expression::CompareOp::GE,
+                                     Expression::Literal::string(value)));
 }
 
 Filter* TagFilterBuilder::reg_exp(const std::string& columnName,
                                   const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagRegExp(idx, value);
+    return build(Expression::regexp(columnName, value, false));
 }
 
 Filter* TagFilterBuilder::not_reg_exp(const std::string& columnName,
                                       const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagNotRegExp(idx, value);
+    return build(Expression::regexp(columnName, value, true));
 }
 
 Filter* TagFilterBuilder::is_null(const std::string& columnName) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagIsNull(idx);
+    return build(Expression::is_null(columnName));
 }
 
 Filter* TagFilterBuilder::is_not_null(const std::string& columnName) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagIsNotNull(idx);
+    return build(Expression::is_not_null(columnName));
 }
 
 Filter* TagFilterBuilder::between_and(const std::string& columnName,
                                       const std::string& lower,
                                       const std::string& upper) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagBetween(idx, lower, upper);
+    return build(
+        Expression::between(columnName, Expression::Literal::string(lower),
+                            Expression::Literal::string(upper), false));
 }
 
 Filter* TagFilterBuilder::not_between_and(const std::string& columnName,
                                           const std::string& lower,
                                           const std::string& upper) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagNotBetween(idx, lower, upper);
+    return build(Expression::between(columnName,
+                                     Expression::Literal::string(lower),
+                                     Expression::Literal::string(upper), true));
 }
 
 Filter* TagFilterBuilder::and_filter(Filter* left, Filter* right) {
@@ -269,12 +326,40 @@ Filter* TagFilterBuilder::not_filter(Filter* filter) {
     return child ? new TagNot(child) : nullptr;
 }
 
-int TagFilterBuilder::get_tag_column_index(const std::string& columnName) {
-    int idColumnOrder = table_schema_->find_id_column_order(columnName);
-    if (idColumnOrder == -1) {
-        return -1;
+namespace {
+class BorrowedTagChild : public TagFilter {
+   public:
+    explicit BorrowedTagChild(const TagFilter* child)
+        : TagFilter(-1, ""), child_(child) {}
+    bool satisfyRow(std::vector<std::string*> segments) const override {
+        return child_->satisfyRow(std::move(segments));
     }
-    return idColumnOrder + 1;
+
+   private:
+    const TagFilter* child_;
+};
+}  // namespace
+
+int TagFilter::bind_for_query(const Filter* filter, TableSchema& schema,
+                              std::unique_ptr<TagFilter>& bound) {
+    const auto* tag = dynamic_cast<const TagFilter*>(filter);
+    if (!tag) return common::E_OK;
+    if (tag->source_) return bind(*tag->source_, schema, bound);
+    // Only rebuild built-in logical nodes. Custom and explicitly indexed
+    // leaves retain their original segment overload and borrowing contract.
+    if (typeid(*tag) != typeid(TagAnd) && typeid(*tag) != typeid(TagOr) &&
+        typeid(*tag) != typeid(TagNot))
+        return common::E_OK;
+    std::unique_ptr<TagFilter> left, right;
+    int ret = bind_for_query(tag->left_tag(), schema, left);
+    if (ret != common::E_OK) return ret;
+    ret = bind_for_query(tag->right_tag(), schema, right);
+    if (ret != common::E_OK || (!left && !right)) return ret;
+    if (!left) left.reset(new BorrowedTagChild(tag->left_tag()));
+    if (!right && tag->right_tag())
+        right.reset(new BorrowedTagChild(tag->right_tag()));
+    bound.reset(new TagFilter(tag->kind(), left.release(), right.release()));
+    return common::E_OK;
 }
 
 }  // namespace storage

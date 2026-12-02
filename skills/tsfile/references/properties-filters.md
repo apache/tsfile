@@ -70,17 +70,39 @@ arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
 Do not translate operator names mechanically across bindings: Java additionally
 exposes LIKE, while current C++/Python expose explicit null predicates.
 
-## C++ table predicates
+## C++ table and tree predicates
 
-`TagFilterBuilder` and `AlignedFieldFilter` use the operator tree in
-`cpp/src/reader/filter/table_predicate.h` for comparisons, null tests, and
-logical combinations. Pass TAG and FIELD predicates to the corresponding
-arguments of `TsFileReader::query` or `queryByRow`. TAG predicates inspect
-device-ID segments. FIELD predicates evaluate column values and can use page
-statistics to skip reads. For a missing TAG, `NOT(column = x)` matches.
-For a NULL FIELD, the same negated comparison excludes the row.
-TAG logical operators call each child's `satisfyRow(segments)` overload.
-FIELD page pruning requires a known positive row count to accept a whole page.
+Build named conditions with `storage::Expression` from `reader/expression.h`.
+A comparison retains its reference, operator and typed literal. Queries bind
+their own copy, so an expression can be used against multiple schemas and
+released once the query returns.
+
+```cpp
+using E = storage::Expression;
+auto hot = E::compare("temperature", E::CompareOp::GT, E::Literal::float64(22.5));
+auto site = E::compare("site", E::CompareOp::EQ, E::Literal::string("west"));
+storage::ResultSet* rows = nullptr;
+int ret = reader.queryByRow("weather", {"temperature"}, 0, 100,
+                            {site.get(), hot.get()}, rows);
+// Consume rows and call reader.destroy_query_data_set(rows) after success.
+```
+
+Table queries take separate `tag_filter` and `field_filter` expressions in
+`TablePredicates`. TAG references bind to device-ID segments; FIELD references
+bind to column types and support page pruning. TAG regular expressions operate
+on strings. Comparisons, inclusive ranges, null tests and Boolean composition
+are available for values. For a missing TAG, `NOT(column = x)` matches. For a
+NULL FIELD or tree measurement it excludes the row. FIELD page pruning requires
+a known positive row count to accept a whole page.
+
+For a tree query, pass selected `Path` objects and the same named expression
+to `reader.query(paths, *hot, rows)`. Tree references are case-sensitive.
+A full path can reference an unprojected series. A short name resolves to a
+unique selected measurement, or to another measurement when the projection
+identifies a single device. Ambiguous names fail binding. Rows are evaluated
+after merging timestamps from projected and filter-only series. Only selected
+series are exposed in the result. Existing path/time filter queries and
+standalone TAG filter subclasses retain their original interfaces.
 
 ## Source Anchors
 

@@ -35,6 +35,7 @@
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
 #include "reader/table_query_executor.h"
+#include "reader/tsfile_reader.h"
 #include "writer/tsfile_table_writer.h"
 
 #ifdef _WIN32
@@ -322,6 +323,66 @@ class TableFieldFilterTest
     std::string filename_;
     const int64_t base_ = INT64_C(1099511627776);
 };
+
+TEST_P(TableFieldFilterTest, ReuseNamedExpressionForTableAndTree) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(filename_));
+    auto field = Expression::compare("v", Expression::CompareOp::EQ,
+                                     Expression::Literal::float64(5.9));
+    auto tag = Expression::compare("id", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("d0"));
+    ResultSet *table = nullptr, *tree = nullptr;
+    ASSERT_EQ(E_OK, reader.queryByRow("t", {"i"}, 0, -1,
+                                      {tag.get(), field.get()}, table));
+    std::vector<std::shared_ptr<IDeviceID>> devices;
+    ASSERT_EQ(E_OK, reader.get_all_devices("t", devices));
+    ASSERT_EQ(2u, devices.size());
+    Path path;
+    path.device_id_ = devices.front();
+    path.measurement_ = "v";
+    path.full_path_ = path.device_id_->get_device_name() + ".v";
+    ASSERT_EQ(E_OK, reader.query({path}, *field, tree));
+    EXPECT_EQ(common::DOUBLE, field->operand()->literal.type);
+    tag.reset();
+    field.reset();
+    for (auto* result : {table, tree}) {
+        bool next = false;
+        ASSERT_EQ(E_OK, result->next(next));
+        ASSERT_TRUE(next);
+        EXPECT_EQ(base_ + 5, result->get_value<int64_t>(1));
+        ASSERT_EQ(E_OK, result->next(next));
+        EXPECT_FALSE(next);
+        reader.destroy_query_data_set(result);
+    }
+}
+
+TEST_P(TableFieldFilterTest, BindTagAgainstQuerySchemaAndRejectWrongCategory) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(filename_));
+    // The compatibility builder can validate against a different TAG order.
+    TableSchema schema("other", {{"unused", STRING, ColumnCategory::TAG},
+                                 {"id", STRING, ColumnCategory::TAG}});
+    TagFilterBuilder builder(&schema);
+    std::unique_ptr<Filter> tag(builder.eq("id", "d1"));
+    ASSERT_TRUE(tag);
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK, reader.queryByRow("t", {"v"}, 0, 1, rows, tag.get()));
+    tag.reset();
+    bool next;
+    ASSERT_EQ(E_OK, rows->next(next));
+    ASSERT_TRUE(next);
+    EXPECT_EQ(100, rows->get_value<int64_t>(2));
+    reader.destroy_query_data_set(rows);
+    auto wrong = Expression::is_null("v");
+    EXPECT_EQ(
+        E_COLUMN_NOT_EXIST,
+        reader.queryByRow("t", {"v"}, 0, 0, {wrong.get(), nullptr}, rows));
+    EXPECT_EQ(nullptr, rows);
+    wrong = Expression::is_null("id");
+    EXPECT_EQ(E_INVALID_ARG,
+              reader.query("t", {"v"}, 0, 0, {nullptr, wrong.get()}, rows));
+    EXPECT_EQ(nullptr, rows);
+}
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterAndOrUsesFilterOnlyColumns) {
     auto left = AlignedFieldFilter::and_filter(

@@ -26,8 +26,10 @@
 #include <limits>
 #include <utility>
 
+#include "common/row_record.h"
 #include "common/schema.h"
 #include "common/statistic.h"
+#include "reader/filter/bind_expression.h"
 
 namespace storage {
 namespace {
@@ -192,57 +194,14 @@ std::string normalize_column_name(const std::string& column) {
 
 }  // namespace
 
-AlignedFieldFilter::Literal AlignedFieldFilter::Literal::boolean(bool value) {
-    Literal literal;
-    literal.type = common::BOOLEAN;
-    literal.bool_value = value;
-    return literal;
-}
-
-AlignedFieldFilter::Literal AlignedFieldFilter::Literal::int32(int32_t value) {
-    Literal literal;
-    literal.type = common::INT32;
-    literal.int32_value = value;
-    return literal;
-}
-
-AlignedFieldFilter::Literal AlignedFieldFilter::Literal::int64(int64_t value) {
-    Literal literal;
-    literal.type = common::INT64;
-    literal.int64_value = value;
-    return literal;
-}
-
-AlignedFieldFilter::Literal AlignedFieldFilter::Literal::float32(float value) {
-    Literal literal;
-    literal.type = common::FLOAT;
-    literal.float_value = value;
-    return literal;
-}
-
-AlignedFieldFilter::Literal AlignedFieldFilter::Literal::float64(double value) {
-    Literal literal;
-    literal.type = common::DOUBLE;
-    literal.double_value = value;
-    return literal;
-}
-
-AlignedFieldFilter::Literal AlignedFieldFilter::Literal::string(
-    std::string value) {
-    Literal literal;
-    literal.type = common::STRING;
-    literal.string_value = std::move(value);
-    return literal;
-}
-
 AlignedFieldFilter::AlignedFieldFilter(Kind kind, std::string column,
                                        CompareOp op, Literal literal)
-    : TablePredicate(kind, op),
+    : BoundPredicate(kind, op),
       column_(std::move(column)),
       literal_(std::move(literal)) {}
 
 AlignedFieldFilter::AlignedFieldFilter(Kind kind, Ptr left, Ptr right)
-    : TablePredicate(kind, std::move(left), std::move(right)) {}
+    : BoundPredicate(kind, std::move(left), std::move(right)) {}
 
 AlignedFieldFilter::Ptr AlignedFieldFilter::compare(std::string column,
                                                     CompareOp op,
@@ -283,6 +242,60 @@ AlignedFieldFilter::Ptr AlignedFieldFilter::not_filter(Ptr child) {
     return Ptr(new AlignedFieldFilter(Kind::NOT, std::move(child), nullptr));
 }
 
+int AlignedFieldFilter::from_expression(const Expression& expr, Ptr& out,
+                                        bool table_columns) {
+    auto leaf = [&](ExpressionType type, const Expression::Operand& operand,
+                    Ptr& result) -> int {
+        std::string name = table_columns
+                               ? normalize_column_name(operand.reference)
+                               : operand.reference;
+        switch (type) {
+            case Kind::IS_NULL:
+            case Kind::IS_NOT_NULL:
+            case Kind::COMPARISON:
+                break;
+            case ExpressionType::BETWEEN:
+            case ExpressionType::NOT_BETWEEN: {
+                Ptr lower(new AlignedFieldFilter(
+                    Kind::COMPARISON, name, CompareOp::GE, operand.literal));
+                Ptr upper(new AlignedFieldFilter(Kind::COMPARISON, name,
+                                                 CompareOp::LE, operand.upper));
+                result = and_filter(std::move(lower), std::move(upper));
+                if (type == ExpressionType::NOT_BETWEEN)
+                    result = not_filter(std::move(result));
+                return common::E_OK;
+            }
+            default:
+                return common::E_NOT_SUPPORT;
+        }
+        result.reset(new AlignedFieldFilter(
+            type, std::move(name), operand.comparison, operand.literal));
+        return common::E_OK;
+    };
+    return bind_expression(
+        expr, out, leaf, [](ExpressionType type, Ptr left, Ptr right) {
+            if (type == ExpressionType::NOT) return not_filter(std::move(left));
+            if (type == AND_EXPR)
+                return and_filter(std::move(left), std::move(right));
+            return or_filter(std::move(left), std::move(right));
+        });
+}
+
+int AlignedFieldFilter::bind_series(const SeriesBindings& bindings) {
+    if (left_) {
+        int ret = static_cast<AlignedFieldFilter*>(left_.get())
+                      ->bind_series(bindings);
+        if (ret != common::E_OK || !right_) return ret;
+        return static_cast<AlignedFieldFilter*>(right_.get())
+            ->bind_series(bindings);
+    }
+    auto it = bindings.find(column_);
+    if (it == bindings.end()) return common::E_COLUMN_NOT_EXIST;
+    series_index_ = it->second.first;
+    return kind_ == Kind::COMPARISON ? bind_literal(literal_, it->second.second)
+                                     : common::E_OK;
+}
+
 std::vector<std::string> AlignedFieldFilter::referenced_columns() const {
     std::vector<std::string> columns;
     std::set<std::string> seen_columns;
@@ -318,6 +331,9 @@ bool AlignedFieldFilter::is_valid() const {
         case Kind::REGEXP:
         case Kind::NOT_REGEXP:
         case Kind::CUSTOM:
+        case SERIES_EXPR:
+        case GLOBALTIME_EXPR:
+        case INVALID_EXPR:
             return false;
         case Kind::AND:
         case Kind::OR:
@@ -674,6 +690,81 @@ int AlignedFieldFilter::evaluate_tree(uint32_t row_count, SelectionMask& mask,
     return common::E_OK;
 }
 
+int AlignedFieldFilter::evaluate_value(common::TSDataType column_type,
+                                       const char* data, uint32_t len,
+                                       bool is_null, bool negated,
+                                       bool& satisfied) const {
+    satisfied = false;
+    if (kind_ == Kind::IS_NULL) {
+        satisfied = is_null != negated;
+    } else if (kind_ == Kind::IS_NOT_NULL) {
+        satisfied = is_null == negated;
+    } else if (!is_null) {
+        if (column_type == common::BOOLEAN &&
+            literal_.type == common::BOOLEAN) {
+            bool value;
+            std::memcpy(&value, data, sizeof(value));
+            satisfied = compare_values(value, literal_.bool_value, compare_op_);
+        } else if ((column_type == common::INT32 ||
+                    column_type == common::DATE) &&
+                   literal_.type == common::INT32) {
+            int32_t value;
+            std::memcpy(&value, data, sizeof(value));
+            satisfied =
+                compare_values(value, literal_.int32_value, compare_op_);
+        } else if ((column_type == common::INT64 ||
+                    column_type == common::TIMESTAMP) &&
+                   literal_.type == common::INT64) {
+            int64_t value;
+            std::memcpy(&value, data, sizeof(value));
+            satisfied =
+                compare_values(value, literal_.int64_value, compare_op_);
+        } else if (column_type == common::FLOAT &&
+                   literal_.type == common::FLOAT) {
+            float value;
+            std::memcpy(&value, data, sizeof(value));
+            satisfied =
+                compare_values(value, literal_.float_value, compare_op_);
+        } else if (column_type == common::DOUBLE &&
+                   literal_.type == common::DOUBLE) {
+            double value;
+            std::memcpy(&value, data, sizeof(value));
+            satisfied =
+                compare_values(value, literal_.double_value, compare_op_);
+        } else if (is_string_type(column_type) &&
+                   is_string_type(literal_.type)) {
+            satisfied = compare_values(std::string(data ? data : "", len),
+                                       literal_.string_value, compare_op_);
+        } else {
+            return common::E_NOT_SUPPORT;
+        }
+        // NULL never satisfies a comparison, negated or not.
+        if (negated) satisfied = !satisfied;
+    }
+    return common::E_OK;
+}
+
+int AlignedFieldFilter::evaluate_row(const std::vector<Field*>& fields,
+                                     bool& accepted, bool negated) const {
+    if (kind_ == Kind::NOT)
+        return left_field()->evaluate_row(fields, accepted, !negated);
+    if (kind_ == Kind::AND || kind_ == Kind::OR) {
+        int ret = left_field()->evaluate_row(fields, accepted, negated);
+        const bool conjunction = (kind_ == Kind::AND) != negated;
+        if (ret != common::E_OK || accepted != conjunction) return ret;
+        return right_field()->evaluate_row(fields, accepted, negated);
+    }
+    const auto& field = *fields[series_index_];
+    const char* data = reinterpret_cast<const char*>(&field.value_);
+    uint32_t len = 0;
+    if (is_string_type(field.type_)) {
+        data = field.value_.strval_->buf_;
+        len = field.value_.strval_->len_;
+    }
+    return evaluate_value(field.type_, data, len,
+                          field.type_ == common::NULL_TYPE, negated, accepted);
+}
+
 int AlignedFieldFilter::evaluate_leaf(const ColumnView& column,
                                       uint32_t row_count, bool negated,
                                       SelectionMask& mask) const {
@@ -721,54 +812,10 @@ int AlignedFieldFilter::evaluate_leaf(const ColumnView& column,
             ++nonnull_index;
         }
 
-        bool satisfied = false;
-        if (kind_ == Kind::IS_NULL) {
-            satisfied = is_null != negated;
-        } else if (kind_ == Kind::IS_NOT_NULL) {
-            satisfied = is_null == negated;
-        } else if (!is_null) {
-            if (column.type == common::BOOLEAN &&
-                literal_.type == common::BOOLEAN) {
-                bool value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.bool_value, compare_op_);
-            } else if ((column.type == common::INT32 ||
-                        column.type == common::DATE) &&
-                       literal_.type == common::INT32) {
-                int32_t value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.int32_value, compare_op_);
-            } else if ((column.type == common::INT64 ||
-                        column.type == common::TIMESTAMP) &&
-                       literal_.type == common::INT64) {
-                int64_t value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.int64_value, compare_op_);
-            } else if (column.type == common::FLOAT &&
-                       literal_.type == common::FLOAT) {
-                float value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.float_value, compare_op_);
-            } else if (column.type == common::DOUBLE &&
-                       literal_.type == common::DOUBLE) {
-                double value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.double_value, compare_op_);
-            } else if (is_string_type(column.type) &&
-                       is_string_type(literal_.type)) {
-                satisfied = compare_values(std::string(data, len),
-                                           literal_.string_value, compare_op_);
-            } else {
-                return common::E_NOT_SUPPORT;
-            }
-            // NULL never satisfies a comparison, negated or not.
-            if (negated) satisfied = !satisfied;
-        }
+        bool satisfied;
+        const int ret =
+            evaluate_value(column.type, data, len, is_null, negated, satisfied);
+        if (ret != common::E_OK) return ret;
         if (satisfied) mask.set_one(row);
     }
     return common::E_OK;
@@ -792,54 +839,10 @@ int AlignedFieldFilter::evaluate_leaf(
         bool is_null = false;
         char* data = iter.read(&len, &is_null);
 
-        bool satisfied = false;
-        if (kind_ == Kind::IS_NULL) {
-            satisfied = is_null != negated;
-        } else if (kind_ == Kind::IS_NOT_NULL) {
-            satisfied = is_null == negated;
-        } else if (!is_null) {
-            if (column_type == common::BOOLEAN &&
-                literal_.type == common::BOOLEAN) {
-                bool value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.bool_value, compare_op_);
-            } else if ((column_type == common::INT32 ||
-                        column_type == common::DATE) &&
-                       literal_.type == common::INT32) {
-                int32_t value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.int32_value, compare_op_);
-            } else if ((column_type == common::INT64 ||
-                        column_type == common::TIMESTAMP) &&
-                       literal_.type == common::INT64) {
-                int64_t value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.int64_value, compare_op_);
-            } else if (column_type == common::FLOAT &&
-                       literal_.type == common::FLOAT) {
-                float value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.float_value, compare_op_);
-            } else if (column_type == common::DOUBLE &&
-                       literal_.type == common::DOUBLE) {
-                double value;
-                std::memcpy(&value, data, sizeof(value));
-                satisfied =
-                    compare_values(value, literal_.double_value, compare_op_);
-            } else if (is_string_type(column_type) &&
-                       is_string_type(literal_.type)) {
-                satisfied = compare_values(std::string(data, len),
-                                           literal_.string_value, compare_op_);
-            } else {
-                return common::E_NOT_SUPPORT;
-            }
-            // NULL never satisfies a comparison, negated or not.
-            if (negated) satisfied = !satisfied;
-        }
+        bool satisfied;
+        const int ret =
+            evaluate_value(column_type, data, len, is_null, negated, satisfied);
+        if (ret != common::E_OK) return ret;
         if (satisfied) mask.set_one(row);
         iter.next();
     }

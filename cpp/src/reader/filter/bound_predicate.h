@@ -17,45 +17,32 @@
  * under the License.
  */
 
-#ifndef READER_FILTER_TABLE_PREDICATE_H
-#define READER_FILTER_TABLE_PREDICATE_H
+#ifndef READER_FILTER_BOUND_PREDICATE_H
+#define READER_FILTER_BOUND_PREDICATE_H
 
 #include <memory>
 #include <utility>
 
-#include "reader/filter/filter.h"
+#include "reader/expression.h"
 
 namespace storage {
 
-// An operator tree for table predicates. The two builders supply different
-// bound operands: a device-ID segment for TAG and a typed column for FIELD.
-class TablePredicate : public Filter {
+// Execution nodes use the same operators as the named source expression.
+class BoundPredicate : public Filter {
    public:
-    enum class Kind {
-        COMPARISON,
-        IS_NULL,
-        IS_NOT_NULL,
-        AND,
-        OR,
-        NOT,
-        BETWEEN,
-        NOT_BETWEEN,
-        REGEXP,
-        NOT_REGEXP,
-        CUSTOM
-    };
-    enum class CompareOp { EQ, NE, LT, LE, GT, GE };
+    using Kind = ExpressionType;
+    using CompareOp = Expression::CompareOp;
 
     Kind kind() const { return kind_; }
     CompareOp compare_op() const { return compare_op_; }
-    const TablePredicate* left() const { return left_.get(); }
-    const TablePredicate* right() const { return right_.get(); }
+    const BoundPredicate* left() const { return left_.get(); }
+    const BoundPredicate* right() const { return right_.get(); }
 
    protected:
-    explicit TablePredicate(Kind kind, CompareOp op = CompareOp::EQ)
+    explicit BoundPredicate(Kind kind, CompareOp op = CompareOp::EQ)
         : kind_(kind), compare_op_(op) {}
-    TablePredicate(Kind kind, std::unique_ptr<TablePredicate> left,
-                   std::unique_ptr<TablePredicate> right)
+    BoundPredicate(Kind kind, std::unique_ptr<BoundPredicate> left,
+                   std::unique_ptr<BoundPredicate> right)
         : kind_(kind),
           compare_op_(CompareOp::EQ),
           left_(std::move(left)),
@@ -82,9 +69,9 @@ class TablePredicate : public Filter {
 
     Kind kind_;
     CompareOp compare_op_;
-    std::unique_ptr<TablePredicate> left_;
-    std::unique_ptr<TablePredicate> right_;
+    std::unique_ptr<BoundPredicate> left_;
+    std::unique_ptr<BoundPredicate> right_;
 };
 
 }  // namespace storage
-#endif  // READER_FILTER_TABLE_PREDICATE_H
+#endif  // READER_FILTER_BOUND_PREDICATE_H

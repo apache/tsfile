@@ -28,17 +28,18 @@
 #include <vector>
 
 #include "common/tsblock/tsblock.h"
+#include "reader/filter/bound_predicate.h"
 #include "reader/filter/selection_mask.h"
-#include "reader/filter/table_predicate.h"
 
 namespace storage {
 class TableSchema;
+struct Field;
 
 // Column-aware FIELD predicate. Aligned sources use batch evaluation and page
 // pruning when possible; non-aligned sources use the table reader's timestamp
 // merge and typed row evaluation. Mixed-device files may use both paths.
 // It deliberately does not implement TableFieldFilter::satisfy_row().
-class AlignedFieldFilter : public TablePredicate {
+class AlignedFieldFilter : public BoundPredicate {
    public:
     struct ColumnView {
         std::string name;
@@ -53,25 +54,12 @@ class AlignedFieldFilter : public TablePredicate {
         uint32_t value_count = 0;
     };
 
-    struct Literal {
-        common::TSDataType type = common::INVALID_DATATYPE;
-        bool bool_value = false;
-        int32_t int32_value = 0;
-        int64_t int64_value = 0;
-        float float_value = 0.0F;
-        double double_value = 0.0;
-        std::string string_value;
-
-        static Literal boolean(bool value);
-        static Literal int32(int32_t value);
-        static Literal int64(int64_t value);
-        static Literal float32(float value);
-        static Literal float64(double value);
-        static Literal string(std::string value);
-    };
+    using Literal = Expression::Literal;
 
     using Ptr = std::unique_ptr<AlignedFieldFilter>;
 
+    static int from_expression(const Expression& expr, Ptr& out,
+                               bool table_columns);
     ~AlignedFieldFilter() override = default;
 
     static Ptr compare(std::string column, CompareOp op, Literal literal);
@@ -115,6 +103,13 @@ class AlignedFieldFilter : public TablePredicate {
                          uint32_t row_count, SelectionMask& mask) const;
 
    private:
+    friend class QDSWithoutTimeGenerator;
+    using SeriesBindings =
+        std::map<std::string, std::pair<size_t, common::TSDataType>>;
+    int bind_series(const SeriesBindings& bindings);
+    int evaluate_row(const std::vector<Field*>& fields, bool& accepted,
+                     bool negated = false) const;
+
     AlignedFieldFilter(Kind kind, std::string column, CompareOp op,
                        Literal literal);
     AlignedFieldFilter(Kind kind, Ptr left, Ptr right);
@@ -141,6 +136,10 @@ class AlignedFieldFilter : public TablePredicate {
                       bool negated, SelectionMask& mask) const;
     int evaluate_leaf(const ColumnView& column, uint32_t row_count,
                       bool negated, SelectionMask& mask) const;
+    int evaluate_value(common::TSDataType column_type, const char* data,
+                       uint32_t len, bool is_null, bool negated,
+                       bool& satisfied) const;
+    size_t series_index_ = 0;
     std::string column_;
     Literal literal_;
 };

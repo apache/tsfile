@@ -19,6 +19,7 @@
 #ifndef READER_EXPRESSION_H
 #define READER_EXPRESSION_H
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,10 +36,71 @@ enum ExpressionType {
     OR_EXPR,
     SERIES_EXPR,
     GLOBALTIME_EXPR,
-    INVALID_EXPR
+    INVALID_EXPR,
+    COMPARISON,
+    IS_NULL,
+    IS_NOT_NULL,
+    NOT,
+    BETWEEN,
+    NOT_BETWEEN,
+    REGEXP,
+    NOT_REGEXP,
+    CUSTOM,
+    AND = AND_EXPR,
+    OR = OR_EXPR
 };
 
 struct Expression {
+    using Ptr = std::unique_ptr<Expression>;
+    enum class CompareOp { EQ, NE, LT, LE, GT, GE };
+    struct Literal {
+        common::TSDataType type = common::INVALID_DATATYPE;
+        bool bool_value = false;
+        int32_t int32_value = 0;
+        int64_t int64_value = 0;
+        float float_value = 0.0F;
+        double double_value = 0.0;
+        std::string string_value;
+
+        static Literal boolean(bool value);
+        static Literal int32(int32_t value);
+        static Literal int64(int64_t value);
+        static Literal float32(float value);
+        static Literal float64(double value);
+        static Literal string(std::string value);
+    };
+
+    // Named operands retain their spelling and literal until query preparation.
+    // Table queries resolve column names. Tree queries resolve series paths.
+    static Ptr compare(std::string reference, CompareOp op, Literal literal);
+    static Ptr is_null(std::string reference);
+    static Ptr is_not_null(std::string reference);
+    static Ptr and_filter(Ptr left, Ptr right);
+    static Ptr or_filter(Ptr left, Ptr right);
+    static Ptr not_filter(Ptr child);
+    static Ptr between(std::string reference, Literal lower, Literal upper,
+                       bool negated = false);
+    static Ptr regexp(std::string reference, std::string pattern,
+                      bool negated = false);
+
+    // A named leaf uses the existing owned leaf slot. It carries data only;
+    // readers replace it with a query-local executable filter when binding.
+    struct Operand final : Filter {
+        std::string reference;
+        CompareOp comparison;
+        Literal literal;
+        Literal upper;
+        Operand(std::string name, CompareOp op, Literal value,
+                Literal upper_bound)
+            : reference(std::move(name)),
+              comparison(op),
+              literal(std::move(value)),
+              upper(std::move(upper_bound)) {}
+    };
+    const Operand* operand() const {
+        return dynamic_cast<const Operand*>(filter_);
+    }
+
     ExpressionType type_;
     Expression* left_;
     Expression* right_;
@@ -79,7 +141,18 @@ struct Expression {
             right_ = nullptr;
         }
     }
+    Expression(const Expression&) = delete;
+    Expression& operator=(const Expression&) = delete;
     ~Expression() { destroy(); }
+};
+
+// Borrowed during query preparation. Each result owns its bound filters.
+struct TablePredicates {
+    TablePredicates() : tag_filter(nullptr), field_filter(nullptr) {}
+    TablePredicates(const Expression* tag, const Expression* field)
+        : tag_filter(tag), field_filter(field) {}
+    const Expression* tag_filter;
+    const Expression* field_filter;
 };
 
 class QueryExpression {

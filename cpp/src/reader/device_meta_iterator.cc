@@ -172,8 +172,8 @@ void DeviceMetaIterator::try_setup_direct_lookup(MetaIndexNode* root_node) {
     if (id_filter_ == nullptr || root_node == nullptr) return;
 
     const auto* eq = dynamic_cast<const TagFilter*>(id_filter_);
-    if (eq == nullptr || eq->kind() != TablePredicate::Kind::COMPARISON ||
-        eq->compare_op() != TablePredicate::CompareOp::EQ || eq->col_idx_ != 1)
+    if (eq == nullptr || eq->kind() != BoundPredicate::Kind::COMPARISON ||
+        eq->compare_op() != BoundPredicate::CompareOp::EQ || eq->col_idx_ != 1)
         return;
 
     if (root_node->children_.empty()) return;

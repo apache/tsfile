@@ -29,6 +29,7 @@
 #include "device_meta_iterator.h"
 #include "file/local_random_access_read_file.h"
 #include "filter/time_operator.h"
+#include "reader/filter/tag_filter.h"
 #include "tsfile_executor.h"
 
 using namespace common;
@@ -343,7 +344,12 @@ int TsFileReader::prepare_table_series(
 
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
-    DeviceMetaIterator device_iterator(io_reader, table_root, tag_filter);
+    std::unique_ptr<TagFilter> bound_tag;
+    if (RET_FAIL(
+            TagFilter::bind_for_query(tag_filter, *table_schema, bound_tag)))
+        return ret;
+    DeviceMetaIterator device_iterator(
+        io_reader, table_root, bound_tag ? bound_tag.get() : tag_filter);
     bool has_next = false;
     if (RET_FAIL(device_iterator.has_next(has_next))) {
         return ret;
@@ -478,6 +484,47 @@ int TsFileReader::queryByRow(const std::string& table_name,
                                        /*field_filter=*/nullptr, offset, limit,
                                        result_set);
     return ret;
+}
+
+int TsFileReader::query(const std::vector<Path>& paths,
+                        const Expression& predicate, ResultSet*& result) {
+    result = nullptr;
+    if (!tsfile_executor_) return E_INVALID_ARG;
+    return tsfile_executor_->execute(paths, predicate, result);
+}
+
+int TsFileReader::query(const std::string& table_name,
+                        const std::vector<std::string>& columns,
+                        int64_t start_time, int64_t end_time,
+                        TablePredicates predicates, ResultSet*& result,
+                        int batch_size) {
+    return query(table_name, columns, start_time, end_time, 0, -1, predicates,
+                 result, batch_size);
+}
+
+int TsFileReader::query(const std::string& table_name,
+                        const std::vector<std::string>& columns,
+                        int64_t start_time, int64_t end_time, int offset,
+                        int limit, TablePredicates predicates,
+                        ResultSet*& result, int batch_size) {
+    result = nullptr;
+    if (!tsfile_executor_ || offset < 0) return E_INVALID_ARG;
+    ensure_table_query_executor(batch_size);
+    return table_query_executor_->query(
+        to_lower(table_name), columns,
+        new TimeBetween(start_time, end_time, false), predicates, offset, limit,
+        result);
+}
+
+int TsFileReader::queryByRow(const std::string& table_name,
+                             const std::vector<std::string>& columns,
+                             int offset, int limit, TablePredicates predicates,
+                             ResultSet*& result, int batch_size) {
+    result = nullptr;
+    if (!tsfile_executor_ || offset < 0) return E_INVALID_ARG;
+    ensure_table_query_executor(batch_size);
+    return table_query_executor_->query(to_lower(table_name), columns, nullptr,
+                                        predicates, offset, limit, result);
 }
 
 int TsFileReader::query_table_on_tree(
