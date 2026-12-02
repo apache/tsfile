@@ -33,6 +33,7 @@ int ChunkWriter::init(const ColumnSchema& col_schema) {
 int ChunkWriter::init(const std::string& measurement_name, TSDataType data_type,
                       TSEncoding encoding, CompressionType compression_type) {
     int ret = E_OK;
+    has_last_timestamp_ = false;
     chunk_statistic_ = StatisticFactory::alloc_statistic(data_type);
     if (chunk_statistic_ == nullptr) {
         return E_OOM;
