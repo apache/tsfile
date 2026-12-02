@@ -34,6 +34,8 @@ namespace storage {
         if (RET_FAIL(page_writer_.write(timestamp, value))) { \
             return ret;                                       \
         }                                                     \
+        last_timestamp_ = timestamp;                          \
+        has_last_timestamp_ = true;                           \
         if (RET_FAIL(seal_cur_page_if_full())) {              \
             return ret;                                       \
         }                                                     \
@@ -128,6 +130,8 @@ class ChunkWriter {
                 return ret;
             }
             offset += batch_size;
+            last_timestamp_ = timestamps[offset - 1];
+            has_last_timestamp_ = true;
             if (RET_FAIL(seal_cur_page_if_full())) {
                 return ret;
             }
@@ -165,6 +169,8 @@ class ChunkWriter {
                 return ret;
             }
             offset += batch_size;
+            last_timestamp_ = timestamps[offset - 1];
+            has_last_timestamp_ = true;
             if (RET_FAIL(seal_cur_page_if_full())) {
                 return ret;
             }
@@ -227,6 +233,11 @@ class ChunkWriter {
 
     ChunkHeader chunk_header_;
     int32_t num_of_pages_;
+
+    // Tree writes compare with the last point of this series across flushes.
+    friend class TsFileWriter;
+    int64_t last_timestamp_ = 0;
+    bool has_last_timestamp_ = false;
 };
 
 }  // end namespace storage

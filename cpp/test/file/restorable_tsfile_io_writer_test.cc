@@ -440,6 +440,78 @@ TEST_F(RestorableTsFileIOWriterTest,
     }
 }
 
+TEST_F(RestorableTsFileIOWriterTest,
+       NonAlignedTabletChecksEachRecoveredSeriesAtItsFirstValue) {
+    TsFileWriter tw;
+    ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+    ASSERT_EQ(
+        tw.register_timeseries(
+            "root.d1", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    ASSERT_EQ(
+        tw.register_timeseries(
+            "root.d1", MeasurementSchema("s2", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    // Both device IDs have the same table-name prefix.
+    std::vector<MeasurementSchema*> aligned_schemas{
+        new MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)};
+    ASSERT_EQ(tw.register_aligned_timeseries("root.d2", aligned_schemas), E_OK);
+    TsRecord aligned(30, "root.d2");
+    aligned.add_point("s1", int64_t(30));
+    ASSERT_EQ(tw.write_tree(aligned), E_OK);
+    TsRecord earlier(5, "root.d1");
+    earlier.add_point("s2", static_cast<int64_t>(5));
+    ASSERT_EQ(tw.write_record(earlier), E_OK);
+    TsRecord record(15, "root.d1");
+    record.add_point("s1", static_cast<int64_t>(15));
+    ASSERT_EQ(tw.write_record(record), E_OK);
+    ASSERT_EQ(tw.flush(), E_OK);
+    ASSERT_EQ(tw.close(), E_OK);
+
+    CorruptCurrentFileTail(3);
+
+    RestorableTsFileIOWriter rw;
+    ASSERT_EQ(rw.open(file_name_, true), E_OK);
+    ASSERT_TRUE(rw.can_write());
+
+    TsFileWriter tw2;
+    ASSERT_EQ(tw2.init(&rw), E_OK);
+
+    std::vector<MeasurementSchema> schema_vec;
+    schema_vec.emplace_back("s1", INT64, PLAIN, UNCOMPRESSED);
+    schema_vec.emplace_back("s2", INT64, PLAIN, UNCOMPRESSED);
+    Tablet tablet("root.d1",
+                  std::make_shared<std::vector<MeasurementSchema>>(schema_vec),
+                  2);
+    ASSERT_EQ(tablet.add_timestamp(0, 7), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(1, 10), E_OK);
+    const int64_t values[2] = {0, 10};  // row 0 is null for s1
+    const uint8_t nulls[1] = {0x01};
+    ASSERT_EQ(tablet.set_column_values(0u, values, nulls, 2), E_OK);
+
+    ASSERT_EQ(tablet.add_value(0, 1u, static_cast<int64_t>(7)), E_OK);
+    // s2 can take 7, but s1 cannot take 10 after 15.
+    EXPECT_EQ(tw2.write_tablet(tablet), E_OUT_OF_ORDER);
+    record.timestamp_ = 12;
+    EXPECT_EQ(tw2.write_record(record), E_OUT_OF_ORDER);
+
+    ASSERT_EQ(tablet.add_timestamp(1, 16), E_OK);
+    ASSERT_EQ(tw2.write_tree(tablet), E_OK);
+    ASSERT_EQ(tw2.flush(), E_OK);
+    TsRecord next(8, "root.d1");
+    next.add_point("s2", static_cast<int64_t>(8));
+    ASSERT_EQ(tw2.write_tree(next), E_OK);
+    EXPECT_EQ(tw2.write_tree(aligned), E_OUT_OF_ORDER);
+    aligned.timestamp_ = 31;
+    ASSERT_EQ(tw2.write_tree(aligned), E_OK);
+    ASSERT_EQ(tw2.close(), E_OK);
+
+    TsFileTreeReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ASSERT_EQ(CountTreeReaderRows(reader, {"s1", "s2"}), 7);
+    reader.close();
+}
+
 // -----------------------------------------------------------------------------
 // Tree model + Recovery + continued write with aligned timeseries, then
 // read-back verify

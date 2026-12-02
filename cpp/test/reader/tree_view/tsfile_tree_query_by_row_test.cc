@@ -24,9 +24,11 @@
 #include "common/global.h"
 #include "common/record.h"
 #include "common/schema.h"
+#include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/tsfile_reader.h"
 #include "reader/tsfile_tree_reader.h"
+#include "writer/chunk_writer.h"
 #include "writer/tsfile_tree_writer.h"
 
 using namespace storage;
@@ -1263,6 +1265,41 @@ TEST_F(TreeQueryByRowTest, MultiPath_OffsetAtMergedChunkBoundary) {
 // ============================================================
 // Multi-path: min_time_hint skips stale (out-of-order) chunks
 // ============================================================
+namespace {
+// Writes one non-aligned chunk group straight through TsFileIOWriter +
+// ChunkWriter.  TsFileWriter now rejects timestamps that do not follow the
+// series' last written one, so the stale-chunk fixtures below — which have to
+// contain a later flush whose time range lies entirely before an earlier
+// chunk's — are built at the chunk layer instead.  A fresh ChunkWriter per
+// group holds no history, so each group is internally ordered.
+void write_raw_chunk_group(
+    TsFileIOWriter& io_writer,
+    const std::shared_ptr<StringArrayDeviceID>& device_id,
+    const std::string& measurement_name, int64_t start_time, int64_t end_time,
+    int64_t value_scale) {
+    ASSERT_EQ(io_writer.start_flush_chunk_group(device_id, false), E_OK);
+    ChunkWriter chunk_writer;
+    ASSERT_EQ(
+        chunk_writer.init(measurement_name, TSDataType::INT64,
+                          TSEncoding::PLAIN, CompressionType::UNCOMPRESSED),
+        E_OK);
+    for (int64_t t = start_time; t < end_time; ++t) {
+        ASSERT_EQ(chunk_writer.write(t, t * value_scale), E_OK);
+    }
+    ASSERT_EQ(chunk_writer.end_encode_chunk(), E_OK);
+    std::string name = measurement_name;
+    ASSERT_EQ(io_writer.start_flush_chunk(chunk_writer.get_chunk_data(), name,
+                                          TSDataType::INT64, TSEncoding::PLAIN,
+                                          CompressionType::UNCOMPRESSED,
+                                          chunk_writer.num_of_pages()),
+              E_OK);
+    ASSERT_EQ(io_writer.flush_chunk(chunk_writer.get_chunk_data()), E_OK);
+    ASSERT_EQ(io_writer.end_flush_chunk(chunk_writer.get_chunk_statistic()),
+              E_OK);
+    ASSERT_EQ(io_writer.end_flush_chunk_group(false), E_OK);
+}
+}  // namespace
+
 //
 // TsFile allows multiple flushes for the same path.  A later flush can
 // produce a chunk whose time range is entirely BEFORE the current merge
@@ -1285,39 +1322,19 @@ TEST_F(TreeQueryByRowTest, MultiPath_OffsetAtMergedChunkBoundary) {
 //   - No out-of-order or duplicate timestamps.
 TEST_F(TreeQueryByRowTest, MultiPath_TimeHint_SkipsStaleChunk) {
     {
-        TsFileTreeWriter writer(&write_file_);
-        std::string d1 = "d1", d2 = "d2";
-        auto* sd1 = new MeasurementSchema("s1", TSDataType::INT64);
-        auto* sd2 = new MeasurementSchema("s1", TSDataType::INT64);
-        ASSERT_EQ(E_OK, writer.register_timeseries(d1, sd1));
-        ASSERT_EQ(E_OK, writer.register_timeseries(d2, sd2));
-        delete sd1;
-        delete sd2;
+        TsFileIOWriter io_writer;
+        ASSERT_EQ(io_writer.init(&write_file_), E_OK);
+        ASSERT_EQ(io_writer.start_file(), E_OK);
+        auto d1 = std::make_shared<StringArrayDeviceID>("d1");
+        auto d2 = std::make_shared<StringArrayDeviceID>("d2");
 
         // d2 chunk1: t=50..59
-        for (int64_t t = 50; t < 60; ++t) {
-            TsRecord rec("d2", t);
-            rec.add_point("s1", t * 10);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-
+        write_raw_chunk_group(io_writer, d2, "s1", 50, 60, 10);
         // d1: t=0..99
-        for (int64_t t = 0; t < 100; ++t) {
-            TsRecord rec("d1", t);
-            rec.add_point("s1", t);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-
+        write_raw_chunk_group(io_writer, d1, "s1", 0, 100, 1);
         // d2 chunk2 (stale): t=0..9
-        for (int64_t t = 0; t < 10; ++t) {
-            TsRecord rec("d2", t);
-            rec.add_point("s1", t * 10);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-        writer.close();
+        write_raw_chunk_group(io_writer, d2, "s1", 0, 10, 10);
+        ASSERT_EQ(io_writer.end_file(), E_OK);
     }
 
     TsFileTreeReader reader;
@@ -1359,36 +1376,16 @@ TEST_F(TreeQueryByRowTest, MultiPath_TimeHint_SkipsStaleChunk) {
 // Verifies that offset counting is not confused by the skipped stale chunk.
 TEST_F(TreeQueryByRowTest, MultiPath_TimeHint_SkipsStaleChunk_WithOffset) {
     {
-        TsFileTreeWriter writer(&write_file_);
-        std::string d1 = "d1", d2 = "d2";
-        auto* sd1 = new MeasurementSchema("s1", TSDataType::INT64);
-        auto* sd2 = new MeasurementSchema("s1", TSDataType::INT64);
-        ASSERT_EQ(E_OK, writer.register_timeseries(d1, sd1));
-        ASSERT_EQ(E_OK, writer.register_timeseries(d2, sd2));
-        delete sd1;
-        delete sd2;
+        TsFileIOWriter io_writer;
+        ASSERT_EQ(io_writer.init(&write_file_), E_OK);
+        ASSERT_EQ(io_writer.start_file(), E_OK);
+        auto d1 = std::make_shared<StringArrayDeviceID>("d1");
+        auto d2 = std::make_shared<StringArrayDeviceID>("d2");
 
-        for (int64_t t = 50; t < 60; ++t) {
-            TsRecord rec("d2", t);
-            rec.add_point("s1", t * 10);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-
-        for (int64_t t = 0; t < 100; ++t) {
-            TsRecord rec("d1", t);
-            rec.add_point("s1", t);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-
-        for (int64_t t = 0; t < 10; ++t) {
-            TsRecord rec("d2", t);
-            rec.add_point("s1", t * 10);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-        writer.close();
+        write_raw_chunk_group(io_writer, d2, "s1", 50, 60, 10);
+        write_raw_chunk_group(io_writer, d1, "s1", 0, 100, 1);
+        write_raw_chunk_group(io_writer, d2, "s1", 0, 10, 10);
+        ASSERT_EQ(io_writer.end_file(), E_OK);
     }
 
     TsFileTreeReader reader;

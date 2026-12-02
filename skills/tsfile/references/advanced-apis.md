@@ -44,6 +44,17 @@ This is process-wide, including Python constructor defaults; avoid conflicting
 writers. Decreases remain invalid. See `properties-filters.md` for the persisted
 policy; CLI `write` has no opt-in.
 
+C++ non-aligned tree tablets require ordered timestamps across all rows,
+including all-null rows. Each measurement's first non-null timestamp must
+follow its own last written point, including across flushes and recovery.
+An out-of-order tree record or tablet returns `E_OUT_OF_ORDER` before writing
+any measurement. Python reports `OutOfOrderError`.
+
+C++ tree records require unique measurement names. A duplicate returns
+`E_INVALID_ARG` before any points are written under either timestamp policy.
+Python reports `InvalidArgumentError`. Keep Tablet column names unique when
+renaming columns.
+
 C++ aligned table writes check each device's first timestamp against its last
 accepted timestamp, including `INT64_MIN`, across tablets and chunk-group flushes.
 Later rows for that device follow the configured order even when other devices'
@@ -126,6 +137,9 @@ incomplete file before continuing a write. After `open(path, true)`, require
 do not register a replacement schema. A complete file reports
 `can_write() == false`. Keep the restorable writer alive longer than the facade
 writer and preserve increasing timestamps beyond the recovered last values.
+Tree recovery restores alignment per device, including when aligned and
+non-aligned devices share a path prefix. The recovered timestamp boundary is per
+device for aligned writes and per measurement for non-aligned writes.
 
 ## Java BitMap Ranges
 
