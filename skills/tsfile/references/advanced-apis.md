@@ -41,18 +41,14 @@ Before writer creation, use Java config `setAllowNonDecreasingTimestamps(true)`,
 C++ `common::set_allow_non_decreasing_timestamps(true)` (C: without `common::`),
 or Python writer argument `allow_non_decreasing_timestamps=True` (default `False`).
 This is process-wide, including Python constructor defaults; avoid conflicting
-writers. Decreases remain invalid. On the non-aligned C++ tree paths
-(`TsFileWriter::write_record` and `write_tablet`, also reached from C and
-Python), a violating write is rejected as a whole with `E_OUT_OF_ORDER`
-(`OutOfOrderError` in Python) before any measurement column is written.
-A non-aligned tree tablet must have ordered timestamps across all its rows,
-including all-null rows. Across writes, each measurement keeps its own last
-non-null timestamp, including across flushes and recovery. For a sparse
-column, its first non-null timestamp must follow that measurement's history.
-Aligned tree row/tablet calls validate the time column first, so a rejected
-call writes no value column. Table-model writes are validated per device before
-writing any row (see below). Java has no all-or-nothing guarantee here. See
-`properties-filters.md` for the persisted policy; CLI `write` has no opt-in.
+writers. Decreases remain invalid. See `properties-filters.md` for the persisted
+policy; CLI `write` has no opt-in.
+
+C++ non-aligned tree tablets require ordered timestamps across all rows,
+including all-null rows. Each measurement's first non-null timestamp must
+follow its own last written point, including across flushes and recovery.
+An out-of-order tree record or tablet returns `E_OUT_OF_ORDER` before writing
+any measurement. Python reports `OutOfOrderError`.
 
 C++ aligned table writes check each device's first timestamp against its last
 accepted timestamp, including `INT64_MIN`, across tablets and chunk-group flushes.

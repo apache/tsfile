@@ -25,9 +25,22 @@
 #include "common/statistic.h"
 #include "common/tsfile_common.h"
 #include "page_writer.h"
-#include "time_page_writer.h"
 
 namespace storage {
+
+#define CW_DO_WRITE_FOR_TYPE()                                \
+    {                                                         \
+        int ret = common::E_OK;                               \
+        if (RET_FAIL(page_writer_.write(timestamp, value))) { \
+            return ret;                                       \
+        }                                                     \
+        last_timestamp_ = timestamp;                          \
+        has_last_timestamp_ = true;                           \
+        if (RET_FAIL(seal_cur_page_if_full())) {              \
+            return ret;                                       \
+        }                                                     \
+        return ret;                                           \
+    }
 
 class ChunkWriter {
    public:
@@ -55,33 +68,33 @@ class ChunkWriter {
         if (UNLIKELY(data_type_ != common::BOOLEAN)) {
             return common::E_TYPE_NOT_MATCH;
         }
-        return write_checked_point(timestamp, value);
+        CW_DO_WRITE_FOR_TYPE();
     }
     FORCE_INLINE int write(int64_t timestamp, int32_t value) {
         if (UNLIKELY(data_type_ != common::INT32 &&
                      data_type_ != common::DATE)) {
             return common::E_TYPE_NOT_MATCH;
         }
-        return write_checked_point(timestamp, value);
+        CW_DO_WRITE_FOR_TYPE();
     }
     FORCE_INLINE int write(int64_t timestamp, int64_t value) {
         if (UNLIKELY(data_type_ != common::INT64 &&
                      data_type_ != common::TIMESTAMP)) {
             return common::E_TYPE_NOT_MATCH;
         }
-        return write_checked_point(timestamp, value);
+        CW_DO_WRITE_FOR_TYPE();
     }
     FORCE_INLINE int write(int64_t timestamp, float value) {
         if (UNLIKELY(data_type_ != common::FLOAT)) {
             return common::E_TYPE_NOT_MATCH;
         }
-        return write_checked_point(timestamp, value);
+        CW_DO_WRITE_FOR_TYPE();
     }
     FORCE_INLINE int write(int64_t timestamp, double value) {
         if (UNLIKELY(data_type_ != common::DOUBLE)) {
             return common::E_TYPE_NOT_MATCH;
         }
-        return write_checked_point(timestamp, value);
+        CW_DO_WRITE_FOR_TYPE();
     }
     FORCE_INLINE int write(int64_t timestamp, common::String value) {
         if (UNLIKELY(data_type_ != common::STRING &&
@@ -89,43 +102,85 @@ class ChunkWriter {
                      data_type_ != common::BLOB)) {
             return common::E_TYPE_NOT_MATCH;
         }
-        return write_checked_point(timestamp, value);
+        CW_DO_WRITE_FOR_TYPE();
     }
 
     template <typename T>
     int write_batch(const int64_t* timestamps, const T* values,
                     uint32_t count) {
-        if (count && (timestamp_order_violated(timestamps[0]) ||
-                      !TimePageWriter::is_batch_in_order(timestamps, count))) {
-            return common::E_OUT_OF_ORDER;
+        int ret = common::E_OK;
+        uint32_t offset = 0;
+        const uint32_t page_cap =
+            common::g_config_value_.page_writer_max_point_num_;
+        while (offset < count) {
+            uint32_t cur_points = page_writer_.get_point_numer();
+            // Seal whenever cur_points is at or past the cap; the counter is
+            // size_ (rows including the just-written batch) and may exceed
+            // page_cap, so a plain subtraction would underflow uint32_t.
+            if (cur_points >= page_cap) {
+                if (RET_FAIL(seal_cur_page(false))) {
+                    return ret;
+                }
+                cur_points = 0;
+            }
+            uint32_t page_remaining = page_cap - cur_points;
+            uint32_t batch_size = std::min(count - offset, page_remaining);
+            if (RET_FAIL(page_writer_.write_batch(
+                    timestamps + offset, values + offset, batch_size))) {
+                return ret;
+            }
+            offset += batch_size;
+            last_timestamp_ = timestamps[offset - 1];
+            has_last_timestamp_ = true;
+            if (RET_FAIL(seal_cur_page_if_full())) {
+                return ret;
+            }
         }
-        return write_ordered_batch(timestamps, values, count);
+        return ret;
     }
 
     int write_string_batch(const int64_t* timestamps, const char* buffer,
                            const uint32_t* offsets, uint32_t start_idx,
                            uint32_t count) {
-        if (count && (timestamp_order_violated(timestamps[0]) ||
-                      !TimePageWriter::is_batch_in_order(timestamps, count))) {
-            return common::E_OUT_OF_ORDER;
+        int ret = common::E_OK;
+        uint32_t offset = 0;
+        const uint32_t page_cap =
+            common::g_config_value_.page_writer_max_point_num_;
+        while (offset < count) {
+            uint32_t cur_points = page_writer_.get_point_numer();
+            if (cur_points >= page_cap) {
+                if (RET_FAIL(seal_cur_page(false))) {
+                    return ret;
+                }
+                cur_points = 0;
+            }
+            uint32_t page_remaining = page_cap - cur_points;
+            uint32_t batch_size = std::min(count - offset, page_remaining);
+            // TODO: for variable-length types (STRING/TEXT/BLOB), batch_size is
+            // capped by row count alone; a single sub-batch can push the page
+            // memory far past page_writer_max_memory_bytes_ before
+            // seal_cur_page_if_full() runs.  Add byte-budget tracking here:
+            // estimate bytes remaining in the current page and cap batch_size
+            // so that one write cannot exceed the memory limit by more than one
+            // value.
+            if (RET_FAIL(page_writer_.write_string_batch(
+                    timestamps + offset, buffer, offsets, start_idx + offset,
+                    batch_size))) {
+                return ret;
+            }
+            offset += batch_size;
+            last_timestamp_ = timestamps[offset - 1];
+            has_last_timestamp_ = true;
+            if (RET_FAIL(seal_cur_page_if_full())) {
+                return ret;
+            }
         }
-        return write_ordered_string_batch(timestamps, buffer, offsets,
-                                          start_idx, count);
+        return ret;
     }
 
     int end_encode_chunk();
     common::ByteStream& get_chunk_data() { return chunk_data_; }
     Statistic* get_chunk_statistic() { return chunk_statistic_; }
-    // True when appending `timestamp` to this chunk would violate the
-    // configured order (strictly increasing by default, non-decreasing when
-    // allow_non_decreasing_timestamps_ is enabled).  Unlike the per-page
-    // statistic this state survives page seals and chunk flushes, so callers
-    // can also pre-validate a multi-column row/tablet before writing any
-    // column.
-    FORCE_INLINE bool timestamp_order_violated(int64_t timestamp) const {
-        return has_last_timestamp_ &&
-               common::timestamp_out_of_order(timestamp, last_timestamp_);
-    }
     bool hasData() {
         return num_of_pages_ > 0 || (page_writer_.get_statistic() != nullptr &&
                                      page_writer_.get_statistic()->count_ > 0);
@@ -143,68 +198,6 @@ class ChunkWriter {
     int64_t estimate_max_series_mem_size();
 
    private:
-    friend class TsFileWriter;
-
-    template <typename T>
-    int write_checked_point(int64_t timestamp, T value) {
-        if (UNLIKELY(timestamp_order_violated(timestamp))) {
-            return common::E_OUT_OF_ORDER;
-        }
-        return write_ordered_point(timestamp, value);
-    }
-
-    template <typename T>
-    int write_ordered_point(int64_t timestamp, T value) {
-        int ret = page_writer_.write(timestamp, value);
-        if (ret != common::E_OK) return ret;
-        last_timestamp_ = timestamp;
-        has_last_timestamp_ = true;
-        return seal_cur_page_if_full();
-    }
-
-    template <typename T>
-    int write_ordered_batch(const int64_t* times, const T* values,
-                            uint32_t count) {
-        return append_ordered_pages(
-            times, count, [&](uint32_t offset, uint32_t size) {
-                return page_writer_.write_batch(times + offset, values + offset,
-                                                size);
-            });
-    }
-
-    int write_ordered_string_batch(const int64_t* times, const char* buffer,
-                                   const uint32_t* offsets, uint32_t start,
-                                   uint32_t count) {
-        return append_ordered_pages(
-            times, count, [&](uint32_t offset, uint32_t size) {
-                return page_writer_.write_string_batch(
-                    times + offset, buffer, offsets, start + offset, size);
-            });
-    }
-
-    template <typename WritePage>
-    int append_ordered_pages(const int64_t* times, uint32_t count,
-                             WritePage write_page) {
-        int ret = common::E_OK;
-        const uint32_t page_cap =
-            common::g_config_value_.page_writer_max_point_num_;
-        uint32_t offset = 0;
-        while (offset < count) {
-            uint32_t points = page_writer_.get_point_numer();
-            if (points >= page_cap) {
-                if (RET_FAIL(seal_cur_page(false))) return ret;
-                points = 0;
-            }
-            const uint32_t size = std::min(count - offset, page_cap - points);
-            if (RET_FAIL(write_page(offset, size))) return ret;
-            offset += size;
-            last_timestamp_ = times[offset - 1];
-            has_last_timestamp_ = true;
-            if (RET_FAIL(seal_cur_page_if_full())) return ret;
-        }
-        return ret;
-    }
-
     FORCE_INLINE bool is_cur_page_full() const {
         // FIXME
         return (page_writer_.get_point_numer() >=
@@ -240,9 +233,9 @@ class ChunkWriter {
 
     ChunkHeader chunk_header_;
     int32_t num_of_pages_;
-    // Last timestamp appended to this chunk.  Kept across page seals (the
-    // PageWriter statistic is reset per page) and across chunk flushes
-    // (reset()), so ordering is enforced for the whole series in this writer.
+
+    // Tree writes compare with the last point of this series across flushes.
+    friend class TsFileWriter;
     int64_t last_timestamp_ = 0;
     bool has_last_timestamp_ = false;
 };

@@ -91,7 +91,9 @@ class TimePageWriter {
     // (allow_non_decreasing_timestamps_ enabled), or at most equal to it
     // (flag disabled, the historical behavior).
     FORCE_INLINE static bool is_out_of_order(int64_t time, int64_t last_time) {
-        return common::timestamp_out_of_order(time, last_time);
+        return common::g_config_value_.allow_non_decreasing_timestamps_
+                   ? time < last_time
+                   : time <= last_time;
     }
 
     static bool is_batch_in_order(const int64_t* times, uint32_t count) {

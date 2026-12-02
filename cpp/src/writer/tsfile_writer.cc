@@ -25,6 +25,7 @@
 #include <new>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "chunk_writer.h"
 #include "common/config/config.h"
@@ -853,73 +854,9 @@ bool TsFileWriter::recovered_last_time_order_violated(
         !schema_it->second->has_last_time_) {
         return false;
     }
-    return common::timestamp_out_of_order(timestamp,
-                                          schema_it->second->last_time_);
-}
-
-int TsFileWriter::check_record_timestamp_order(
-    common::SimpleVector<ChunkWriter*>& chunk_writers, int64_t timestamp) {
-    for (uint32_t c = 0; c < chunk_writers.size(); c++) {
-        ChunkWriter* chunk_writer = chunk_writers[c];
-        if (IS_NULL(chunk_writer)) {
-            continue;
-        }
-        if (chunk_writer->timestamp_order_violated(timestamp)) {
-            return E_OUT_OF_ORDER;
-        }
-        // A record may carry the same measurement twice.  Under strictly
-        // increasing semantics the second write of the same timestamp would
-        // fail after the first point had already been appended, so reject the
-        // whole record up front instead.  With the non-decreasing flag on,
-        // equal timestamps are legal and both points can be written.
-        if (!common::g_config_value_.allow_non_decreasing_timestamps_) {
-            for (uint32_t p = 0; p < c; p++) {
-                if (chunk_writers[p] == chunk_writer) {
-                    return E_OUT_OF_ORDER;
-                }
-            }
-        }
-    }
-    return E_OK;
-}
-
-int TsFileWriter::check_tablet_timestamp_order(
-    const Tablet& tablet, common::SimpleVector<ChunkWriter*>& chunk_writers,
-    uint32_t start, uint32_t end) {
-    if (end > tablet.max_row_num_) return E_OUT_OF_RANGE;
-    if (start == end) return E_OK;
-    if (tablet.timestamps_ == nullptr) return E_INVALID_ARG;
-    const int64_t* times = tablet.timestamps_;
-    if (!TimePageWriter::is_batch_in_order(times + start, end - start)) {
-        return E_OUT_OF_ORDER;
-    }
-
-    std::unordered_map<ChunkWriter*, uint32_t> previous_columns;
-    for (uint32_t c = 0; c < chunk_writers.size(); ++c) {
-        ChunkWriter* writer = chunk_writers[c];
-        if (writer == nullptr) continue;
-        BitMap& nulls = tablet.bitmaps_[c];
-        uint32_t first = start;
-        while (first < end && nulls.test(first)) ++first;
-        if (first == end) continue;
-        if (writer->timestamp_order_violated(times[first]))
-            return E_OUT_OF_ORDER;
-
-        // Tablet construction enforces unique names, but columns can be
-        // renamed. An alias must also follow the previous column targeting the
-        // same series.
-        auto entry = previous_columns.emplace(writer, c);
-        if (!entry.second) {
-            BitMap& previous_nulls = tablet.bitmaps_[entry.first->second];
-            uint32_t last = end - 1;
-            while (previous_nulls.test(last)) --last;
-            if (common::timestamp_out_of_order(times[first], times[last])) {
-                return E_OUT_OF_ORDER;
-            }
-            entry.first->second = c;
-        }
-    }
-    return E_OK;
+    return common::g_config_value_.allow_non_decreasing_timestamps_
+               ? timestamp < schema_it->second->last_time_
+               : timestamp <= schema_it->second->last_time_;
 }
 
 int TsFileWriter::write_record(const TsRecord& record) {
@@ -936,19 +873,23 @@ int TsFileWriter::write_record(const TsRecord& record) {
     }
 
     ASSERT(chunk_writers.size() == record.points_.size());
-    // Validate every target column before writing any point: a rejected
-    // timestamp must not leave a partial write in a subset of measurements.
-    if (RET_FAIL(
-            check_record_timestamp_order(chunk_writers, record.timestamp_))) {
-        return ret;
+    std::unordered_set<ChunkWriter*> seen;
+    for (uint32_t c = 0; c < chunk_writers.size(); ++c) {
+        ChunkWriter* writer = chunk_writers[c];
+        if (writer == nullptr) continue;
+        if ((writer->has_last_timestamp_ &&
+             TimePageWriter::is_out_of_order(record.timestamp_,
+                                             writer->last_timestamp_)) ||
+            (!common::get_allow_non_decreasing_timestamps() &&
+             !seen.insert(writer).second)) {
+            return E_OUT_OF_ORDER;
+        }
     }
     for (uint32_t c = 0; c < chunk_writers.size(); c++) {
         ChunkWriter* chunk_writer = chunk_writers[c];
         if (IS_NULL(chunk_writer)) {
             continue;
         }
-        // Ordering violations were rejected above; other per-point failures
-        // (e.g. OOM) are still ignored here, as before this change.
         // ignore point writer failure
         write_point(chunk_writer, record.timestamp_, data_types[c],
                     record.points_[c]);
@@ -1329,6 +1270,11 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
     // into the chunk.
     const uint32_t total_rows = tablet.get_cur_row_size();
     if (tablet.err_code_ != E_OK) return tablet.err_code_;
+    if (total_rows > tablet.max_row_num_) return E_OUT_OF_RANGE;
+    if (total_rows > 0 && tablet.timestamps_ == nullptr) return E_INVALID_ARG;
+    if (!TimePageWriter::is_batch_in_order(tablet.timestamps_, total_rows)) {
+        return E_OUT_OF_ORDER;
+    }
     SimpleVector<ChunkWriter*> chunk_writers;
     SimpleVector<common::TSDataType> data_types;
     MeasurementNamesFromTablet mnames_getter(tablet);
@@ -1337,6 +1283,8 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
         return ret;
     }
     ASSERT(data_types.size() == tablet.get_column_count());
+    ASSERT(chunk_writers.size() == tablet.get_column_count());
+    std::unordered_map<ChunkWriter*, uint32_t> previous_columns;
     for (uint32_t c = 0; c < data_types.size(); c++) {
         if (data_types[c] == common::NULL_TYPE) {
             continue;
@@ -1344,13 +1292,30 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
         if (data_types[c] != tablet.schema_vec_->at(c).data_type_) {
             return E_TYPE_NOT_MATCH;
         }
-    }
-    ASSERT(chunk_writers.size() == tablet.get_column_count());
-    // Pre-validate the whole tablet before writing any column so a rejected
-    // batch leaves no partially written measurements behind.
-    if (RET_FAIL(check_tablet_timestamp_order(tablet, chunk_writers, 0,
-                                              total_rows))) {
-        return ret;
+        ChunkWriter* writer = chunk_writers[c];
+        BitMap& nulls = tablet.bitmaps_[c];
+        uint32_t first = 0;
+        while (first < total_rows && nulls.test(first)) ++first;
+        if (first == total_rows) continue;
+        const int64_t first_time = tablet.timestamps_[first];
+        if (writer->has_last_timestamp_ &&
+            TimePageWriter::is_out_of_order(first_time,
+                                            writer->last_timestamp_)) {
+            return E_OUT_OF_ORDER;
+        }
+
+        // Column names are unique at construction, but a column can be renamed.
+        auto entry = previous_columns.emplace(writer, c);
+        if (!entry.second) {
+            const uint32_t previous = entry.first->second;
+            uint32_t last = total_rows - 1;
+            while (tablet.bitmaps_[previous].test(last)) --last;
+            if (TimePageWriter::is_out_of_order(first_time,
+                                                tablet.timestamps_[last])) {
+                return E_OUT_OF_ORDER;
+            }
+            entry.first->second = c;
+        }
     }
     uint32_t columns_written = 0;
     for (uint32_t c = 0; c < chunk_writers.size(); c++) {
@@ -1703,17 +1668,6 @@ int TsFileWriter::write_table(Tablet& tablet) {
                 return ret;
             }
             ASSERT(chunk_writers.size() == tablet.get_column_count());
-            // Pre-validate this device segment before dispatching any column
-            // write (serial or parallel): a rejected timestamp must not leave
-            // some columns written while others were skipped.  Note that
-            // table_aligned_ is fixed to true today, so this non-aligned
-            // branch is not reachable; it is kept in step with write_tablet
-            // for a future non-aligned table mode.
-            if (RET_FAIL(check_tablet_timestamp_order(
-                    tablet, chunk_writers, si,
-                    device_id_end_index_pair.second))) {
-                return ret;
-            }
 
 #ifdef ENABLE_THREADS
             if (chunk_writers.size() >= 2 &&
@@ -1899,8 +1853,7 @@ int TsFileWriter::write_typed_column(ChunkWriter* chunk_writer,
     int ret = E_OK;
     for (uint32_t r = start_idx; r < end_idx; r++) {
         if (LIKELY(!col_notnull_bitmap.test(r))) {
-            if (RET_FAIL(chunk_writer->write_ordered_point(timestamps[r],
-                                                           col_values[r]))) {
+            if (RET_FAIL(chunk_writer->write(timestamps[r], col_values[r]))) {
                 return ret;
             }
         }
@@ -1919,8 +1872,7 @@ int TsFileWriter::write_typed_column(ChunkWriter* chunk_writer,
             common::String val(
                 string_col->buffer + string_col->offsets[r],
                 string_col->offsets[r + 1] - string_col->offsets[r]);
-            if (RET_FAIL(
-                    chunk_writer->write_ordered_point(timestamps[r], val))) {
+            if (RET_FAIL(chunk_writer->write(timestamps[r], val))) {
                 return ret;
             }
         }
@@ -1968,29 +1920,29 @@ int TsFileWriter::write_column_batch(ChunkWriter* chunk_writer,
     if (!has_null) {
         switch (data_type) {
             case common::BOOLEAN:
-                ret = chunk_writer->write_ordered_batch(
+                ret = chunk_writer->write_batch(
                     timestamps + start_idx, col_values.bool_data + start_idx,
                     count);
                 break;
             case common::INT32:
             case common::DATE:
-                ret = chunk_writer->write_ordered_batch(
+                ret = chunk_writer->write_batch(
                     timestamps + start_idx, col_values.int32_data + start_idx,
                     count);
                 break;
             case common::INT64:
             case common::TIMESTAMP:
-                ret = chunk_writer->write_ordered_batch(
+                ret = chunk_writer->write_batch(
                     timestamps + start_idx, col_values.int64_data + start_idx,
                     count);
                 break;
             case common::FLOAT:
-                ret = chunk_writer->write_ordered_batch(
+                ret = chunk_writer->write_batch(
                     timestamps + start_idx, col_values.float_data + start_idx,
                     count);
                 break;
             case common::DOUBLE:
-                ret = chunk_writer->write_ordered_batch(
+                ret = chunk_writer->write_batch(
                     timestamps + start_idx, col_values.double_data + start_idx,
                     count);
                 break;
@@ -2004,7 +1956,7 @@ int TsFileWriter::write_column_batch(ChunkWriter* chunk_writer,
                 // construction so the bit pattern is identical — cast at the
                 // boundary until the downstream chain is converted in a
                 // follow-up.
-                ret = chunk_writer->write_ordered_string_batch(
+                ret = chunk_writer->write_string_batch(
                     timestamps + start_idx, sc->buffer,
                     reinterpret_cast<const uint32_t*>(sc->offsets), start_idx,
                     count);
