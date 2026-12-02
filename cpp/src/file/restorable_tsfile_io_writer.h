@@ -84,9 +84,6 @@ class RestorableTsFileIOWriter : public TsFileIOWriter {
     /** True if this device was recovered with an aligned time chunk. */
     bool is_device_aligned(const std::shared_ptr<IDeviceID>& device) const;
 
-    /** True if any recovered device under this table name is aligned. */
-    bool is_device_aligned(const std::string& table_name) const;
-
     /**
      * Recovered chunk group metas from self_check (actual device_id and chunk
      * metas from file). TsFileWriter::init() uses this to rebuild schemas_

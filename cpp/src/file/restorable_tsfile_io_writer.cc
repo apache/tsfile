@@ -877,14 +877,6 @@ bool RestorableTsFileIOWriter::is_device_aligned(
            aligned_devices_.find(device) != aligned_devices_.end();
 }
 
-bool RestorableTsFileIOWriter::is_device_aligned(
-    const std::string& table_name) const {
-    return std::any_of(aligned_devices_.begin(), aligned_devices_.end(),
-                       [&table_name](const std::shared_ptr<IDeviceID>& device) {
-                           return device->get_table_name() == table_name;
-                       });
-}
-
 TsFileIOWriter* RestorableTsFileIOWriter::get_tsfile_io_writer() {
     return can_write_ ? this : nullptr;
 }
