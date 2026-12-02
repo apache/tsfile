@@ -540,6 +540,7 @@ void RestorableTsFileIOWriter::close() {
         cgm->device_id_.reset();
     }
     self_check_recovered_cgm_.clear();
+    aligned_devices_.clear();
     self_check_arena_.destroy();
 }
 
@@ -813,7 +814,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
                     // For aligned series, a time chunk implies this device
                     // uses aligned layout. Record it so recovered writer state
                     // can keep alignment behavior consistent.
-                    aligned_devices_.insert(cur_device_id->get_table_name());
+                    aligned_devices_.insert(cur_device_id);
                 }
             }
             continue;
@@ -871,8 +872,17 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
 }
 
 bool RestorableTsFileIOWriter::is_device_aligned(
-    const std::string& device) const {
-    return aligned_devices_.find(device) != aligned_devices_.end();
+    const std::shared_ptr<IDeviceID>& device) const {
+    return device != nullptr &&
+           aligned_devices_.find(device) != aligned_devices_.end();
+}
+
+bool RestorableTsFileIOWriter::is_device_aligned(
+    const std::string& table_name) const {
+    return std::any_of(aligned_devices_.begin(), aligned_devices_.end(),
+                       [&table_name](const std::shared_ptr<IDeviceID>& device) {
+                           return device->get_table_name() == table_name;
+                       });
 }
 
 TsFileIOWriter* RestorableTsFileIOWriter::get_tsfile_io_writer() {

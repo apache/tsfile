@@ -112,6 +112,9 @@ incomplete file before continuing a write. After `open(path, true)`, require
 do not register a replacement schema. A complete file reports
 `can_write() == false`. Keep the restorable writer alive longer than the facade
 writer and preserve increasing timestamps beyond the recovered last values.
+Tree recovery restores alignment per device, including when aligned and
+non-aligned devices share a path prefix. The recovered timestamp boundary is per
+device for aligned writes and per measurement for non-aligned writes.
 
 ## Java BitMap Ranges
 

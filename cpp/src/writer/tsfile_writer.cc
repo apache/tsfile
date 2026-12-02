@@ -219,8 +219,7 @@ int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
             group = it->second;
         } else {
             group = new MeasurementSchemaGroup;
-            group->is_aligned_ =
-                rw->is_device_aligned(device_id->get_table_name());
+            group->is_aligned_ = rw->is_device_aligned(device_id);
             schemas_.insert(std::make_pair(device_id, group));
         }
 

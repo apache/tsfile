@@ -452,6 +452,13 @@ TEST_F(RestorableTsFileIOWriterTest,
         tw.register_timeseries(
             "root.d1", MeasurementSchema("s2", INT64, PLAIN, UNCOMPRESSED)),
         E_OK);
+    // Both device IDs have the same table-name prefix.
+    std::vector<MeasurementSchema*> aligned_schemas{
+        new MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)};
+    ASSERT_EQ(tw.register_aligned_timeseries("root.d2", aligned_schemas), E_OK);
+    TsRecord aligned(30, "root.d2");
+    aligned.add_point("s1", int64_t(30));
+    ASSERT_EQ(tw.write_tree(aligned), E_OK);
     TsRecord earlier(5, "root.d1");
     earlier.add_point("s2", static_cast<int64_t>(5));
     ASSERT_EQ(tw.write_record(earlier), E_OK);
@@ -485,18 +492,23 @@ TEST_F(RestorableTsFileIOWriterTest,
     ASSERT_EQ(tablet.add_value(0, 1u, static_cast<int64_t>(7)), E_OK);
     // s2 can take 7, but s1 cannot take 10 after 15.
     EXPECT_EQ(tw2.write_tablet(tablet), E_OUT_OF_ORDER);
+    record.timestamp_ = 12;
+    EXPECT_EQ(tw2.write_record(record), E_OUT_OF_ORDER);
 
     ASSERT_EQ(tablet.add_timestamp(1, 16), E_OK);
-    ASSERT_EQ(tw2.write_tablet(tablet), E_OK);
+    ASSERT_EQ(tw2.write_tree(tablet), E_OK);
     ASSERT_EQ(tw2.flush(), E_OK);
     TsRecord next(8, "root.d1");
     next.add_point("s2", static_cast<int64_t>(8));
-    ASSERT_EQ(tw2.write_record(next), E_OK);
+    ASSERT_EQ(tw2.write_tree(next), E_OK);
+    EXPECT_EQ(tw2.write_tree(aligned), E_OUT_OF_ORDER);
+    aligned.timestamp_ = 31;
+    ASSERT_EQ(tw2.write_tree(aligned), E_OK);
     ASSERT_EQ(tw2.close(), E_OK);
 
     TsFileTreeReader reader;
     ASSERT_EQ(reader.open(file_name_), E_OK);
-    ASSERT_EQ(CountTreeReaderRows(reader, {"s1", "s2"}), 5);
+    ASSERT_EQ(CountTreeReaderRows(reader, {"s1", "s2"}), 7);
     reader.close();
 }
 
