@@ -86,8 +86,8 @@ class TableQueryExecutor {
               ResultSet*& ret_qds);
     int query(const std::string& table_name,
               const std::vector<std::string>& columns, Filter* time_filter,
-              TablePredicates predicates, int offset, int limit,
-              ResultSet*& result);
+              int offset, int limit, ResultSet*& result,
+              const Expression* tag_filter, const Expression* field_filter);
     int query_on_tree(const std::vector<std::shared_ptr<IDeviceID>>& devices,
                       const std::vector<std::string>& tag_columns,
                       const std::vector<std::string>& field_columns,
@@ -98,7 +98,8 @@ class TableQueryExecutor {
     int query_impl(const std::string& table_name,
                    const std::vector<std::string>& columns, Filter* time_filter,
                    Filter* tag_filter, Filter* field_filter,
-                   TablePredicates predicates, int offset, int limit,
+                   const Expression* tag_expression,
+                   const Expression* field_expression, int offset, int limit,
                    ResultSet*& result);
     IMetadataQuerier* meta_data_querier_;
     TsFileIOReader* tsfile_io_reader_;

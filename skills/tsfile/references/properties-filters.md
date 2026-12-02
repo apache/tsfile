@@ -83,12 +83,13 @@ auto hot = E::compare("temperature", E::CompareOp::GT, E::Literal::float64(22.5)
 auto site = E::compare("site", E::CompareOp::EQ, E::Literal::string("west"));
 storage::ResultSet* rows = nullptr;
 int ret = reader.queryByRow("weather", {"temperature"}, 0, 100,
-                            {site.get(), hot.get()}, rows);
+                            rows, site.get(), hot.get());
 // Consume rows and call reader.destroy_query_data_set(rows) after success.
 ```
 
-Table queries take separate `tag_filter` and `field_filter` expressions in
-`TablePredicates`. TAG references bind to device-ID segments; FIELD references
+Pass `nullptr` for either `tag_filter` or `field_filter` to omit that condition.
+Time bounds restrict the timestamps scanned. Offset and limit count rows that
+pass the filters. TAG references bind to device-ID segments. FIELD references
 bind to column types and support page pruning. TAG regular expressions operate
 on strings. Comparisons, inclusive ranges, null tests and Boolean composition
 are available for values. For a missing TAG, `NOT(column = x)` matches. For a

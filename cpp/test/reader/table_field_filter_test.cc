@@ -332,8 +332,8 @@ TEST_P(TableFieldFilterTest, ReuseNamedExpressionForTableAndTree) {
     auto tag = Expression::compare("id", Expression::CompareOp::EQ,
                                    Expression::Literal::string("d0"));
     ResultSet *table = nullptr, *tree = nullptr;
-    ASSERT_EQ(E_OK, reader.queryByRow("t", {"i"}, 0, -1,
-                                      {tag.get(), field.get()}, table));
+    ASSERT_EQ(E_OK, reader.queryByRow("t", {"i"}, 0, -1, table, tag.get(),
+                                      field.get()));
     std::vector<std::shared_ptr<IDeviceID>> devices;
     ASSERT_EQ(E_OK, reader.get_all_devices("t", devices));
     ASSERT_EQ(2u, devices.size());
@@ -356,6 +356,33 @@ TEST_P(TableFieldFilterTest, ReuseNamedExpressionForTableAndTree) {
     }
 }
 
+TEST_P(TableFieldFilterTest, PageAfterTimeRangeAndOptionalFilters) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(filename_));
+    auto tag = Expression::compare("id", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("d1"));
+    auto field = Expression::compare("flag", Expression::CompareOp::EQ,
+                                     Expression::Literal::boolean(true));
+    // In [2, 7] the matching odd timestamps are 3, 5 and 7 on each device.
+    auto check = [&](const Expression* tag_filter,
+                     const Expression* field_filter, int64_t expected_value) {
+        ResultSet* rows = nullptr;
+        ASSERT_EQ(E_OK, reader.query("t", {"v"}, base_ + 2, base_ + 7, 1, 1,
+                                     rows, tag_filter, field_filter));
+        bool next = false;
+        ASSERT_EQ(E_OK, rows->next(next));
+        ASSERT_TRUE(next);
+        EXPECT_EQ(expected_value, rows->get_value<int64_t>(2));
+        ASSERT_EQ(E_OK, rows->next(next));
+        EXPECT_FALSE(next);
+        reader.destroy_query_data_set(rows);
+    };
+    check(nullptr, nullptr, 3);
+    check(tag.get(), nullptr, 103);
+    check(nullptr, field.get(), 5);
+    check(tag.get(), field.get(), 105);
+}
+
 TEST_P(TableFieldFilterTest, BindTagAgainstQuerySchemaAndRejectWrongCategory) {
     TsFileReader reader;
     ASSERT_EQ(E_OK, reader.open(filename_));
@@ -374,13 +401,12 @@ TEST_P(TableFieldFilterTest, BindTagAgainstQuerySchemaAndRejectWrongCategory) {
     EXPECT_EQ(100, rows->get_value<int64_t>(2));
     reader.destroy_query_data_set(rows);
     auto wrong = Expression::is_null("v");
-    EXPECT_EQ(
-        E_COLUMN_NOT_EXIST,
-        reader.queryByRow("t", {"v"}, 0, 0, {wrong.get(), nullptr}, rows));
+    EXPECT_EQ(E_COLUMN_NOT_EXIST,
+              reader.queryByRow("t", {"v"}, 0, 0, rows, wrong.get(), nullptr));
     EXPECT_EQ(nullptr, rows);
     wrong = Expression::is_null("id");
     EXPECT_EQ(E_INVALID_ARG,
-              reader.query("t", {"v"}, 0, 0, {nullptr, wrong.get()}, rows));
+              reader.query("t", {"v"}, 0, 0, rows, nullptr, wrong.get()));
     EXPECT_EQ(nullptr, rows);
 }
 

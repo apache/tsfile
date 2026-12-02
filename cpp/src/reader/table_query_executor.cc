@@ -37,23 +37,25 @@ int TableQueryExecutor::query(const std::string& table_name,
                               Filter* field_filter, int offset, int limit,
                               ResultSet*& ret_qds) {
     return query_impl(table_name, columns, time_filter, tag_filter,
-                      field_filter, {nullptr, nullptr}, offset, limit, ret_qds);
+                      field_filter, nullptr, nullptr, offset, limit, ret_qds);
 }
 
 int TableQueryExecutor::query(const std::string& table_name,
                               const std::vector<std::string>& columns,
-                              Filter* time_filter, TablePredicates predicates,
-                              int offset, int limit, ResultSet*& ret_qds) {
+                              Filter* time_filter, int offset, int limit,
+                              ResultSet*& ret_qds, const Expression* tag_filter,
+                              const Expression* field_filter) {
     return query_impl(table_name, columns, time_filter, nullptr, nullptr,
-                      predicates, offset, limit, ret_qds);
+                      tag_filter, field_filter, offset, limit, ret_qds);
 }
 
 int TableQueryExecutor::query_impl(const std::string& table_name,
                                    const std::vector<std::string>& columns,
                                    Filter* time_filter, Filter* tag_filter,
                                    Filter* field_filter,
-                                   TablePredicates predicates, int offset,
-                                   int limit, ResultSet*& ret_qds) {
+                                   const Expression* tag_expression,
+                                   const Expression* field_expression,
+                                   int offset, int limit, ResultSet*& ret_qds) {
     std::unique_ptr<Filter> owned_time(time_filter), owned_field(field_filter);
     int ret = common::E_OK;
     TsFileMeta* file_metadata = nullptr;
@@ -87,17 +89,16 @@ int TableQueryExecutor::query_impl(const std::string& table_name,
         data_types.push_back(table_schema->get_data_types()[ind]);
     }
     std::unique_ptr<TagFilter> bound_tag;
-    ret =
-        predicates.tag_filter
-            ? TagFilter::bind(*predicates.tag_filter, *table_schema, bound_tag)
-            : TagFilter::bind_for_query(tag_filter, *table_schema, bound_tag);
+    ret = tag_expression
+              ? TagFilter::bind(*tag_expression, *table_schema, bound_tag)
+              : TagFilter::bind_for_query(tag_filter, *table_schema, bound_tag);
     if (ret != common::E_OK) {
         return ret;
     }
-    if (predicates.field_filter) {
+    if (field_expression) {
         AlignedFieldFilter::Ptr bound;
-        ret = AlignedFieldFilter::from_expression(*predicates.field_filter,
-                                                  bound, true);
+        ret =
+            AlignedFieldFilter::from_expression(*field_expression, bound, true);
         if (ret != common::E_OK) {
             return ret;
         }

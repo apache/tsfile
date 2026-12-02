@@ -146,15 +146,6 @@ struct Expression {
     ~Expression() { destroy(); }
 };
 
-// Borrowed during query preparation. Each result owns its bound filters.
-struct TablePredicates {
-    TablePredicates() : tag_filter(nullptr), field_filter(nullptr) {}
-    TablePredicates(const Expression* tag, const Expression* field)
-        : tag_filter(tag), field_filter(field) {}
-    const Expression* tag_filter;
-    const Expression* field_filter;
-};
-
 class QueryExpression {
    public:
     QueryExpression() : has_filter_(false), expression_(nullptr) {}

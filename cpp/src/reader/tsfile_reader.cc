@@ -496,35 +496,38 @@ int TsFileReader::query(const std::vector<Path>& paths,
 int TsFileReader::query(const std::string& table_name,
                         const std::vector<std::string>& columns,
                         int64_t start_time, int64_t end_time,
-                        TablePredicates predicates, ResultSet*& result,
-                        int batch_size) {
-    return query(table_name, columns, start_time, end_time, 0, -1, predicates,
-                 result, batch_size);
+                        ResultSet*& result_set, const Expression* tag_filter,
+                        const Expression* field_filter, int batch_size) {
+    return query(table_name, columns, start_time, end_time, 0, -1, result_set,
+                 tag_filter, field_filter, batch_size);
 }
 
 int TsFileReader::query(const std::string& table_name,
                         const std::vector<std::string>& columns,
                         int64_t start_time, int64_t end_time, int offset,
-                        int limit, TablePredicates predicates,
-                        ResultSet*& result, int batch_size) {
-    result = nullptr;
+                        int limit, ResultSet*& result_set,
+                        const Expression* tag_filter,
+                        const Expression* field_filter, int batch_size) {
+    result_set = nullptr;
     if (!tsfile_executor_ || offset < 0) return E_INVALID_ARG;
     ensure_table_query_executor(batch_size);
     return table_query_executor_->query(
         to_lower(table_name), columns,
-        new TimeBetween(start_time, end_time, false), predicates, offset, limit,
-        result);
+        new TimeBetween(start_time, end_time, false), offset, limit, result_set,
+        tag_filter, field_filter);
 }
 
 int TsFileReader::queryByRow(const std::string& table_name,
                              const std::vector<std::string>& columns,
-                             int offset, int limit, TablePredicates predicates,
-                             ResultSet*& result, int batch_size) {
-    result = nullptr;
+                             int offset, int limit, ResultSet*& result_set,
+                             const Expression* tag_filter,
+                             const Expression* field_filter, int batch_size) {
+    result_set = nullptr;
     if (!tsfile_executor_ || offset < 0) return E_INVALID_ARG;
     ensure_table_query_executor(batch_size);
     return table_query_executor_->query(to_lower(table_name), columns, nullptr,
-                                        predicates, offset, limit, result);
+                                        offset, limit, result_set, tag_filter,
+                                        field_filter);
 }
 
 int TsFileReader::query_table_on_tree(
