@@ -118,7 +118,7 @@ TEST(AlignedFieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
     }
 }
 
-TEST(AlignedFieldFilterTest, NumericBindingMatchesJavaNumberConversions) {
+TEST(AlignedFieldFilterTest, NumericBindingHandlesNarrowingAndRounding) {
     using namespace common;
     using A = AlignedFieldFilter;
     using L = A::Literal;
@@ -127,8 +127,6 @@ TEST(AlignedFieldFilterTest, NumericBindingMatchesJavaNumberConversions) {
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const float maximum = std::numeric_limits<float>::max();
     const double overflow = double(maximum) + std::ldexp(1.0, 103);
-    // Golden results verified against Java ValueFilterApi.eq, including
-    // narrowing, saturation, rounding, NaN, signed zero, and date aliases.
     const std::vector<Case> cases{
         {INT64, L::int32(10), L::int64(10)},
         {INT32, L::int64(4294967297LL), L::int32(1)},

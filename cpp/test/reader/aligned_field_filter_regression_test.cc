@@ -521,7 +521,7 @@ TEST_P(AlignedFieldFilterRegressionTest, NotPreservesFloatingNaNRowSemantics) {
 }
 
 TEST_P(AlignedFieldFilterRegressionTest,
-       JavaNumericLiteralsUseTheDeclaredColumnType) {
+       NumericLiteralsUseTheDeclaredColumnType) {
     write_floats();
     for (const std::string column : {"v", "f", "d"}) {
         for (const auto& literal :

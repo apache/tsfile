@@ -24,6 +24,9 @@
 
 namespace storage {
 
+// Validate the literal and convert numeric values to the column's type.
+int bind_literal(Expression::Literal& literal, common::TSDataType column_type);
+
 // Bind the same logical nodes for device IDs, table fields and tree series.
 // The leaf binder resolves names and literals for the query's schema.
 template <class Bound, class BindLeaf, class Combine>

@@ -19,17 +19,12 @@
 
 #include "reader/filter/aligned_field_filter.h"
 
-#include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstring>
-#include <limits>
 #include <utility>
 
 #include "common/row_record.h"
-#include "common/schema.h"
 #include "common/statistic.h"
-#include "reader/filter/bind_expression.h"
 
 namespace storage {
 namespace {
@@ -64,305 +59,7 @@ bool has_nan_statistics(const S& statistic) {
            std::isnan(statistic.min_value_) || std::isnan(statistic.max_value_);
 }
 
-bool is_string_type(common::TSDataType type) {
-    return type == common::STRING || type == common::TEXT ||
-           type == common::BLOB;
-}
-
-bool is_numeric_type(common::TSDataType type) {
-    return type == common::INT32 || type == common::INT64 ||
-           type == common::FLOAT || type == common::DOUBLE ||
-           type == common::DATE || type == common::TIMESTAMP;
-}
-
-template <typename T, typename S>
-T java_number_cast(S value) {
-    return static_cast<T>(value);
-}
-
-// Java narrows integral values by retaining the low bits, while narrowing a
-// floating-point value saturates and maps NaN to zero. Avoid C++'s undefined
-// floating-to-integer overflow and implementation-defined signed narrowing.
-template <>
-int32_t java_number_cast<int32_t, int64_t>(int64_t value) {
-    const uint32_t bits = static_cast<uint32_t>(value);
-    int32_t result;
-    std::memcpy(&result, &bits, sizeof(result));
-    return result;
-}
-
-template <typename T, typename S>
-T java_floating_to_integer(S value) {
-    if (std::isnan(value)) return 0;
-    if (value >= static_cast<S>(std::numeric_limits<T>::max()))
-        return std::numeric_limits<T>::max();
-    if (value <= static_cast<S>(std::numeric_limits<T>::min()))
-        return std::numeric_limits<T>::min();
-    return static_cast<T>(value);
-}
-
-template <>
-int32_t java_number_cast<int32_t, float>(float value) {
-    return java_floating_to_integer<int32_t>(value);
-}
-template <>
-int32_t java_number_cast<int32_t, double>(double value) {
-    return java_floating_to_integer<int32_t>(value);
-}
-template <>
-int64_t java_number_cast<int64_t, float>(float value) {
-    return java_floating_to_integer<int64_t>(value);
-}
-template <>
-int64_t java_number_cast<int64_t, double>(double value) {
-    return java_floating_to_integer<int64_t>(value);
-}
-
-template <>
-float java_number_cast<float, double>(double value) {
-    const double maximum = std::numeric_limits<float>::max();
-    // Round values just above Float.MAX_VALUE back to the maximum; the
-    // halfway point to the next exponent rounds to infinity in Java.
-    const double overflow =
-        maximum + std::ldexp(1.0, std::numeric_limits<float>::max_exponent -
-                                      std::numeric_limits<float>::digits - 1);
-    if (value > maximum)
-        return value >= overflow ? std::numeric_limits<float>::infinity()
-                                 : std::numeric_limits<float>::max();
-    if (value < -maximum)
-        return value <= -overflow ? -std::numeric_limits<float>::infinity()
-                                  : -std::numeric_limits<float>::max();
-    return static_cast<float>(value);
-}
-
-template <typename T>
-T java_number_value(const AlignedFieldFilter::Literal& literal) {
-    switch (literal.type) {
-        case common::DATE:
-        case common::INT32:
-            return java_number_cast<T>(literal.int32_value);
-        case common::TIMESTAMP:
-        case common::INT64:
-            return java_number_cast<T>(literal.int64_value);
-        case common::FLOAT:
-            return java_number_cast<T>(literal.float_value);
-        case common::DOUBLE:
-            return java_number_cast<T>(literal.double_value);
-        default:
-            ASSERT(false);
-            return T();
-    }
-}
-
-int bind_literal(AlignedFieldFilter::Literal& literal,
-                 common::TSDataType column_type) {
-    using Literal = AlignedFieldFilter::Literal;
-    if (is_numeric_type(column_type) && is_numeric_type(literal.type)) {
-        switch (column_type) {
-            case common::DATE:
-            case common::INT32:
-                literal = Literal::int32(java_number_value<int32_t>(literal));
-                break;
-            case common::TIMESTAMP:
-            case common::INT64:
-                literal = Literal::int64(java_number_value<int64_t>(literal));
-                break;
-            case common::FLOAT:
-                literal = Literal::float32(java_number_value<float>(literal));
-                break;
-            case common::DOUBLE:
-                literal = Literal::float64(java_number_value<double>(literal));
-                break;
-            default:
-                return common::E_NOT_SUPPORT;
-        }
-        return common::E_OK;
-    }
-    if ((column_type == common::BOOLEAN && literal.type == common::BOOLEAN) ||
-        (is_string_type(column_type) && is_string_type(literal.type)))
-        return common::E_OK;
-    return common::E_NOT_SUPPORT;
-}
-
-std::string normalize_column_name(const std::string& column) {
-    std::string normalized(column);
-    for (char& ch : normalized) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-    return normalized;
-}
-
 }  // namespace
-
-AlignedFieldFilter::AlignedFieldFilter(Kind kind, std::string column,
-                                       CompareOp op, Literal literal)
-    : BoundPredicate(kind, op),
-      column_(std::move(column)),
-      literal_(std::move(literal)) {}
-
-AlignedFieldFilter::AlignedFieldFilter(Kind kind, Ptr left, Ptr right)
-    : BoundPredicate(kind, std::move(left), std::move(right)) {}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::compare(std::string column,
-                                                    CompareOp op,
-                                                    Literal literal) {
-    return Ptr(new AlignedFieldFilter(Kind::COMPARISON,
-                                      normalize_column_name(column), op,
-                                      std::move(literal)));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::is_null(std::string column) {
-    return Ptr(new AlignedFieldFilter(Kind::IS_NULL,
-                                      normalize_column_name(column),
-                                      CompareOp::EQ, Literal()));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::is_not_null(std::string column) {
-    return Ptr(new AlignedFieldFilter(Kind::IS_NOT_NULL,
-                                      normalize_column_name(column),
-                                      CompareOp::EQ, Literal()));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::and_filter(Ptr left, Ptr right) {
-    return Ptr(
-        new AlignedFieldFilter(Kind::AND, std::move(left), std::move(right)));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::or_filter(Ptr left, Ptr right) {
-    return Ptr(
-        new AlignedFieldFilter(Kind::OR, std::move(left), std::move(right)));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::not_filter(Ptr child) {
-    if (child && child->kind() == Kind::NOT) {
-        // Keep NOT(NULL operand) invalid across repeated negations.
-        if (!child->left_) return child;
-        return Ptr(static_cast<AlignedFieldFilter*>(child->left_.release()));
-    }
-    return Ptr(new AlignedFieldFilter(Kind::NOT, std::move(child), nullptr));
-}
-
-int AlignedFieldFilter::from_expression(const Expression& expr, Ptr& out,
-                                        bool table_columns) {
-    auto leaf = [&](ExpressionType type, const Expression::Operand& operand,
-                    Ptr& result) -> int {
-        std::string name = table_columns
-                               ? normalize_column_name(operand.reference)
-                               : operand.reference;
-        switch (type) {
-            case Kind::IS_NULL:
-            case Kind::IS_NOT_NULL:
-            case Kind::COMPARISON:
-                break;
-            case ExpressionType::BETWEEN:
-            case ExpressionType::NOT_BETWEEN: {
-                Ptr lower(new AlignedFieldFilter(
-                    Kind::COMPARISON, name, CompareOp::GE, operand.literal));
-                Ptr upper(new AlignedFieldFilter(Kind::COMPARISON, name,
-                                                 CompareOp::LE, operand.upper));
-                result = and_filter(std::move(lower), std::move(upper));
-                if (type == ExpressionType::NOT_BETWEEN)
-                    result = not_filter(std::move(result));
-                return common::E_OK;
-            }
-            default:
-                return common::E_NOT_SUPPORT;
-        }
-        result.reset(new AlignedFieldFilter(
-            type, std::move(name), operand.comparison, operand.literal));
-        return common::E_OK;
-    };
-    return bind_expression(
-        expr, out, leaf, [](ExpressionType type, Ptr left, Ptr right) {
-            if (type == ExpressionType::NOT) return not_filter(std::move(left));
-            if (type == AND_EXPR)
-                return and_filter(std::move(left), std::move(right));
-            return or_filter(std::move(left), std::move(right));
-        });
-}
-
-int AlignedFieldFilter::bind_series(const SeriesBindings& bindings) {
-    if (left_) {
-        int ret = static_cast<AlignedFieldFilter*>(left_.get())
-                      ->bind_series(bindings);
-        if (ret != common::E_OK || !right_) return ret;
-        return static_cast<AlignedFieldFilter*>(right_.get())
-            ->bind_series(bindings);
-    }
-    auto it = bindings.find(column_);
-    if (it == bindings.end()) return common::E_COLUMN_NOT_EXIST;
-    series_index_ = it->second.first;
-    return kind_ == Kind::COMPARISON ? bind_literal(literal_, it->second.second)
-                                     : common::E_OK;
-}
-
-std::vector<std::string> AlignedFieldFilter::referenced_columns() const {
-    std::vector<std::string> columns;
-    std::set<std::string> seen_columns;
-    std::set<const AlignedFieldFilter*> seen_nodes;
-    std::vector<const AlignedFieldFilter*> stack{this};
-    while (!stack.empty()) {
-        const AlignedFieldFilter* node = stack.back();
-        stack.pop_back();
-        if (node == nullptr || !seen_nodes.insert(node).second) continue;
-        if (node->kind_ == Kind::COMPARISON || node->kind_ == Kind::IS_NULL ||
-            node->kind_ == Kind::IS_NOT_NULL) {
-            if (seen_columns.insert(node->column_).second) {
-                columns.push_back(node->column_);
-            }
-            continue;
-        }
-        if (node->right_) stack.push_back(node->right_field());
-        if (node->left_) stack.push_back(node->left_field());
-    }
-    return columns;
-}
-
-bool AlignedFieldFilter::is_valid() const {
-    switch (kind_) {
-        case Kind::COMPARISON:
-        case Kind::IS_NULL:
-        case Kind::IS_NOT_NULL:
-            return true;
-        case Kind::NOT:
-            return left_ && left_field()->is_valid();
-        case Kind::BETWEEN:
-        case Kind::NOT_BETWEEN:
-        case Kind::REGEXP:
-        case Kind::NOT_REGEXP:
-        case Kind::CUSTOM:
-        case SERIES_EXPR:
-        case GLOBALTIME_EXPR:
-        case INVALID_EXPR:
-            return false;
-        case Kind::AND:
-        case Kind::OR:
-            return left_ != nullptr && right_ != nullptr &&
-                   left_field()->is_valid() && right_field()->is_valid();
-    }
-    return false;
-}
-
-int AlignedFieldFilter::bind(TableSchema& schema) {
-    if (kind_ == Kind::NOT) {
-        return left_
-                   ? static_cast<AlignedFieldFilter*>(left_.get())->bind(schema)
-                   : common::E_INVALID_ARG;
-    }
-    if (kind_ == Kind::AND || kind_ == Kind::OR) {
-        if (!left_ || !right_) return common::E_INVALID_ARG;
-        const int ret =
-            static_cast<AlignedFieldFilter*>(left_.get())->bind(schema);
-        if (ret != common::E_OK) return ret;
-        return static_cast<AlignedFieldFilter*>(right_.get())->bind(schema);
-    }
-    const common::ColumnSchema column = schema.get_column_schema(column_);
-    if (!column.is_valid()) return common::E_COLUMN_NOT_EXIST;
-    if (column.column_category_ != common::ColumnCategory::FIELD)
-        return common::E_INVALID_ARG;
-    if (kind_ != Kind::COMPARISON) return common::E_OK;
-    return bind_literal(literal_, column.data_type_);
-}
 
 bool AlignedFieldFilter::may_match(
     const std::map<std::string, Statistic*>& statistics,
@@ -731,8 +428,8 @@ int AlignedFieldFilter::evaluate_value(common::TSDataType column_type,
             std::memcpy(&value, data, sizeof(value));
             satisfied =
                 compare_values(value, literal_.double_value, compare_op_);
-        } else if (is_string_type(column_type) &&
-                   is_string_type(literal_.type)) {
+        } else if (common::is_string_type(column_type) &&
+                   common::is_string_type(literal_.type)) {
             satisfied = compare_values(std::string(data ? data : "", len),
                                        literal_.string_value, compare_op_);
         } else {
@@ -757,7 +454,7 @@ int AlignedFieldFilter::evaluate_row(const std::vector<Field*>& fields,
     const auto& field = *fields[series_index_];
     const char* data = reinterpret_cast<const char*>(&field.value_);
     uint32_t len = 0;
-    if (is_string_type(field.type_)) {
+    if (common::is_string_type(field.type_)) {
         data = field.value_.strval_->buf_;
         len = field.value_.strval_->len_;
     }

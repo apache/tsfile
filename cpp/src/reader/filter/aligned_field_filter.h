@@ -80,11 +80,8 @@ class AlignedFieldFilter : public BoundPredicate {
     // as a full-page match and skip evaluation.
     bool is_valid() const;
 
-    // Bind once before execution: validate FIELD references and literal types,
-    // and convert numeric constants to the declared column type using Java's
-    // Number.intValue/longValue/floatValue/doubleValue rules. Comparisons and
-    // statistics pruning then use the same normalized constant, even on empty
-    // or all-NULL inputs.
+    // Resolve FIELD references and normalize literals to the declared column
+    // types before row evaluation or page pruning.
     int bind(TableSchema& schema);
 
     // Conservatively decides whether any row in a page can satisfy the filter.
