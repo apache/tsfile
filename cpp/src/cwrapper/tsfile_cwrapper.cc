@@ -926,9 +926,14 @@ ResultSet tsfile_reader_query_table_by_row(
     TsFileReader reader, const char* table_name, char** column_names,
     int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
     int batch_size, ERRNO* err_code) {
+    if (column_names_len < 0) {
+        if (err_code) *err_code = common::E_INVALID_ARG;
+        return nullptr;
+    }
     return tsfile_reader_query_table_by_row_with_filters(
-        reader, table_name, column_names, column_names_len, offset, limit,
-        tag_filter, nullptr, batch_size, err_code);
+        reader, table_name, column_names,
+        static_cast<uint32_t>(column_names_len), offset, limit, tag_filter,
+        nullptr, batch_size, err_code);
 }
 
 ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,

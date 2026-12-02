@@ -679,8 +679,8 @@ TEST(CWrapperExtendedTest, FieldFilterSelectsRowsAndComposes) {
                           &int_ge_one, &int_ge_one_filter));
     ASSERT_NE(nullptr, int_ge_one_filter);
     ResultSet paged = tsfile_reader_query_table_by_row_with_filters(
-        reader, kTableName, columns.data(), static_cast<int>(columns.size()), 1,
-        2, nullptr, int_ge_one_filter, 0, &err);
+        reader, kTableName, columns.data(), columns.size(), 1, 2, nullptr,
+        int_ge_one_filter, 0, &err);
     ASSERT_EQ(RET_OK, err);
     ASSERT_NE(nullptr, paged);
     rows = collect_row_identities(paged, &err);
@@ -694,8 +694,8 @@ TEST(CWrapperExtendedTest, FieldFilterSelectsRowsAndComposes) {
     // second device. A per-device reset would return 0 rows here, and
     // ignoring OFFSET entirely would return all 8.
     ResultSet crossed = tsfile_reader_query_table_by_row_with_filters(
-        reader, kTableName, columns.data(), static_cast<int>(columns.size()), 5,
-        -1, nullptr, int_ge_one_filter, 0, &err);
+        reader, kTableName, columns.data(), columns.size(), 5, -1, nullptr,
+        int_ge_one_filter, 0, &err);
     ASSERT_EQ(RET_OK, err);
     ASSERT_NE(nullptr, crossed);
     rows = collect_row_identities(crossed, &err);
@@ -967,13 +967,16 @@ TEST(CWrapperExtendedTest, FieldFilterValidatesColumnsAndTypes) {
                            nullptr, nullptr, 0, &err));
     EXPECT_EQ(RET_INVALID_ARG, err);
     EXPECT_EQ(nullptr, tsfile_reader_query_table_by_row_with_filters(
-                           reader, kTableName, columns.data(),
-                           static_cast<int>(columns.size()), -1, -1, nullptr,
-                           nullptr, 0, &err));
+                           reader, kTableName, columns.data(), columns.size(),
+                           -1, -1, nullptr, nullptr, 0, &err));
     EXPECT_EQ(RET_INVALID_ARG, err);
     EXPECT_EQ(nullptr, tsfile_reader_query_table_by_row_with_filters(
-                           reader, kTableName, columns.data(), -1, 0, -1,
-                           nullptr, nullptr, 0, &err));
+                           reader, kTableName, nullptr, 1, 0, -1, nullptr,
+                           nullptr, 0, &err));
+    EXPECT_EQ(RET_INVALID_ARG, err);
+    EXPECT_EQ(nullptr, tsfile_reader_query_table_by_row(reader, kTableName,
+                                                        columns.data(), -1, 0,
+                                                        -1, nullptr, 0, &err));
     EXPECT_EQ(RET_INVALID_ARG, err);
 
     tsfile_reader_close(reader);

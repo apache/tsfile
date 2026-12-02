@@ -100,8 +100,9 @@ comparison also excludes NULL cells.
   negation preserves its height. The Python builder applies the same height
   limit and raises `ValueError` for deeper trees. Pass TAG and FIELD handles
   to `tsfile_query_table_with_filters` or
-  `tsfile_reader_query_table_by_row_with_filters`; the query copies the FIELD
-  filter, so the caller keeps ownership of the handle and may free it as soon
+  `tsfile_reader_query_table_by_row_with_filters`. Both take `char** columns`
+  and `uint32_t column_num`. Pass `NULL, 0` to return only timestamps. The query
+  copies the FIELD filter, so the caller keeps ownership and may free it as soon
   as the call returns. The TAG handle is not copied: it must stay alive until
   the result set is closed.
 - C++: build `storage::AlignedFieldFilter` trees with `compare`, `is_null`,

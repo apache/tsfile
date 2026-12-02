@@ -503,15 +503,10 @@ ResultSet tsfile_query_table_with_filters(
 }
 
 ResultSet tsfile_reader_query_table_by_row_with_filters(
-    TsFileReader reader, const char* table_name, char** column_names,
-    int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, int offset, int limit, TagFilterHandle tag_filter,
     FieldFilterHandle field_filter, int batch_size, ERRNO* err_code) {
-    if (column_names_len < 0) {
-        if (err_code) *err_code = common::E_INVALID_ARG;
-        return nullptr;
-    }
-    return query_table_with_filters(reader, table_name, column_names,
-                                    static_cast<uint32_t>(column_names_len),
+    return query_table_with_filters(reader, table_name, columns, column_num,
                                     nullptr, offset, limit, tag_filter,
                                     field_filter, batch_size, err_code);
 }

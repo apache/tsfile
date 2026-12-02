@@ -993,6 +993,9 @@ ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
  * comparisons never match NULL values; use FIELD_FILTER_IS_NULL /
  * FIELD_FILTER_IS_NOT_NULL for that.
  *
+ * @param columns [in] Requested column names. May be NULL when column_num is 0.
+ * @param column_num [in] Number of entries in columns. Use 0 for timestamps
+ * only.
  * @param start_time [in] Inclusive lower time bound.
  * @param end_time [in] Inclusive upper time bound.
  * @param offset [in] Number of leading result rows to skip (>= 0).
@@ -1018,6 +1021,9 @@ ResultSet tsfile_query_table_with_filters(
  *
  * Both filters are optional and may be NULL.
  *
+ * @param columns [in] Requested column names. May be NULL when column_num is 0.
+ * @param column_num [in] Number of entries in columns. Use 0 for timestamps
+ * only.
  * @param offset [in] Number of leading accepted rows to skip (>= 0).
  * @param limit [in] Maximum accepted rows to return; < 0 means unlimited.
  * @param batch_size [in] > 0 returns TsBlock batches; <= 0 (including
@@ -1027,8 +1033,8 @@ ResultSet tsfile_query_table_with_filters(
  * Ownership matches tsfile_query_table_with_filters().
  */
 ResultSet tsfile_reader_query_table_by_row_with_filters(
-    TsFileReader reader, const char* table_name, char** column_names,
-    int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, int offset, int limit, TagFilterHandle tag_filter,
     FieldFilterHandle field_filter, int batch_size, ERRNO* err_code);
 
 ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,

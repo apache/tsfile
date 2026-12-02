@@ -25,6 +25,7 @@ import os
 import pandas as pd
 import numpy as np
 
+from libc.stdint cimport UINT32_MAX
 from libc.stdlib cimport free
 from libc.stdlib cimport malloc
 from libc.string cimport strdup
@@ -1293,26 +1294,28 @@ cdef ResultSet _query_table(TsFileReader reader, object table_name, object colum
                             int offset, int limit, void* tag_filter, void* field_filter,
                             int batch_size):
     cdef ResultSet result
-    cdef int count = len(column_list)
     cdef bytes table = table_name.encode('utf-8')
     cdef list names = [name.encode('utf-8') for name in column_list]
     cdef char** columns = NULL
     cdef ErrorCode code = 0
-    cdef int i
-    if count:
-        columns = <char**> malloc(sizeof(char*) * count)
+    cdef uint32_t i, column_num
+    if len(names) > UINT32_MAX:
+        raise OverflowError("Table query column count exceeds uint32_t")
+    column_num = <uint32_t>len(names)
+    if column_num:
+        columns = <char**> malloc(sizeof(char*) * column_num)
         if columns == NULL:
             raise MemoryError("Failed to allocate table query columns")
     try:
-        for i in range(count):
+        for i in range(column_num):
             columns[i] = <bytes>names[i]
         if by_row:
             result = tsfile_reader_query_table_by_row_with_filters(
-                reader, table, columns, count, offset, limit, tag_filter,
+                reader, table, columns, column_num, offset, limit, tag_filter,
                 field_filter, batch_size, &code)
         else:
             result = tsfile_query_table_with_filters(
-                reader, table, columns, count, start_time, end_time, offset,
+                reader, table, columns, column_num, start_time, end_time, offset,
                 limit, tag_filter, field_filter, batch_size, &code)
         check_error(code)
         return result

@@ -518,8 +518,8 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
         FieldFilterHandle field_filter, int batch_size, ErrorCode* err_code)
 
     ResultSet tsfile_reader_query_table_by_row_with_filters(
-        TsFileReader reader, const char* table_name, char** column_names,
-        int column_names_len, int offset, int limit,
+        TsFileReader reader, const char* table_name, char** columns,
+        uint32_t column_num, int offset, int limit,
         TagFilterHandle tag_filter, FieldFilterHandle field_filter,
         int batch_size, ErrorCode* err_code)
 
