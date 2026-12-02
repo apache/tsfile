@@ -251,20 +251,12 @@ class TsFileWriter {
     bool recovered_last_time_order_violated(
         const std::shared_ptr<IDeviceID>& device_id, int64_t timestamp) const;
 
-    // Non-aligned pre-validation.  Both helpers reject a whole record /
-    // tablet before any column is written when a timestamp would violate the
-    // configured order (strictly increasing by default, non-decreasing when
-    // allow_non_decreasing_timestamps_ is enabled).  They mirror exactly
-    // which rows the non-aligned path actually writes: every point of a
-    // record, and every non-null row of every tablet column.  The tablet
-    // check also applies the recovered per-device floor to each column's
-    // first written row, which can differ from tablet.timestamps_[0] when the
-    // leading rows are null.
+    // Validate all non-aligned columns before appending to any of them.
     int check_record_timestamp_order(
         common::SimpleVector<storage::ChunkWriter*>& chunk_writers,
         int64_t timestamp);
     int check_tablet_timestamp_order(
-        const Tablet& tablet, const std::shared_ptr<IDeviceID>& device_id,
+        const Tablet& tablet,
         common::SimpleVector<storage::ChunkWriter*>& chunk_writers,
         uint32_t start_idx, uint32_t end_idx);
 

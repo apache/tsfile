@@ -3182,16 +3182,19 @@ TEST_F(TsFileWriterTest, NonAlignedTabletRejectionWritesNoColumn) {
 
     TsRecord first(10, device_name);
     first.add_point("v0", static_cast<int64_t>(0));
-    first.add_point("v1", static_cast<int64_t>(100));
+
     ASSERT_EQ(tsfile_writer_->write_record(first), E_OK);
 
-    // v0 would accept ts=11 (row 0), but v1's only row (ts=9) is older than
-    // the ts=10 it already holds.  The whole tablet must be rejected.
+    TsRecord later(20, device_name);
+    later.add_point("v1", static_cast<int64_t>(100));
+    ASSERT_EQ(tsfile_writer_->write_record(later), E_OK);
+
+    // The time column is ordered. Only v1 conflicts with its history.
     Tablet tablet(device_name,
                   std::make_shared<std::vector<MeasurementSchema>>(schema_vec),
                   2);
     ASSERT_EQ(tablet.add_timestamp(0, 11), E_OK);
-    ASSERT_EQ(tablet.add_timestamp(1, 9), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(1, 12), E_OK);
     // v0: row 0 valid (1), row 1 null; v1: row 0 null, row 1 valid (109).
     const int64_t v0_values[2] = {1, 0};
     const int64_t v1_values[2] = {0, 109};
@@ -3204,7 +3207,7 @@ TEST_F(TsFileWriterTest, NonAlignedTabletRejectionWritesNoColumn) {
     // v0 must not have received the ts=11 row from the rejected tablet.
     TsRecord next(11, device_name);
     next.add_point("v0", static_cast<int64_t>(2));
-    next.add_point("v1", static_cast<int64_t>(111));
+
     ASSERT_EQ(tsfile_writer_->write_record(next), E_OK);
     ASSERT_EQ(tsfile_writer_->flush(), E_OK);
     ASSERT_EQ(tsfile_writer_->close(), E_OK);
@@ -3214,19 +3217,17 @@ TEST_F(TsFileWriterTest, NonAlignedTabletRejectionWritesNoColumn) {
     select.emplace_back(device_name, v0);
     select.emplace_back(device_name, v1);
     auto rows = ReadRows(file_name_, select);
-    ASSERT_EQ(rows.size(), 2u);
+    ASSERT_EQ(rows.size(), 3u);
     EXPECT_EQ(rows[0].first, 10);
     EXPECT_EQ(rows[0].second[0], "0");
-    EXPECT_EQ(rows[0].second[1], "100");
+
     EXPECT_EQ(rows[1].first, 11);
     EXPECT_EQ(rows[1].second[0], "2");
-    EXPECT_EQ(rows[1].second[1], "111");
+    EXPECT_EQ(rows[2].first, 20);
+    EXPECT_EQ(rows[2].second[1], "100");
 }
 
-// A timestamp decrease on a row that is null for the measurement is not a
-// write to that series: the non-aligned path skips such rows entirely, so the
-// tablet is accepted (matching Java's per-column write loop).
-TEST_F(TsFileWriterTest, NonAlignedTabletIgnoresDecreaseOnNullRows) {
+TEST_F(TsFileWriterTest, NonAlignedTabletChecksTimeOrderEvenOnNullRows) {
     ScopedAllowNonDecreasingTimestamps guard(false);
     std::string device_name = "root.dev_na_tablet_null_rows";
     ASSERT_EQ(
@@ -3249,6 +3250,11 @@ TEST_F(TsFileWriterTest, NonAlignedTabletIgnoresDecreaseOnNullRows) {
     const int64_t values[3] = {12, 0, 13};  // row 1 (ts=11) is null for v0
     const uint8_t nulls[1] = {0x02};
     ASSERT_EQ(tablet.set_column_values(0u, values, nulls, 3), E_OK);
+    ASSERT_EQ(tsfile_writer_->write_tablet(tablet), E_OUT_OF_ORDER);
+    ASSERT_EQ(tablet.add_timestamp(1, 12), E_OK);
+    EXPECT_EQ(tsfile_writer_->write_tablet(tablet), E_OUT_OF_ORDER);
+    ASSERT_EQ(tablet.add_timestamp(2, 14), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(1, 13), E_OK);
     ASSERT_EQ(tsfile_writer_->write_tablet(tablet), E_OK);
 
     ASSERT_EQ(tsfile_writer_->flush(), E_OK);
@@ -3261,5 +3267,5 @@ TEST_F(TsFileWriterTest, NonAlignedTabletIgnoresDecreaseOnNullRows) {
     ASSERT_EQ(rows.size(), 3u);
     EXPECT_EQ(rows[0].first, 10);
     EXPECT_EQ(rows[1].first, 12);
-    EXPECT_EQ(rows[2].first, 13);
+    EXPECT_EQ(rows[2].first, 14);
 }

@@ -113,6 +113,7 @@ struct PagePointCapGuard {
 // timestamps already appended, and a rejected batch must not advance the
 // chunk's last timestamp.
 TEST_F(ChunkWriterTest, WriteStringBatchRejectsOutOfOrder) {
+    PagePointCapGuard page_guard(3);
     common::set_allow_non_decreasing_timestamps(false);
     ChunkWriter writer;
     ASSERT_EQ(writer.init("string_measurement", TSDataType::STRING,

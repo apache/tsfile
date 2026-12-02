@@ -440,17 +440,21 @@ TEST_F(RestorableTsFileIOWriterTest,
     }
 }
 
-// A recovered device's per-device floor must also cover a tablet whose leading
-// rows are null: the first *written* row is what must not land back inside the
-// flushed range.
 TEST_F(RestorableTsFileIOWriterTest,
-       TreeWriterTabletWithLeadingNullRowRespectsRecoveredFloor) {
+       NonAlignedTabletChecksEachRecoveredSeriesAtItsFirstValue) {
     TsFileWriter tw;
     ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
     ASSERT_EQ(
         tw.register_timeseries(
             "root.d1", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
         E_OK);
+    ASSERT_EQ(
+        tw.register_timeseries(
+            "root.d1", MeasurementSchema("s2", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    TsRecord earlier(5, "root.d1");
+    earlier.add_point("s2", static_cast<int64_t>(5));
+    ASSERT_EQ(tw.write_record(earlier), E_OK);
     TsRecord record(15, "root.d1");
     record.add_point("s1", static_cast<int64_t>(15));
     ASSERT_EQ(tw.write_record(record), E_OK);
@@ -468,27 +472,31 @@ TEST_F(RestorableTsFileIOWriterTest,
 
     std::vector<MeasurementSchema> schema_vec;
     schema_vec.emplace_back("s1", INT64, PLAIN, UNCOMPRESSED);
+    schema_vec.emplace_back("s2", INT64, PLAIN, UNCOMPRESSED);
     Tablet tablet("root.d1",
                   std::make_shared<std::vector<MeasurementSchema>>(schema_vec),
                   2);
-    ASSERT_EQ(tablet.add_timestamp(0, 16), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(0, 7), E_OK);
     ASSERT_EQ(tablet.add_timestamp(1, 10), E_OK);
     const int64_t values[2] = {0, 10};  // row 0 is null for s1
     const uint8_t nulls[1] = {0x01};
     ASSERT_EQ(tablet.set_column_values(0u, values, nulls, 2), E_OK);
 
-    // Row 0 (16) is above the recovered floor, so the old row-0 check passes;
-    // the first row actually written (10) is below it.
+    ASSERT_EQ(tablet.add_value(0, 1u, static_cast<int64_t>(7)), E_OK);
+    // s2 can take 7, but s1 cannot take 10 after 15.
     EXPECT_EQ(tw2.write_tablet(tablet), E_OUT_OF_ORDER);
 
-    TsRecord next(16, "root.d1");
-    next.add_point("s1", static_cast<int64_t>(16));
+    ASSERT_EQ(tablet.add_timestamp(1, 16), E_OK);
+    ASSERT_EQ(tw2.write_tablet(tablet), E_OK);
+    ASSERT_EQ(tw2.flush(), E_OK);
+    TsRecord next(8, "root.d1");
+    next.add_point("s2", static_cast<int64_t>(8));
     ASSERT_EQ(tw2.write_record(next), E_OK);
     ASSERT_EQ(tw2.close(), E_OK);
 
     TsFileTreeReader reader;
     ASSERT_EQ(reader.open(file_name_), E_OK);
-    ASSERT_EQ(CountTreeReaderRows(reader, {"s1"}), 2);
+    ASSERT_EQ(CountTreeReaderRows(reader, {"s1", "s2"}), 5);
     reader.close();
 }
 
