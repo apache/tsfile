@@ -46,18 +46,9 @@ class ColumnMapping {
         return common::E_OK;
     }
 
-    int add(const Expression& measurementFilter) {
-        // TODO: get measurements in the filter and add them to
-        // field_columns_
-        return common::E_OK;
-    }
-
-    int add_filter_columns(AlignedFieldFilter& filter, TableSchema& schema) {
-        const int ret = filter.bind(schema);
-        if (ret != common::E_OK) return ret;
-        for (const auto& column_name : filter.referenced_columns()) {
-            field_columns_.insert(column_name);
-        }
+    int add(const Expression& expr) {
+        for (const auto& name : expr.referenced_columns())
+            field_columns_.insert(name);
         return common::E_OK;
     }
 

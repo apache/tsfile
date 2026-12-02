@@ -23,12 +23,11 @@
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <set>
 #include <string>
 #include <vector>
 
 #include "common/tsblock/tsblock.h"
-#include "reader/filter/bound_predicate.h"
+#include "reader/expression.h"
 #include "reader/filter/selection_mask.h"
 
 namespace storage {
@@ -39,7 +38,7 @@ struct Field;
 // pruning when possible; non-aligned sources use the table reader's timestamp
 // merge and typed row evaluation. Mixed-device files may use both paths.
 // It deliberately does not implement TableFieldFilter::satisfy_row().
-class AlignedFieldFilter : public BoundPredicate {
+class AlignedFieldFilter : public Filter {
    public:
     struct ColumnView {
         std::string name;
@@ -54,35 +53,9 @@ class AlignedFieldFilter : public BoundPredicate {
         uint32_t value_count = 0;
     };
 
-    using Literal = Expression::Literal;
-
     using Ptr = std::unique_ptr<AlignedFieldFilter>;
-
-    static int from_expression(const Expression& expr, Ptr& out,
-                               bool table_columns);
-    ~AlignedFieldFilter() override = default;
-
-    static Ptr compare(std::string column, CompareOp op, Literal literal);
-    static Ptr is_null(std::string column);
-    static Ptr is_not_null(std::string column);
-    // Logical operands must be non-null. A missing operand remains an invalid
-    // non-null tree, rejected with E_INVALID_ARG when bound or queried.
-    static Ptr and_filter(Ptr left, Ptr right);
-    static Ptr or_filter(Ptr left, Ptr right);
-    static Ptr not_filter(Ptr child);
-
-    const std::string& column() const { return column_; }
-    const Literal& literal() const { return literal_; }
-    std::vector<std::string> referenced_columns() const;
-
-    // False when a composite node is missing one of its operands. Callers use
-    // this to reject a malformed tree before page statistics can classify it
-    // as a full-page match and skip evaluation.
-    bool is_valid() const;
-
-    // Resolve FIELD references and normalize literals to the declared column
-    // types before row evaluation or page pruning.
-    int bind(TableSchema& schema);
+    const Expression& expression() const { return *expression_; }
+    static int bind(const Expression& expr, TableSchema& schema, Ptr& result);
 
     // Conservatively decides whether any row in a page can satisfy the filter.
     // Missing or unsupported statistics always return true.
@@ -100,45 +73,15 @@ class AlignedFieldFilter : public BoundPredicate {
                          uint32_t row_count, SelectionMask& mask) const;
 
    private:
+    explicit AlignedFieldFilter(Expression::Ptr expr)
+        : expression_(std::move(expr)) {}
     friend class QDSWithoutTimeGenerator;
     using SeriesBindings =
         std::map<std::string, std::pair<size_t, common::TSDataType>>;
-    int bind_series(const SeriesBindings& bindings);
-    int evaluate_row(const std::vector<Field*>& fields, bool& accepted,
-                     bool negated = false) const;
-
-    AlignedFieldFilter(Kind kind, std::string column, CompareOp op,
-                       Literal literal);
-    AlignedFieldFilter(Kind kind, Ptr left, Ptr right);
-    const AlignedFieldFilter* left_field() const {
-        return static_cast<const AlignedFieldFilter*>(left());
-    }
-    const AlignedFieldFilter* right_field() const {
-        return static_cast<const AlignedFieldFilter*>(right());
-    }
-
-    bool page_matches(const std::map<std::string, Statistic*>& statistics,
-                      int64_t row_count, bool require_all, bool negated) const;
-    bool leaf_may_match(const std::map<std::string, Statistic*>& statistics,
-                        int64_t row_count, bool negated) const;
-    bool leaf_all_match(const std::map<std::string, Statistic*>& statistics,
-                        int64_t row_count, bool negated) const;
-
-    template <typename EvaluateLeaf>
-    int evaluate_tree(uint32_t row_count, SelectionMask& mask,
-                      EvaluateLeaf evaluate_leaf) const;
-
-    int evaluate_leaf(common::TsBlock& block,
-                      const std::map<std::string, uint32_t>& column_index,
-                      bool negated, SelectionMask& mask) const;
-    int evaluate_leaf(const ColumnView& column, uint32_t row_count,
-                      bool negated, SelectionMask& mask) const;
-    int evaluate_value(common::TSDataType column_type, const char* data,
-                       uint32_t len, bool is_null, bool negated,
-                       bool& satisfied) const;
-    size_t series_index_ = 0;
-    std::string column_;
-    Literal literal_;
+    static int bind(const Expression& expr, const SeriesBindings& bindings,
+                    Ptr& result);
+    int evaluate_row(const std::vector<Field*>& fields, bool& accepted) const;
+    Expression::Ptr expression_;
 };
 
 }  // namespace storage

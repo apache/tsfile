@@ -494,22 +494,14 @@ TEST_F(TagFilterTest, LogicalOperatorsUseSegmentOverloadForChildren) {
 
 TEST_F(TagFilterTest, SameNotExpressionPreservesTagAndFieldNullSemantics) {
     using Field = AlignedFieldFilter;
-    using Kind = BoundPredicate::Kind;
     auto predicate =
         E::not_filter(E::compare("name", Op::EQ, Literal::string("x")));
     auto tag = bind(predicate);
     ASSERT_NE(nullptr, tag);
     Field::Ptr field;
-    ASSERT_EQ(common::E_OK, Field::from_expression(*predicate, field, true));
-
-    for (const BoundPredicate* expr :
-         {static_cast<const BoundPredicate*>(tag.get()),
-          static_cast<const BoundPredicate*>(field.get())}) {
-        EXPECT_EQ(Kind::NOT, expr->kind());
-        ASSERT_NE(nullptr, expr->left());
-        EXPECT_EQ(Kind::COMPARISON, expr->left()->kind());
-        EXPECT_EQ(BoundPredicate::CompareOp::EQ, expr->left()->compare_op());
-    }
+    TableSchema fields("t", {{"name", common::STRING, common::UNCOMPRESSED,
+                              common::PLAIN, common::ColumnCategory::FIELD}});
+    ASSERT_EQ(common::E_OK, Field::bind(*predicate, fields, field));
 
     EXPECT_TRUE(tag->satisfyRow(0, {}));
     EXPECT_TRUE(tag->satisfyRow(0, {nullptr, nullptr}));

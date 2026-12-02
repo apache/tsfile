@@ -22,7 +22,6 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <set>
 #include <utility>
 
 #include "common/schema.h"
@@ -148,170 +147,87 @@ int bind_literal(Expression::Literal& literal, common::TSDataType column_type) {
     return common::E_NOT_SUPPORT;
 }
 
-AlignedFieldFilter::AlignedFieldFilter(Kind kind, std::string column,
-                                       CompareOp op, Literal literal)
-    : BoundPredicate(kind, op),
-      column_(std::move(column)),
-      literal_(std::move(literal)) {}
-
-AlignedFieldFilter::AlignedFieldFilter(Kind kind, Ptr left, Ptr right)
-    : BoundPredicate(kind, std::move(left), std::move(right)) {}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::compare(std::string column,
-                                                    CompareOp op,
-                                                    Literal literal) {
-    return Ptr(new AlignedFieldFilter(Kind::COMPARISON, to_lower(column), op,
-                                      std::move(literal)));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::is_null(std::string column) {
-    return Ptr(new AlignedFieldFilter(Kind::IS_NULL, to_lower(column),
-                                      CompareOp::EQ, Literal()));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::is_not_null(std::string column) {
-    return Ptr(new AlignedFieldFilter(Kind::IS_NOT_NULL, to_lower(column),
-                                      CompareOp::EQ, Literal()));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::and_filter(Ptr left, Ptr right) {
-    return Ptr(
-        new AlignedFieldFilter(Kind::AND, std::move(left), std::move(right)));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::or_filter(Ptr left, Ptr right) {
-    return Ptr(
-        new AlignedFieldFilter(Kind::OR, std::move(left), std::move(right)));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::not_filter(Ptr child) {
-    if (child && child->kind() == Kind::NOT) {
-        // Keep NOT(NULL operand) invalid across repeated negations.
-        if (!child->left_) return child;
-        return Ptr(static_cast<AlignedFieldFilter*>(child->left_.release()));
-    }
-    return Ptr(new AlignedFieldFilter(Kind::NOT, std::move(child), nullptr));
-}
-
-int AlignedFieldFilter::from_expression(const Expression& expr, Ptr& out,
-                                        bool table_columns) {
-    auto leaf = [&](ExpressionType type, const Expression::Operand& operand,
-                    Ptr& result) -> int {
-        std::string name =
-            table_columns ? to_lower(operand.reference) : operand.reference;
-        switch (type) {
-            case Kind::IS_NULL:
-            case Kind::IS_NOT_NULL:
-            case Kind::COMPARISON:
-                break;
-            case ExpressionType::BETWEEN:
-            case ExpressionType::NOT_BETWEEN: {
-                Ptr lower(new AlignedFieldFilter(
-                    Kind::COMPARISON, name, CompareOp::GE, operand.literal));
-                Ptr upper(new AlignedFieldFilter(Kind::COMPARISON, name,
-                                                 CompareOp::LE, operand.upper));
-                result = and_filter(std::move(lower), std::move(upper));
-                if (type == ExpressionType::NOT_BETWEEN)
-                    result = not_filter(std::move(result));
-                return common::E_OK;
-            }
-            default:
-                return common::E_NOT_SUPPORT;
-        }
-        result.reset(new AlignedFieldFilter(
-            type, std::move(name), operand.comparison, operand.literal));
-        return common::E_OK;
-    };
-    return bind_expression(
-        expr, out, leaf, [](ExpressionType type, Ptr left, Ptr right) {
-            if (type == ExpressionType::NOT) return not_filter(std::move(left));
-            if (type == AND_EXPR)
-                return and_filter(std::move(left), std::move(right));
-            return or_filter(std::move(left), std::move(right));
-        });
-}
-
-int AlignedFieldFilter::bind_series(const SeriesBindings& bindings) {
-    if (left_) {
-        int ret = static_cast<AlignedFieldFilter*>(left_.get())
-                      ->bind_series(bindings);
-        if (ret != common::E_OK || !right_) return ret;
-        return static_cast<AlignedFieldFilter*>(right_.get())
-            ->bind_series(bindings);
-    }
-    auto it = bindings.find(column_);
-    if (it == bindings.end()) return common::E_COLUMN_NOT_EXIST;
-    series_index_ = it->second.first;
-    return kind_ == Kind::COMPARISON ? bind_literal(literal_, it->second.second)
-                                     : common::E_OK;
-}
-
-std::vector<std::string> AlignedFieldFilter::referenced_columns() const {
-    std::vector<std::string> columns;
-    std::set<std::string> seen_columns;
-    std::set<const AlignedFieldFilter*> seen_nodes;
-    std::vector<const AlignedFieldFilter*> stack{this};
-    while (!stack.empty()) {
-        const AlignedFieldFilter* node = stack.back();
-        stack.pop_back();
-        if (node == nullptr || !seen_nodes.insert(node).second) continue;
-        if (node->kind_ == Kind::COMPARISON || node->kind_ == Kind::IS_NULL ||
-            node->kind_ == Kind::IS_NOT_NULL) {
-            if (seen_columns.insert(node->column_).second) {
-                columns.push_back(node->column_);
-            }
-            continue;
-        }
-        if (node->right_) stack.push_back(node->right_field());
-        if (node->left_) stack.push_back(node->left_field());
-    }
-    return columns;
-}
-
-bool AlignedFieldFilter::is_valid() const {
-    switch (kind_) {
-        case Kind::COMPARISON:
-        case Kind::IS_NULL:
-        case Kind::IS_NOT_NULL:
-            return true;
-        case Kind::NOT:
-            return left_ && left_field()->is_valid();
-        case Kind::BETWEEN:
-        case Kind::NOT_BETWEEN:
-        case Kind::REGEXP:
-        case Kind::NOT_REGEXP:
-        case Kind::CUSTOM:
-        case SERIES_EXPR:
-        case GLOBALTIME_EXPR:
-        case INVALID_EXPR:
-            return false;
-        case Kind::AND:
-        case Kind::OR:
-            return left_ != nullptr && right_ != nullptr &&
-                   left_field()->is_valid() && right_field()->is_valid();
-    }
-    return false;
-}
-
-int AlignedFieldFilter::bind(TableSchema& schema) {
-    if (kind_ == Kind::NOT) {
-        return left_
-                   ? static_cast<AlignedFieldFilter*>(left_.get())->bind(schema)
-                   : common::E_INVALID_ARG;
-    }
-    if (kind_ == Kind::AND || kind_ == Kind::OR) {
-        if (!left_ || !right_) return common::E_INVALID_ARG;
-        const int ret =
-            static_cast<AlignedFieldFilter*>(left_.get())->bind(schema);
+int bind_expression(const Expression& source, Expression::Ptr& result,
+                    const std::function<int(Expression&)>& bind_leaf) {
+    Expression::Ptr node(new Expression(source.type_));
+    if (source.type_ == AND_EXPR || source.type_ == OR_EXPR ||
+        source.type_ == NOT) {
+        if (!source.left_ ||
+            (source.type_ == NOT) != (source.right_ == nullptr) ||
+            source.operand_ || source.filter_)
+            return common::E_INVALID_ARG;
+        Expression::Ptr child;
+        int ret = bind_expression(*source.left_, child, bind_leaf);
         if (ret != common::E_OK) return ret;
-        return static_cast<AlignedFieldFilter*>(right_.get())->bind(schema);
+        node->left_ = child.release();
+        if (source.right_) {
+            ret = bind_expression(*source.right_, child, bind_leaf);
+            if (ret != common::E_OK) return ret;
+            node->right_ = child.release();
+        }
+    } else {
+        if (source.left_ || source.right_ || !source.operand_ ||
+            source.operand_->reference.empty())
+            return common::E_INVALID_ARG;
+        node->operand_.reset(new Expression::Operand(*source.operand_));
+        int ret = bind_leaf(*node);
+        if (ret != common::E_OK) return ret;
     }
-    const common::ColumnSchema column = schema.get_column_schema(column_);
-    if (!column.is_valid()) return common::E_COLUMN_NOT_EXIST;
-    if (column.column_category_ != common::ColumnCategory::FIELD)
-        return common::E_INVALID_ARG;
-    if (kind_ != Kind::COMPARISON) return common::E_OK;
-    return bind_literal(literal_, column.data_type_);
+    result = std::move(node);
+    return common::E_OK;
+}
+
+namespace {
+int bind_value_leaf(Expression& node, common::TSDataType type) {
+    auto& operand = *node.operand_;
+    switch (node.type_) {
+        case IS_NULL:
+        case IS_NOT_NULL:
+            return common::E_OK;
+        case BETWEEN:
+        case NOT_BETWEEN: {
+            const int ret = bind_literal(operand.upper, type);
+            if (ret != common::E_OK) return ret;
+            break;
+        }
+        case COMPARISON:
+            break;
+        default:
+            return common::E_NOT_SUPPORT;
+    }
+    return bind_literal(operand.literal, type);
+}
+}  // namespace
+
+int AlignedFieldFilter::bind(const Expression& expr, TableSchema& schema,
+                             Ptr& result) {
+    Expression::Ptr bound;
+    const int ret = bind_expression(expr, bound, [&](Expression& node) -> int {
+        auto& name = node.operand_->reference;
+        to_lowercase_inplace(name);
+        const auto column = schema.get_column_schema(name);
+        if (!column.is_valid()) return common::E_COLUMN_NOT_EXIST;
+        if (column.column_category_ != common::ColumnCategory::FIELD)
+            return common::E_INVALID_ARG;
+        return bind_value_leaf(node, column.data_type_);
+    });
+    if (ret == common::E_OK)
+        result.reset(new AlignedFieldFilter(std::move(bound)));
+    return ret;
+}
+
+int AlignedFieldFilter::bind(const Expression& expr,
+                             const SeriesBindings& bindings, Ptr& result) {
+    Expression::Ptr bound;
+    const int ret = bind_expression(expr, bound, [&](Expression& node) -> int {
+        const auto found = bindings.find(node.operand_->reference);
+        if (found == bindings.end()) return common::E_COLUMN_NOT_EXIST;
+        node.operand_->index = found->second.first;
+        return bind_value_leaf(node, found->second.second);
+    });
+    if (ret == common::E_OK)
+        result.reset(new AlignedFieldFilter(std::move(bound)));
+    return ret;
 }
 
 }  // namespace storage

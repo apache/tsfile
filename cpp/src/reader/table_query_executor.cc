@@ -93,23 +93,14 @@ int TableQueryExecutor::query_impl(const std::string& table_name,
         ret = TagFilter::bind(*tag_expression, *table_schema, bound_tag);
         if (ret != common::E_OK) return ret;
     }
+    if (auto* filter = dynamic_cast<AlignedFieldFilter*>(owned_field.get()))
+        field_expression = &filter->expression();
     if (field_expression) {
         AlignedFieldFilter::Ptr bound;
-        ret =
-            AlignedFieldFilter::from_expression(*field_expression, bound, true);
-        if (ret != common::E_OK) {
-            return ret;
-        }
+        ret = AlignedFieldFilter::bind(*field_expression, *table_schema, bound);
+        if (ret != common::E_OK) return ret;
+        column_mapping->add(bound->expression());
         owned_field = std::move(bound);
-    }
-    if (auto* aligned_filter =
-            dynamic_cast<AlignedFieldFilter*>(owned_field.get())) {
-        ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
-                                               *aligned_filter, *table_schema)
-                                         : common::E_INVALID_ARG;
-        if (ret != common::E_OK) {
-            return ret;
-        }
     }
 
     auto device_task_iterator = std::unique_ptr<DeviceTaskIterator>(

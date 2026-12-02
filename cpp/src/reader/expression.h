@@ -44,15 +44,31 @@ enum ExpressionType {
     BETWEEN,
     NOT_BETWEEN,
     REGEXP,
-    NOT_REGEXP,
-    CUSTOM,
-    AND = AND_EXPR,
-    OR = OR_EXPR
+    NOT_REGEXP
 };
 
 struct Expression {
     using Ptr = std::unique_ptr<Expression>;
     enum class CompareOp { EQ, NE, LT, LE, GT, GE };
+    template <typename T>
+    static bool compare_values(const T& value, const T& literal, CompareOp op) {
+        switch (op) {
+            case CompareOp::EQ:
+                return value == literal;
+            case CompareOp::NE:
+                return value != literal;
+            case CompareOp::LT:
+                return value < literal;
+            case CompareOp::LE:
+                return value <= literal;
+            case CompareOp::GT:
+                return value > literal;
+            case CompareOp::GE:
+                return value >= literal;
+        }
+        return false;
+    }
+
     struct Literal {
         common::TSDataType type = common::INVALID_DATATYPE;
         bool bool_value = false;
@@ -83,13 +99,13 @@ struct Expression {
     static Ptr regexp(std::string reference, std::string pattern,
                       bool negated = false);
 
-    // A named leaf uses the existing owned leaf slot. It carries data only;
-    // readers replace it with a query-local executable filter when binding.
-    struct Operand final : Filter {
+    struct Operand {
         std::string reference;
         CompareOp comparison;
         Literal literal;
         Literal upper;
+        size_t index =
+            0;  // Device segment or series position resolved during binding.
         Operand(std::string name, CompareOp op, Literal value,
                 Literal upper_bound)
             : reference(std::move(name)),
@@ -97,9 +113,8 @@ struct Expression {
               literal(std::move(value)),
               upper(std::move(upper_bound)) {}
     };
-    const Operand* operand() const {
-        return dynamic_cast<const Operand*>(filter_);
-    }
+    std::unique_ptr<Operand> operand_;
+    std::vector<std::string> referenced_columns() const;
 
     ExpressionType type_;
     Expression* left_;
@@ -128,6 +143,7 @@ struct Expression {
           filter_(f),
           series_path_(path) {}
     void destroy() {
+        operand_.reset();
         if (filter_ != nullptr) {
             delete filter_;
             filter_ = nullptr;

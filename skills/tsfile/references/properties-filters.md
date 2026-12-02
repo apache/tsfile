@@ -72,7 +72,9 @@ exposes LIKE, while current C++/Python expose explicit null predicates.
 ## C++ table and tree predicates
 
 Build named conditions with `storage::Expression` from `reader/expression.h`.
-A comparison retains its reference, operator and typed literal. Queries bind
+Use the same factories for TAGs, FIELDs and tree measurements. For example,
+use `Expression::compare` for a FIELD comparison. A comparison retains its
+reference, operator and typed literal. Queries bind
 their own copy, so an expression can be used against multiple schemas and
 released once the query returns.
 

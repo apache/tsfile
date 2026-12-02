@@ -277,9 +277,12 @@ class AlignedReaderFailureTest : public ::testing::Test {
         }
         const auto target_offset = payload_offset(
             file, target == "time" ? time : values.at(target), page_number);
-        auto filter =
-            AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::GE,
-                                        AlignedFieldFilter::Literal::int64(3));
+        AlignedFieldFilter::Ptr filter;
+        ASSERT_EQ(common::E_OK,
+                  AlignedFieldFilter::bind(
+                      *Expression::compare("v", Expression::CompareOp::GE,
+                                           Expression::Literal::int64(3)),
+                      *schema_, filter));
         auto* reader = allocate_reader(&file);
         ASSERT_NE(reader, nullptr);
         // The production reader uses placement new and explicit destroy().

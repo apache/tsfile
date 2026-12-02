@@ -97,11 +97,7 @@ int QDSWithoutTimeGenerator::init(TsFileIOReader* io_reader,
                                   int limit) {
     remaining_offset_ = offset;
     remaining_limit_ = limit;
-    qe_ = query;
-    int ret =
-        AlignedFieldFilter::from_expression(predicate, row_predicate_, false);
-    if (ret != E_OK) return ret;
-    return init_internal(io_reader, query);
+    return init_internal(io_reader, query, &predicate);
 }
 
 namespace {
@@ -143,7 +139,8 @@ int resolve_series(const std::string& reference,
 }  // namespace
 
 int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
-                                           QueryExpression* qe) {
+                                           QueryExpression* qe,
+                                           const Expression* predicate) {
     int ret = E_OK;  // cppcheck-suppress unreadVariable
     pa_.reset();
     pa_.init(512, common::MOD_TSFILE_READER);
@@ -154,12 +151,12 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
     const size_t selected_count = paths.size();
     size_t projected_count = 0;
     std::map<std::string, std::string> filter_paths;
-    if (row_predicate_) {
+    if (predicate) {
         for (const auto& path : paths) {
             if (!path.device_id_ || path.measurement_.empty())
                 return E_INVALID_PATH;
         }
-        for (const auto& name : row_predicate_->referenced_columns()) {
+        for (const auto& name : predicate->referenced_columns()) {
             Path path;
             int status = resolve_series(name, qe_->selected_series_, path);
             if (status != E_OK) return status;
@@ -184,7 +181,7 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
     ssi_data_types.reserve(origin_path_count);
     Expression* global_time_expression = qe->expression_;
     Filter* global_time_filter = nullptr;
-    if (!row_predicate_ && global_time_expression != nullptr) {
+    if (!predicate && global_time_expression != nullptr) {
         global_time_filter = global_time_expression->filter_;
     }
     index_lookup_.insert({"time", 0});
@@ -223,7 +220,7 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
     }
 
     size_t path_count = valid_paths.size();
-    is_single_path_ = (path_count == 1 && !row_predicate_);
+    is_single_path_ = (path_count == 1 && !predicate);
     // Only push offset/limit to SSI for single-path; multi-path applies at
     // merge.
     for (size_t i = 0; i < path_count; i++) {
@@ -237,7 +234,7 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
     time_iters_.resize(path_count);
     value_iters_.resize(path_count);
 
-    if (row_predicate_) {
+    if (predicate) {
         predicate_row_arena_.init(512, common::MOD_TSFILE_READER);
         filter_only_row_.reset(new RowRecord(path_count - projected_count));
         AlignedFieldFilter::SeriesBindings bindings;
@@ -255,7 +252,9 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
             size_t i = found->second;
             bindings.emplace(entry.first, std::make_pair(i, ssi_data_types[i]));
         }
-        if (RET_FAIL(row_predicate_->bind_series(bindings))) return ret;
+        if (RET_FAIL(
+                AlignedFieldFilter::bind(*predicate, bindings, row_predicate_)))
+            return ret;
     }
 
     for (size_t i = 0; i < path_count; i++) {

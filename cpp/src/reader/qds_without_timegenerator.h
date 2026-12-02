@@ -65,7 +65,8 @@ class QDSWithoutTimeGenerator : public ResultSet {
     std::shared_ptr<ResultSetMetadata> get_metadata();
 
    private:
-    int init_internal(TsFileIOReader* io_reader, QueryExpression* qe);
+    int init_internal(TsFileIOReader* io_reader, QueryExpression* qe,
+                      const Expression* predicate = nullptr);
     int load_next_tsblock(uint32_t index, bool alloc_mem);
     int load_next_tsblock_with_hint(uint32_t index, bool alloc_mem,
                                     int64_t min_time_hint);

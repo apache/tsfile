@@ -19,6 +19,8 @@
 
 #include "expression.h"
 
+#include <set>
+
 #include "reader/filter/and_filter.h"
 #include "reader/filter/or_filter.h"
 
@@ -72,8 +74,8 @@ Expression::Ptr named(ExpressionType type, std::string reference,
                       Expression::Literal value = {},
                       Expression::Literal upper = {}) {
     Expression::Ptr node(new Expression(type));
-    node->filter_ = new Expression::Operand(std::move(reference), op,
-                                            std::move(value), std::move(upper));
+    node->operand_.reset(new Expression::Operand(
+        std::move(reference), op, std::move(value), std::move(upper)));
     return node;
 }
 Expression::Ptr logical(ExpressionType type, Expression::Ptr left,
@@ -117,6 +119,21 @@ Expression::Ptr Expression::regexp(std::string reference, std::string pattern,
     return named(negated ? ExpressionType::NOT_REGEXP : ExpressionType::REGEXP,
                  std::move(reference), CompareOp::EQ,
                  Literal::string(std::move(pattern)));
+}
+
+std::vector<std::string> Expression::referenced_columns() const {
+    std::vector<std::string> columns;
+    std::set<std::string> seen;
+    std::vector<const Expression*> pending{this};
+    while (!pending.empty()) {
+        const auto* node = pending.back();
+        pending.pop_back();
+        if (node->operand_ && seen.insert(node->operand_->reference).second)
+            columns.push_back(node->operand_->reference);
+        if (node->right_) pending.push_back(node->right_);
+        if (node->left_) pending.push_back(node->left_);
+    }
+    return columns;
 }
 
 void QueryExpression::add_time_filter_to_series_filter(

@@ -26,15 +26,16 @@
 
 #include "common/allocator/my_string.h"
 #include "common/schema.h"
-#include "reader/filter/bound_predicate.h"
+#include "reader/expression.h"
 
 namespace storage {
-class TagFilter : public BoundPredicate {
+class TagFilter : public Filter {
    public:
     static int bind(const Expression& expr, TableSchema& schema,
                     std::unique_ptr<TagFilter>& out);
 
     TagFilter(int col_idx, std::string tag_value);
+    const std::string* exact_device_id_segment() const;
     ~TagFilter() override;
 
     bool satisfyRow(int time,
@@ -46,17 +47,14 @@ class TagFilter : public BoundPredicate {
     int col_idx_;
 
    protected:
-    TagFilter(Kind kind, int col_idx, std::string value,
-              CompareOp op = CompareOp::EQ);
-    TagFilter(Kind kind, TagFilter* left, TagFilter* right);
+    TagFilter(ExpressionType type, int col_idx, std::string value,
+              Expression::CompareOp op = Expression::CompareOp::EQ);
 
    private:
-    const TagFilter* left_tag() const {
-        return static_cast<const TagFilter*>(left());
-    }
-    const TagFilter* right_tag() const {
-        return static_cast<const TagFilter*>(right());
-    }
+    explicit TagFilter(Expression::Ptr expression);
+    Expression::Ptr expression_;
+    ExpressionType type_;
+    Expression::CompareOp comparison_;
 };
 
 // Equality comparison
@@ -145,18 +143,35 @@ class TagNotBetween : public TagFilter {
 class TagAnd : public TagFilter {
    public:
     TagAnd(TagFilter* left, TagFilter* right);
+    bool satisfyRow(std::vector<std::string*> segments) const override;
+    using TagFilter::satisfyRow;
+
+   private:
+    std::unique_ptr<TagFilter> left_;
+    std::unique_ptr<TagFilter> right_;
 };
 
 // Logical OR operation (binary)
 class TagOr : public TagFilter {
    public:
     TagOr(TagFilter* left, TagFilter* right);
+    bool satisfyRow(std::vector<std::string*> segments) const override;
+    using TagFilter::satisfyRow;
+
+   private:
+    std::unique_ptr<TagFilter> left_;
+    std::unique_ptr<TagFilter> right_;
 };
 
 // Logical NOT operation
 class TagNot : public TagFilter {
    public:
     explicit TagNot(TagFilter* filter);
+    bool satisfyRow(std::vector<std::string*> segments) const override;
+    using TagFilter::satisfyRow;
+
+   private:
+    std::unique_ptr<TagFilter> left_;
 };
 
 }  // namespace storage

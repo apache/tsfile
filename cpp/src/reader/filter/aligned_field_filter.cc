@@ -29,9 +29,11 @@
 namespace storage {
 namespace {
 
-AlignedFieldFilter::CompareOp negate_comparison(
-    AlignedFieldFilter::CompareOp op) {
-    using Op = AlignedFieldFilter::CompareOp;
+using Op = Expression::CompareOp;
+using Literal = Expression::Literal;
+using ColumnView = AlignedFieldFilter::ColumnView;
+
+Op negate_comparison(Op op) {
     switch (op) {
         case Op::EQ:
             return Op::NE;
@@ -59,303 +61,113 @@ bool has_nan_statistics(const S& statistic) {
            std::isnan(statistic.min_value_) || std::isnan(statistic.max_value_);
 }
 
-}  // namespace
-
-bool AlignedFieldFilter::may_match(
-    const std::map<std::string, Statistic*>& statistics,
-    int64_t row_count) const {
-    return page_matches(statistics, row_count, false, false);
+// NOT is applied only to non-null comparisons. A range uses both bounds
+// directly, including for NaN values and reversed endpoints.
+template <typename Compare>
+bool matches_comparison(const Expression& leaf, bool negated, Compare compare) {
+    const auto& operand = *leaf.operand_;
+    if (leaf.type_ == COMPARISON)
+        return compare(operand.comparison, operand.literal, negated);
+    const bool outside = (leaf.type_ == NOT_BETWEEN) != negated;
+    if (outside)
+        return compare(Op::GE, operand.literal, true) ||
+               compare(Op::LE, operand.upper, true);
+    return compare(Op::GE, operand.literal, false) &&
+           compare(Op::LE, operand.upper, false);
 }
 
-bool AlignedFieldFilter::all_match(
-    const std::map<std::string, Statistic*>& statistics,
-    int64_t row_count) const {
-    if (row_count <= 0) return false;
-    return page_matches(statistics, row_count, true, false);
+template <typename T>
+bool range_matches(T min, T max, T literal, Op op, bool all, bool no_nulls) {
+    switch (op) {
+        case Op::EQ:
+            return all ? min == literal && max == literal
+                       : min <= literal && literal <= max;
+        case Op::NE:
+            return all ? literal < min || literal > max
+                       : !(min == literal && max == literal && no_nulls);
+        case Op::LT:
+            return (all ? max : min) < literal;
+        case Op::LE:
+            return (all ? max : min) <= literal;
+        case Op::GT:
+            return (all ? min : max) > literal;
+        case Op::GE:
+            return (all ? min : max) >= literal;
+    }
+    return !all;
 }
 
-bool AlignedFieldFilter::page_matches(
-    const std::map<std::string, Statistic*>& statistics, int64_t row_count,
-    bool require_all, bool negated) const {
-    if (kind_ == Kind::NOT) {
-        return left_ ? left_field()->page_matches(statistics, row_count,
-                                                  require_all, !negated)
-                     : !require_all;
-    }
-    if (kind_ == Kind::AND || kind_ == Kind::OR) {
-        if (!left_ || !right_) return !require_all;
-        const bool lhs = left_field()->page_matches(statistics, row_count,
-                                                    require_all, negated);
-        if ((kind_ == Kind::AND) != negated) {
-            return lhs && right_field()->page_matches(statistics, row_count,
-                                                      require_all, negated);
-        }
-        return lhs || right_field()->page_matches(statistics, row_count,
-                                                  require_all, negated);
-    }
-    return require_all ? leaf_all_match(statistics, row_count, negated)
-                       : leaf_may_match(statistics, row_count, negated);
+template <typename S, typename T>
+bool page_comparison(const S& stat, const Expression& leaf, bool negated,
+                     bool all, bool no_nulls, common::TSDataType type,
+                     T Literal::*member) {
+    return matches_comparison(
+        leaf, negated, [&](Op op, const Literal& literal, bool invert) {
+            if (literal.type != type) return !all;
+            const T value = literal.*member;
+            if (invert && op != Op::EQ && op != Op::NE && std::isnan(value))
+                return !all;
+            return range_matches(stat.min_value_, stat.max_value_, value,
+                                 invert ? negate_comparison(op) : op, all,
+                                 no_nulls);
+        });
 }
 
-bool AlignedFieldFilter::leaf_may_match(
-    const std::map<std::string, Statistic*>& statistics, int64_t row_count,
-    bool negated) const {
-    const auto found = statistics.find(column_);
-    if (found == statistics.end() || found->second == nullptr) return true;
-    Statistic* statistic = found->second;
-    if (kind_ == Kind::IS_NULL || kind_ == Kind::IS_NOT_NULL) {
-        const bool selects_null = (kind_ == Kind::IS_NULL) != negated;
-        return selects_null ? (row_count <= 0 || statistic->count_ < row_count)
-                            : statistic->count_ > 0;
+bool page_matches(const Expression& expr,
+                  const std::map<std::string, Statistic*>& statistics,
+                  int64_t rows, bool all, bool negated) {
+    if (expr.type_ == NOT)
+        return page_matches(*expr.left_, statistics, rows, all, !negated);
+    if (expr.type_ == AND_EXPR || expr.type_ == OR_EXPR) {
+        const bool lhs =
+            page_matches(*expr.left_, statistics, rows, all, negated);
+        if ((expr.type_ == AND_EXPR) != negated)
+            return lhs &&
+                   page_matches(*expr.right_, statistics, rows, all, negated);
+        return lhs ||
+               page_matches(*expr.right_, statistics, rows, all, negated);
     }
-    if (statistic->count_ <= 0) return false;
-
-    if (auto* typed = dynamic_cast<Int32Statistic*>(statistic)) {
-        if (literal_.type != common::INT32) return true;
-        switch (negated ? negate_comparison(compare_op_) : compare_op_) {
-            case CompareOp::EQ:
-                return typed->min_value_ <= literal_.int32_value &&
-                       literal_.int32_value <= typed->max_value_;
-            case CompareOp::NE:
-                return !(typed->min_value_ == typed->max_value_ &&
-                         typed->min_value_ == literal_.int32_value &&
-                         typed->count_ == row_count);
-            case CompareOp::LT:
-                return typed->min_value_ < literal_.int32_value;
-            case CompareOp::LE:
-                return typed->min_value_ <= literal_.int32_value;
-            case CompareOp::GT:
-                return typed->max_value_ > literal_.int32_value;
-            case CompareOp::GE:
-                return typed->max_value_ >= literal_.int32_value;
-        }
+    const auto it = statistics.find(expr.operand_->reference);
+    if (it == statistics.end() || !it->second) return !all;
+    const auto* stat = it->second;
+    const bool no_nulls = stat->count_ == rows;
+    if (expr.type_ == IS_NULL || expr.type_ == IS_NOT_NULL) {
+        const bool selects_null = (expr.type_ == IS_NULL) != negated;
+        if (all) return selects_null ? stat->count_ == 0 : no_nulls;
+        return selects_null ? rows <= 0 || stat->count_ < rows
+                            : stat->count_ > 0;
     }
-    if (auto* typed = dynamic_cast<Int64Statistic*>(statistic)) {
-        if (literal_.type != common::INT64) return true;
-        switch (negated ? negate_comparison(compare_op_) : compare_op_) {
-            case CompareOp::EQ:
-                return typed->min_value_ <= literal_.int64_value &&
-                       literal_.int64_value <= typed->max_value_;
-            case CompareOp::NE:
-                return !(typed->min_value_ == typed->max_value_ &&
-                         typed->min_value_ == literal_.int64_value &&
-                         typed->count_ == row_count);
-            case CompareOp::LT:
-                return typed->min_value_ < literal_.int64_value;
-            case CompareOp::LE:
-                return typed->min_value_ <= literal_.int64_value;
-            case CompareOp::GT:
-                return typed->max_value_ > literal_.int64_value;
-            case CompareOp::GE:
-                return typed->max_value_ >= literal_.int64_value;
-        }
+    if (stat->count_ == 0 || (all && !no_nulls)) return false;
+    if (auto* typed = dynamic_cast<const Int32Statistic*>(stat))
+        return page_comparison(*typed, expr, negated, all, no_nulls,
+                               common::INT32, &Literal::int32_value);
+    if (auto* typed = dynamic_cast<const Int64Statistic*>(stat))
+        return page_comparison(*typed, expr, negated, all, no_nulls,
+                               common::INT64, &Literal::int64_value);
+    if (auto* typed = dynamic_cast<const FloatStatistic*>(stat)) {
+        if (has_nan_statistics(*typed)) return !all;
+        return page_comparison(*typed, expr, negated, all, no_nulls,
+                               common::FLOAT, &Literal::float_value);
     }
-    if (auto* typed = dynamic_cast<FloatStatistic*>(statistic)) {
-        if (literal_.type != common::FLOAT || has_nan_statistics(*typed) ||
-            (negated && compare_op_ != CompareOp::EQ &&
-             compare_op_ != CompareOp::NE && std::isnan(literal_.float_value)))
-            return true;
-        // Complementing an ordered operator is safe only when neither the
-        // page nor the literal can contain NaN.
-        const CompareOp op =
-            negated ? negate_comparison(compare_op_) : compare_op_;
-        switch (op) {
-            case CompareOp::EQ:
-                return typed->min_value_ <= literal_.float_value &&
-                       literal_.float_value <= typed->max_value_;
-            case CompareOp::NE:
-                return !(typed->min_value_ == typed->max_value_ &&
-                         typed->min_value_ == literal_.float_value &&
-                         typed->count_ == row_count);
-            case CompareOp::LT:
-                return typed->min_value_ < literal_.float_value;
-            case CompareOp::LE:
-                return typed->min_value_ <= literal_.float_value;
-            case CompareOp::GT:
-                return typed->max_value_ > literal_.float_value;
-            case CompareOp::GE:
-                return typed->max_value_ >= literal_.float_value;
-        }
+    if (auto* typed = dynamic_cast<const DoubleStatistic*>(stat)) {
+        if (has_nan_statistics(*typed)) return !all;
+        return page_comparison(*typed, expr, negated, all, no_nulls,
+                               common::DOUBLE, &Literal::double_value);
     }
-    if (auto* typed = dynamic_cast<DoubleStatistic*>(statistic)) {
-        if (literal_.type != common::DOUBLE || has_nan_statistics(*typed) ||
-            (negated && compare_op_ != CompareOp::EQ &&
-             compare_op_ != CompareOp::NE && std::isnan(literal_.double_value)))
-            return true;
-        const CompareOp op =
-            negated ? negate_comparison(compare_op_) : compare_op_;
-        switch (op) {
-            case CompareOp::EQ:
-                return typed->min_value_ <= literal_.double_value &&
-                       literal_.double_value <= typed->max_value_;
-            case CompareOp::NE:
-                return !(typed->min_value_ == typed->max_value_ &&
-                         typed->min_value_ == literal_.double_value &&
-                         typed->count_ == row_count);
-            case CompareOp::LT:
-                return typed->min_value_ < literal_.double_value;
-            case CompareOp::LE:
-                return typed->min_value_ <= literal_.double_value;
-            case CompareOp::GT:
-                return typed->max_value_ > literal_.double_value;
-            case CompareOp::GE:
-                return typed->max_value_ >= literal_.double_value;
-        }
-    }
-    return true;
-}
-
-bool AlignedFieldFilter::leaf_all_match(
-    const std::map<std::string, Statistic*>& statistics, int64_t row_count,
-    bool negated) const {
-    const auto found = statistics.find(column_);
-    if (found == statistics.end() || found->second == nullptr) return false;
-    Statistic* statistic = found->second;
-    if (kind_ == Kind::IS_NULL || kind_ == Kind::IS_NOT_NULL) {
-        const bool selects_null = (kind_ == Kind::IS_NULL) != negated;
-        return selects_null ? statistic->count_ == 0
-                            : statistic->count_ == row_count;
-    }
-    // Ordinary comparisons do not match NULL. A page-wide match requires that
-    // every row has a non-NULL value and that the whole min/max range passes.
-    if (statistic->count_ != row_count) return false;
-
-    if (auto* typed = dynamic_cast<Int32Statistic*>(statistic)) {
-        if (literal_.type != common::INT32) return false;
-        switch (negated ? negate_comparison(compare_op_) : compare_op_) {
-            case CompareOp::EQ:
-                return typed->min_value_ == literal_.int32_value &&
-                       typed->max_value_ == literal_.int32_value;
-            case CompareOp::NE:
-                return literal_.int32_value < typed->min_value_ ||
-                       literal_.int32_value > typed->max_value_;
-            case CompareOp::LT:
-                return typed->max_value_ < literal_.int32_value;
-            case CompareOp::LE:
-                return typed->max_value_ <= literal_.int32_value;
-            case CompareOp::GT:
-                return typed->min_value_ > literal_.int32_value;
-            case CompareOp::GE:
-                return typed->min_value_ >= literal_.int32_value;
-        }
-    }
-    if (auto* typed = dynamic_cast<Int64Statistic*>(statistic)) {
-        if (literal_.type != common::INT64) return false;
-        switch (negated ? negate_comparison(compare_op_) : compare_op_) {
-            case CompareOp::EQ:
-                return typed->min_value_ == literal_.int64_value &&
-                       typed->max_value_ == literal_.int64_value;
-            case CompareOp::NE:
-                return literal_.int64_value < typed->min_value_ ||
-                       literal_.int64_value > typed->max_value_;
-            case CompareOp::LT:
-                return typed->max_value_ < literal_.int64_value;
-            case CompareOp::LE:
-                return typed->max_value_ <= literal_.int64_value;
-            case CompareOp::GT:
-                return typed->min_value_ > literal_.int64_value;
-            case CompareOp::GE:
-                return typed->min_value_ >= literal_.int64_value;
-        }
-    }
-    if (auto* typed = dynamic_cast<FloatStatistic*>(statistic)) {
-        if (literal_.type != common::FLOAT || has_nan_statistics(*typed) ||
-            (negated && compare_op_ != CompareOp::EQ &&
-             compare_op_ != CompareOp::NE && std::isnan(literal_.float_value)))
-            return false;
-        const CompareOp op =
-            negated ? negate_comparison(compare_op_) : compare_op_;
-        switch (op) {
-            case CompareOp::EQ:
-                return typed->min_value_ == literal_.float_value &&
-                       typed->max_value_ == literal_.float_value;
-            case CompareOp::NE:
-                return literal_.float_value < typed->min_value_ ||
-                       literal_.float_value > typed->max_value_;
-            case CompareOp::LT:
-                return typed->max_value_ < literal_.float_value;
-            case CompareOp::LE:
-                return typed->max_value_ <= literal_.float_value;
-            case CompareOp::GT:
-                return typed->min_value_ > literal_.float_value;
-            case CompareOp::GE:
-                return typed->min_value_ >= literal_.float_value;
-        }
-    }
-    if (auto* typed = dynamic_cast<DoubleStatistic*>(statistic)) {
-        if (literal_.type != common::DOUBLE || has_nan_statistics(*typed) ||
-            (negated && compare_op_ != CompareOp::EQ &&
-             compare_op_ != CompareOp::NE && std::isnan(literal_.double_value)))
-            return false;
-        const CompareOp op =
-            negated ? negate_comparison(compare_op_) : compare_op_;
-        switch (op) {
-            case CompareOp::EQ:
-                return typed->min_value_ == literal_.double_value &&
-                       typed->max_value_ == literal_.double_value;
-            case CompareOp::NE:
-                return literal_.double_value < typed->min_value_ ||
-                       literal_.double_value > typed->max_value_;
-            case CompareOp::LT:
-                return typed->max_value_ < literal_.double_value;
-            case CompareOp::LE:
-                return typed->max_value_ <= literal_.double_value;
-            case CompareOp::GT:
-                return typed->min_value_ > literal_.double_value;
-            case CompareOp::GE:
-                return typed->min_value_ >= literal_.double_value;
-        }
-    }
-    return false;
-}
-
-int AlignedFieldFilter::evaluate(common::TsBlock& block,
-                                 const std::vector<std::string>& column_names,
-                                 SelectionMask& mask) const {
-    std::map<std::string, uint32_t> column_index;
-    for (uint32_t i = 0; i < column_names.size(); ++i) {
-        column_index[column_names[i]] = i + 1;
-    }
-
-    return evaluate_tree(block.get_row_count(), mask,
-                         [&](const AlignedFieldFilter& leaf, bool negated,
-                             SelectionMask& result) {
-                             return leaf.evaluate_leaf(block, column_index,
-                                                       negated, result);
-                         });
-}
-
-int AlignedFieldFilter::evaluate_columns(const std::vector<ColumnView>& columns,
-                                         uint32_t row_count,
-                                         SelectionMask& mask) const {
-    std::map<std::string, uint32_t> column_index;
-    for (uint32_t i = 0; i < columns.size(); ++i) {
-        column_index[columns[i].name] = i;
-    }
-
-    return evaluate_tree(row_count, mask,
-                         [&](const AlignedFieldFilter& leaf, bool negated,
-                             SelectionMask& result) -> int {
-                             const auto found = column_index.find(leaf.column_);
-                             if (found == column_index.end())
-                                 return common::E_COLUMN_NOT_EXIST;
-                             return leaf.evaluate_leaf(columns[found->second],
-                                                       row_count, negated,
-                                                       result);
-                         });
+    return !all;
 }
 
 // Carry NOT down to the comparison. Complementing a completed one-bit mask
 // would also select NULL rows; only non-null comparisons may be inverted.
 template <typename EvaluateLeaf>
-int AlignedFieldFilter::evaluate_tree(uint32_t row_count, SelectionMask& mask,
-                                      EvaluateLeaf evaluate_leaf) const {
+int evaluate_tree(const Expression& expr, uint32_t row_count,
+                  SelectionMask& mask, EvaluateLeaf evaluate_leaf) {
     struct Frame {
-        const AlignedFieldFilter* node;
+        const Expression* node;
         bool negated;
         bool combine;
     };
-    std::vector<Frame> pending{{this, false, false}};
+    std::vector<Frame> pending{{&expr, false, false}};
     std::vector<SelectionMask> results;
     while (!pending.empty()) {
         const Frame frame = pending.back();
@@ -365,18 +177,18 @@ int AlignedFieldFilter::evaluate_tree(uint32_t row_count, SelectionMask& mask,
         if (frame.combine) {
             SelectionMask rhs = std::move(results.back());
             results.pop_back();
-            if ((node->kind_ == Kind::AND) != frame.negated) {
+            if ((node->type_ == AND_EXPR) != frame.negated) {
                 results.back().and_with(rhs);
             } else {
                 results.back().or_with(rhs);
             }
-        } else if (node->kind_ == Kind::NOT) {
-            pending.push_back({node->left_field(), !frame.negated, false});
-        } else if (node->kind_ == Kind::AND || node->kind_ == Kind::OR) {
+        } else if (node->type_ == NOT) {
+            pending.push_back({node->left_, !frame.negated, false});
+        } else if (node->type_ == AND_EXPR || node->type_ == OR_EXPR) {
             if (!node->left_ || !node->right_) return common::E_INVALID_ARG;
             pending.push_back({node, frame.negated, true});
-            pending.push_back({node->right_field(), frame.negated, false});
-            pending.push_back({node->left_field(), frame.negated, false});
+            pending.push_back({node->right_, frame.negated, false});
+            pending.push_back({node->left_, frame.negated, false});
         } else {
             results.emplace_back(row_count);
             const int ret = evaluate_leaf(*node, frame.negated, results.back());
@@ -387,84 +199,84 @@ int AlignedFieldFilter::evaluate_tree(uint32_t row_count, SelectionMask& mask,
     return common::E_OK;
 }
 
-int AlignedFieldFilter::evaluate_value(common::TSDataType column_type,
-                                       const char* data, uint32_t len,
-                                       bool is_null, bool negated,
-                                       bool& satisfied) const {
-    satisfied = false;
-    if (kind_ == Kind::IS_NULL) {
-        satisfied = is_null != negated;
-    } else if (kind_ == Kind::IS_NOT_NULL) {
-        satisfied = is_null == negated;
-    } else if (!is_null) {
-        if (column_type == common::BOOLEAN &&
-            literal_.type == common::BOOLEAN) {
-            bool value;
-            std::memcpy(&value, data, sizeof(value));
-            satisfied = compare_values(value, literal_.bool_value, compare_op_);
-        } else if ((column_type == common::INT32 ||
-                    column_type == common::DATE) &&
-                   literal_.type == common::INT32) {
-            int32_t value;
-            std::memcpy(&value, data, sizeof(value));
-            satisfied =
-                compare_values(value, literal_.int32_value, compare_op_);
-        } else if ((column_type == common::INT64 ||
-                    column_type == common::TIMESTAMP) &&
-                   literal_.type == common::INT64) {
-            int64_t value;
-            std::memcpy(&value, data, sizeof(value));
-            satisfied =
-                compare_values(value, literal_.int64_value, compare_op_);
-        } else if (column_type == common::FLOAT &&
-                   literal_.type == common::FLOAT) {
-            float value;
-            std::memcpy(&value, data, sizeof(value));
-            satisfied =
-                compare_values(value, literal_.float_value, compare_op_);
-        } else if (column_type == common::DOUBLE &&
-                   literal_.type == common::DOUBLE) {
-            double value;
-            std::memcpy(&value, data, sizeof(value));
-            satisfied =
-                compare_values(value, literal_.double_value, compare_op_);
-        } else if (common::is_string_type(column_type) &&
-                   common::is_string_type(literal_.type)) {
-            satisfied = compare_values(std::string(data ? data : "", len),
-                                       literal_.string_value, compare_op_);
-        } else {
-            return common::E_NOT_SUPPORT;
-        }
-        // NULL never satisfies a comparison, negated or not.
-        if (negated) satisfied = !satisfied;
+template <typename T>
+bool matches_value(const Expression& expr, bool negated, const T& value,
+                   T Literal::*member) {
+    return matches_comparison(
+        expr, negated, [&](Op op, const Literal& literal, bool invert) {
+            return Expression::compare_values(value, literal.*member, op) !=
+                   invert;
+        });
+}
+
+template <typename T>
+bool matches_fixed_value(const Expression& expr, bool negated, const char* data,
+                         T Literal::*member) {
+    T value;
+    std::memcpy(&value, data, sizeof(value));
+    return matches_value(expr, negated, value, member);
+}
+
+int evaluate_value(const Expression& expr, common::TSDataType type,
+                   const char* data, uint32_t len, bool is_null, bool negated,
+                   bool& satisfied) {
+    if (expr.type_ == IS_NULL || expr.type_ == IS_NOT_NULL) {
+        satisfied = (expr.type_ == IS_NULL) == (is_null != negated);
+        return common::E_OK;
     }
+    satisfied = false;
+    if (is_null) return common::E_OK;
+    const auto literal_type = expr.operand_->literal.type;
+    if (type == common::BOOLEAN && literal_type == common::BOOLEAN)
+        satisfied =
+            matches_fixed_value(expr, negated, data, &Literal::bool_value);
+    else if ((type == common::INT32 || type == common::DATE) &&
+             literal_type == common::INT32)
+        satisfied =
+            matches_fixed_value(expr, negated, data, &Literal::int32_value);
+    else if ((type == common::INT64 || type == common::TIMESTAMP) &&
+             literal_type == common::INT64)
+        satisfied =
+            matches_fixed_value(expr, negated, data, &Literal::int64_value);
+    else if (type == common::FLOAT && literal_type == common::FLOAT)
+        satisfied =
+            matches_fixed_value(expr, negated, data, &Literal::float_value);
+    else if (type == common::DOUBLE && literal_type == common::DOUBLE)
+        satisfied =
+            matches_fixed_value(expr, negated, data, &Literal::double_value);
+    else if (common::is_string_type(type) &&
+             common::is_string_type(literal_type))
+        satisfied =
+            matches_value(expr, negated, std::string(data ? data : "", len),
+                          &Literal::string_value);
+    else
+        return common::E_NOT_SUPPORT;
     return common::E_OK;
 }
 
-int AlignedFieldFilter::evaluate_row(const std::vector<Field*>& fields,
-                                     bool& accepted, bool negated) const {
-    if (kind_ == Kind::NOT)
-        return left_field()->evaluate_row(fields, accepted, !negated);
-    if (kind_ == Kind::AND || kind_ == Kind::OR) {
-        int ret = left_field()->evaluate_row(fields, accepted, negated);
-        const bool conjunction = (kind_ == Kind::AND) != negated;
+int matches_row(const Expression& expr, const std::vector<Field*>& fields,
+                bool& accepted, bool negated) {
+    if (expr.type_ == NOT)
+        return matches_row(*expr.left_, fields, accepted, !negated);
+    if (expr.type_ == AND_EXPR || expr.type_ == OR_EXPR) {
+        int ret = matches_row(*expr.left_, fields, accepted, negated);
+        const bool conjunction = (expr.type_ == AND_EXPR) != negated;
         if (ret != common::E_OK || accepted != conjunction) return ret;
-        return right_field()->evaluate_row(fields, accepted, negated);
+        return matches_row(*expr.right_, fields, accepted, negated);
     }
-    const auto& field = *fields[series_index_];
+    const auto& field = *fields[expr.operand_->index];
     const char* data = reinterpret_cast<const char*>(&field.value_);
     uint32_t len = 0;
     if (common::is_string_type(field.type_)) {
         data = field.value_.strval_->buf_;
         len = field.value_.strval_->len_;
     }
-    return evaluate_value(field.type_, data, len,
+    return evaluate_value(expr, field.type_, data, len,
                           field.type_ == common::NULL_TYPE, negated, accepted);
 }
 
-int AlignedFieldFilter::evaluate_leaf(const ColumnView& column,
-                                      uint32_t row_count, bool negated,
-                                      SelectionMask& mask) const {
+int evaluate_leaf(const Expression& expr, const ColumnView& column,
+                  uint32_t row_count, bool negated, SelectionMask& mask) {
     if (column.type == common::INVALID_DATATYPE) return common::E_INVALID_ARG;
     if ((column.notnull_bitmap != nullptr &&
          static_cast<uint64_t>(column.row_offset) + row_count >
@@ -510,18 +322,18 @@ int AlignedFieldFilter::evaluate_leaf(const ColumnView& column,
         }
 
         bool satisfied;
-        const int ret =
-            evaluate_value(column.type, data, len, is_null, negated, satisfied);
+        const int ret = evaluate_value(expr, column.type, data, len, is_null,
+                                       negated, satisfied);
         if (ret != common::E_OK) return ret;
         if (satisfied) mask.set_one(row);
     }
     return common::E_OK;
 }
 
-int AlignedFieldFilter::evaluate_leaf(
-    common::TsBlock& block, const std::map<std::string, uint32_t>& column_index,
-    bool negated, SelectionMask& mask) const {
-    const auto found = column_index.find(column_);
+int evaluate_leaf(const Expression& expr, common::TsBlock& block,
+                  const std::map<std::string, uint32_t>& column_index,
+                  bool negated, SelectionMask& mask) {
+    const auto found = column_index.find(expr.operand_->reference);
     if (found == column_index.end()) return common::E_COLUMN_NOT_EXIST;
 
     const uint32_t vector_index = found->second;
@@ -537,13 +349,64 @@ int AlignedFieldFilter::evaluate_leaf(
         char* data = iter.read(&len, &is_null);
 
         bool satisfied;
-        const int ret =
-            evaluate_value(column_type, data, len, is_null, negated, satisfied);
+        const int ret = evaluate_value(expr, column_type, data, len, is_null,
+                                       negated, satisfied);
         if (ret != common::E_OK) return ret;
         if (satisfied) mask.set_one(row);
         iter.next();
     }
     return common::E_OK;
+}
+
+}  // namespace
+
+bool AlignedFieldFilter::may_match(
+    const std::map<std::string, Statistic*>& statistics, int64_t rows) const {
+    return page_matches(*expression_, statistics, rows, false, false);
+}
+bool AlignedFieldFilter::all_match(
+    const std::map<std::string, Statistic*>& statistics, int64_t rows) const {
+    return rows > 0 &&
+           page_matches(*expression_, statistics, rows, true, false);
+}
+int AlignedFieldFilter::evaluate_row(const std::vector<Field*>& fields,
+                                     bool& accepted) const {
+    return matches_row(*expression_, fields, accepted, false);
+}
+
+int AlignedFieldFilter::evaluate(common::TsBlock& block,
+                                 const std::vector<std::string>& column_names,
+                                 SelectionMask& mask) const {
+    std::map<std::string, uint32_t> column_index;
+    for (uint32_t i = 0; i < column_names.size(); ++i) {
+        column_index[column_names[i]] = i + 1;
+    }
+
+    return evaluate_tree(
+        *expression_, block.get_row_count(), mask,
+        [&](const Expression& leaf, bool negated, SelectionMask& result) {
+            return evaluate_leaf(leaf, block, column_index, negated, result);
+        });
+}
+
+int AlignedFieldFilter::evaluate_columns(const std::vector<ColumnView>& columns,
+                                         uint32_t row_count,
+                                         SelectionMask& mask) const {
+    std::map<std::string, uint32_t> column_index;
+    for (uint32_t i = 0; i < columns.size(); ++i) {
+        column_index[columns[i].name] = i;
+    }
+
+    return evaluate_tree(*expression_, row_count, mask,
+                         [&](const Expression& leaf, bool negated,
+                             SelectionMask& result) -> int {
+                             const auto found =
+                                 column_index.find(leaf.operand_->reference);
+                             if (found == column_index.end())
+                                 return common::E_COLUMN_NOT_EXIST;
+                             return evaluate_leaf(leaf, columns[found->second],
+                                                  row_count, negated, result);
+                         });
 }
 
 }  // namespace storage
