@@ -427,7 +427,7 @@ exts = [
 setup(
     name="tsfile",
     version=version,
-    packages=["tsfile", "tsfile.dataset"],
+    packages=["tsfile", "tsfile.dataset", "tsfile.dataset.sampling"],
     package_dir={"": "."},
     include_package_data=False,
     ext_modules=cythonize(exts, compiler_directives={"language_level": 3}),

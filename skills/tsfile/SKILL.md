@@ -139,6 +139,9 @@ user explicitly targets a different checkout or release.
   former reports per-series counts without changing the file; the latter
   validates and may backfill table-level metadata.
 
+For weighted training windows from aligned FLOAT series, see the
+[sampling API and Java reader setup](../../python/tsfile/dataset/SAMPLING.md).
+
 ## Bundled Resources
 
 - Run `scripts/resolve-version.sh [--root <checkout>]` to obtain Maven, C++,
