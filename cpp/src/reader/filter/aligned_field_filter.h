@@ -28,8 +28,8 @@
 #include <vector>
 
 #include "common/tsblock/tsblock.h"
-#include "reader/filter/filter.h"
 #include "reader/filter/selection_mask.h"
+#include "reader/filter/table_predicate.h"
 
 namespace storage {
 class TableSchema;
@@ -38,12 +38,8 @@ class TableSchema;
 // pruning when possible; non-aligned sources use the table reader's timestamp
 // merge and typed row evaluation. Mixed-device files may use both paths.
 // It deliberately does not implement TableFieldFilter::satisfy_row().
-class AlignedFieldFilter : public Filter {
+class AlignedFieldFilter : public TablePredicate {
    public:
-    enum class Kind { COMPARISON, IS_NULL, IS_NOT_NULL, AND, OR, NOT };
-
-    enum class CompareOp { EQ, NE, LT, LE, GT, GE };
-
     struct ColumnView {
         std::string name;
         common::TSDataType type = common::INVALID_DATATYPE;
@@ -87,11 +83,8 @@ class AlignedFieldFilter : public Filter {
     static Ptr or_filter(Ptr left, Ptr right);
     static Ptr not_filter(Ptr child);
 
-    Kind kind() const { return kind_; }
-    CompareOp compare_op() const { return compare_op_; }
     const std::string& column() const { return column_; }
     const Literal& literal() const { return literal_; }
-
     std::vector<std::string> referenced_columns() const;
 
     // False when a composite node is missing one of its operands. Callers use
@@ -123,29 +116,33 @@ class AlignedFieldFilter : public Filter {
 
    private:
     AlignedFieldFilter(Kind kind, std::string column, CompareOp op,
-                       Literal literal, bool negated = false);
+                       Literal literal);
     AlignedFieldFilter(Kind kind, Ptr left, Ptr right);
-    // Push NOT down to the leaves so negation keeps SQL three-valued NULL
-    // semantics; a single SelectionMask bit cannot represent NULL vs FALSE.
-    static Ptr negate(Ptr node);
+    const AlignedFieldFilter* left_field() const {
+        return static_cast<const AlignedFieldFilter*>(left());
+    }
+    const AlignedFieldFilter* right_field() const {
+        return static_cast<const AlignedFieldFilter*>(right());
+    }
+
+    bool page_matches(const std::map<std::string, Statistic*>& statistics,
+                      int64_t row_count, bool require_all, bool negated) const;
+    bool leaf_may_match(const std::map<std::string, Statistic*>& statistics,
+                        int64_t row_count, bool negated) const;
+    bool leaf_all_match(const std::map<std::string, Statistic*>& statistics,
+                        int64_t row_count, bool negated) const;
+
+    template <typename EvaluateLeaf>
+    int evaluate_tree(uint32_t row_count, SelectionMask& mask,
+                      EvaluateLeaf evaluate_leaf) const;
 
     int evaluate_leaf(common::TsBlock& block,
                       const std::map<std::string, uint32_t>& column_index,
-                      SelectionMask& mask) const;
+                      bool negated, SelectionMask& mask) const;
     int evaluate_leaf(const ColumnView& column, uint32_t row_count,
-                      SelectionMask& mask) const;
-    Kind kind_;
+                      bool negated, SelectionMask& mask) const;
     std::string column_;
-    CompareOp compare_op_ = CompareOp::EQ;
     Literal literal_;
-    // True when this leaf negates an ordered comparison. Preserve it until
-    // binding identifies the column type. Flipping the operator is not
-    // equivalent for FLOAT/DOUBLE: NaN makes
-    // every ordered comparison false, so the negation must be evaluated as
-    // !(value <op> literal). NULL still never satisfies either form.
-    bool negated_ = false;
-    Ptr left_;
-    Ptr right_;
 };
 
 }  // namespace storage

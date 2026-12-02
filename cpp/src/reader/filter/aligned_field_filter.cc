@@ -32,25 +32,6 @@
 namespace storage {
 namespace {
 
-template <typename T>
-bool compare_values(T left, T right, AlignedFieldFilter::CompareOp op) {
-    switch (op) {
-        case AlignedFieldFilter::CompareOp::EQ:
-            return left == right;
-        case AlignedFieldFilter::CompareOp::NE:
-            return left != right;
-        case AlignedFieldFilter::CompareOp::LT:
-            return left < right;
-        case AlignedFieldFilter::CompareOp::LE:
-            return left <= right;
-        case AlignedFieldFilter::CompareOp::GT:
-            return left > right;
-        case AlignedFieldFilter::CompareOp::GE:
-            return left >= right;
-    }
-    return false;
-}
-
 AlignedFieldFilter::CompareOp negate_comparison(
     AlignedFieldFilter::CompareOp op) {
     using Op = AlignedFieldFilter::CompareOp;
@@ -69,26 +50,6 @@ AlignedFieldFilter::CompareOp negate_comparison(
             return Op::LT;
     }
     return Op::EQ;
-}
-
-int compare_string(const char* data, uint32_t len, const std::string& literal,
-                   AlignedFieldFilter::CompareOp op) {
-    const std::string value(data, len);
-    switch (op) {
-        case AlignedFieldFilter::CompareOp::EQ:
-            return value == literal;
-        case AlignedFieldFilter::CompareOp::NE:
-            return value != literal;
-        case AlignedFieldFilter::CompareOp::LT:
-            return value < literal;
-        case AlignedFieldFilter::CompareOp::LE:
-            return value <= literal;
-        case AlignedFieldFilter::CompareOp::GT:
-            return value > literal;
-        case AlignedFieldFilter::CompareOp::GE:
-            return value >= literal;
-    }
-    return false;
 }
 
 // NaN values count as non-NULL, but may not change finite min/max values.
@@ -275,16 +236,13 @@ AlignedFieldFilter::Literal AlignedFieldFilter::Literal::string(
 }
 
 AlignedFieldFilter::AlignedFieldFilter(Kind kind, std::string column,
-                                       CompareOp op, Literal literal,
-                                       bool negated)
-    : kind_(kind),
+                                       CompareOp op, Literal literal)
+    : TablePredicate(kind, op),
       column_(std::move(column)),
-      compare_op_(op),
-      literal_(std::move(literal)),
-      negated_(negated) {}
+      literal_(std::move(literal)) {}
 
 AlignedFieldFilter::AlignedFieldFilter(Kind kind, Ptr left, Ptr right)
-    : kind_(kind), left_(std::move(left)), right_(std::move(right)) {}
+    : TablePredicate(kind, std::move(left), std::move(right)) {}
 
 AlignedFieldFilter::Ptr AlignedFieldFilter::compare(std::string column,
                                                     CompareOp op,
@@ -317,50 +275,12 @@ AlignedFieldFilter::Ptr AlignedFieldFilter::or_filter(Ptr left, Ptr right) {
 }
 
 AlignedFieldFilter::Ptr AlignedFieldFilter::not_filter(Ptr child) {
-    return negate(std::move(child));
-}
-
-AlignedFieldFilter::Ptr AlignedFieldFilter::negate(Ptr node) {
-    if (node == nullptr) {
-        // Preserve the invalid operand so query validation cannot mistake
-        // this predicate for the optional "no FIELD filter" argument.
-        return Ptr(new AlignedFieldFilter(Kind::NOT, nullptr, nullptr));
+    if (child && child->kind() == Kind::NOT) {
+        // Keep NOT(NULL operand) invalid across repeated negations.
+        if (!child->left_) return child;
+        return Ptr(static_cast<AlignedFieldFilter*>(child->left_.release()));
     }
-    switch (node->kind_) {
-        case Kind::COMPARISON: {
-            // The literal type does not identify the column type: an integer
-            // constant can bind to a floating-point column. Preserve ordered
-            // negation until binding so NOT (NaN < 5) remains true, while NULL
-            // remains unknown. Equality can still flip its operator directly.
-            const bool ordered = node->compare_op_ == CompareOp::LT ||
-                                 node->compare_op_ == CompareOp::LE ||
-                                 node->compare_op_ == CompareOp::GT ||
-                                 node->compare_op_ == CompareOp::GE;
-            if (ordered) {
-                return Ptr(new AlignedFieldFilter(
-                    Kind::COMPARISON, node->column_, node->compare_op_,
-                    node->literal_, !node->negated_));
-            }
-            return Ptr(new AlignedFieldFilter(
-                Kind::COMPARISON, node->column_,
-                negate_comparison(node->compare_op_), node->literal_));
-        }
-        case Kind::IS_NULL:
-            return is_not_null(node->column_);
-        case Kind::IS_NOT_NULL:
-            return is_null(node->column_);
-        case Kind::NOT:
-            // Only invalid markers remain after NOT pushdown. Repeated
-            // negation must preserve them instead of erasing an invalid tree.
-            return node;
-        case Kind::AND:
-            return or_filter(negate(std::move(node->left_)),
-                             negate(std::move(node->right_)));
-        case Kind::OR:
-            return and_filter(negate(std::move(node->left_)),
-                              negate(std::move(node->right_)));
-    }
-    return node;
+    return Ptr(new AlignedFieldFilter(Kind::NOT, std::move(child), nullptr));
 }
 
 std::vector<std::string> AlignedFieldFilter::referenced_columns() const {
@@ -379,8 +299,8 @@ std::vector<std::string> AlignedFieldFilter::referenced_columns() const {
             }
             continue;
         }
-        if (node->right_) stack.push_back(node->right_.get());
-        if (node->left_) stack.push_back(node->left_.get());
+        if (node->right_) stack.push_back(node->right_field());
+        if (node->left_) stack.push_back(node->left_field());
     }
     return columns;
 }
@@ -392,74 +312,93 @@ bool AlignedFieldFilter::is_valid() const {
         case Kind::IS_NOT_NULL:
             return true;
         case Kind::NOT:
-            // Valid NOTs are pushed to leaves; only invalid markers remain.
+            return left_ && left_field()->is_valid();
+        case Kind::BETWEEN:
+        case Kind::NOT_BETWEEN:
+        case Kind::REGEXP:
+        case Kind::NOT_REGEXP:
+        case Kind::CUSTOM:
             return false;
         case Kind::AND:
         case Kind::OR:
-            return left_ != nullptr && right_ != nullptr && left_->is_valid() &&
-                   right_->is_valid();
+            return left_ != nullptr && right_ != nullptr &&
+                   left_field()->is_valid() && right_field()->is_valid();
     }
     return false;
 }
 
 int AlignedFieldFilter::bind(TableSchema& schema) {
-    if (kind_ == Kind::NOT) return common::E_INVALID_ARG;
+    if (kind_ == Kind::NOT) {
+        return left_
+                   ? static_cast<AlignedFieldFilter*>(left_.get())->bind(schema)
+                   : common::E_INVALID_ARG;
+    }
     if (kind_ == Kind::AND || kind_ == Kind::OR) {
         if (!left_ || !right_) return common::E_INVALID_ARG;
-        const int ret = left_->bind(schema);
+        const int ret =
+            static_cast<AlignedFieldFilter*>(left_.get())->bind(schema);
         if (ret != common::E_OK) return ret;
-        return right_->bind(schema);
+        return static_cast<AlignedFieldFilter*>(right_.get())->bind(schema);
     }
     const common::ColumnSchema column = schema.get_column_schema(column_);
     if (!column.is_valid()) return common::E_COLUMN_NOT_EXIST;
     if (column.column_category_ != common::ColumnCategory::FIELD)
         return common::E_INVALID_ARG;
     if (kind_ != Kind::COMPARISON) return common::E_OK;
-    const int ret = bind_literal(literal_, column.data_type_);
-    if (ret != common::E_OK) return ret;
-    // Integral, Boolean, and string columns have no NaN values. Canonicalize
-    // their bound operators once, retaining the existing execution fast path.
-    if (negated_ && column.data_type_ != common::FLOAT &&
-        column.data_type_ != common::DOUBLE) {
-        compare_op_ = negate_comparison(compare_op_);
-        negated_ = false;
-    }
-    return common::E_OK;
+    return bind_literal(literal_, column.data_type_);
 }
 
 bool AlignedFieldFilter::may_match(
     const std::map<std::string, Statistic*>& statistics,
     int64_t row_count) const {
-    if (kind_ == Kind::AND) {
-        return !left_ || !right_ ||
-               (left_->may_match(statistics, row_count) &&
-                right_->may_match(statistics, row_count));
-    }
-    if (kind_ == Kind::OR) {
-        return !left_ || !right_ ||
-               (left_->may_match(statistics, row_count) ||
-                right_->may_match(statistics, row_count));
-    }
-    if (kind_ == Kind::NOT) {
-        // NOT can be pushed down to leaves in a future planner. Until then,
-        // never use page statistics to prune a negated predicate.
-        return true;
-    }
+    return page_matches(statistics, row_count, false, false);
+}
 
+bool AlignedFieldFilter::all_match(
+    const std::map<std::string, Statistic*>& statistics,
+    int64_t row_count) const {
+    return page_matches(statistics, row_count, true, false);
+}
+
+bool AlignedFieldFilter::page_matches(
+    const std::map<std::string, Statistic*>& statistics, int64_t row_count,
+    bool require_all, bool negated) const {
+    if (kind_ == Kind::NOT) {
+        return left_ ? left_field()->page_matches(statistics, row_count,
+                                                  require_all, !negated)
+                     : !require_all;
+    }
+    if (kind_ == Kind::AND || kind_ == Kind::OR) {
+        if (!left_ || !right_) return !require_all;
+        const bool lhs = left_field()->page_matches(statistics, row_count,
+                                                    require_all, negated);
+        if ((kind_ == Kind::AND) != negated) {
+            return lhs && right_field()->page_matches(statistics, row_count,
+                                                      require_all, negated);
+        }
+        return lhs || right_field()->page_matches(statistics, row_count,
+                                                  require_all, negated);
+    }
+    return require_all ? leaf_all_match(statistics, row_count, negated)
+                       : leaf_may_match(statistics, row_count, negated);
+}
+
+bool AlignedFieldFilter::leaf_may_match(
+    const std::map<std::string, Statistic*>& statistics, int64_t row_count,
+    bool negated) const {
     const auto found = statistics.find(column_);
     if (found == statistics.end() || found->second == nullptr) return true;
     Statistic* statistic = found->second;
-    if (kind_ == Kind::IS_NULL) {
-        return row_count <= 0 || statistic->count_ < row_count;
-    }
-    if (kind_ == Kind::IS_NOT_NULL) {
-        return statistic->count_ > 0;
+    if (kind_ == Kind::IS_NULL || kind_ == Kind::IS_NOT_NULL) {
+        const bool selects_null = (kind_ == Kind::IS_NULL) != negated;
+        return selects_null ? (row_count <= 0 || statistic->count_ < row_count)
+                            : statistic->count_ > 0;
     }
     if (statistic->count_ <= 0) return false;
 
     if (auto* typed = dynamic_cast<Int32Statistic*>(statistic)) {
         if (literal_.type != common::INT32) return true;
-        switch (negated_ ? negate_comparison(compare_op_) : compare_op_) {
+        switch (negated ? negate_comparison(compare_op_) : compare_op_) {
             case CompareOp::EQ:
                 return typed->min_value_ <= literal_.int32_value &&
                        literal_.int32_value <= typed->max_value_;
@@ -479,7 +418,7 @@ bool AlignedFieldFilter::may_match(
     }
     if (auto* typed = dynamic_cast<Int64Statistic*>(statistic)) {
         if (literal_.type != common::INT64) return true;
-        switch (negated_ ? negate_comparison(compare_op_) : compare_op_) {
+        switch (negated ? negate_comparison(compare_op_) : compare_op_) {
             case CompareOp::EQ:
                 return typed->min_value_ <= literal_.int64_value &&
                        literal_.int64_value <= typed->max_value_;
@@ -499,12 +438,13 @@ bool AlignedFieldFilter::may_match(
     }
     if (auto* typed = dynamic_cast<FloatStatistic*>(statistic)) {
         if (literal_.type != common::FLOAT || has_nan_statistics(*typed) ||
-            (negated_ && std::isnan(literal_.float_value)))
+            (negated && compare_op_ != CompareOp::EQ &&
+             compare_op_ != CompareOp::NE && std::isnan(literal_.float_value)))
             return true;
         // Complementing an ordered operator is safe only when neither the
         // page nor the literal can contain NaN.
         const CompareOp op =
-            negated_ ? negate_comparison(compare_op_) : compare_op_;
+            negated ? negate_comparison(compare_op_) : compare_op_;
         switch (op) {
             case CompareOp::EQ:
                 return typed->min_value_ <= literal_.float_value &&
@@ -525,10 +465,11 @@ bool AlignedFieldFilter::may_match(
     }
     if (auto* typed = dynamic_cast<DoubleStatistic*>(statistic)) {
         if (literal_.type != common::DOUBLE || has_nan_statistics(*typed) ||
-            (negated_ && std::isnan(literal_.double_value)))
+            (negated && compare_op_ != CompareOp::EQ &&
+             compare_op_ != CompareOp::NE && std::isnan(literal_.double_value)))
             return true;
         const CompareOp op =
-            negated_ ? negate_comparison(compare_op_) : compare_op_;
+            negated ? negate_comparison(compare_op_) : compare_op_;
         switch (op) {
             case CompareOp::EQ:
                 return typed->min_value_ <= literal_.double_value &&
@@ -550,36 +491,16 @@ bool AlignedFieldFilter::may_match(
     return true;
 }
 
-bool AlignedFieldFilter::all_match(
-    const std::map<std::string, Statistic*>& statistics,
-    int64_t row_count) const {
-    if (row_count <= 0) return false;
-    if (kind_ == Kind::AND) {
-        return left_ && right_ && left_->all_match(statistics, row_count) &&
-               right_->all_match(statistics, row_count);
-    }
-    if (kind_ == Kind::OR) {
-        // Both operands are required: a half-built OR must fall through to
-        // row evaluation, which reports E_INVALID_ARG, instead of matching a
-        // page through its remaining operand as a full-page pass.
-        return left_ && right_ &&
-               (left_->all_match(statistics, row_count) ||
-                right_->all_match(statistics, row_count));
-    }
-    if (kind_ == Kind::NOT) {
-        // Physical plans may keep a NOT node for now. Do not infer a
-        // page-wide match from its child statistics.
-        return false;
-    }
-
+bool AlignedFieldFilter::leaf_all_match(
+    const std::map<std::string, Statistic*>& statistics, int64_t row_count,
+    bool negated) const {
     const auto found = statistics.find(column_);
     if (found == statistics.end() || found->second == nullptr) return false;
     Statistic* statistic = found->second;
-    if (kind_ == Kind::IS_NULL) {
-        return statistic->count_ == 0;
-    }
-    if (kind_ == Kind::IS_NOT_NULL) {
-        return statistic->count_ == row_count;
+    if (kind_ == Kind::IS_NULL || kind_ == Kind::IS_NOT_NULL) {
+        const bool selects_null = (kind_ == Kind::IS_NULL) != negated;
+        return selects_null ? statistic->count_ == 0
+                            : statistic->count_ == row_count;
     }
     // Ordinary comparisons do not match NULL. A page-wide match requires that
     // every row has a non-NULL value and that the whole min/max range passes.
@@ -587,7 +508,7 @@ bool AlignedFieldFilter::all_match(
 
     if (auto* typed = dynamic_cast<Int32Statistic*>(statistic)) {
         if (literal_.type != common::INT32) return false;
-        switch (negated_ ? negate_comparison(compare_op_) : compare_op_) {
+        switch (negated ? negate_comparison(compare_op_) : compare_op_) {
             case CompareOp::EQ:
                 return typed->min_value_ == literal_.int32_value &&
                        typed->max_value_ == literal_.int32_value;
@@ -606,7 +527,7 @@ bool AlignedFieldFilter::all_match(
     }
     if (auto* typed = dynamic_cast<Int64Statistic*>(statistic)) {
         if (literal_.type != common::INT64) return false;
-        switch (negated_ ? negate_comparison(compare_op_) : compare_op_) {
+        switch (negated ? negate_comparison(compare_op_) : compare_op_) {
             case CompareOp::EQ:
                 return typed->min_value_ == literal_.int64_value &&
                        typed->max_value_ == literal_.int64_value;
@@ -625,10 +546,11 @@ bool AlignedFieldFilter::all_match(
     }
     if (auto* typed = dynamic_cast<FloatStatistic*>(statistic)) {
         if (literal_.type != common::FLOAT || has_nan_statistics(*typed) ||
-            (negated_ && std::isnan(literal_.float_value)))
+            (negated && compare_op_ != CompareOp::EQ &&
+             compare_op_ != CompareOp::NE && std::isnan(literal_.float_value)))
             return false;
         const CompareOp op =
-            negated_ ? negate_comparison(compare_op_) : compare_op_;
+            negated ? negate_comparison(compare_op_) : compare_op_;
         switch (op) {
             case CompareOp::EQ:
                 return typed->min_value_ == literal_.float_value &&
@@ -648,10 +570,11 @@ bool AlignedFieldFilter::all_match(
     }
     if (auto* typed = dynamic_cast<DoubleStatistic*>(statistic)) {
         if (literal_.type != common::DOUBLE || has_nan_statistics(*typed) ||
-            (negated_ && std::isnan(literal_.double_value)))
+            (negated && compare_op_ != CompareOp::EQ &&
+             compare_op_ != CompareOp::NE && std::isnan(literal_.double_value)))
             return false;
         const CompareOp op =
-            negated_ ? negate_comparison(compare_op_) : compare_op_;
+            negated ? negate_comparison(compare_op_) : compare_op_;
         switch (op) {
             case CompareOp::EQ:
                 return typed->min_value_ == literal_.double_value &&
@@ -680,62 +603,12 @@ int AlignedFieldFilter::evaluate(common::TsBlock& block,
         column_index[column_names[i]] = i + 1;
     }
 
-    struct Frame {
-        const AlignedFieldFilter* node;
-        uint8_t state;
-    };
-    std::vector<Frame> traversal;
-    std::vector<const AlignedFieldFilter*> postorder;
-    traversal.push_back({this, 0});
-    while (!traversal.empty()) {
-        Frame& frame = traversal.back();
-        const AlignedFieldFilter* node = frame.node;
-        if (node->kind_ == Kind::COMPARISON || node->kind_ == Kind::IS_NULL ||
-            node->kind_ == Kind::IS_NOT_NULL) {
-            postorder.push_back(node);
-            traversal.pop_back();
-        } else if (node->kind_ == Kind::NOT) {
-            // Inverting a one-bit mask would incorrectly select NULL rows.
-            // Factory-built NOTs have already been pushed to the leaves.
-            return common::E_INVALID_ARG;
-        } else {
-            if (!node->left_ || !node->right_) return common::E_INVALID_ARG;
-            if (frame.state == 0) {
-                frame.state = 1;
-                traversal.push_back({node->left_.get(), 0});
-            } else if (frame.state == 1) {
-                frame.state = 2;
-                traversal.push_back({node->right_.get(), 0});
-            } else {
-                postorder.push_back(node);
-                traversal.pop_back();
-            }
-        }
-    }
-
-    std::vector<SelectionMask> masks;
-    masks.reserve(postorder.size());
-    for (const auto* node : postorder) {
-        if (node->kind_ == Kind::COMPARISON || node->kind_ == Kind::IS_NULL ||
-            node->kind_ == Kind::IS_NOT_NULL) {
-            SelectionMask leaf_mask(block.get_row_count());
-            int ret = node->evaluate_leaf(block, column_index, leaf_mask);
-            if (ret != common::E_OK) return ret;
-            masks.push_back(std::move(leaf_mask));
-        } else {
-            if (masks.size() < 2) return common::E_INVALID_ARG;
-            SelectionMask right = std::move(masks.back());
-            masks.pop_back();
-            if (node->kind_ == Kind::AND) {
-                masks.back().and_with(right);
-            } else {
-                masks.back().or_with(right);
-            }
-        }
-    }
-    if (masks.size() != 1) return common::E_INVALID_ARG;
-    mask = std::move(masks.back());
-    return common::E_OK;
+    return evaluate_tree(block.get_row_count(), mask,
+                         [&](const AlignedFieldFilter& leaf, bool negated,
+                             SelectionMask& result) {
+                             return leaf.evaluate_leaf(block, column_index,
+                                                       negated, result);
+                         });
 }
 
 int AlignedFieldFilter::evaluate_columns(const std::vector<ColumnView>& columns,
@@ -746,68 +619,62 @@ int AlignedFieldFilter::evaluate_columns(const std::vector<ColumnView>& columns,
         column_index[columns[i].name] = i;
     }
 
+    return evaluate_tree(row_count, mask,
+                         [&](const AlignedFieldFilter& leaf, bool negated,
+                             SelectionMask& result) -> int {
+                             const auto found = column_index.find(leaf.column_);
+                             if (found == column_index.end())
+                                 return common::E_COLUMN_NOT_EXIST;
+                             return leaf.evaluate_leaf(columns[found->second],
+                                                       row_count, negated,
+                                                       result);
+                         });
+}
+
+// Carry NOT down to the comparison. Complementing a completed one-bit mask
+// would also select NULL rows; only non-null comparisons may be inverted.
+template <typename EvaluateLeaf>
+int AlignedFieldFilter::evaluate_tree(uint32_t row_count, SelectionMask& mask,
+                                      EvaluateLeaf evaluate_leaf) const {
     struct Frame {
         const AlignedFieldFilter* node;
-        uint8_t state;
+        bool negated;
+        bool combine;
     };
-    std::vector<Frame> traversal{{this, 0}};
-    std::vector<const AlignedFieldFilter*> postorder;
-    while (!traversal.empty()) {
-        Frame& frame = traversal.back();
-        const AlignedFieldFilter* node = frame.node;
-        if (node->kind_ == Kind::COMPARISON || node->kind_ == Kind::IS_NULL ||
-            node->kind_ == Kind::IS_NOT_NULL) {
-            postorder.push_back(node);
-            traversal.pop_back();
+    std::vector<Frame> pending{{this, false, false}};
+    std::vector<SelectionMask> results;
+    while (!pending.empty()) {
+        const Frame frame = pending.back();
+        pending.pop_back();
+        const auto* node = frame.node;
+        if (!node) return common::E_INVALID_ARG;
+        if (frame.combine) {
+            SelectionMask rhs = std::move(results.back());
+            results.pop_back();
+            if ((node->kind_ == Kind::AND) != frame.negated) {
+                results.back().and_with(rhs);
+            } else {
+                results.back().or_with(rhs);
+            }
         } else if (node->kind_ == Kind::NOT) {
-            // Inverting a one-bit mask would incorrectly select NULL rows.
-            // Factory-built NOTs have already been pushed to the leaves.
-            return common::E_INVALID_ARG;
-        } else {
+            pending.push_back({node->left_field(), !frame.negated, false});
+        } else if (node->kind_ == Kind::AND || node->kind_ == Kind::OR) {
             if (!node->left_ || !node->right_) return common::E_INVALID_ARG;
-            if (frame.state == 0) {
-                frame.state = 1;
-                traversal.push_back({node->left_.get(), 0});
-            } else if (frame.state == 1) {
-                frame.state = 2;
-                traversal.push_back({node->right_.get(), 0});
-            } else {
-                postorder.push_back(node);
-                traversal.pop_back();
-            }
-        }
-    }
-
-    std::vector<SelectionMask> masks;
-    masks.reserve(postorder.size());
-    for (const auto* node : postorder) {
-        if (node->kind_ == Kind::COMPARISON || node->kind_ == Kind::IS_NULL ||
-            node->kind_ == Kind::IS_NOT_NULL) {
-            const auto found = column_index.find(node->column_);
-            if (found == column_index.end()) return common::E_COLUMN_NOT_EXIST;
-            SelectionMask leaf_mask(row_count);
-            int ret = node->evaluate_leaf(columns[found->second], row_count,
-                                          leaf_mask);
-            if (ret != common::E_OK) return ret;
-            masks.push_back(std::move(leaf_mask));
+            pending.push_back({node, frame.negated, true});
+            pending.push_back({node->right_field(), frame.negated, false});
+            pending.push_back({node->left_field(), frame.negated, false});
         } else {
-            if (masks.size() < 2) return common::E_INVALID_ARG;
-            SelectionMask right = std::move(masks.back());
-            masks.pop_back();
-            if (node->kind_ == Kind::AND) {
-                masks.back().and_with(right);
-            } else {
-                masks.back().or_with(right);
-            }
+            results.emplace_back(row_count);
+            const int ret = evaluate_leaf(*node, frame.negated, results.back());
+            if (ret != common::E_OK) return ret;
         }
     }
-    if (masks.size() != 1) return common::E_INVALID_ARG;
-    mask = std::move(masks.back());
+    mask = std::move(results.back());
     return common::E_OK;
 }
 
 int AlignedFieldFilter::evaluate_leaf(const ColumnView& column,
-                                      uint32_t row_count,
+                                      uint32_t row_count, bool negated,
                                       SelectionMask& mask) const {
     if (column.type == common::INVALID_DATATYPE) return common::E_INVALID_ARG;
     if ((column.notnull_bitmap != nullptr &&
@@ -855,9 +722,9 @@ int AlignedFieldFilter::evaluate_leaf(const ColumnView& column,
 
         bool satisfied = false;
         if (kind_ == Kind::IS_NULL) {
-            satisfied = is_null;
+            satisfied = is_null != negated;
         } else if (kind_ == Kind::IS_NOT_NULL) {
-            satisfied = !is_null;
+            satisfied = is_null == negated;
         } else if (!is_null) {
             if (column.type == common::BOOLEAN &&
                 literal_.type == common::BOOLEAN) {
@@ -893,13 +760,13 @@ int AlignedFieldFilter::evaluate_leaf(const ColumnView& column,
                     compare_values(value, literal_.double_value, compare_op_);
             } else if (is_string_type(column.type) &&
                        is_string_type(literal_.type)) {
-                satisfied = compare_string(data, len, literal_.string_value,
-                                           compare_op_);
+                satisfied = compare_values(std::string(data, len),
+                                           literal_.string_value, compare_op_);
             } else {
                 return common::E_NOT_SUPPORT;
             }
             // NULL never satisfies a comparison, negated or not.
-            if (negated_) satisfied = !satisfied;
+            if (negated) satisfied = !satisfied;
         }
         if (satisfied) mask.set_one(row);
     }
@@ -908,7 +775,7 @@ int AlignedFieldFilter::evaluate_leaf(const ColumnView& column,
 
 int AlignedFieldFilter::evaluate_leaf(
     common::TsBlock& block, const std::map<std::string, uint32_t>& column_index,
-    SelectionMask& mask) const {
+    bool negated, SelectionMask& mask) const {
     const auto found = column_index.find(column_);
     if (found == column_index.end()) return common::E_COLUMN_NOT_EXIST;
 
@@ -926,9 +793,9 @@ int AlignedFieldFilter::evaluate_leaf(
 
         bool satisfied = false;
         if (kind_ == Kind::IS_NULL) {
-            satisfied = is_null;
+            satisfied = is_null != negated;
         } else if (kind_ == Kind::IS_NOT_NULL) {
-            satisfied = !is_null;
+            satisfied = is_null == negated;
         } else if (!is_null) {
             if (column_type == common::BOOLEAN &&
                 literal_.type == common::BOOLEAN) {
@@ -964,13 +831,13 @@ int AlignedFieldFilter::evaluate_leaf(
                     compare_values(value, literal_.double_value, compare_op_);
             } else if (is_string_type(column_type) &&
                        is_string_type(literal_.type)) {
-                satisfied = compare_string(data, len, literal_.string_value,
-                                           compare_op_);
+                satisfied = compare_values(std::string(data, len),
+                                           literal_.string_value, compare_op_);
             } else {
                 return common::E_NOT_SUPPORT;
             }
             // NULL never satisfies a comparison, negated or not.
-            if (negated_) satisfied = !satisfied;
+            if (negated) satisfied = !satisfied;
         }
         if (satisfied) mask.set_one(row);
         iter.next();

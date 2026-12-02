@@ -59,6 +59,25 @@ TEST(AlignedFieldFilterTest, MissingNotOperandsStayInvalidAfterRewriting) {
     }
 }
 
+TEST(AlignedFieldFilterTest, AlternatingNotPreservesNullSemanticsAfterBinding) {
+    using A = AlignedFieldFilter;
+    const int levels = 32;
+    auto expr = A::is_null("v");
+    for (int height = 1; height < levels; ++height) {
+        expr = A::not_filter(A::and_filter(std::move(expr), A::is_null("v")));
+    }
+    ASSERT_TRUE(expr->is_valid());
+    TableSchema schema("t", {{"v", common::INT64, common::UNCOMPRESSED,
+                              common::PLAIN, common::ColumnCategory::FIELD}});
+    ASSERT_EQ(common::E_OK, expr->bind(schema));
+    A::ColumnView v;
+    v.name = "v";
+    v.type = common::INT64;
+    SelectionMask mask;
+    ASSERT_EQ(common::E_OK, expr->evaluate_columns({v}, 1, mask));
+    EXPECT_EQ((levels % 2) == 1, mask.test(0));
+}
+
 TEST(AlignedFieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
     using namespace common;
     using A = AlignedFieldFilter;

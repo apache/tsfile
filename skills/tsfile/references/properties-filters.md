@@ -70,6 +70,16 @@ arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
 Do not translate operator names mechanically across bindings: Java additionally
 exposes LIKE, while current C++/Python expose explicit null predicates.
 
+## C++ table predicates
+
+`TagFilterBuilder` and `AlignedFieldFilter` use the operator tree in
+`cpp/src/reader/filter/table_predicate.h` for comparisons, null tests, and
+logical combinations. Pass TAG and FIELD predicates to the corresponding
+arguments of `TsFileReader::query` or `queryByRow`. TAG predicates inspect
+device-ID segments. FIELD predicates evaluate column values and can use page
+statistics to skip reads. For a missing TAG, `NOT(column = x)` matches.
+For a NULL FIELD, the same negated comparison excludes the row.
+
 ## Source Anchors
 
 - Java: `java/tsfile/src/main/java/org/apache/tsfile/read/filter/factory/TagFilterBuilder.java`,
