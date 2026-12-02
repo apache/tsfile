@@ -22,6 +22,7 @@ import java.io.Serializable;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.apache.tsfile.utils.RamUsageEstimator.shallowSizeOfInstance;
 import static org.apache.tsfile.utils.RamUsageEstimator.sizeOf;
@@ -34,6 +35,7 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
 
   private static final long INSTANCE_SIZE = shallowSizeOfInstance(Binary.class);
   private static final long serialVersionUID = 6394197743397020735L;
+  private static final AtomicLong VALUES_MODIFICATION_VERSION = new AtomicLong();
   public static final Binary EMPTY_VALUE = new Binary(new byte[0]);
 
   private byte[] values;
@@ -120,8 +122,13 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
     return values;
   }
 
+  public static long getValuesModificationVersion() {
+    return VALUES_MODIFICATION_VERSION.get();
+  }
+
   public void setValues(byte[] values) {
     this.values = values;
+    VALUES_MODIFICATION_VERSION.incrementAndGet();
   }
 
   @Override

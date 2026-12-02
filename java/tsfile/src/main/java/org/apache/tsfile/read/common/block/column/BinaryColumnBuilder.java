@@ -59,10 +59,12 @@ public class BinaryColumnBuilder implements ColumnBuilder {
   private long arraysRetainedSizeInBytes;
   private long binaryValuesRetainedSizeInBytes;
   private IdentitySet retainedBinaryValues;
+  private long binaryValuesModificationVersion;
 
   public BinaryColumnBuilder(ColumnBuilderStatus columnBuilderStatus, int expectedEntries) {
     this.initialEntryCount = max(expectedEntries, 1);
     this.columnBuilderStatus = columnBuilderStatus;
+    this.binaryValuesModificationVersion = Binary.getValuesModificationVersion();
     updateArraysDataSize();
   }
 
@@ -73,23 +75,13 @@ public class BinaryColumnBuilder implements ColumnBuilder {
 
   @Override
   public ColumnBuilder writeBinary(Binary value) {
+    updateBinaryValuesRetainedSizeIfNeeded();
     if (values.length <= positionCount) {
       growCapacity();
     }
 
     values[positionCount] = value;
-    if (value != null) {
-      if (retainedBinaryValues == null) {
-        retainedBinaryValues = new IdentitySet();
-      }
-      if (retainedBinaryValues.add(value)) {
-        binaryValuesRetainedSizeInBytes += RamUsageEstimator.shallowSizeOf(value);
-      }
-      byte[] payload = value.getValues();
-      if (payload != null && retainedBinaryValues.add(payload)) {
-        binaryValuesRetainedSizeInBytes += sizeOf(payload);
-      }
-    }
+    addBinaryValuesRetainedSize(value);
 
     hasNonNullValue = true;
     positionCount++;
@@ -182,6 +174,7 @@ public class BinaryColumnBuilder implements ColumnBuilder {
 
   @Override
   public long getRetainedSizeInBytes() {
+    updateBinaryValuesRetainedSizeIfNeeded();
     long size = INSTANCE_SIZE + arraysRetainedSizeInBytes + binaryValuesRetainedSizeInBytes;
     if (retainedBinaryValues != null) {
       size += retainedBinaryValues.getRetainedSizeInBytes();
@@ -215,6 +208,37 @@ public class BinaryColumnBuilder implements ColumnBuilder {
     arraysRetainedSizeInBytes = sizeOf(valueIsNull) + RamUsageEstimator.shallowSizeOf(values);
   }
 
+  private void updateBinaryValuesRetainedSizeIfNeeded() {
+    long currentModificationVersion = Binary.getValuesModificationVersion();
+    if (binaryValuesModificationVersion == currentModificationVersion) {
+      return;
+    }
+    if (retainedBinaryValues != null) {
+      retainedBinaryValues.clear();
+    }
+    binaryValuesRetainedSizeInBytes = 0;
+    for (int position = 0; position < positionCount; position++) {
+      addBinaryValuesRetainedSize(values[position]);
+    }
+    binaryValuesModificationVersion = currentModificationVersion;
+  }
+
+  private void addBinaryValuesRetainedSize(Binary value) {
+    if (value == null) {
+      return;
+    }
+    if (retainedBinaryValues == null) {
+      retainedBinaryValues = new IdentitySet();
+    }
+    if (retainedBinaryValues.add(value)) {
+      binaryValuesRetainedSizeInBytes += RamUsageEstimator.shallowSizeOf(value);
+    }
+    byte[] payload = value.getValues();
+    if (payload != null && retainedBinaryValues.add(payload)) {
+      binaryValuesRetainedSizeInBytes += sizeOf(payload);
+    }
+  }
+
   private static final class IdentitySet {
     private static final int INITIAL_CAPACITY = 16;
 
@@ -233,6 +257,11 @@ public class BinaryColumnBuilder implements ColumnBuilder {
       table[index] = value;
       size++;
       return true;
+    }
+
+    private void clear() {
+      Arrays.fill(table, null);
+      size = 0;
     }
 
     private int findIndex(Object value) {
