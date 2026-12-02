@@ -24,3 +24,7 @@ add_custom_target(
 )
 file(GLOB_RECURSE HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
 copy_to_dir(${HEADERS} "encoding_obj")
+option(BUILD_FAST_PAGE "Build experimental FLOAT page window reader" OFF)
+if(BUILD_FAST_PAGE)
+    add_subdirectory(fast_page)
+endif()
