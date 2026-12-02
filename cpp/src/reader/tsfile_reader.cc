@@ -29,7 +29,6 @@
 #include "device_meta_iterator.h"
 #include "file/local_random_access_read_file.h"
 #include "filter/time_operator.h"
-#include "reader/filter/tag_filter.h"
 #include "tsfile_executor.h"
 
 using namespace common;
@@ -344,12 +343,7 @@ int TsFileReader::prepare_table_series(
 
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
-    std::unique_ptr<TagFilter> bound_tag;
-    if (RET_FAIL(
-            TagFilter::bind_for_query(tag_filter, *table_schema, bound_tag)))
-        return ret;
-    DeviceMetaIterator device_iterator(
-        io_reader, table_root, bound_tag ? bound_tag.get() : tag_filter);
+    DeviceMetaIterator device_iterator(io_reader, table_root, tag_filter);
     bool has_next = false;
     if (RET_FAIL(device_iterator.has_next(has_next))) {
         return ret;

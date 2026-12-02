@@ -89,11 +89,9 @@ int TableQueryExecutor::query_impl(const std::string& table_name,
         data_types.push_back(table_schema->get_data_types()[ind]);
     }
     std::unique_ptr<TagFilter> bound_tag;
-    ret = tag_expression
-              ? TagFilter::bind(*tag_expression, *table_schema, bound_tag)
-              : TagFilter::bind_for_query(tag_filter, *table_schema, bound_tag);
-    if (ret != common::E_OK) {
-        return ret;
+    if (tag_expression) {
+        ret = TagFilter::bind(*tag_expression, *table_schema, bound_tag);
+        if (ret != common::E_OK) return ret;
     }
     if (field_expression) {
         AlignedFieldFilter::Ptr bound;

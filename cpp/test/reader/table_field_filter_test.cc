@@ -386,14 +386,16 @@ TEST_P(TableFieldFilterTest, PageAfterTimeRangeAndOptionalFilters) {
 TEST_P(TableFieldFilterTest, BindTagAgainstQuerySchemaAndRejectWrongCategory) {
     TsFileReader reader;
     ASSERT_EQ(E_OK, reader.open(filename_));
-    // The compatibility builder can validate against a different TAG order.
+    auto tag = Expression::compare("id", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("d1"));
     TableSchema schema("other", {{"unused", STRING, ColumnCategory::TAG},
                                  {"id", STRING, ColumnCategory::TAG}});
-    TagFilterBuilder builder(&schema);
-    std::unique_ptr<Filter> tag(builder.eq("id", "d1"));
-    ASSERT_TRUE(tag);
+    std::unique_ptr<TagFilter> bound;
+    ASSERT_EQ(E_OK, TagFilter::bind(*tag, schema, bound));
+    EXPECT_EQ(2, bound->col_idx_);
     ResultSet* rows = nullptr;
-    ASSERT_EQ(E_OK, reader.queryByRow("t", {"v"}, 0, 1, rows, tag.get()));
+    ASSERT_EQ(E_OK,
+              reader.queryByRow("t", {"v"}, 0, 1, rows, tag.get(), nullptr));
     tag.reset();
     bool next;
     ASSERT_EQ(E_OK, rows->next(next));

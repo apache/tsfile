@@ -46,9 +46,8 @@ the property manually does not enable it.
 
 ## Table TAG Filters
 
-Build TAG predicates against a `TableSchema`, apply them only to Table-model
-queries, and pass field/time restrictions through their separate query
-arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
+TAG filters apply to table-model device-ID columns and use string values.
+Pass them to the table query alongside the time range or row window.
 
 - Java `TagFilterBuilder`: `eq`, `neq`, `lt`, `lteq`, `gt`, `gteq`,
   `betweenAnd`, `notBetweenAnd`, `regExp`, `notRegExp`, `like`, `notLike`, plus
@@ -59,10 +58,10 @@ arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
   `tag_is_not_null`, `tag_between`, and `tag_not_between`. Compose with `&`,
   `|`, and `~`, then pass `tag_filter=` to `query_table` or
   `query_table_by_row`.
-- C++ `TagFilterBuilder`: use `eq`/`neq`/comparison, regex, null, range, and
-  static logical builders from `cpp/src/reader/filter/tag_filter.h`; pass the
-  resulting `Filter*` to the matching `TsFileReader::query` or `queryByRow`
-  overload and follow the current ownership implementation.
+- C++: construct a named `storage::Expression` and pass it to the TAG argument
+  of `TsFileReader::query` or `queryByRow`. The reader binds names to the
+  queried table. For standalone segment evaluation, use `TagFilter::bind`
+  with a schema to obtain an executable filter.
 - C wrapper: construct `TagFilterHandle` values with the declared factory and
   composition functions, pass them to the tag-filter query entry point, and
   release them with `tsfile_tag_filter_free`.

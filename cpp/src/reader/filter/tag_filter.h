@@ -28,15 +28,12 @@
 #include "common/schema.h"
 #include "reader/filter/bound_predicate.h"
 
-struct table_schema;
 namespace storage {
 class TagFilter : public BoundPredicate {
    public:
     static int bind(const Expression& expr, TableSchema& schema,
                     std::unique_ptr<TagFilter>& out);
 
-    static int bind_for_query(const Filter* filter, TableSchema& schema,
-                              std::unique_ptr<TagFilter>& bound);
     TagFilter(int col_idx, std::string tag_value);
     ~TagFilter() override;
 
@@ -54,8 +51,6 @@ class TagFilter : public BoundPredicate {
     TagFilter(Kind kind, TagFilter* left, TagFilter* right);
 
    private:
-    friend class TagFilterBuilder;
-    Expression::Ptr source_;
     const TagFilter* left_tag() const {
         return static_cast<const TagFilter*>(left());
     }
@@ -162,45 +157,6 @@ class TagOr : public TagFilter {
 class TagNot : public TagFilter {
    public:
     explicit TagNot(TagFilter* filter);
-};
-
-class TagFilterBuilder {
-    TableSchema* table_schema_;
-    bool bind_for_standalone_use_ = true;
-
-   public:
-    explicit TagFilterBuilder(TableSchema* schema);
-    // Checked handles validate names immediately and bind indices in the
-    // reader.
-    static TagFilterBuilder for_query(TableSchema* schema) {
-        TagFilterBuilder builder(schema);
-        builder.bind_for_standalone_use_ = false;
-        return builder;
-    }
-
-    Filter* eq(const std::string& columnName, const std::string& value);
-    Filter* neq(const std::string& columnName, const std::string& value);
-    Filter* lt(const std::string& columnName, const std::string& value);
-    Filter* lteq(const std::string& columnName, const std::string& value);
-    Filter* gt(const std::string& columnName, const std::string& value);
-    Filter* gteq(const std::string& columnName, const std::string& value);
-    Filter* reg_exp(const std::string& columnName, const std::string& value);
-    Filter* not_reg_exp(const std::string& columnName,
-                        const std::string& value);
-    Filter* is_null(const std::string& columnName);
-    Filter* is_not_null(const std::string& columnName);
-    Filter* between_and(const std::string& columnName, const std::string& lower,
-                        const std::string& upper);
-    Filter* not_between_and(const std::string& columnName,
-                            const std::string& lower, const std::string& upper);
-
-    // Logical operations
-    static Filter* and_filter(Filter* left, Filter* right);
-    static Filter* or_filter(Filter* left, Filter* right);
-    static Filter* not_filter(Filter* filter);
-
-   private:
-    Filter* build(Expression::Ptr expression);
 };
 
 }  // namespace storage

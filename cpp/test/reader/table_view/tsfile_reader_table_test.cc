@@ -29,7 +29,7 @@
 #include "file/local_random_access_read_file.h"
 #include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
-#include "reader/filter/tag_filter.h"
+#include "reader/expression.h"
 #include "reader/filter/time_operator.h"
 #include "reader/table_query_executor.h"
 #include "reader/table_result_set.h"
@@ -167,11 +167,12 @@ class TsFileTableReaderTest : public ::testing::Test {
         ASSERT_EQ(ret, common::E_OK);
 
         ResultSet* tmp_result_set = nullptr;
-        Filter* tag_filter =
-            TagFilterBuilder(table_schema).eq("id0", "device_id");
+        auto tag_filter =
+            Expression::compare("id0", Expression::CompareOp::EQ,
+                                Expression::Literal::string("device_id"));
         ret = reader.query(table_schema->get_table_name(),
                            table_schema->get_measurement_names(), 0, end_time,
-                           tmp_result_set, tag_filter);
+                           tmp_result_set, tag_filter.get(), nullptr);
         auto* table_result_set = (TableResultSet*)tmp_result_set;
         char* literal = new char[std::strlen("device_id") + 1];
         std::strcpy(literal, "device_id");
@@ -240,7 +241,6 @@ class TsFileTableReaderTest : public ::testing::Test {
         delete[] literal;
         ASSERT_EQ(reader.close(), common::E_OK);
         delete table_schema;
-        delete tag_filter;
     }
 };
 
@@ -1554,10 +1554,11 @@ TEST_F(TsFileTableReaderTest, DirectLookupSingleTagColumn) {
     ASSERT_EQ(reader.open(file_name_), common::E_OK);
 
     ResultSet* tmp_result_set = nullptr;
-    Filter* tag_filter = TagFilterBuilder(table_schema).eq("tag", "dev2");
+    auto tag_filter = Expression::compare("tag", Expression::CompareOp::EQ,
+                                          Expression::Literal::string("dev2"));
     std::vector<std::string> cols = {"tag", "val"};
     int ret = reader.query("single_tag_table", cols, 0, 1000000, tmp_result_set,
-                           tag_filter);
+                           tag_filter.get(), nullptr);
     ASSERT_EQ(ret, common::E_OK);
     auto* table_result_set = (TableResultSet*)tmp_result_set;
 
@@ -1577,7 +1578,6 @@ TEST_F(TsFileTableReaderTest, DirectLookupSingleTagColumn) {
     reader.destroy_query_data_set(table_result_set);
     ASSERT_EQ(reader.close(), common::E_OK);
     delete table_schema;
-    delete tag_filter;
 }
 
 TEST_F(TsFileTableReaderTest, DirectLookupNonExistDevice) {
@@ -1613,10 +1613,12 @@ TEST_F(TsFileTableReaderTest, DirectLookupNonExistDevice) {
     ASSERT_EQ(reader.open(file_name_), common::E_OK);
 
     ResultSet* tmp_result_set = nullptr;
-    Filter* tag_filter = TagFilterBuilder(table_schema).eq("tag", "non_exist");
+    auto tag_filter =
+        Expression::compare("tag", Expression::CompareOp::EQ,
+                            Expression::Literal::string("non_exist"));
     std::vector<std::string> cols = {"tag", "val"};
     int ret = reader.query("single_tag_table", cols, 0, 1000000, tmp_result_set,
-                           tag_filter);
+                           tag_filter.get(), nullptr);
     ASSERT_EQ(ret, common::E_OK);
     auto* table_result_set = (TableResultSet*)tmp_result_set;
 
@@ -1630,7 +1632,6 @@ TEST_F(TsFileTableReaderTest, DirectLookupNonExistDevice) {
     reader.destroy_query_data_set(table_result_set);
     ASSERT_EQ(reader.close(), common::E_OK);
     delete table_schema;
-    delete tag_filter;
 }
 
 TEST_F(TsFileTableReaderTest, MultiTagColumnFilterOnSecondTag) {
@@ -1689,10 +1690,11 @@ TEST_F(TsFileTableReaderTest, MultiTagColumnFilterOnSecondTag) {
     ASSERT_EQ(reader.open(file_name_), common::E_OK);
 
     ResultSet* tmp_result_set = nullptr;
-    Filter* tag_filter = TagFilterBuilder(table_schema).eq("device", "dev_c");
+    auto tag_filter = Expression::compare("device", Expression::CompareOp::EQ,
+                                          Expression::Literal::string("dev_c"));
     std::vector<std::string> cols = {"region", "device", "val"};
     int ret = reader.query("multi_tag_table", cols, 0, 1000000, tmp_result_set,
-                           tag_filter);
+                           tag_filter.get(), nullptr);
     ASSERT_EQ(ret, common::E_OK);
     auto* table_result_set = (TableResultSet*)tmp_result_set;
 
@@ -1706,5 +1708,4 @@ TEST_F(TsFileTableReaderTest, MultiTagColumnFilterOnSecondTag) {
     reader.destroy_query_data_set(table_result_set);
     ASSERT_EQ(reader.close(), common::E_OK);
     delete table_schema;
-    delete tag_filter;
 }
