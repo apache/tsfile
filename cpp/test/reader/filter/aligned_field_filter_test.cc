@@ -540,6 +540,27 @@ TEST(AlignedFieldFilterTest, ExactLiteralsAreValidatedAgainstSchema) {
     EXPECT_EQ(tree->check_exact_literals(schema), E_TYPE_NOT_MATCH);
 }
 
+TEST(AlignedFieldFilterTest, AlternatingNotAtHeightLimitSurvivesCloneAndBind) {
+    using A = AlignedFieldFilter;
+    const int height_limit = A::MAX_HEIGHT;
+    auto expr = A::is_null("v");
+    for (int height = 1; height < height_limit; ++height) {
+        expr = A::not_filter(A::and_filter(std::move(expr), A::is_null("v")));
+    }
+    auto copy = expr->clone();
+    EXPECT_EQ(height_limit, copy->height());
+    ASSERT_TRUE(copy->is_valid());
+    TableSchema schema("t", {{"v", common::INT64, common::UNCOMPRESSED,
+                              common::PLAIN, common::ColumnCategory::FIELD}});
+    ASSERT_EQ(common::E_OK, copy->bind(schema));
+    A::ColumnView v;
+    v.name = "v";
+    v.type = common::INT64;
+    SelectionMask mask;
+    ASSERT_EQ(common::E_OK, copy->evaluate_columns({v}, 1, mask));
+    EXPECT_EQ((height_limit % 2) == 1, mask.test(0));
+}
+
 TEST(AlignedFieldFilterTest, HeightCountsTreeLevels) {
     using namespace common;
     using A = AlignedFieldFilter;

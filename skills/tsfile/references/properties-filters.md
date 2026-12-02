@@ -48,7 +48,9 @@ the property manually does not enable it.
 
 Build TAG predicates against a `TableSchema`, apply them only to Table-model
 queries, and pass field/time restrictions through their separate query
-arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
+arguments. In C++, TAG and FIELD share the comparison, null-test, and logical
+operators in `reader/filter/table_predicate.h`. TAG evaluates them on device-ID
+segments. For a missing TAG, equality is false and its logical NOT is true. TAG values are strings; do not apply a TAG builder to FIELD columns.
 
 - Java `TagFilterBuilder`: `eq`, `neq`, `lt`, `lteq`, `gt`, `gteq`,
   `betweenAnd`, `notBetweenAnd`, `regExp`, `notRegExp`, `like`, `notLike`, plus
@@ -76,7 +78,8 @@ FIELD predicates select rows by FIELD-column values and compose with TAG
 predicates. They are pushed down into the table query executor: aligned devices
 use batch/page evaluation, non-aligned devices evaluate merged rows. A
 comparison never matches NULL cells; use the explicit IS NULL / IS NOT NULL
-predicates for that. NOT is pushed down into the leaves, so a negated
+predicates for that. FIELD evaluation carries NOT through the expression tree
+to each comparison and preserves SQL three-valued NULL semantics. A negated
 comparison also excludes NULL cells.
 
 - Python factories: `field_eq`, `field_neq`, `field_lt`, `field_lteq`,

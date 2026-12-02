@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "common/schema.h"
+#include "reader/filter/aligned_field_filter.h"
 
 using namespace storage;
 
@@ -497,4 +498,40 @@ TEST_F(TagFilterTest, TagIsNotNullFilter) {
 
     delete filter;
     delete trailing;
+}
+TEST_F(TagFilterTest, SameNotExpressionPreservesTagAndFieldNullSemantics) {
+    using Field = AlignedFieldFilter;
+    using Kind = TablePredicate::Kind;
+    std::unique_ptr<Filter> tag(
+        builder_->not_filter(builder_->eq("name", "x")));
+    auto field = Field::not_filter(Field::compare("name", Field::CompareOp::EQ,
+                                                  Field::Literal::string("x")));
+
+    const auto* tag_expr = dynamic_cast<const TablePredicate*>(tag.get());
+    ASSERT_NE(nullptr, tag_expr);
+    for (const TablePredicate* expr :
+         {tag_expr, static_cast<const TablePredicate*>(field.get())}) {
+        EXPECT_EQ(Kind::NOT, expr->kind());
+        ASSERT_NE(nullptr, expr->left());
+        EXPECT_EQ(Kind::COMPARISON, expr->left()->kind());
+        EXPECT_EQ(TablePredicate::CompareOp::EQ, expr->left()->compare_op());
+    }
+
+    EXPECT_TRUE(tag->satisfyRow(0, {}));
+    EXPECT_TRUE(tag->satisfyRow(0, {nullptr, nullptr}));
+    Field::ColumnView column;
+    column.name = "name";
+    column.type = common::STRING;
+    SelectionMask mask;
+    ASSERT_EQ(common::E_OK, field->evaluate_columns({column}, 1, mask));
+    EXPECT_FALSE(mask.test(0));
+}
+
+TEST_F(TagFilterTest, TagCombinatorsRejectFieldOperandsWithoutTakingOwnership) {
+    std::unique_ptr<Filter> tag(builder_->eq("name", "x"));
+    auto field = AlignedFieldFilter::is_null("name");
+    EXPECT_EQ(nullptr, builder_->and_filter(tag.get(), field.get()));
+    EXPECT_EQ(nullptr, builder_->or_filter(field.get(), tag.get()));
+    EXPECT_EQ(nullptr, builder_->not_filter(field.get()));
+    EXPECT_EQ(nullptr, builder_->and_filter(tag.get(), tag.get()));
 }

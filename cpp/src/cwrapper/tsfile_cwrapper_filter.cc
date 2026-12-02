@@ -430,8 +430,7 @@ FieldFilterHandle tsfile_field_filter_not(FieldFilterHandle filter) {
     if (!node) return nullptr;
     try {
         if (node->height() > FieldFilter::MAX_HEIGHT) return nullptr;
-        // Negation of a non-null tree rewrites it in place without allocation.
-        return FieldFilter::not_filter(FieldFilter::Ptr(node)).release();
+        return FieldFilter::adopt_not(node).release();
     } catch (...) {
         return nullptr;
     }

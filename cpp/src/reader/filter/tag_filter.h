@@ -20,17 +20,17 @@
 #ifndef READER_FILTER_TAG_FILTER_H
 #define READER_FILTER_TAG_FILTER_H
 
-#include <memory>
+#include <regex>
 #include <string>
 #include <vector>
 
 #include "common/allocator/my_string.h"
 #include "common/schema.h"
-#include "reader/filter/filter.h"
+#include "reader/filter/table_predicate.h"
 
 struct table_schema;
 namespace storage {
-class TagFilter : public Filter {
+class TagFilter : public TablePredicate {
    public:
     TagFilter(int col_idx, std::string tag_value);
     ~TagFilter() override;
@@ -42,48 +42,47 @@ class TagFilter : public Filter {
     std::string value_;
     std::string value2_;  // For range queries
     int col_idx_;
+
+   protected:
+    TagFilter(Kind kind, int col_idx, std::string value,
+              CompareOp op = CompareOp::EQ);
+    TagFilter(Kind kind, TagFilter* left, TagFilter* right);
 };
 
 // Equality comparison
 class TagEq : public TagFilter {
    public:
     TagEq(int col_idx, std::string tag_value);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Inequality comparison
 class TagNeq : public TagFilter {
    public:
     TagNeq(int col_idx, std::string tag_value);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Less than comparison
 class TagLt : public TagFilter {
    public:
     TagLt(int col_idx, std::string tag_value);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Less than or equal comparison
 class TagLteq : public TagFilter {
    public:
     TagLteq(int col_idx, std::string tag_value);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Greater than comparison
 class TagGt : public TagFilter {
    public:
     TagGt(int col_idx, std::string tag_value);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Greater than or equal comparison
 class TagGteq : public TagFilter {
    public:
     TagGteq(int col_idx, std::string tag_value);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Regular expression match
@@ -111,21 +110,18 @@ class TagNotRegExp : public TagFilter {
 class TagIsNull : public TagFilter {
    public:
     explicit TagIsNull(int col_idx);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // IS NOT NULL: tag column has a concrete value for this device.
 class TagIsNotNull : public TagFilter {
    public:
     explicit TagIsNotNull(int col_idx);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Range query [value_, value2_]
 class TagBetween : public TagFilter {
    public:
     TagBetween(int col_idx, std::string lower_value, std::string upper_value);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Not in range
@@ -133,42 +129,24 @@ class TagNotBetween : public TagFilter {
    public:
     TagNotBetween(int col_idx, std::string lower_value,
                   std::string upper_value);
-    bool satisfyRow(std::vector<std::string*> segments) const override;
 };
 
 // Logical AND operation (binary)
 class TagAnd : public TagFilter {
    public:
     TagAnd(TagFilter* left, TagFilter* right);
-    ~TagAnd() override;
-    bool satisfyRow(std::vector<std::string*> segments) const override;
-
-   private:
-    TagFilter* left_;
-    TagFilter* right_;
 };
 
 // Logical OR operation (binary)
 class TagOr : public TagFilter {
    public:
     TagOr(TagFilter* left, TagFilter* right);
-    ~TagOr() override;
-    bool satisfyRow(std::vector<std::string*> segments) const override;
-
-   private:
-    TagFilter* left_;
-    TagFilter* right_;
 };
 
 // Logical NOT operation
 class TagNot : public TagFilter {
    public:
     explicit TagNot(TagFilter* filter);
-    ~TagNot() override;
-    bool satisfyRow(std::vector<std::string*> segments) const override;
-
-   private:
-    TagFilter* filter_;
 };
 
 class TagFilterBuilder {
