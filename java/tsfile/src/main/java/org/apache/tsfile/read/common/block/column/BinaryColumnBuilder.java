@@ -31,7 +31,6 @@ import org.apache.tsfile.write.UnSupportedDataTypeException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.IdentityHashMap;
 
 import static java.lang.Math.max;
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.calculateBlockResetSize;
@@ -58,6 +57,8 @@ public class BinaryColumnBuilder implements ColumnBuilder {
   private Binary[] values = new Binary[0];
 
   private long arraysRetainedSizeInBytes;
+  private long binaryValuesRetainedSizeInBytes;
+  private IdentitySet retainedBinaryValues;
 
   public BinaryColumnBuilder(ColumnBuilderStatus columnBuilderStatus, int expectedEntries) {
     this.initialEntryCount = max(expectedEntries, 1);
@@ -77,6 +78,18 @@ public class BinaryColumnBuilder implements ColumnBuilder {
     }
 
     values[positionCount] = value;
+    if (value != null) {
+      if (retainedBinaryValues == null) {
+        retainedBinaryValues = new IdentitySet();
+      }
+      if (retainedBinaryValues.add(value)) {
+        binaryValuesRetainedSizeInBytes += RamUsageEstimator.shallowSizeOf(value);
+      }
+      byte[] payload = value.getValues();
+      if (payload != null && retainedBinaryValues.add(payload)) {
+        binaryValuesRetainedSizeInBytes += sizeOf(payload);
+      }
+    }
 
     hasNonNullValue = true;
     positionCount++;
@@ -169,33 +182,14 @@ public class BinaryColumnBuilder implements ColumnBuilder {
 
   @Override
   public long getRetainedSizeInBytes() {
-    long size = INSTANCE_SIZE + arraysRetainedSizeInBytes + getBinaryValuesRetainedSize();
+    long size = INSTANCE_SIZE + arraysRetainedSizeInBytes + binaryValuesRetainedSizeInBytes;
+    if (retainedBinaryValues != null) {
+      size += retainedBinaryValues.getRetainedSizeInBytes();
+    }
     if (columnBuilderStatus != null) {
       size += ColumnBuilderStatus.INSTANCE_SIZE;
     }
     return size;
-  }
-
-  private long getBinaryValuesRetainedSize() {
-    IdentityHashMap<Object, Boolean> retainedObjects = null;
-    long retainedSize = 0;
-    for (int position = 0; position < positionCount; position++) {
-      Binary value = values[position];
-      if (value == null) {
-        continue;
-      }
-      if (retainedObjects == null) {
-        retainedObjects = new IdentityHashMap<>();
-      }
-      if (retainedObjects.put(value, Boolean.TRUE) == null) {
-        retainedSize += RamUsageEstimator.shallowSizeOf(value);
-      }
-      byte[] payload = value.getValues();
-      if (payload != null && retainedObjects.put(payload, Boolean.TRUE) == null) {
-        retainedSize += RamUsageEstimator.sizeOf(payload);
-      }
-    }
-    return retainedSize;
   }
 
   @Override
@@ -219,5 +213,48 @@ public class BinaryColumnBuilder implements ColumnBuilder {
 
   private void updateArraysDataSize() {
     arraysRetainedSizeInBytes = sizeOf(valueIsNull) + RamUsageEstimator.shallowSizeOf(values);
+  }
+
+  private static final class IdentitySet {
+    private static final int INITIAL_CAPACITY = 16;
+
+    private Object[] table = new Object[INITIAL_CAPACITY];
+    private int size;
+
+    private boolean add(Object value) {
+      int index = findIndex(value);
+      if (table[index] == value) {
+        return false;
+      }
+      if ((size + 1) * 3 > table.length * 2) {
+        grow();
+        index = findIndex(value);
+      }
+      table[index] = value;
+      size++;
+      return true;
+    }
+
+    private int findIndex(Object value) {
+      int index = System.identityHashCode(value) & (table.length - 1);
+      while (table[index] != null && table[index] != value) {
+        index = (index + 1) & (table.length - 1);
+      }
+      return index;
+    }
+
+    private void grow() {
+      Object[] previousTable = table;
+      table = new Object[previousTable.length * 2];
+      for (Object value : previousTable) {
+        if (value != null) {
+          table[findIndex(value)] = value;
+        }
+      }
+    }
+
+    private long getRetainedSizeInBytes() {
+      return RamUsageEstimator.shallowSizeOf(this) + RamUsageEstimator.shallowSizeOf(table);
+    }
   }
 }

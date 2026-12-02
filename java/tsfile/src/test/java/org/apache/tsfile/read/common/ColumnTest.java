@@ -128,18 +128,19 @@ public class ColumnTest {
   }
 
   @Test
-  public void binaryColumnBuilderRetainedSizeTracksBinaryPayloadReplacement() {
-    BinaryColumnBuilder columnBuilder = new BinaryColumnBuilder(null, 1);
-    Binary value = new Binary(new byte[16]);
-    columnBuilder.writeBinary(value);
-    long retainedSizeBeforeReplacement = columnBuilder.getRetainedSizeInBytes();
+  public void binaryColumnBuilderRetainedSizeIncludesPayloadSetBeforeWrite() {
+    byte[] original = new byte[16];
     byte[] replacement = new byte[2048];
-
+    Binary value = new Binary(original);
     value.setValues(replacement);
+    BinaryColumnBuilder originalBuilder = new BinaryColumnBuilder(null, 1);
+    originalBuilder.writeBinary(new Binary(original));
+    BinaryColumnBuilder replacementBuilder = new BinaryColumnBuilder(null, 1);
+    replacementBuilder.writeBinary(value);
 
     Assert.assertEquals(
-        RamUsageEstimator.sizeOf(replacement) - RamUsageEstimator.sizeOf(new byte[16]),
-        columnBuilder.getRetainedSizeInBytes() - retainedSizeBeforeReplacement);
+        RamUsageEstimator.sizeOf(replacement) - RamUsageEstimator.sizeOf(original),
+        replacementBuilder.getRetainedSizeInBytes() - originalBuilder.getRetainedSizeInBytes());
   }
 
   @Test

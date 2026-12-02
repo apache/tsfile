@@ -296,7 +296,7 @@ public class TimeChunkWriter {
     return RamUsageEstimator.shallowSizeOf(this)
         + RamUsageEstimator.shallowSizeOf(pageBuffer)
         + RamUsageEstimator.sizeOf(pageBuffer.getBuf())
-        + pageWriter.estimateRetainedMemSize()
+        + (pageWriter == null ? 0 : pageWriter.estimateRetainedMemSize())
         + PageHeader.estimateMaxPageHeaderSizeWithoutStatistics()
         + (firstPageStatistics == null
             ? 0

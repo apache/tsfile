@@ -31,7 +31,10 @@ import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
+import org.apache.tsfile.write.chunk.ChunkWriterImpl;
+import org.apache.tsfile.write.chunk.TimeChunkWriter;
 import org.apache.tsfile.write.chunk.ValueChunkWriter;
+import org.apache.tsfile.write.schema.MeasurementSchema;
 
 import org.junit.Test;
 
@@ -44,6 +47,33 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class ValueChunkWriterTest {
+
+  @Test
+  public void testRetainedSizeAfterClearingPageWriter() {
+    ValueChunkWriter valueChunkWriter =
+        new ValueChunkWriter(
+            "s1",
+            CompressionType.UNCOMPRESSED,
+            TSDataType.FLOAT,
+            TSEncoding.PLAIN,
+            new PlainEncoder(TSDataType.FLOAT, 0));
+    valueChunkWriter.clearPageWriter();
+    assertTrue(valueChunkWriter.getRetainedSizeInBytes() > 0);
+
+    TimeChunkWriter timeChunkWriter =
+        new TimeChunkWriter(
+            "s1",
+            CompressionType.UNCOMPRESSED,
+            TSEncoding.PLAIN,
+            new PlainEncoder(TSDataType.INT64, 0));
+    timeChunkWriter.clearPageWriter();
+    assertTrue(timeChunkWriter.getRetainedSizeInBytes() > 0);
+
+    ChunkWriterImpl chunkWriterImpl =
+        new ChunkWriterImpl(new MeasurementSchema("s1", TSDataType.INT32));
+    chunkWriterImpl.clearPageWriter();
+    assertTrue(chunkWriterImpl.getRetainedSizeInBytes() > 0);
+  }
 
   @Test
   public void testRetainedSizeIncludesStatisticsAndCapacityAfterFlush() throws IOException {
