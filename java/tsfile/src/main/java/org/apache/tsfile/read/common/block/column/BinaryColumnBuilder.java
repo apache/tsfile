@@ -36,7 +36,7 @@ import static java.lang.Math.max;
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.calculateBlockResetSize;
 import static org.apache.tsfile.utils.RamUsageEstimator.sizeOf;
 
-public class BinaryColumnBuilder implements ColumnBuilder {
+public class BinaryColumnBuilder implements ColumnBuilder, Binary.ValuesModificationListener {
 
   private static final long INSTANCE_SIZE =
       RamUsageEstimator.shallowSizeOfInstance(BinaryColumnBuilder.class);
@@ -59,12 +59,11 @@ public class BinaryColumnBuilder implements ColumnBuilder {
   private long arraysRetainedSizeInBytes;
   private long binaryValuesRetainedSizeInBytes;
   private IdentitySet retainedBinaryValues;
-  private long binaryValuesModificationVersion;
+  private volatile boolean binaryValuesDirty;
 
   public BinaryColumnBuilder(ColumnBuilderStatus columnBuilderStatus, int expectedEntries) {
     this.initialEntryCount = max(expectedEntries, 1);
     this.columnBuilderStatus = columnBuilderStatus;
-    this.binaryValuesModificationVersion = Binary.getValuesModificationVersion();
     updateArraysDataSize();
   }
 
@@ -209,10 +208,10 @@ public class BinaryColumnBuilder implements ColumnBuilder {
   }
 
   private void updateBinaryValuesRetainedSizeIfNeeded() {
-    long currentModificationVersion = Binary.getValuesModificationVersion();
-    if (binaryValuesModificationVersion == currentModificationVersion) {
+    if (!binaryValuesDirty) {
       return;
     }
+    binaryValuesDirty = false;
     if (retainedBinaryValues != null) {
       retainedBinaryValues.clear();
     }
@@ -220,7 +219,11 @@ public class BinaryColumnBuilder implements ColumnBuilder {
     for (int position = 0; position < positionCount; position++) {
       addBinaryValuesRetainedSize(values[position]);
     }
-    binaryValuesModificationVersion = currentModificationVersion;
+  }
+
+  @Override
+  public void onValuesModified(Binary binary) {
+    binaryValuesDirty = true;
   }
 
   private void addBinaryValuesRetainedSize(Binary value) {
@@ -230,10 +233,15 @@ public class BinaryColumnBuilder implements ColumnBuilder {
     if (retainedBinaryValues == null) {
       retainedBinaryValues = new IdentitySet();
     }
-    if (retainedBinaryValues.add(value)) {
-      binaryValuesRetainedSizeInBytes += RamUsageEstimator.shallowSizeOf(value);
+    boolean newBinary = retainedBinaryValues.add(value);
+    if (newBinary) {
+      value.addValuesModificationListener(this);
     }
     byte[] payload = value.getValues();
+    if (newBinary) {
+      binaryValuesRetainedSizeInBytes +=
+          value.ramBytesUsed() - (payload == null ? 0 : sizeOf(payload));
+    }
     if (payload != null && retainedBinaryValues.add(payload)) {
       binaryValuesRetainedSizeInBytes += sizeOf(payload);
     }

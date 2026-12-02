@@ -94,13 +94,12 @@ public class ColumnTest {
   @Test
   public void binaryColumnBuilderRetainedSizeCountsSharedBinaryOnce() {
     Binary value = new Binary(new byte[1024]);
-    BinaryColumnBuilder onePosition = new BinaryColumnBuilder(null, 2);
-    onePosition.writeBinary(value);
-    BinaryColumnBuilder twoPositions = new BinaryColumnBuilder(null, 2);
-    twoPositions.writeBinary(value).writeBinary(value);
+    BinaryColumnBuilder columnBuilder = new BinaryColumnBuilder(null, 2);
+    columnBuilder.writeBinary(value);
+    long onePositionSize = columnBuilder.getRetainedSizeInBytes();
+    columnBuilder.writeBinary(value);
 
-    Assert.assertEquals(
-        onePosition.getRetainedSizeInBytes(), twoPositions.getRetainedSizeInBytes());
+    Assert.assertEquals(onePositionSize, columnBuilder.getRetainedSizeInBytes());
   }
 
   @Test
@@ -108,14 +107,14 @@ public class ColumnTest {
     byte[] payload = new byte[1024];
     Binary first = new Binary(payload);
     Binary second = new Binary(payload);
-    BinaryColumnBuilder onePosition = new BinaryColumnBuilder(null, 2);
-    onePosition.writeBinary(first);
-    BinaryColumnBuilder twoPositions = new BinaryColumnBuilder(null, 2);
-    twoPositions.writeBinary(first).writeBinary(second);
+    BinaryColumnBuilder columnBuilder = new BinaryColumnBuilder(null, 2);
+    columnBuilder.writeBinary(first);
+    long onePositionSize = columnBuilder.getRetainedSizeInBytes();
+    columnBuilder.writeBinary(second);
 
     Assert.assertEquals(
-        RamUsageEstimator.shallowSizeOf(second),
-        twoPositions.getRetainedSizeInBytes() - onePosition.getRetainedSizeInBytes());
+        second.ramBytesUsed() - RamUsageEstimator.sizeOf(payload),
+        columnBuilder.getRetainedSizeInBytes() - onePositionSize);
   }
 
   private long getRetainedSizeForBinaryColumn(int valueCount, int payloadSize) {
@@ -140,6 +139,33 @@ public class ColumnTest {
     Assert.assertEquals(
         RamUsageEstimator.sizeOf(replacement) - RamUsageEstimator.sizeOf(new byte[16]),
         columnBuilder.getRetainedSizeInBytes() - retainedSizeBeforeReplacement);
+  }
+
+  @Test
+  public void binaryColumnBuilderIgnoresUnrelatedBinaryMutation() {
+    class CountingBinary extends Binary {
+      private int getValuesCallCount;
+
+      private CountingBinary(byte[] values) {
+        super(values);
+      }
+
+      @Override
+      public byte[] getValues() {
+        getValuesCallCount++;
+        return super.getValues();
+      }
+    }
+
+    BinaryColumnBuilder columnBuilder = new BinaryColumnBuilder(null, 2);
+    CountingBinary value = new CountingBinary(new byte[16]);
+    columnBuilder.writeBinary(value).writeBinary(value);
+    int callsAfterAppending = value.getValuesCallCount;
+
+    new Binary(new byte[8]).setValues(new byte[32]);
+
+    columnBuilder.getRetainedSizeInBytes();
+    Assert.assertEquals(callsAfterAppending, value.getValuesCallCount);
   }
 
   @Test

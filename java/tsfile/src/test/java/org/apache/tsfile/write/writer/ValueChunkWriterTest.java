@@ -32,6 +32,7 @@ import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.write.chunk.ChunkWriterImpl;
+import org.apache.tsfile.write.chunk.IChunkWriter;
 import org.apache.tsfile.write.chunk.TimeChunkWriter;
 import org.apache.tsfile.write.chunk.ValueChunkWriter;
 import org.apache.tsfile.write.schema.MeasurementSchema;
@@ -47,6 +48,54 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class ValueChunkWriterTest {
+
+  private static class LegacyChunkWriter implements IChunkWriter {
+    @Override
+    public void writeToFileWriter(TsFileIOWriter tsFileWriter) {}
+
+    @Override
+    public void writeToFileWriter(
+        TsFileIOWriter tsFileWriter,
+        java.util.function.Function<String, String> measurementNameRemapper) {}
+
+    @Override
+    public long estimateMaxSeriesMemSize() {
+      return 123L;
+    }
+
+    @Override
+    public long getSerializedChunkSize() {
+      return 0;
+    }
+
+    @Override
+    public void sealCurrentPage() {}
+
+    @Override
+    public void clearPageWriter() {}
+
+    @Override
+    public boolean checkIsChunkSizeOverThreshold(
+        long size, long pointNum, boolean returnTrueIfChunkEmpty) {
+      return false;
+    }
+
+    @Override
+    public boolean isEmpty() {
+      return false;
+    }
+
+    @Override
+    public boolean checkIsUnsealedPageOverThreshold(
+        long size, long pointNum, boolean returnTrueIfPageEmpty) {
+      return false;
+    }
+  }
+
+  @Test
+  public void testRetainedSizeDefaultSupportsLegacyImplementations() {
+    assertEquals(123L, new LegacyChunkWriter().getRetainedSizeInBytes());
+  }
 
   @Test
   public void testRetainedSizeAfterClearingPageWriter() {
