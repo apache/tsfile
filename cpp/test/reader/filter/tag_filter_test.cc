@@ -499,6 +499,25 @@ TEST_F(TagFilterTest, TagIsNotNullFilter) {
     delete filter;
     delete trailing;
 }
+TEST_F(TagFilterTest, LogicalOperatorsUseSegmentOverloadForChildren) {
+    class SegmentEquals : public TagEq {
+       public:
+        using TagEq::TagEq;
+        bool satisfyRow(int, std::vector<std::string*>) const override {
+            ADD_FAILURE() << "A TAG child should be evaluated by its segments";
+            return false;
+        }
+    };
+    std::string value = "x";
+    const std::vector<std::string*> segments{nullptr, &value};
+    TagAnd both(new SegmentEquals(1, "x"), new SegmentEquals(1, "x"));
+    TagOr either(new SegmentEquals(1, "y"), new SegmentEquals(1, "x"));
+    TagNot negated(new SegmentEquals(1, "x"));
+    EXPECT_TRUE(both.satisfyRow(0, segments));
+    EXPECT_TRUE(either.satisfyRow(0, segments));
+    EXPECT_FALSE(negated.satisfyRow(0, segments));
+}
+
 TEST_F(TagFilterTest, SameNotExpressionPreservesTagAndFieldNullSemantics) {
     using Field = AlignedFieldFilter;
     using Kind = TablePredicate::Kind;

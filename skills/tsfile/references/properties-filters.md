@@ -79,6 +79,8 @@ arguments of `TsFileReader::query` or `queryByRow`. TAG predicates inspect
 device-ID segments. FIELD predicates evaluate column values and can use page
 statistics to skip reads. For a missing TAG, `NOT(column = x)` matches.
 For a NULL FIELD, the same negated comparison excludes the row.
+TAG logical operators call each child's `satisfyRow(segments)` overload.
+FIELD page pruning requires a known positive row count to accept a whole page.
 
 ## Source Anchors
 

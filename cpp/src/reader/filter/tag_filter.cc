@@ -44,13 +44,13 @@ bool TagFilter::satisfyRow(int time, std::vector<std::string*> segments) const {
 bool TagFilter::satisfyRow(std::vector<std::string*> segments) const {
     switch (kind_) {
         case Kind::AND:
-            return left_->satisfyRow(0, segments) &&
-                   right_->satisfyRow(0, std::move(segments));
+            return left_tag()->satisfyRow(segments) &&
+                   right_tag()->satisfyRow(std::move(segments));
         case Kind::OR:
-            return left_->satisfyRow(0, segments) ||
-                   right_->satisfyRow(0, std::move(segments));
+            return left_tag()->satisfyRow(segments) ||
+                   right_tag()->satisfyRow(std::move(segments));
         case Kind::NOT:
-            return !left_->satisfyRow(0, std::move(segments));
+            return !left_tag()->satisfyRow(std::move(segments));
         case Kind::IS_NULL:
             return col_idx_ >= segments.size() || !segments[col_idx_];
         case Kind::IS_NOT_NULL:

@@ -47,6 +47,14 @@ class TagFilter : public TablePredicate {
     TagFilter(Kind kind, int col_idx, std::string value,
               CompareOp op = CompareOp::EQ);
     TagFilter(Kind kind, TagFilter* left, TagFilter* right);
+
+   private:
+    const TagFilter* left_tag() const {
+        return static_cast<const TagFilter*>(left());
+    }
+    const TagFilter* right_tag() const {
+        return static_cast<const TagFilter*>(right());
+    }
 };
 
 // Equality comparison

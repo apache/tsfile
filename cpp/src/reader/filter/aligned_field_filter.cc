@@ -357,6 +357,7 @@ bool AlignedFieldFilter::may_match(
 bool AlignedFieldFilter::all_match(
     const std::map<std::string, Statistic*>& statistics,
     int64_t row_count) const {
+    if (row_count <= 0) return false;
     return page_matches(statistics, row_count, true, false);
 }
 

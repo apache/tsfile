@@ -314,6 +314,21 @@ TEST(AlignedFieldFilterTest, PageStatisticsAreConservative) {
     EXPECT_TRUE(missing->may_match(stats, 5));
 }
 
+TEST(AlignedFieldFilterTest, UnknownRowCountCannotProveWholePageMatches) {
+    using Field = AlignedFieldFilter;
+    Int64Statistic empty, values;
+    values.update(1, int64_t(5));
+    values.update(2, int64_t(15));
+    const std::map<std::string, Statistic*> stats{{"a", &empty},
+                                                  {"b", &values}};
+    auto filter = Field::or_filter(
+        Field::is_not_null("a"),
+        Field::compare("b", Field::CompareOp::GT, Field::Literal::int64(10)));
+
+    EXPECT_TRUE(filter->may_match(stats, 0));
+    EXPECT_FALSE(filter->all_match(stats, 0));
+}
+
 TEST(AlignedFieldFilterTest, PageStatisticsAllMatchIsConservative) {
     Int64Statistic statistic;
     statistic.count_ = 5;
