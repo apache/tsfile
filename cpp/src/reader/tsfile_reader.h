@@ -21,6 +21,7 @@
 #define READER_TSFILE_READER_H
 
 #include <memory>
+#include <mutex>
 
 #include "common/row_record.h"
 #include "common/tsfile_common.h"
@@ -45,6 +46,45 @@ extern void libtsfile_destroy();
  * TsfileReader is designed to query .tsfile files, it accepts tree model
  * queries and table model queries, and supports querying metadata such as
  * TableSchema and TimeseriesSchema.
+ *
+ * @par Thread safety
+ * One TsFileReader instance may be shared by several threads.
+ *
+ * The reader owns shared, mutable state: the file source, a tree executor,
+ * a table executor and metadata arenas.  A query captures that state
+ * lazily - the result set it returns keeps reading through the reader while
+ * it is iterated - so protecting only the query call would not be enough.
+ * Every public method of this class, and every next()/get_next_tsblock()/
+ * close() call on a result set returned by this class, acquires one internal
+ * per-reader lock (not a process-wide lock: different readers never block
+ * each other).
+ *
+ * The resulting semantics are:
+ *  - concurrent calls are safe and never crash, but they are serialized;
+ *    a query issued by one thread waits for the other threads' reader
+ *    operations (query setup and result-set iteration steps) to finish;
+ *  - a single result set must be advanced by one thread at a time.  It is
+ *    safe to have several result sets of the same reader alive at once, and
+ *    a new query (including one with a different table batch size) does not
+ *    invalidate earlier result sets;
+ *  - the lock is recursive, so a callback that re-enters the same reader on
+ *    the same thread does not deadlock;
+ *  - open() and close() are serialized as well.  Destroy every result set
+ *    (destroy_query_data_set()) before close(): destroying one afterwards is
+ *    safe - it only releases in-memory state and keeps its executor alive -
+ *    but iterating a result set after close() is a caller error, and so is
+ *    close() while another thread iterates.  open() has the same effect: it
+ *    closes the current file and replaces the executors, so it also
+ *    invalidates every earlier result set;
+ *  - get_timeseries_metadata() output stays valid only until the next
+ *    metadata call on this reader - including one issued by another thread -
+ *    so copy it out before issuing another metadata call, or run the call and
+ *    the copy inside with_reader_lock().  That lifetime contract is unchanged;
+ *    the reader lock only makes the calls themselves race-free.
+ *
+ * If a reader is shared, callers should expect the total throughput to be
+ * that of one query at a time; use one TsFileReader per thread when parallel
+ * query execution is required.
  */
 class TsFileReader {
    public:
@@ -75,6 +115,32 @@ class TsFileReader {
      */
     int close();
     unsigned char get_file_version() const;
+    /**
+     * @brief Run @p fn while holding this reader's internal lock.
+     *
+     * Some accessors return views into reader-owned memory that a later
+     * operation on the same reader (from any thread) may reset:
+     * get_timeseries_metadata() returns timeseries indexes allocated in a
+     * per-reader arena that the next metadata call reinitializes.  A caller
+     * that must read such a view after the accessor returns - for example to
+     * copy it into its own structures, as the C wrapper does - can wrap the
+     * accessor call and the copy in this helper, so no other thread can reset
+     * the memory in between.  The lock is recursive, so @p fn may call back
+     * into this reader on the same thread.
+     *
+     * Every other operation on this reader is blocked for the duration of
+     * @p fn, so keep it short and do not let it wait for another thread or for
+     * a different reader: doing so can serialize work unnecessarily or create
+     * a cross-reader lock cycle.
+     *
+     * @param fn callable returning an int status code
+     * @return the value returned by @p fn
+     */
+    template <typename Fn>
+    int with_reader_lock(Fn&& fn) {
+        std::lock_guard<std::recursive_mutex> lock(*reader_lock_);
+        return fn();
+    }
     /**
      * @brief query the tsfile by the query expression,Users can construct
      * their own query expressions to query tsfile
@@ -346,6 +412,9 @@ class TsFileReader {
     int open_source(std::unique_ptr<RandomAccessReadFile> read_file,
                     unsigned char file_version);
     int ensure_table_query_executor(int batch_size);
+    // Attaches the reader lock (and, for table result sets, the keep-alive of
+    // the table executor they borrow) to a result set produced by query().
+    void bind_result_set(ResultSet* result_set, bool from_table_executor);
     int get_timeseries_metadata_impl(
         std::shared_ptr<IDeviceID> device_id,
         std::vector<std::shared_ptr<ITimeseriesIndex>>& result);
@@ -353,11 +422,23 @@ class TsFileReader {
                         std::shared_ptr<MetaIndexNode> index_node,
                         common::PageArena& pa);
     std::unique_ptr<storage::RandomAccessReadFile> read_file_;
-    storage::TsFileExecutor* tsfile_executor_;
-    storage::TableQueryExecutor* table_query_executor_;
+    // Shared so a result set can keep the executor (and the TsFileIOReader it
+    // borrows) alive if the reader is closed before the result set is
+    // destroyed.  Iterating a result set after close() is still invalid.
+    std::shared_ptr<storage::TsFileExecutor> tsfile_executor_;
+    // Shared so that a table result set can keep the executor (and the
+    // metadata querier / file reader it borrows) alive after a later query
+    // replaces it, e.g. with a different batch size.
+    std::shared_ptr<storage::TableQueryExecutor> table_query_executor_;
     int table_query_executor_batch_size_ = -1;
     unsigned char file_version_ = 0;
     common::PageArena tsfile_reader_meta_pa_;
+    // Serializes all access to the shared state above, including result-set
+    // iteration.  Shared with every result set this reader returns so a result
+    // set destroyed after the reader still has a valid lock; recursive so a
+    // same-thread re-entry (query -> result set -> query) cannot deadlock.
+    std::shared_ptr<std::recursive_mutex> reader_lock_ =
+        std::make_shared<std::recursive_mutex>();
     // Test-only hook for the unbounded-arena-growth regression check.
     friend class TsFileReaderMetaArenaTest;
 };

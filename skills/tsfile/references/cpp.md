@@ -69,6 +69,27 @@ result->close();
 reader.close();
 ```
 
+## Read Concurrency
+
+One `storage::TsFileReader` may be shared by several threads. The reader
+serializes all of its operations - query setup, metadata calls, and each
+`ResultSet::next()`/`get_next_tsblock()`/`close()` step - on one internal
+per-reader lock. Concurrent calls are safe and return correct results, but
+they do not run in parallel; use one reader per thread for parallel scanning.
+Different reader instances never share a lock.
+
+A single result set must be advanced by one thread at a time. Several result
+sets of the same reader may be alive at once, and a later query (including one
+with a different table `batch_size`) keeps earlier result sets valid. Close
+every result set before `reader.close()`; using a result set after the reader
+is closed is not supported.
+
+`get_timeseries_metadata()` buffers its output in a per-reader arena that the
+next metadata call resets - including a call from another thread. Copy that
+metadata out before issuing another metadata call on a shared reader, or wrap
+the call and the copy in `reader.with_reader_lock([]() { ... })`, which holds
+the reader lock across both steps (the C wrapper does this).
+
 ## Guidance
 
 - Current readers use `query(..., ResultSet*&)`; do not reuse old

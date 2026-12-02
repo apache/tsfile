@@ -337,6 +337,7 @@ void destroy_node(Node* node) {
 }
 
 void QDSWithTimeGenerator::close() {
+    ExclusiveReaderLock read_lock(this);
     if (row_record_ != nullptr) {
         delete row_record_;
         row_record_ = nullptr;
@@ -357,6 +358,7 @@ void QDSWithTimeGenerator::close() {
 }
 
 int QDSWithTimeGenerator::next(bool& has_next) {
+    ExclusiveReaderLock read_lock(this);
     if (tree_ == nullptr) {
         has_next = false;
         return E_OK;

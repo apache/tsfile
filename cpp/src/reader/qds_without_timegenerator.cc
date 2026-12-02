@@ -214,6 +214,7 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
 }
 
 void QDSWithoutTimeGenerator::close() {
+    ExclusiveReaderLock read_lock(this);
     if (row_record_ != nullptr) {
         delete row_record_;
         row_record_ = nullptr;
@@ -256,6 +257,7 @@ void QDSWithoutTimeGenerator::close() {
 }
 
 int QDSWithoutTimeGenerator::next(bool& has_next) {
+    ExclusiveReaderLock read_lock(this);
     has_next = false;
     if (read_error_ != E_OK) {
         return read_error_;
