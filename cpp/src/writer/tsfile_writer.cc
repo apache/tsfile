@@ -24,7 +24,6 @@
 #include <map>
 #include <new>
 #include <set>
-#include <unordered_map>
 #include <unordered_set>
 
 #include "chunk_writer.h"
@@ -861,6 +860,12 @@ bool TsFileWriter::recovered_last_time_order_violated(
 int TsFileWriter::write_record(const TsRecord& record) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
+    std::unordered_set<std::string> measurements;
+    for (const auto& point : record.points_) {
+        if (!measurements.insert(point.measurement_name_).second) {
+            return E_INVALID_ARG;
+        }
+    }
     int ret = E_OK;
     auto device_id = std::make_shared<StringArrayDeviceID>(record.device_id_);
     SimpleVector<ChunkWriter*> chunk_writers;
@@ -872,15 +877,12 @@ int TsFileWriter::write_record(const TsRecord& record) {
     }
 
     ASSERT(chunk_writers.size() == record.points_.size());
-    std::unordered_set<ChunkWriter*> seen;
     for (uint32_t c = 0; c < chunk_writers.size(); ++c) {
         ChunkWriter* writer = chunk_writers[c];
         if (writer == nullptr) continue;
-        if ((writer->has_last_timestamp_ &&
-             TimePageWriter::is_out_of_order(record.timestamp_,
-                                             writer->last_timestamp_)) ||
-            (!common::get_allow_non_decreasing_timestamps() &&
-             !seen.insert(writer).second)) {
+        if (writer->has_last_timestamp_ &&
+            TimePageWriter::is_out_of_order(record.timestamp_,
+                                            writer->last_timestamp_)) {
             return E_OUT_OF_ORDER;
         }
     }
@@ -902,6 +904,12 @@ int TsFileWriter::write_record(const TsRecord& record) {
 int TsFileWriter::write_record_aligned(const TsRecord& record) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
+    std::unordered_set<std::string> measurements;
+    for (const auto& point : record.points_) {
+        if (!measurements.insert(point.measurement_name_).second) {
+            return E_INVALID_ARG;
+        }
+    }
     int ret = E_OK;
     auto device_id = std::make_shared<StringArrayDeviceID>(record.device_id_);
     if (recovered_last_time_order_violated(device_id, record.timestamp_)) {
@@ -924,13 +932,6 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
         return E_DEVICE_NOT_EXIST;
     }
     MeasurementSchemaGroup* device_schema = dev_it->second;
-    // Index of the point that carries each measurement of this row.  A
-    // duplicate point for the same measurement keeps the last one, so that
-    // every value column advances exactly one row per timestamp.
-    std::map<std::string, uint32_t> row_point_index;
-    for (uint32_t c = 0; c < record.points_.size(); c++) {
-        row_point_index[record.points_[c].measurement_name_] = c;
-    }
     // A record may only carry a subset of the device's measurements. The
     // measurements it does not mention still have to advance one row (as a
     // NULL) so that every value column's not-null bitmap stays aligned with
@@ -947,7 +948,7 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
     MeasurementSchemaMap& msm = device_schema->measurement_schema_map_;
     for (MeasurementSchemaMapIter ms_iter = msm.begin(); ms_iter != msm.end();
          ms_iter++) {
-        if (row_point_index.find(ms_iter->first) != row_point_index.end()) {
+        if (measurements.find(ms_iter->first) != measurements.end()) {
             continue;
         }
         MeasurementSchema* ms = ms_iter->second;
@@ -975,14 +976,8 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
         if (IS_NULL(value_chunk_writer)) {
             continue;
         }
-        const DataPoint& point = record.points_[c];
-        if (row_point_index[point.measurement_name_] != c) {
-            // Duplicate point for this measurement: skipped, the last one is
-            // written below (one row per column per timestamp).
-            continue;
-        }
         if (RET_FAIL(write_point_aligned(value_chunk_writer, record.timestamp_,
-                                         data_types[c], point))) {
+                                         data_types[c], record.points_[c]))) {
             // Time wrote the row but at least one value column failed
             // mid-record; the per-column row counts no longer agree.
             // Mark the writer unrecoverable so flush/close refuses to
@@ -1283,7 +1278,6 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
     }
     ASSERT(data_types.size() == tablet.get_column_count());
     ASSERT(chunk_writers.size() == tablet.get_column_count());
-    std::unordered_map<ChunkWriter*, uint32_t> previous_columns;
     for (uint32_t c = 0; c < data_types.size(); c++) {
         if (data_types[c] == common::NULL_TYPE) {
             continue;
@@ -1301,19 +1295,6 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
             TimePageWriter::is_out_of_order(first_time,
                                             writer->last_timestamp_)) {
             return E_OUT_OF_ORDER;
-        }
-
-        // Column names are unique at construction, but a column can be renamed.
-        auto entry = previous_columns.emplace(writer, c);
-        if (!entry.second) {
-            const uint32_t previous = entry.first->second;
-            uint32_t last = total_rows - 1;
-            while (tablet.bitmaps_[previous].test(last)) --last;
-            if (TimePageWriter::is_out_of_order(first_time,
-                                                tablet.timestamps_[last])) {
-                return E_OUT_OF_ORDER;
-            }
-            entry.first->second = c;
         }
     }
     uint32_t columns_written = 0;

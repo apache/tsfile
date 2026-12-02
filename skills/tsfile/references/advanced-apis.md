@@ -50,6 +50,11 @@ follow its own last written point, including across flushes and recovery.
 An out-of-order tree record or tablet returns `E_OUT_OF_ORDER` before writing
 any measurement. Python reports `OutOfOrderError`.
 
+C++ tree records require unique measurement names. A duplicate returns
+`E_INVALID_ARG` before any points are written under either timestamp policy.
+Python reports `InvalidArgumentError`. Keep Tablet column names unique when
+renaming columns.
+
 C++ aligned table writes check each device's first timestamp against its last
 accepted timestamp, including `INT64_MIN`, across tablets and chunk-group flushes.
 Later rows for that device follow the configured order even when other devices'

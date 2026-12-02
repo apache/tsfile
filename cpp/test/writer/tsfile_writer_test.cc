@@ -1770,6 +1770,18 @@ TEST_F(TsFileWriterTest, UnrecoverableLatchRefusesFlushCloseAndWrites) {
 
 namespace {
 
+// The allow_non_decreasing_timestamps_ flag is process-global; restore it to
+// false even when an ASSERT_* aborts a test early.
+class ScopedAllowNonDecreasingTimestamps {
+   public:
+    explicit ScopedAllowNonDecreasingTimestamps(bool value) {
+        common::set_allow_non_decreasing_timestamps(value);
+    }
+    ~ScopedAllowNonDecreasingTimestamps() {
+        common::set_allow_non_decreasing_timestamps(false);
+    }
+};
+
 WriteFile* OpenWriteFileFor(const std::string& path) {
     int flags = O_WRONLY | O_CREAT | O_TRUNC;
 #ifdef _WIN32
@@ -2052,9 +2064,7 @@ TEST_F(TsFileWriterTest, AlignedTabletMissingColumnStaysRowAligned) {
     ASSERT_EQ(reader.close(), E_OK);
 }
 
-// A record that repeats the same measurement must still advance that column a
-// single time, otherwise the column would run ahead of the time column.
-TEST_F(TsFileWriterTest, AlignedRecordDuplicateMeasurementWritesOneRow) {
+TEST_F(TsFileWriterTest, AlignedRecordDuplicateMeasurementRejected) {
     std::string device_name = "device_dup_m";
     std::vector<MeasurementSchema*> schemas;
     schemas.push_back(new MeasurementSchema("s0", INT64, PLAIN, UNCOMPRESSED));
@@ -2065,7 +2075,14 @@ TEST_F(TsFileWriterTest, AlignedRecordDuplicateMeasurementWritesOneRow) {
     record.add_point("s0", static_cast<int64_t>(1));
     record.add_point("s0", static_cast<int64_t>(2));
     record.add_point("s1", static_cast<int64_t>(3));
-    ASSERT_EQ(tsfile_writer_->write_record_aligned(record), E_OK);
+    for (bool allow_equal : {false, true}) {
+        ScopedAllowNonDecreasingTimestamps guard(allow_equal);
+        EXPECT_EQ(tsfile_writer_->write_record_aligned(record), E_INVALID_ARG);
+    }
+    TsRecord retry(7, device_name);
+    retry.add_point("s0", static_cast<int64_t>(4));
+    retry.add_point("s1", static_cast<int64_t>(5));
+    ASSERT_EQ(tsfile_writer_->write_record_aligned(retry), E_OK);
     ASSERT_EQ(tsfile_writer_->flush(), E_OK);
     ASSERT_EQ(tsfile_writer_->close(), E_OK);
 
@@ -2087,9 +2104,8 @@ TEST_F(TsFileWriterTest, AlignedRecordDuplicateMeasurementWritesOneRow) {
         auto* rec = qds->get_row_record();
         ASSERT_NE(rec, nullptr);
         EXPECT_EQ(rec->get_timestamp(), 7);
-        // The last point of the duplicated measurement wins.
-        EXPECT_EQ(field_to_string(rec->get_field(1)), "2");
-        EXPECT_EQ(field_to_string(rec->get_field(2)), "3");
+        EXPECT_EQ(field_to_string(rec->get_field(1)), "4");
+        EXPECT_EQ(field_to_string(rec->get_field(2)), "5");
         rows++;
     }
     EXPECT_EQ(rows, 1);
@@ -2514,18 +2530,6 @@ TEST_F(TsFileWriterTest, AlignedRecordPointOrderDoesNotMatter) {
 }
 
 namespace {
-// The allow_non_decreasing_timestamps_ flag is process-global; restore it to
-// false even when an ASSERT_* aborts a test early.
-class ScopedAllowNonDecreasingTimestamps {
-   public:
-    explicit ScopedAllowNonDecreasingTimestamps(bool value) {
-        common::set_allow_non_decreasing_timestamps(value);
-    }
-    ~ScopedAllowNonDecreasingTimestamps() {
-        common::set_allow_non_decreasing_timestamps(false);
-    }
-};
-
 // page_writer_max_point_num_ is process-global; restore it on scope exit.
 class ScopedPageMaxPointCount {
    public:
@@ -2850,12 +2854,7 @@ TEST_F(TsFileWriterTest, NonAlignedRecordRejectionWritesNoColumn) {
     EXPECT_EQ(v0_rows[1].first, 11);
 }
 
-// A record that carries the same measurement twice would append the second
-// point at an equal timestamp; under strict semantics the whole record must be
-// rejected before the first point is written.
-TEST_F(TsFileWriterTest,
-       NonAlignedRecordDuplicateMeasurementRejectedWhenStrict) {
-    ScopedAllowNonDecreasingTimestamps guard(false);
+TEST_F(TsFileWriterTest, NonAlignedRecordDuplicateMeasurementRejected) {
     std::string device_name = "root.dev_na_record_dup_measurement";
     ASSERT_EQ(
         tsfile_writer_->register_timeseries(
@@ -2865,7 +2864,10 @@ TEST_F(TsFileWriterTest,
     TsRecord duplicated(10, device_name);
     duplicated.add_point("v0", static_cast<int64_t>(1));
     duplicated.add_point("v0", static_cast<int64_t>(2));
-    EXPECT_EQ(tsfile_writer_->write_record(duplicated), E_OUT_OF_ORDER);
+    for (bool allow_equal : {false, true}) {
+        ScopedAllowNonDecreasingTimestamps guard(allow_equal);
+        EXPECT_EQ(tsfile_writer_->write_record(duplicated), E_INVALID_ARG);
+    }
 
     // Nothing from the rejected record may have been written.
     TsRecord first(10, device_name);
