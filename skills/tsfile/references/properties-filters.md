@@ -85,15 +85,28 @@ int ret = reader.queryByRow("weather", {"temperature"}, 0, 100, rows,
 ```
 
 TAG expressions match STRING columns in device IDs. A missing trailing TAG
-satisfies `is_null` and `NOT(tag = x)`. FIELD expressions bind to the same `FieldFilter` for aligned and non-aligned
-series. It evaluates typed values at each candidate timestamp. A NULL value is excluded by both a comparison and its negation.
-Aligned chunks and pages use the same statistics to classify the match before
-decoding values. Offset and limit apply to matching rows. A TAG expression
-passed to `prepare_table_series` must select a single device.
+satisfies `is_null` and `NOT(tag = x)`. FIELD expressions bind to the same
+`FieldFilter` for aligned and non-aligned series. It evaluates typed values
+at each candidate timestamp. A NULL value is excluded by both a comparison
+and its negation. Aligned chunks and pages use the same statistics to classify
+the match. When every row satisfies the FIELD predicate, the reader can still
+apply the time range without evaluating the FIELD predicate again. Offset and
+limit apply to matching rows. A TAG expression passed to `prepare_table_series`
+must select a single device.
 
 When upgrading, replace indexed TAG constructors and FIELD filter builders
-with the named factories above. Recompile and relink C++ applications against
-the headers and library shipped in the new SDK.
+with the named factories above. In both `query` and `queryByRow`, the FIELD
+expression now comes immediately before the batch size. For a TAG-only query
+with an explicit batch size, pass `nullptr` in that position.
+
+```cpp
+int batch_size = 1024;
+int ret = reader.query("weather", {"temperature"}, start_time, end_time,
+                       rows, site.get(), nullptr, batch_size);
+```
+
+Recompile and relink C++ applications against the headers and library shipped
+in the new SDK.
 
 ## Source Anchors
 

@@ -53,7 +53,6 @@ int AlignedChunkReader::init(RandomAccessReadFile* read_file, String m_name,
 
 void AlignedChunkReader::reset() {
     multi_page_error_ = E_OK;
-    current_page_field_mask_valid_ = false;
     time_chunk_meta_ = nullptr;
     value_chunk_meta_ = nullptr;
     time_chunk_header_.reset();
@@ -133,6 +132,7 @@ void AlignedChunkReader::reset() {
     per_page_times_.clear();
 #ifdef ENABLE_TEST
     bulk_page_count_ = 0;
+    field_mask_evaluations_ = 0;
 #endif
 }
 
@@ -1541,7 +1541,9 @@ void AlignedChunkReader::build_filter_column_mask() {
 }
 
 int AlignedChunkReader::evaluate_page_field_mask(size_t page_idx) {
-    if (field_filter_ == nullptr) return E_OK;
+#ifdef ENABLE_TEST
+    ++field_mask_evaluations_;
+#endif
     const ChunkPageInfo& page_info = chunk_pages_[page_idx];
     std::vector<FieldFilter::ColumnView> views;
     for (uint32_t c = 0; c < value_columns_.size(); ++c) {
@@ -1572,12 +1574,8 @@ int AlignedChunkReader::evaluate_page_field_mask(size_t page_idx) {
 
     const uint32_t row_count =
         static_cast<uint32_t>(page_info.row_end - page_info.row_begin);
-    current_page_field_mask_.reset(row_count);
-    int ret = field_filter_->evaluate_columns(views, row_count,
-                                              current_page_field_mask_);
-    if (ret != E_OK) return ret;
-    current_page_field_mask_valid_ = true;
-    return E_OK;
+    return field_filter_->evaluate_columns(views, row_count,
+                                           current_page_field_mask_);
 }
 
 int AlignedChunkReader::decode_output_columns_for_page(size_t page_idx) {
@@ -1651,8 +1649,8 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         }
 
         bool field_page_skip = false;
-        bool field_all_match = chunk_field_all_match_;
-        if (field_filter_ && !field_all_match) {
+        page_info.needs_field_mask = field_filter_ && !chunk_field_all_match_;
+        if (page_info.needs_field_mask) {
             std::map<std::string, Statistic*> field_statistics;
             for (uint32_t c = 0; c < num_cols; ++c) {
                 auto* col = value_columns_[c];
@@ -1667,7 +1665,8 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
             const auto match =
                 field_filter_->classify(field_statistics, row_count);
             field_page_skip = match == FieldFilter::StatisticsMatch::None;
-            field_all_match = match == FieldFilter::StatisticsMatch::All;
+            page_info.needs_field_mask =
+                match == FieldFilter::StatisticsMatch::Possible;
         }
 
         Statistic* stat = cur_time_page_header_.statistic_;
@@ -1678,8 +1677,7 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         if (field_page_skip ||
             (stat != nullptr && filter != nullptr && !filter->satisfy(stat))) {
             page_info.pass_type = PagePassType::SKIP;
-        } else if (time_full_match &&
-                   (field_filter_ == nullptr || field_all_match)) {
+        } else if (time_full_match && !page_info.needs_field_mask) {
             page_info.pass_type = PagePassType::FULL_PASS;
             page_info.row_begin = 0;
             page_info.row_end = stat != nullptr ? stat->count_ : 0;
@@ -1700,17 +1698,10 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
                 const int32_t n =
                     static_cast<int32_t>(decoded_page_times.size());
                 if (filter->is_unbounded_time_filter()) {
-                    // Every timestamp matches, so the per-row predicate can
-                    // be skipped.  Without a FIELD filter the whole page is
-                    // passed and takes the bulk-copy path; the shared
-                    // FULL_PASS handling below consumes OFFSET.  With a FIELD
-                    // filter the exact rows depend on statistics that are not
-                    // available here, so the page stays a boundary page and
-                    // the mask decides (OFFSET is applied after the mask).
                     if (n > 0) {
                         first = 0;
                         last = n - 1;
-                        if (field_filter_ == nullptr) {
+                        if (!page_info.needs_field_mask) {
                             page_info.pass_type = PagePassType::FULL_PASS;
                         }
                     }
@@ -2282,38 +2273,11 @@ int AlignedChunkReader::decode_page_lazy(size_t page_idx) {
                                          per_page_times_[page_idx]))) {
         return ret;
     }
-    if (field_filter_ != nullptr &&
-        filter_column_mask_.size() != value_columns_.size()) {
-        build_filter_column_mask();
-    }
-    if (field_filter_ == nullptr) {
-        for (uint32_t c = 0; c < value_columns_.size(); ++c) {
-            if (RET_FAIL(decode_value_page_for_slot(c, page_idx))) return ret;
-        }
-        return E_OK;
-    }
-    if (chunk_pages_[page_idx].pass_type == PagePassType::FULL_PASS) {
-        // Every row matches; no mask evaluation is needed, so decode all
-        // columns once instead of first decoding the filter columns.
-        for (uint32_t c = 0; c < value_columns_.size(); ++c) {
-            if (RET_FAIL(decode_value_page_for_slot(c, page_idx))) return ret;
-        }
-        current_page_field_mask_.reset(static_cast<uint32_t>(
-            chunk_pages_[page_idx].row_end - chunk_pages_[page_idx].row_begin));
-        current_page_field_mask_.set_all();
-        current_page_field_mask_valid_ = true;
-        return E_OK;
-    }
-
-    // BOUNDARY page: decode only the filter columns, evaluate the mask, then
-    // decode output columns only when at least one row survives.
     for (uint32_t c = 0; c < value_columns_.size(); ++c) {
-        if (!filter_column_mask_[c]) continue;
+        if (field_filter_ && !filter_column_mask_[c]) continue;
         if (RET_FAIL(decode_value_page_for_slot(c, page_idx))) return ret;
     }
-    if (RET_FAIL(evaluate_page_field_mask(page_idx))) return ret;
-    if (current_page_field_mask_.empty()) return E_OK;
-    return decode_output_columns_for_page(page_idx);
+    return E_OK;
 }
 
 // Release the decoded buffers of one page slot so they can be reused by the
@@ -2333,15 +2297,14 @@ void AlignedChunkReader::release_page_slot(size_t page_idx) {
     }
 }
 
-int AlignedChunkReader::validate_page_slot(size_t page_idx) const {
+int AlignedChunkReader::validate_page_slot(size_t page_idx,
+                                           bool outputs_skipped) const {
     const auto& page = chunk_pages_[page_idx];
     const auto& times = per_page_times_[page_idx];
     if (page.row_begin < 0 || page.row_end < page.row_begin ||
         static_cast<size_t>(page.row_end) > times.size()) {
         return E_TSFILE_CORRUPTED;
     }
-    const bool outputs_skipped =
-        field_filter_ != nullptr && current_page_field_mask_.empty();
     for (size_t c = 0; c < value_columns_.size(); ++c) {
         // An empty FIELD mask deliberately leaves output-only columns unread.
         if (outputs_skipped && !filter_column_mask_[c]) continue;
@@ -2420,42 +2383,33 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
         const ChunkPageInfo& page_info = chunk_pages_[current_page_plan_index_];
 
         if (!current_page_loaded_) {
-            current_page_field_mask_valid_ = false;
-            if (single_thread_lazy) {
-                if (RET_FAIL(decode_page_lazy(current_page_plan_index_))) {
-                    return ret;
-                }
+            if (single_thread_lazy &&
+                RET_FAIL(decode_page_lazy(current_page_plan_index_))) {
+                return ret;
+            }
+            if (page_info.needs_field_mask &&
+                RET_FAIL(evaluate_page_field_mask(current_page_plan_index_))) {
+                return ret;
+            }
+            const bool skip_outputs =
+                page_info.needs_field_mask && current_page_field_mask_.empty();
+            if (!skip_outputs && RET_FAIL(decode_output_columns_for_page(
+                                     current_page_plan_index_))) {
+                return ret;
+            }
+            if (RET_FAIL(validate_page_slot(current_page_plan_index_,
+                                            skip_outputs))) {
+                return ret;
+            }
+            if (skip_outputs) {
+                if (single_thread_lazy)
+                    release_page_slot(current_page_plan_index_);
+                ++current_page_plan_index_;
+                continue;
             }
             page_time_cursor_ = page_info.row_begin;
             page_time_count_ = page_info.row_end;
             current_page_loaded_ = true;
-        }
-
-        if (field_filter_ != nullptr && !current_page_field_mask_valid_) {
-            if (page_info.pass_type == PagePassType::FULL_PASS) {
-                current_page_field_mask_.reset(static_cast<uint32_t>(
-                    page_info.row_end - page_info.row_begin));
-                current_page_field_mask_.set_all();
-                current_page_field_mask_valid_ = true;
-            } else if (RET_FAIL(evaluate_page_field_mask(
-                           current_page_plan_index_))) {
-                return ret;
-            }
-            if (!single_thread_lazy && !current_page_field_mask_.empty() &&
-                RET_FAIL(
-                    decode_output_columns_for_page(current_page_plan_index_))) {
-                return ret;
-            }
-        }
-        if (RET_FAIL(validate_page_slot(current_page_plan_index_))) return ret;
-        // Lazy decoding may already have produced the mask, including an
-        // empty one that deliberately left output columns undecoded.
-        if (field_filter_ != nullptr && current_page_field_mask_.empty()) {
-            if (single_thread_lazy) release_page_slot(current_page_plan_index_);
-            current_page_plan_index_++;
-            current_page_loaded_ = false;
-            current_page_field_mask_valid_ = false;
-            continue;
         }
 
         const std::vector<int64_t>& times =
@@ -2479,7 +2433,7 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
         // range, so those pages must stay on the row-by-row path.
         const bool boundary_contiguous =
             page_info.pass_type == PagePassType::BOUNDARY &&
-            field_filter_ == nullptr &&
+            !page_info.needs_field_mask &&
             (filter == nullptr || filter->is_contiguous_time_filter());
         bool can_bulk = (page_info.pass_type == PagePassType::FULL_PASS ||
                          boundary_contiguous) &&
@@ -2588,7 +2542,7 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
             int64_t ts = times[page_time_cursor_];
             const uint32_t field_row = page_time_cursor_ - page_info.row_begin;
             const bool field_rejected =
-                field_filter_ != nullptr &&
+                page_info.needs_field_mask &&
                 !current_page_field_mask_.test(field_row);
             if (field_rejected ||
                 (boundary_filter && !filter->satisfy_start_end_time(ts, ts))) {
@@ -2666,7 +2620,6 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
         }
         current_page_plan_index_++;
         current_page_loaded_ = false;
-        current_page_field_mask_valid_ = false;
     }
     return E_NO_MORE_DATA;
 }
