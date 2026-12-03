@@ -59,6 +59,8 @@ it has a public `name` attribute.
 Use `tablet.remove_column(name)` to discard a column and its buffered values.
 `tablet.add_column(name, data_type)` appends a column with `None` in every row.
 Existing columns retain their types and values across both operations.
+`Tablet` stores column names in lowercase. You can use any capitalization
+when reading or writing a value by column name or removing a column.
 
 ## Table-Model Read
 

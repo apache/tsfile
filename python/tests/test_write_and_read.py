@@ -496,6 +496,27 @@ def test_tablet_remove_and_add_column_round_trip(tmp_path):
             assert not result.next()
 
 
+def test_tablet_added_mixed_case_column_round_trip(tmp_path):
+    path = str(tmp_path / "mixed_case_column.tsfile")
+    dtype = TSDataType.INT32
+    table = TableSchema(
+        "readings", [ColumnSchema("base", dtype), ColumnSchema("value", dtype)]
+    )
+    tablet = Tablet(["base"], [dtype], 1)
+    tablet.add_column("VaLuE", dtype)
+    tablet.add_timestamp(0, 1)
+    tablet.add_value_by_index(0, 0, 11)
+    tablet.add_value_by_index(1, 0, 42)
+
+    with TsFileTableWriter(path, table) as writer:
+        writer.write_table(tablet)
+    with TsFileReader(path) as reader:
+        with reader.query_table("readings", ["base", "value"], 1, 1) as result:
+            assert result.next()
+            assert result.get_value_by_name("base") == 11
+            assert result.get_value_by_name("value") == 42
+
+
 def test_table_writer_and_reader():
     table = TableSchema(
         "test_table",
