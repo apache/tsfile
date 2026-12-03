@@ -56,6 +56,10 @@ with TsFileTableWriter("data.tsfile", schema) as writer:
 `ColumnSchema` exposes `get_column_name()` and `get_data_type()`; do not assume
 it has a public `name` attribute.
 
+Use `tablet.remove_column(name)` to discard a column and its buffered values.
+`tablet.add_column(name, data_type)` appends a column with `None` in every row.
+Existing columns retain their types and values across both operations.
+
 ## Table-Model Read
 
 ```python

@@ -472,6 +472,30 @@ def test_tablet_write_and_read():
             os.remove("tablet_write_and_read.tsfile")
 
 
+def test_tablet_remove_and_add_column_round_trip(tmp_path):
+    path = str(tmp_path / "changed_columns.tsfile")
+    table = TableSchema(
+        "readings",
+        [ColumnSchema("b", TSDataType.INT32), ColumnSchema("c", TSDataType.INT32)],
+    )
+    tablet = Tablet(["a", "b"], [TSDataType.INT32, TSDataType.INT32], 1)
+    tablet.add_timestamp(0, 1)
+    tablet.add_value_by_name("a", 0, 11)
+    tablet.add_value_by_name("b", 0, 22)
+    tablet.remove_column("a")
+    tablet.add_column("c", TSDataType.INT32)
+
+    with TsFileTableWriter(path, table) as writer:
+        writer.write_table(tablet)
+
+    with TsFileReader(path) as reader:
+        with reader.query_table("readings", ["b", "c"], 1, 1) as result:
+            assert result.next()
+            assert result.get_value_by_name("b") == 22
+            assert result.is_null_by_name("c")
+            assert not result.next()
+
+
 def test_table_writer_and_reader():
     table = TableSchema(
         "test_table",
