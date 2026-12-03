@@ -171,6 +171,9 @@ public class BloomFilter {
    * #mightContainBatch}. Calls {@code onAbsent} with the device and each removed measurement
    * immediately after removal. Measurements left in the set may still be absent from the file.
    *
+   * <p>If the set contains {@code null}, this method treats it as absent, removes it, and calls
+   * {@code onAbsent.accept(device, null)}.
+   *
    * @param measurements a mutable set whose iterator supports removal
    * @param onAbsent receives each removal and must not modify the set
    * @throws NullPointerException if any argument is null
