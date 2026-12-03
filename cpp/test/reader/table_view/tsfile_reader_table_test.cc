@@ -359,8 +359,8 @@ TEST_P(TsFileTableReaderTimeFilterTest, QueryContinuesAfterEmptyPageInChunk) {
             // The second filter also checks exhaustion after two empty pages.
             ResultSet* raw_result = nullptr;
             ASSERT_EQ(executor.query(table_schema->get_table_name(), columns,
-                                     new TimeIn(selected_times, false), nullptr,
-                                     nullptr, raw_result),
+                                     new TimeIn(selected_times, false), 0, -1,
+                                     raw_result),
                       common::E_OK);
             std::unique_ptr<ResultSet> result(raw_result);
             ASSERT_NE(result, nullptr);
@@ -508,8 +508,8 @@ TEST_P(TsFileTableReaderTimeFilterTest, NotBetweenFullRangeReturnsNoRows) {
     ASSERT_EQ(executor.query(
                   table_schema->get_table_name(),
                   std::vector<std::string>{"s0", "s1"},
-                  new TimeBetween(min_time, max_time, /*not_between=*/true),
-                  nullptr, nullptr, 0, -1, result),
+                  new TimeBetween(min_time, max_time, /*not_between=*/true), 0,
+                  -1, result),
               common::E_OK);
     ASSERT_NE(nullptr, result);
     bool has_next = false;
@@ -587,9 +587,9 @@ TEST_P(TsFileTableReaderTimeFilterTest,
     const std::vector<std::string> query_columns{"v", "ghost", "w", "v"};
     auto collect_times = [&](Filter* time_filter, std::vector<int64_t>& times) {
         ResultSet* result = nullptr;
-        ASSERT_EQ(executor.query("t", query_columns, time_filter, nullptr,
-                                 nullptr, 0, -1, result),
-                  common::E_OK);
+        ASSERT_EQ(
+            executor.query("t", query_columns, time_filter, 0, -1, result),
+            common::E_OK);
         bool has_next = false;
         int ret = common::E_OK;
         while ((ret = result->next(has_next)) == common::E_OK && has_next) {

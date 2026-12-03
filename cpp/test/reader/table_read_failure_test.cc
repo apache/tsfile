@@ -195,10 +195,13 @@ class TableReadFailureTest
             reader.open(std::unique_ptr<storage::RandomAccessReadFile>(source)),
             common::E_OK);
         out.open_reads = source->reads;
-        storage::TagEq eq(1, "d0");
+        using storage::Expression;
+        auto eq = Expression::compare("id0", Expression::CompareOp::EQ,
+                                      Expression::Literal::string("d0"));
         storage::ResultSet* result = nullptr;
-        out.ret = reader.query("test", {"id0", "value"}, 0, INT64_MAX, result,
-                               filter ? &eq : nullptr, batch_size);
+        out.ret =
+            reader.query("test", {"id0", "value"}, 0, INT64_MAX, result,
+                         filter ? eq.get() : nullptr, nullptr, batch_size);
         if (out.ret == common::E_OK) {
             ASSERT_NE(result, nullptr);
             bool next = false;

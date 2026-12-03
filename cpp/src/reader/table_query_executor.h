@@ -72,22 +72,17 @@ class TableQueryExecutor {
         }
     }
     // FIELD filters apply to both aligned and non-aligned table devices.
-    // AlignedFieldFilter uses batch/page pruning where possible and otherwise
-    // evaluates merged rows. In the non-aligned path, candidate timestamps are
-    // the union of the projected and filter-referenced FIELD series; values
-    // absent at a candidate timestamp are NULL. OFFSET/LIMIT count accepted
-    // rows. A valid empty time range returns an empty result for either layout.
-    int query(const std::string& table_name,
-              const std::vector<std::string>& columns, Filter* time_filter,
-              Filter* tag_filter, Filter* field_filter, ResultSet*& ret_qds);
-    int query(const std::string& table_name,
-              const std::vector<std::string>& columns, Filter* time_filter,
-              Filter* tag_filter, Filter* field_filter, int offset, int limit,
-              ResultSet*& ret_qds);
+    // AlignedFieldFilter uses chunk and page pruning where possible and
+    // otherwise evaluates merged rows. In the non-aligned path, candidate
+    // timestamps are the union of the projected and filter-referenced FIELD
+    // series; values absent at a candidate timestamp are NULL. OFFSET/LIMIT
+    // count accepted rows. A valid empty time range returns an empty result for
+    // either layout.
     int query(const std::string& table_name,
               const std::vector<std::string>& columns, Filter* time_filter,
               int offset, int limit, ResultSet*& result,
-              const Expression* tag_filter, const Expression* field_filter);
+              const Expression* tag_filter = nullptr,
+              const Expression* field_filter = nullptr);
     int query_on_tree(const std::vector<std::shared_ptr<IDeviceID>>& devices,
                       const std::vector<std::string>& tag_columns,
                       const std::vector<std::string>& field_columns,
@@ -95,11 +90,6 @@ class TableQueryExecutor {
     void destroy_query_data_set(ResultSet* qds);
 
    private:
-    template <typename Tag, typename Field>
-    int query_impl(const std::string& table_name,
-                   const std::vector<std::string>& columns, Filter* time_filter,
-                   Tag tag_filter, Field field_filter, int offset, int limit,
-                   ResultSet*& result);
     IMetadataQuerier* meta_data_querier_;
     TsFileIOReader* tsfile_io_reader_;
     TableQueryOrdering table_query_ordering_;

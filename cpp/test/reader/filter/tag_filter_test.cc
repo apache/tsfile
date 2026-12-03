@@ -492,6 +492,15 @@ TEST_F(TagFilterTest, LogicalOperatorsUseSegmentOverloadForChildren) {
     EXPECT_FALSE(negated.satisfyRow(0, segments));
 }
 
+TEST_F(TagFilterTest, RejectsNonStringTagColumnAtBinding) {
+    TableSchema schema("t",
+                       {{"id", common::INT64, common::ColumnCategory::TAG}});
+    std::unique_ptr<TagFilter> bound;
+    EXPECT_EQ(common::E_NOT_SUPPORT,
+              TagFilter::bind(*E::is_null("id"), schema, bound));
+    EXPECT_EQ(nullptr, bound);
+}
+
 TEST_F(TagFilterTest, SameNotExpressionPreservesTagAndFieldNullSemantics) {
     using Field = AlignedFieldFilter;
     auto predicate =

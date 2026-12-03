@@ -1242,7 +1242,8 @@ int AlignedChunkReader::get_next_page(TsBlock* ret_tsblock,
 // ══════════════════════════════════════════════════════════════════════════
 
 int AlignedChunkReader::load_by_aligned_meta_multi(
-    ChunkMeta* time_chunk_meta, const std::vector<ChunkMeta*>& value_metas) {
+    ChunkMeta* time_chunk_meta, const std::vector<ChunkMeta*>& value_metas,
+    bool field_all_match) {
     int ret = E_OK;
     multi_value_mode_ = true;
     time_chunk_meta_ = time_chunk_meta;
@@ -1253,6 +1254,8 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
     page_all_times_.clear();
     page_time_count_ = 0;
     page_time_cursor_ = 0;
+
+    chunk_field_all_match_ = field_all_match;
 
     // ── Load time chunk header ──
     file_data_time_buf_size_ = 1024;
@@ -1648,8 +1651,8 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         }
 
         bool field_page_skip = false;
-        bool field_all_match = false;
-        if (field_filter_ != nullptr) {
+        bool field_all_match = chunk_field_all_match_;
+        if (field_filter_ && !field_all_match) {
             std::map<std::string, Statistic*> field_statistics;
             for (uint32_t c = 0; c < num_cols; ++c) {
                 auto* col = value_columns_[c];
@@ -1661,11 +1664,11 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
                 cur_time_page_header_.statistic_ != nullptr
                     ? cur_time_page_header_.statistic_->count_
                     : 0;
+            const auto match =
+                field_filter_->classify(field_statistics, row_count);
             field_page_skip =
-                !field_filter_->may_match(field_statistics, row_count);
-            field_all_match =
-                !field_page_skip &&
-                field_filter_->all_match(field_statistics, row_count);
+                match == AlignedFieldFilter::StatisticsMatch::None;
+            field_all_match = match == AlignedFieldFilter::StatisticsMatch::All;
         }
 
         Statistic* stat = cur_time_page_header_.statistic_;

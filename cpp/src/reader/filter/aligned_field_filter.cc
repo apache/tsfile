@@ -98,9 +98,9 @@ bool range_matches(T min, T max, T literal, Op op, bool all, bool no_nulls) {
 }
 
 template <typename S, typename T>
-bool page_comparison(const S& stat, const Expression& leaf, bool negated,
-                     bool all, bool no_nulls, common::TSDataType type,
-                     T Literal::*member) {
+bool statistics_comparison(const S& stat, const Expression& leaf, bool negated,
+                           bool all, bool no_nulls, common::TSDataType type,
+                           T Literal::*member) {
     return matches_comparison(
         leaf, negated, [&](Op op, const Literal& literal, bool invert) {
             if (literal.type != type) return !all;
@@ -114,19 +114,19 @@ bool page_comparison(const S& stat, const Expression& leaf, bool negated,
         });
 }
 
-bool page_matches(const Expression& expr,
-                  const std::map<std::string, Statistic*>& statistics,
-                  int64_t rows, bool all, bool negated) {
+bool statistics_match(const Expression& expr,
+                      const std::map<std::string, Statistic*>& statistics,
+                      int64_t rows, bool all, bool negated) {
     if (expr.type_ == NOT)
-        return page_matches(*expr.left_, statistics, rows, all, !negated);
+        return statistics_match(*expr.left_, statistics, rows, all, !negated);
     if (expr.type_ == AND_EXPR || expr.type_ == OR_EXPR) {
         const bool lhs =
-            page_matches(*expr.left_, statistics, rows, all, negated);
+            statistics_match(*expr.left_, statistics, rows, all, negated);
         if ((expr.type_ == AND_EXPR) != negated)
-            return lhs &&
-                   page_matches(*expr.right_, statistics, rows, all, negated);
+            return lhs && statistics_match(*expr.right_, statistics, rows, all,
+                                           negated);
         return lhs ||
-               page_matches(*expr.right_, statistics, rows, all, negated);
+               statistics_match(*expr.right_, statistics, rows, all, negated);
     }
     const auto it = statistics.find(expr.operand_->reference);
     if (it == statistics.end() || !it->second) return !all;
@@ -140,20 +140,20 @@ bool page_matches(const Expression& expr,
     }
     if (stat->count_ == 0 || (all && !no_nulls)) return false;
     if (auto* typed = dynamic_cast<const Int32Statistic*>(stat))
-        return page_comparison(*typed, expr, negated, all, no_nulls,
-                               common::INT32, &Literal::int32_value);
+        return statistics_comparison(*typed, expr, negated, all, no_nulls,
+                                     common::INT32, &Literal::int32_value);
     if (auto* typed = dynamic_cast<const Int64Statistic*>(stat))
-        return page_comparison(*typed, expr, negated, all, no_nulls,
-                               common::INT64, &Literal::int64_value);
+        return statistics_comparison(*typed, expr, negated, all, no_nulls,
+                                     common::INT64, &Literal::int64_value);
     if (auto* typed = dynamic_cast<const FloatStatistic*>(stat)) {
         if (has_nan_statistics(*typed)) return !all;
-        return page_comparison(*typed, expr, negated, all, no_nulls,
-                               common::FLOAT, &Literal::float_value);
+        return statistics_comparison(*typed, expr, negated, all, no_nulls,
+                                     common::FLOAT, &Literal::float_value);
     }
     if (auto* typed = dynamic_cast<const DoubleStatistic*>(stat)) {
         if (has_nan_statistics(*typed)) return !all;
-        return page_comparison(*typed, expr, negated, all, no_nulls,
-                               common::DOUBLE, &Literal::double_value);
+        return statistics_comparison(*typed, expr, negated, all, no_nulls,
+                                     common::DOUBLE, &Literal::double_value);
     }
     return !all;
 }
@@ -361,15 +361,16 @@ int evaluate_leaf(const Expression& expr, common::TsBlock& block,
 
 }  // namespace
 
-bool AlignedFieldFilter::may_match(
+AlignedFieldFilter::StatisticsMatch AlignedFieldFilter::classify(
     const std::map<std::string, Statistic*>& statistics, int64_t rows) const {
-    return page_matches(*expression_, statistics, rows, false, false);
+    if (!statistics_match(*expression_, statistics, rows, false, false))
+        return StatisticsMatch::None;
+    if (rows > 0 &&
+        statistics_match(*expression_, statistics, rows, true, false))
+        return StatisticsMatch::All;
+    return StatisticsMatch::Possible;
 }
-bool AlignedFieldFilter::all_match(
-    const std::map<std::string, Statistic*>& statistics, int64_t rows) const {
-    return rows > 0 &&
-           page_matches(*expression_, statistics, rows, true, false);
-}
+
 int AlignedFieldFilter::evaluate_row(const std::vector<Field*>& fields,
                                      bool& accepted) const {
     return matches_row(*expression_, fields, accepted, false);

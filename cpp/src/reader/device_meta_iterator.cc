@@ -121,11 +121,9 @@ int DeviceMetaIterator::load_leaf_device(MetaIndexNode* meta_index_node) {
     const auto& leaf_children = meta_index_node->children_;
     for (size_t i = 0; i < leaf_children.size(); i++) {
         std::shared_ptr<IMetaIndexEntry> child = leaf_children[i];
-        if (id_filter_ != nullptr) {
-            if (!id_filter_->satisfyRow(
-                    0, child->get_device_id()->get_segments())) {
-                continue;
-            }
+        if (id_filter_ &&
+            !id_filter_->satisfyRow(child->get_device_id()->get_segments())) {
+            continue;
         }
         int64_t start_offset = child->get_offset();
         int64_t end_offset = i + 1 < leaf_children.size()
@@ -171,8 +169,7 @@ int DeviceMetaIterator::load_internal_node(MetaIndexNode* meta_index_node) {
 void DeviceMetaIterator::try_setup_direct_lookup(MetaIndexNode* root_node) {
     if (id_filter_ == nullptr || root_node == nullptr) return;
 
-    const auto* tag = dynamic_cast<const TagFilter*>(id_filter_);
-    const auto* segment = tag ? tag->exact_device_id_segment() : nullptr;
+    const auto* segment = id_filter_->exact_device_id_segment();
     if (!segment) return;
 
     if (root_node->children_.empty()) return;

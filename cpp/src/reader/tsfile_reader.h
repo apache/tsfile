@@ -112,39 +112,17 @@ class TsFileReader {
               const std::vector<std::string>& columns_names, int64_t start_time,
               int64_t end_time, ResultSet*& result_set, int batch_size = -1);
 
-    /**
-     * @brief query the tsfile by the table name, columns names, start time
-     * and end time, tag filter. this method is used to query the tsfile by the
-     * table model.
-     *
-     * @param [in] table_name the table name
-     * @param [in] columns_names the columns names
-     * @param [in] start_time the start time
-     * @param [in] end_time the end time
-     * @param [in] tag_filter the tag filter
-     * @param [out] result_set the result set
-     */
-    int query(const std::string& table_name,
-              const std::vector<std::string>& columns_names, int64_t start_time,
-              int64_t end_time, ResultSet*& result_set, Filter* tag_filter,
-              int batch_size = 0);
-
-    int query(const std::string& table_name,
-              const std::vector<std::string>& columns_names, int64_t start_time,
-              int64_t end_time, int offset, int limit, ResultSet*& result_set,
-              Filter* tag_filter = nullptr, int batch_size = 0);
-
     // Each expression may be null. The result owns its query-time bindings.
     int query(const std::string& table_name,
               const std::vector<std::string>& columns, int64_t start_time,
               int64_t end_time, ResultSet*& result_set,
-              const Expression* tag_filter, const Expression* field_filter,
-              int batch_size = 0);
+              const Expression* tag_filter,
+              const Expression* field_filter = nullptr, int batch_size = 0);
     int query(const std::string& table_name,
               const std::vector<std::string>& columns, int64_t start_time,
               int64_t end_time, int offset, int limit, ResultSet*& result_set,
-              const Expression* tag_filter, const Expression* field_filter,
-              int batch_size = 0);
+              const Expression* tag_filter = nullptr,
+              const Expression* field_filter = nullptr, int batch_size = 0);
 
     /**
      * @brief Query tree-model time series by row with offset and limit.
@@ -180,7 +158,8 @@ class TsFileReader {
      * @param [out] prepared the prepared series
      */
     int prepare_table_series(const std::string& table_name,
-                             const std::string& column_name, Filter* tag_filter,
+                             const std::string& column_name,
+                             const Expression* tag_filter,
                              std::shared_ptr<PreparedSeries>& prepared);
     int query_prepared(const std::shared_ptr<PreparedSeries>& prepared,
                        int64_t start_time, int64_t end_time, int offset,
@@ -209,14 +188,10 @@ class TsFileReader {
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int queryByRow(const std::string& table_name,
-                   const std::vector<std::string>& column_names, int offset,
-                   int limit, ResultSet*& result_set,
-                   Filter* tag_filter = nullptr, int batch_size = 0);
-
-    int queryByRow(const std::string& table_name,
                    const std::vector<std::string>& columns, int offset,
                    int limit, ResultSet*& result_set,
-                   const Expression* tag_filter, const Expression* field_filter,
+                   const Expression* tag_filter = nullptr,
+                   const Expression* field_filter = nullptr,
                    int batch_size = 0);
 
     // Expressions are borrowed for query preparation; the result owns its

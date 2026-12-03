@@ -16,8 +16,6 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-#include "reader/filter/table_field_filter.h"
-
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -47,123 +45,6 @@
 namespace {
 using namespace common;
 using namespace storage;
-using Predicate = std::function<int(const TableFieldRow&, bool&)>;
-
-class RowPredicate : public TableFieldFilter {
-   public:
-    explicit RowPredicate(Predicate predicate) : predicate_(predicate) {}
-    int satisfy_row(const TableFieldRow& row, bool& accepted) const override {
-        return predicate_(row, accepted);
-    }
-
-   private:
-    Predicate predicate_;
-};
-
-class LegacyPredicate : public Filter {
-   public:
-    int calls = 0;
-    int64_t time = 0;
-    int64_t number = 0;
-    std::string bytes;
-    bool accept = true;
-    bool satisfy(int64_t timestamp, int64_t value) override {
-        ++calls;
-        time = timestamp;
-        number = value;
-        return accept;
-    }
-    bool satisfy(int64_t timestamp, String value) override {
-        ++calls;
-        time = timestamp;
-        bytes.assign(value.buf_, value.len_);
-        return accept;
-    }
-};
-
-TEST(TableFieldFilterValueTest, LegacyDispatchPreservesTypesAndBytes) {
-    LegacyPredicate filter;
-    bool accepted = false;
-    const int64_t timestamp = INT64_C(1099511627776);
-    const std::string name = "v";
-    const bool flag = true;
-    const int32_t small = -123;
-    const int64_t large = INT64_MIN;
-    for (TSDataType type : {BOOLEAN, INT32, DATE, INT64, TIMESTAMP}) {
-        const char* value = type == BOOLEAN
-                                ? reinterpret_cast<const char*>(&flag)
-                            : type == INT32 || type == DATE
-                                ? reinterpret_cast<const char*>(&small)
-                                : reinterpret_cast<const char*>(&large);
-        const uint32_t size = type == BOOLEAN                 ? sizeof(flag)
-                              : type == INT32 || type == DATE ? sizeof(small)
-                                                              : sizeof(large);
-        std::vector<TableFieldValue> fields{{name, type, value, size}};
-        EXPECT_EQ(
-            evaluate_table_field_filter(filter, {timestamp, fields}, accepted),
-            E_OK);
-        EXPECT_TRUE(accepted);
-        EXPECT_EQ(filter.time, timestamp);
-        EXPECT_EQ(filter.number, type == BOOLEAN                 ? 1
-                                 : type == INT32 || type == DATE ? small
-                                                                 : large);
-        fields[0].size = 0;
-        EXPECT_EQ(
-            evaluate_table_field_filter(filter, {timestamp, fields}, accepted),
-            E_DECODE_ERR);
-        EXPECT_FALSE(accepted);
-    }
-    for (TSDataType type : {STRING, TEXT, BLOB}) {
-        const std::string bytes("a\0b", 3);
-        std::vector<TableFieldValue> fields{{name, type, bytes.data(), 3}};
-        EXPECT_EQ(
-            evaluate_table_field_filter(filter, {timestamp, fields}, accepted),
-            E_OK);
-        EXPECT_EQ(filter.bytes, bytes);
-        fields[0].size = 0;
-        EXPECT_EQ(
-            evaluate_table_field_filter(filter, {timestamp, fields}, accepted),
-            E_OK);
-        EXPECT_TRUE(filter.bytes.empty());
-    }
-}
-
-TEST(TableFieldFilterValueTest, InvalidLegacyShapesAndSafeGetters) {
-    LegacyPredicate filter;
-    bool accepted = true;
-    const std::string name = "v";
-    int64_t number = 42;
-    std::vector<TableFieldValue> fields{{name, INT64, nullptr, 8}};
-    EXPECT_EQ(evaluate_table_field_filter(filter, {0, fields}, accepted), E_OK);
-    EXPECT_FALSE(accepted);
-    EXPECT_EQ(filter.calls, 0);
-    int64_t output = 7;
-    EXPECT_FALSE(fields[0].get(output));
-    fields[0].data = reinterpret_cast<const char*>(&number);
-    EXPECT_TRUE(fields[0].get(output));
-    EXPECT_EQ(output, 42);
-    float wrong_type = 0;
-    EXPECT_FALSE(fields[0].get(wrong_type));
-    fields[0].size = sizeof(int32_t);
-    int32_t truncated = 0;
-    EXPECT_FALSE(fields[0].get(truncated));
-    fields[0].type = DOUBLE;
-    EXPECT_FALSE(fields[0].get(wrong_type));
-    fields[0].type = FLOAT;
-    EXPECT_EQ(evaluate_table_field_filter(filter, {0, fields}, accepted),
-              E_NOT_SUPPORT);
-    fields.clear();
-    EXPECT_EQ(evaluate_table_field_filter(filter, {0, fields}, accepted),
-              E_NOT_SUPPORT);
-    fields.push_back({name, INT64, nullptr, 0});
-    fields.push_back({name, INT64, nullptr, 0});
-    EXPECT_EQ(evaluate_table_field_filter(filter, {0, fields}, accepted),
-              E_NOT_SUPPORT);
-    EXPECT_EQ((TableFieldRow{0, fields}).find("absent"), nullptr);
-}
-
-// A small page and explicit flush force rejection/acceptance at page and
-// chunk boundaries. Both devices contain sparse NULLs and binary values.
 class TableFieldFilterTest
     : public ::testing::TestWithParam<std::tuple<bool, int>> {
    protected:
@@ -268,30 +149,17 @@ class TableFieldFilterTest
     }
     std::vector<int64_t> scan_field(const std::vector<std::string>& columns,
                                     Expression::Ptr expr, int offset = 0,
-                                    int limit = -1, Filter* time = nullptr) {
+                                    int limit = -1, Filter* time = nullptr,
+                                    const Expression* tag = nullptr) {
         LocalRandomAccessReadFile file;
         EXPECT_EQ(file.open(filename_), E_OK);
         TableQueryExecutor executor(&file, std::get<1>(GetParam()));
         ResultSet* result = nullptr;
-        EXPECT_EQ(executor.query("t", columns, time, offset, limit, result,
-                                 nullptr, expr.get()),
+        EXPECT_EQ(executor.query("t", columns, time, offset, limit, result, tag,
+                                 expr.get()),
                   E_OK);
         return read_times(executor, result, E_OK);
     }
-    std::vector<int64_t> scan(const std::vector<std::string>& columns,
-                              Filter* filter, int offset = 0, int limit = -1,
-                              Filter* time = nullptr, Filter* tag = nullptr,
-                              int expected_error = E_OK) {
-        LocalRandomAccessReadFile file;
-        EXPECT_EQ(file.open(filename_), E_OK);
-        TableQueryExecutor executor(&file, std::get<1>(GetParam()));
-        ResultSet* result = nullptr;
-        EXPECT_EQ(executor.query("t", columns, time, tag, filter, offset, limit,
-                                 result),
-                  E_OK);
-        return read_times(executor, result, expected_error);
-    }
-
     std::vector<int64_t> read_times(TableQueryExecutor& executor,
                                     ResultSet* result, int expected_error) {
         std::vector<int64_t> times;
@@ -515,277 +383,54 @@ TEST_P(TableFieldFilterTest, AlignedBatchFilterSupportsStringLiterals) {
               expected([](int t) { return t % 2 == 1; }));
 }
 
-TEST_P(TableFieldFilterTest, NullTrueFalseAndRejectWholePages) {
-    EXPECT_EQ(scan({"v"}, nullptr), expected([](int) { return true; }));
-    for (bool accept : {false, true}) {
-        int calls = 0;
-        auto* filter = new RowPredicate([&](const TableFieldRow&, bool& ok) {
-            ++calls;
-            ok = accept;
-            return E_OK;
-        });
-        EXPECT_EQ(scan({"v"}, filter),
-                  expected([accept](int) { return accept; }));
-        EXPECT_EQ(calls, 28);
-    }
-    int calls = 0;
-    EXPECT_EQ(
-        scan({"v"}, new RowPredicate([&](const TableFieldRow& row, bool& ok) {
-                 ++calls;
-                 ok = row.timestamp >= base_ + 10;
-                 return E_OK;
-             })),
-        expected([](int t) { return t >= 10; }));
-    EXPECT_EQ(calls, 28);
-    // Preserve the original ordinary Filter callback as well.
-    auto* reject = new LegacyPredicate();
-    reject->accept = false;
-    EXPECT_TRUE(scan({"v"}, reject).empty());
-    EXPECT_EQ(scan({"v"}, new LegacyPredicate()),
-              expected([](int) { return true; }));
-}
-
-TEST_P(TableFieldFilterTest, TypedRowsPreserveNullsFloatsBinaryAndTimestamp) {
-    int calls = 0;
-    const std::vector<std::string> columns{"id",   "v",    "i",     "flag",
-                                           "f",    "d",    "s",     "text",
-                                           "blob", "date", "stamp", "v"};
-    auto* filter = new RowPredicate([&](const TableFieldRow& row, bool& ok) {
-        ++calls;
-        const int t = int(row.timestamp - base_);
-        EXPECT_EQ(row.fields.size(),
-                  10u);  // Duplicate projections are one FIELD.
-        EXPECT_EQ(row.find("id"), nullptr);
-        int64_t v = 0, stamp = 0;
-        EXPECT_TRUE(row.find("v")->get(v));
-        EXPECT_TRUE(v == t || v == 100 + t);
-        EXPECT_TRUE(row.find("stamp")->get(stamp));
-        EXPECT_EQ(stamp, -row.timestamp);
-        const auto* i = row.find("i");
-        EXPECT_EQ(i->is_null(), t % 3 == 0);
-        int32_t integer = 0;
-        EXPECT_EQ(i->get(integer), t % 3 != 0);
-        if (!i->is_null()) EXPECT_EQ(integer, -t);
-        float f = 0;
-        double d = 0;
-        bool flag = false;
-        int32_t date = 0;
-        EXPECT_TRUE(row.find("f")->get(f));
-        EXPECT_EQ(f, float(t) + 0.25f);
-        EXPECT_TRUE(row.find("d")->get(d));
-        EXPECT_EQ(d, -double(t) - 0.5);
-        EXPECT_TRUE(row.find("flag")->get(flag));
-        EXPECT_EQ(flag, bool(t % 2));
-        EXPECT_TRUE(row.find("date")->get(date));
-        EXPECT_EQ(date, 20260101 + t);
-        for (const std::string& name : {"s", "text", "blob"}) {
-            const auto* value = row.find(name);
-            EXPECT_FALSE(value->is_null());
-            EXPECT_EQ(std::string(value->data, value->size),
-                      t % 2 ? std::string("a\0b", 3) : std::string());
-        }
-        ok = i->is_null() || (v % 2 == 0 && f > 4);
-        return E_OK;
-    });
-    EXPECT_EQ(scan(columns, filter), expected([](int t) {
-                  return t % 3 == 0 || (t % 2 == 0 && t >= 4);
-              }));
-    EXPECT_EQ(calls, 28);
-}
-
-TEST_P(TableFieldFilterTest, OffsetLimitApplyAfterFilterAcrossDevices) {
-    auto all = expected([](int t) { return t % 2 == 1; });
-    for (int offset : {0, 3, 8, 20}) {
-        for (int limit : {0, 1, 5, -1}) {
-            auto begin = all.begin() + std::min<size_t>(offset, all.size());
-            auto end = limit < 0
-                           ? all.end()
-                           : begin + std::min<size_t>(limit, all.end() - begin);
-            std::vector<int64_t> wanted(begin, end);
-            EXPECT_EQ(
-                scan({"v"},
-                     new RowPredicate([](const TableFieldRow& row, bool& ok) {
-                         int64_t v = 0;
-                         row.find("v")->get(v);
-                         ok = v % 2 == 1;
-                         return E_OK;
-                     }),
-                     offset, limit),
-                wanted);
-        }
-    }
-}
-
 TEST_P(TableFieldFilterTest, TimeAndTagFiltersComposeWithFieldFilter) {
-    auto* time = TimeFilter::gt_eq(base_ + 5);
-    TagEq tag(1, "d1");
-    EXPECT_EQ(scan({"id", "v"},
-                   new RowPredicate([](const TableFieldRow& row, bool& ok) {
-                       int64_t v = 0;
-                       row.find("v")->get(v);
-                       ok = v >= 100 && v % 2 == 0;
-                       return E_OK;
-                   }),
-                   1, 3, time, &tag),
+    auto tag = Expression::compare("id", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("d1"));
+    auto field = Expression::compare("flag", Expression::CompareOp::EQ,
+                                     Expression::Literal::boolean(false));
+    EXPECT_EQ(scan_field({"id", "v"}, std::move(field), 1, 3,
+                         TimeFilter::gt_eq(base_ + 5), tag.get()),
               std::vector<int64_t>({base_ + 8, base_ + 10, base_ + 12}));
 }
 
-TEST_P(TableFieldFilterTest, CallbackErrorsAreTerminal) {
-    int calls = 0;
-    auto* filter = new RowPredicate([&](const TableFieldRow&, bool& ok) {
-        ok = true;
-        return ++calls == 5 ? E_DECODE_ERR : E_OK;
-    });
-    scan({"v"}, filter, 0, -1, nullptr, nullptr, E_DECODE_ERR);
-    EXPECT_EQ(calls, 5);
-    scan({"f"}, new LegacyPredicate(), 0, -1, nullptr, nullptr, E_NOT_SUPPORT);
-    scan({"v", "i"}, new LegacyPredicate(), 0, -1, nullptr, nullptr,
-         E_NOT_SUPPORT);
-}
-
-TEST_P(TableFieldFilterTest, LegacyNullAndAllIntegerStringTypes) {
-    EXPECT_EQ(scan({"i"}, new LegacyPredicate()),
-              expected([](int t) { return t % 3 != 0; }));
-    for (const std::string& name :
-         {"flag", "date", "stamp", "s", "text", "blob"})
-        EXPECT_EQ(scan({name}, new LegacyPredicate()),
-                  expected([](int) { return true; }));
-}
-
-TEST_P(TableFieldFilterTest, AllNullFieldDoesNotSuppressOtherFields) {
-    int calls = 0;
-    EXPECT_EQ(scan({"v", "empty"},
-                   new RowPredicate([&](const TableFieldRow& row, bool& ok) {
-                       ++calls;
-                       const auto* empty = row.find("empty");
-                       EXPECT_NE(empty, nullptr);
-                       if (!empty) return E_DECODE_ERR;
-                       EXPECT_EQ(empty->type, INT64);
-                       EXPECT_TRUE(empty->is_null());
-                       int64_t v = 0;
-                       EXPECT_TRUE(row.find("v")->get(v));
-                       ok = v % 2 == 0;
-                       return E_OK;
-                   })),
-              expected([](int t) { return t % 2 == 0; }));
-    EXPECT_EQ(calls, 28);
-}
-
-TEST_P(TableFieldFilterTest, TimeOnlyRowsDoNotInventFieldValues) {
-    int calls = 0;
-    EXPECT_EQ(
-        scan({"id"}, new RowPredicate([&](const TableFieldRow& row, bool& ok) {
-                 ++calls;
-                 EXPECT_TRUE(row.fields.empty());
-                 EXPECT_EQ(row.find("v"), nullptr);
-                 ok = row.timestamp >= base_ + 10;
-                 return E_OK;
-             })),
-        expected([](int t) { return t >= 10; }));
-    EXPECT_EQ(calls, 28);
-}
-
 TEST_P(TableFieldFilterTest, NullRowsOutsideValueStatisticsReachPredicate) {
-    int calls = 0;
-    auto* filter = new RowPredicate([&](const TableFieldRow& row, bool& ok) {
-        ++calls;
-        const auto* field = row.find("tail_null");
-        EXPECT_NE(field, nullptr);
-        ok = field != nullptr && field->is_null();
-        return E_OK;
-    });
-    // Each page starts with one non-NULL value followed by NULLs. The first
-    // value page has range [base, base], but its time page includes base+1/2.
-    EXPECT_EQ(scan({"tail_null"}, filter, 0, -1,
-                   TimeFilter::between(base_ + 1, base_ + 2, false)),
+    EXPECT_EQ(scan_field({"tail_null"}, Expression::is_null("tail_null"), 0, -1,
+                         TimeFilter::between(base_ + 1, base_ + 2, false)),
               expected([](int t) { return t == 1 || t == 2; }));
-    EXPECT_EQ(calls, 4);
 }
 
-TEST_P(TableFieldFilterTest, NullBooleanRowsRespectTimeBeforeFieldAndOffset) {
-    for (int offset : {0, 1}) {
-        int calls = 0;
-        auto* filter =
-            new RowPredicate([&](const TableFieldRow& row, bool& ok) {
-                ++calls;
-                EXPECT_GE(row.timestamp, base_ + 1);
-                EXPECT_LE(row.timestamp, base_ + 2);
-                bool value = false;
-                const auto* field = row.find("nullable_flag");
-                EXPECT_NE(field, nullptr);
-                EXPECT_TRUE(field != nullptr && field->get(value));
-                ok = true;
-                return E_OK;
-            });
-        std::vector<int64_t> wanted =
-            offset == 0 ? expected([](int t) { return t == 1 || t == 2; })
-                        : std::vector<int64_t>{base_ + 2, base_ + 1};
-        EXPECT_EQ(scan({"nullable_flag"}, filter, offset, offset == 0 ? -1 : 2,
-                       TimeFilter::between(base_ + 1, base_ + 2, false)),
-                  wanted);
-        EXPECT_GE(calls, int(wanted.size()));
+TEST_P(TableFieldFilterTest,
+       TypedFieldsSupportFilterOnlyAndDuplicateProjection) {
+    using Op = Expression::CompareOp;
+    using Literal = Expression::Literal;
+    for (const auto& name : {"s", "text", "blob"}) {
+        auto predicate = Expression::and_filter(
+            Expression::compare(name, Op::EQ,
+                                Literal::string(std::string("a\0b", 3))),
+            Expression::and_filter(
+                Expression::compare("d", Op::LE, Literal::float64(-4.5)),
+                Expression::compare("f", Op::LT, Literal::float32(10.25f))));
+        EXPECT_EQ(scan_field({"v", "v"}, std::move(predicate)),
+                  expected([](int t) { return t % 2 && t >= 4 && t < 10; }));
     }
+    auto date = Expression::compare("date", Op::GE, Literal::int32(20260105));
+    auto stamp =
+        Expression::compare("stamp", Op::GE, Literal::int64(-base_ - 9));
+    EXPECT_EQ(scan_field({"id"}, Expression::and_filter(std::move(date),
+                                                        std::move(stamp))),
+              expected([](int t) { return t >= 4 && t <= 9; }));
 }
 
-TEST_P(TableFieldFilterTest, OnlyAllNullFieldStillSuppliesTimestampRows) {
-    for (bool accept : {true, false}) {
-        int calls = 0;
-        auto* filter =
-            new RowPredicate([&](const TableFieldRow& row, bool& ok) {
-                ++calls;
-                EXPECT_EQ(row.fields.size(), 1u);
-                const auto* empty = row.find("empty");
-                EXPECT_NE(empty, nullptr);
-                if (!empty) return E_DECODE_ERR;
-                EXPECT_EQ(empty->type, INT64);
-                EXPECT_TRUE(empty->is_null());
-                ok = accept && empty->is_null();
-                return E_OK;
-            });
-        EXPECT_EQ(scan({"empty"}, filter),
-                  expected([accept](int) { return accept; }));
-        EXPECT_EQ(calls, 28);
-    }
-    // Legacy value predicates reject NULL instead of receiving a made-up 0.
-    EXPECT_TRUE(scan({"empty"}, new LegacyPredicate()).empty());
-}
-
-TEST_P(TableFieldFilterTest, NullOnlyChunkInTimeRangeReachesPredicate) {
-    int calls = 0;
-    auto predicate = [&calls]() -> Filter* {
-        return new RowPredicate([&calls](const TableFieldRow& row, bool& ok) {
-            ++calls;
-            const auto* field = row.find("chunk_null");
-            ok = field != nullptr && field->is_null();
-            return E_OK;
-        });
-    };
-    EXPECT_EQ(scan({"chunk_null"}, predicate()),
+TEST_P(TableFieldFilterTest, NullOnlyChunksAndAcceptedRowPagination) {
+    EXPECT_EQ(scan_field({"chunk_null"}, Expression::is_null("chunk_null")),
               expected([](int t) { return t >= 7; }));
-    EXPECT_EQ(calls, 28);
-    calls = 0;
-    EXPECT_EQ(scan({"chunk_null"}, predicate(), 0, -1,
-                   TimeFilter::between(base_ + 7, base_ + 13, false)),
-              expected([](int t) { return t >= 7; }));
-    EXPECT_EQ(calls, 14);
-}
-
-TEST_P(TableFieldFilterTest, AllNullProjectionAppliesTimeOffsetLimit) {
-    auto predicate = []() -> Filter* {
-        return new RowPredicate([](const TableFieldRow& row, bool& ok) {
-            const auto* field = row.find("empty");
-            ok = field != nullptr && field->is_null();
-            return E_OK;
-        });
-    };
-    EXPECT_EQ(scan({"empty"}, predicate(), 15, 2),
+    EXPECT_EQ(scan_field({"empty"}, Expression::is_null("empty"), 15, 2),
               std::vector<int64_t>({base_ + 1, base_ + 2}));
-    EXPECT_EQ(scan({"empty"}, predicate(), 1, 2,
-                   TimeFilter::between(base_ + 1, base_ + 2, false)),
+    EXPECT_EQ(scan_field({"empty"}, Expression::is_null("empty"), 1, 2,
+                         TimeFilter::between(base_ + 1, base_ + 2, false)),
               std::vector<int64_t>({base_ + 2, base_ + 1}));
-    EXPECT_TRUE(scan({"empty"}, predicate(), 0, -1,
-                     TimeFilter::between(base_ + 20, base_ + 21, false))
-                    .empty());
+    EXPECT_TRUE(
+        scan_field({"empty"}, Expression::is_not_null("empty")).empty());
 }
 
 INSTANTIATE_TEST_SUITE_P(RowAndBatchParallelModes, TableFieldFilterTest,

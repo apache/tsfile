@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "file/tsfile_io_reader.h"
-#include "reader/expression.h"
+#include "reader/filter/tag_filter.h"
 
 namespace storage {
 
@@ -33,7 +33,7 @@ class DeviceMetaIterator {
    public:
     explicit DeviceMetaIterator(TsFileIOReader* io_reader,
                                 MetaIndexNode* meat_index_node,
-                                const Filter* id_filter)
+                                const TagFilter* id_filter)
         : io_reader_(io_reader),
           id_filter_(id_filter),
           should_split_device_name(false),
@@ -49,7 +49,7 @@ class DeviceMetaIterator {
 
     DeviceMetaIterator(TsFileIOReader* io_reader,
                        const std::vector<MetaIndexNode*>& meta_index_node_list,
-                       const Filter* id_filter)
+                       const TagFilter* id_filter)
         : io_reader_(io_reader),
           id_filter_(id_filter),
           direct_lookup_done_(false) {
@@ -82,7 +82,7 @@ class DeviceMetaIterator {
     std::queue<std::pair<MetaIndexNode*, bool>> meta_index_nodes_;
     std::queue<std::pair<std::shared_ptr<IDeviceID>, MetaIndexNode*>>
         result_cache_;
-    const Filter* id_filter_;
+    const TagFilter* id_filter_;
     common::PageArena pa_;
     bool should_split_device_name;
 

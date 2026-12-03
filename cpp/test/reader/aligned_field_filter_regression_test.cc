@@ -1045,8 +1045,7 @@ TEST_P(AlignedFieldFilterRegressionTest, UnusableTsBlockCapacityReportsError) {
     ASSERT_EQ(file.open(filename_), E_OK);
     TableQueryExecutor executor(&file, std::get<1>(GetParam()));
     ResultSet* result = nullptr;
-    int ret = executor.query("t", {"v", "ghost"}, nullptr, nullptr, nullptr, 0,
-                             -1, result);
+    int ret = executor.query("t", {"v", "ghost"}, nullptr, 0, -1, result);
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;
@@ -1120,8 +1119,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
     TableQueryExecutor executor(&rfile, std::get<1>(GetParam()));
     Filter* tf = new TimeBetween(kBase + 10, kBase + 80, false);
     ResultSet* result = nullptr;
-    int ret =
-        executor.query("t", query_columns, tf, nullptr, nullptr, 0, -1, result);
+    int ret = executor.query("t", query_columns, tf, 0, -1, result);
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;

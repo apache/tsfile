@@ -34,7 +34,7 @@ class DeviceTaskIterator {
                                 MetaIndexNode* index_root,
                                 std::shared_ptr<ColumnMapping> column_mapping,
                                 IMetadataQuerier* metadata_querier,
-                                std::shared_ptr<const Filter> id_filter,
+                                std::unique_ptr<TagFilter> id_filter,
                                 std::shared_ptr<TableSchema> table_schema)
         : column_names_(column_names),
           column_mapping_(column_mapping),
@@ -49,7 +49,7 @@ class DeviceTaskIterator {
                        std::vector<MetaIndexNode*> index_roots,
                        std::shared_ptr<ColumnMapping> column_mapping,
                        IMetadataQuerier* metadata_querier,
-                       std::shared_ptr<const Filter> id_filter,
+                       std::unique_ptr<TagFilter> id_filter,
                        std::shared_ptr<TableSchema> table_schema)
         : column_names_(column_names),
           column_mapping_(column_mapping),
@@ -81,7 +81,7 @@ class DeviceTaskIterator {
    private:
     std::vector<std::string> column_names_;
     std::shared_ptr<ColumnMapping> column_mapping_;
-    std::shared_ptr<const Filter> id_filter_;
+    std::unique_ptr<TagFilter> id_filter_;
     std::unique_ptr<DeviceMetaIterator> device_meta_iterator_;
     std::shared_ptr<TableSchema> table_schema_;
     common::PageArena pa_;

@@ -24,7 +24,6 @@
 #include <set>
 
 #include "common/db_common.h"
-#include "reader/filter/table_field_filter.h"
 
 namespace storage {
 
@@ -41,18 +40,16 @@ common::TsBlock* reusable_block_factory(void* ctx,
 SingleDeviceTsBlockReader::SingleDeviceTsBlockReader(
     DeviceQueryTask* device_query_task, uint32_t block_size,
     IMetadataQuerier* metadata_querier, TsFileIOReader* tsfile_io_reader,
-    Filter* time_filter, Filter* field_filter)
+    Filter* time_filter, AlignedFieldFilter* field_filter)
     : device_query_task_(device_query_task),
       field_filter_(field_filter),
       block_size_(block_size),
       tuple_desc_(),
-      tsfile_io_reader_(tsfile_io_reader) {
-    aligned_field_filter_ = dynamic_cast<AlignedFieldFilter*>(field_filter_);
-}
+      tsfile_io_reader_(tsfile_io_reader) {}
 
 int SingleDeviceTsBlockReader::init(DeviceQueryTask* device_query_task,
                                     uint32_t block_size, Filter* time_filter,
-                                    Filter* field_filter) {
+                                    AlignedFieldFilter* field_filter) {
     remaining_offset_ = 0;
     remaining_limit_ = -1;
     dense_row_count_ = -1;
@@ -63,8 +60,8 @@ int SingleDeviceTsBlockReader::init(DeviceQueryTask* device_query_task,
 
 int SingleDeviceTsBlockReader::init(DeviceQueryTask* device_query_task,
                                     uint32_t block_size, Filter* time_filter,
-                                    Filter* field_filter, int row_offset,
-                                    int row_limit) {
+                                    AlignedFieldFilter* field_filter,
+                                    int row_offset, int row_limit) {
     remaining_offset_ = row_offset;
     remaining_limit_ = row_limit;
     dense_row_count_ = -1;
@@ -158,7 +155,7 @@ int32_t SingleDeviceTsBlockReader::compute_dense_row_count(
 int SingleDeviceTsBlockReader::init_internal(DeviceQueryTask* device_query_task,
                                              uint32_t block_size,
                                              Filter* time_filter,
-                                             Filter* field_filter) {
+                                             AlignedFieldFilter* field_filter) {
     int ret = common::E_OK;
     pa_.init(512, common::AllocModID::MOD_TSFILE_READER);
     tuple_desc_.reset();
@@ -248,8 +245,7 @@ int SingleDeviceTsBlockReader::init_internal(DeviceQueryTask* device_query_task,
                 break;
             }
         }
-        if (can_multi &&
-            (field_filter == nullptr || aligned_field_filter_ != nullptr)) {
+        if (can_multi) {
             std::vector<std::string> meas_names(meas_cols.begin(),
                                                 meas_cols.end());
             // Stable order by first appearance in the result schema so the
@@ -289,9 +285,9 @@ int SingleDeviceTsBlockReader::init_internal(DeviceQueryTask* device_query_task,
                  dense_row_count_ >= 0)
                     ? remaining_offset_
                     : 0;
-            int ctx_ret = ctx->init(device_query_task_, meas_names, time_filter,
-                                    pos_list, pa_, aligned_field_filter_,
-                                    ssi_offset, -1, reusable_block_);
+            int ctx_ret =
+                ctx->init(device_query_task_, meas_names, time_filter, pos_list,
+                          pa_, field_filter_, ssi_offset, -1, reusable_block_);
             if (ctx_ret == common::E_OK) {
                 if (ssi_offset > 0) {
                     row_offset_pushed_to_ssi_ = true;
@@ -310,7 +306,7 @@ int SingleDeviceTsBlockReader::init_internal(DeviceQueryTask* device_query_task,
             } else {
                 delete ctx;
                 if (ctx_ret == common::E_NO_MORE_DATA &&
-                    aligned_field_filter_ != nullptr) {
+                    field_filter_ != nullptr) {
                     // Page statistics can prove that no row in this device can
                     // pass the structured FIELD filter. This is a valid empty
                     // result, not a reason to fall back to the row path.
@@ -359,8 +355,7 @@ int SingleDeviceTsBlockReader::init_internal(DeviceQueryTask* device_query_task,
             }
         }
         if (any_value_column_requested &&
-            ((field_filter == nullptr && aligned_field_filter_ == nullptr) ||
-             !all_value_columns_aligned)) {
+            (field_filter == nullptr || !all_value_columns_aligned)) {
             return common::E_OK;
         }
 
@@ -388,10 +383,9 @@ int SingleDeviceTsBlockReader::init_internal(DeviceQueryTask* device_query_task,
     }
 
     // Detect aligned fast path: every field column comes from an aligned chunk.
-    if ((field_filter == nullptr ||
-         (aligned_field_filter_ != nullptr && used_multi)) &&
+    if ((field_filter == nullptr || used_multi) &&
         !field_column_contexts_.empty() &&
-        (dense_row_count_ >= 0 || aligned_field_filter_ != nullptr) &&
+        (dense_row_count_ >= 0 || field_filter_ != nullptr) &&
         aligned_col_count_ == field_column_contexts_.size()) {
         all_aligned_ = true;
         aligned_vec_.reserve(field_column_contexts_.size());
@@ -574,7 +568,7 @@ int SingleDeviceTsBlockReader::has_next_aligned_filtered(
                 if (next_ret == common::E_NO_MORE_DATA) break;
                 if (next_ret != common::E_OK) return next_ret;
             }
-            if (RET_FAIL(context->evaluate_filter(*aligned_field_filter_,
+            if (RET_FAIL(context->evaluate_filter(*field_filter_,
                                                   aligned_filter_mask_))) {
                 return ret;
             }
@@ -617,7 +611,7 @@ int SingleDeviceTsBlockReader::has_next_aligned_filtered(
 }
 
 int SingleDeviceTsBlockReader::has_next_aligned(bool& result_has_next) {
-    if (aligned_field_filter_ != nullptr) {
+    if (field_filter_ != nullptr) {
         return has_next_aligned_filtered(result_has_next);
     }
     int ret = common::E_OK;
@@ -788,10 +782,13 @@ int SingleDeviceTsBlockReader::fill_measurements(
 
 int SingleDeviceTsBlockReader::satisfy_field_filter(bool& satisfied) {
     int ret = common::E_OK;
-    std::vector<TableFieldValue> fields;
     const auto& names =
         device_query_task_->get_column_mapping()->get_measurement_columns();
-    fields.reserve(names.size());
+    const uint8_t notnull = 0x80;
+    std::vector<common::String> strings;
+    strings.reserve(names.size());
+    std::vector<AlignedFieldFilter::ColumnView> views;
+    views.reserve(names.size());
     for (const auto& name : names) {
         char* value = nullptr;
         uint32_t length = 0;
@@ -806,43 +803,29 @@ int SingleDeviceTsBlockReader::satisfy_field_filter(bool& satisfied) {
                 RET_FAIL(context->second->get_current_value(value, length)))
                 return ret;
         }
-        auto schema =
-            device_query_task_->get_table_schema()->get_column_schema(name);
-        fields.push_back({name, schema.data_type_, value, length});
-    }
-    if (aligned_field_filter_ != nullptr) {
-        // Non-aligned devices and aligned devices missing a measurement use
-        // the row merge instead of the shared multi-column SSI. Evaluate the
-        // merged row through the same typed evaluator, including explicit
-        // NULL views for missing measurements or timestamps.
-        const uint8_t notnull = 0x80;
-        std::vector<common::String> strings(fields.size());
-        std::vector<AlignedFieldFilter::ColumnView> views;
-        views.reserve(fields.size());
-        for (size_t i = 0; i < fields.size(); ++i) {
-            const auto& field = fields[i];
-            AlignedFieldFilter::ColumnView view;
-            view.name = field.name;
-            view.type = field.type;
-            view.notnull_bitmap = field.is_null() ? nullptr : &notnull;
-            view.notnull_bitmap_size = field.is_null() ? 0 : 1;
-            view.value_count = field.is_null() ? 0 : 1;
-            if (field.type == common::STRING || field.type == common::TEXT ||
-                field.type == common::BLOB) {
-                strings[i] = common::String(field.data, field.size);
-                view.string_values = &strings[i];
+        AlignedFieldFilter::ColumnView view;
+        view.name = name;
+        view.type = device_query_task_->get_table_schema()
+                        ->get_column_schema(name)
+                        .data_type_;
+        if (value != nullptr) {
+            view.notnull_bitmap = &notnull;
+            view.notnull_bitmap_size = 1;
+            view.value_count = 1;
+            if (view.type == common::STRING || view.type == common::TEXT ||
+                view.type == common::BLOB) {
+                strings.emplace_back(value, length);
+                view.string_values = &strings.back();
             } else {
-                view.fixed_values = field.data;
+                view.fixed_values = value;
             }
-            views.push_back(std::move(view));
         }
-        SelectionMask mask;
-        ret = aligned_field_filter_->evaluate_columns(views, 1, mask);
-        satisfied = ret == common::E_OK && mask.test(0);
-        return ret;
+        views.push_back(std::move(view));
     }
-    return evaluate_table_field_filter(*field_filter_, {next_time_, fields},
-                                       satisfied);
+    SelectionMask mask;
+    ret = field_filter_->evaluate_columns(views, 1, mask);
+    satisfied = ret == common::E_OK && mask.test(0);
+    return ret;
 }
 
 int SingleDeviceTsBlockReader::advance_column(

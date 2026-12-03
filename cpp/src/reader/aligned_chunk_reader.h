@@ -166,7 +166,8 @@ class AlignedChunkReader : public IChunkReader {
 
     // Multi-value: load one time chunk + N value chunks.
     int load_by_aligned_meta_multi(ChunkMeta* time_meta,
-                                   const std::vector<ChunkMeta*>& value_metas);
+                                   const std::vector<ChunkMeta*>& value_metas,
+                                   bool field_all_match = false);
 
     // In multi-value mode a hard read/decode error remains terminal until
     // reset(). E_OVERFLOW and end-of-stream do not poison the reader.
@@ -346,6 +347,7 @@ class AlignedChunkReader : public IChunkReader {
     Compressor* value_compressor_;
     Filter* time_filter_;
     AlignedFieldFilter* field_filter_ = nullptr;
+    bool chunk_field_all_match_ = false;
 
     Decoder* time_decoder_;
     Decoder* value_decoder_;

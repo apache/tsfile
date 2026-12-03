@@ -45,6 +45,7 @@
 #include "reader/aligned_chunk_reader.h"
 #include "reader/filter/aligned_field_filter.h"
 #include "reader/filter/time_operator.h"
+#include "reader/table_query_executor.h"
 #include "writer/tsfile_table_writer.h"
 #ifdef ENABLE_THREADS
 #include "common/thread_pool.h"
@@ -320,6 +321,38 @@ class AlignedBulkCopyTest : public ::testing::Test {
     std::map<std::string, ChunkMeta*> value_metas_;
     AlignedChunkReader* reader_ = nullptr;
 };
+
+TEST_F(AlignedBulkCopyTest, FieldStatisticsRejectChunkBeforeReadingHeaders) {
+    class RejectChunkRead : public LocalRandomAccessReadFile {
+       public:
+        explicit RejectChunkRead(int64_t offset) : blocked_(offset) {}
+        int read(int64_t offset, char* buf, int32_t len,
+                 int32_t& read_len) override {
+            if (offset == blocked_) {
+                read_len = 0;
+                return E_FILE_READ_ERR;
+            }
+            return LocalRandomAccessReadFile::read(offset, buf, len, read_len);
+        }
+
+       private:
+        int64_t blocked_;
+    };
+    RejectChunkRead file(time_meta_->offset_of_chunk_header_);
+    ASSERT_EQ(E_OK, file.open(path_));
+    TableQueryExecutor executor(&file);
+    for (auto op : {Expression::CompareOp::LT, Expression::CompareOp::GE}) {
+        auto expr = Expression::compare("v", op, Expression::Literal::int64(0));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(E_OK, executor.query("t", {"w"}, nullptr, 0, -1, result,
+                                       nullptr, expr.get()));
+        std::unique_ptr<ResultSet> owned(result);
+        bool next = false;
+        EXPECT_EQ(op == Expression::CompareOp::LT ? E_OK : E_FILE_READ_ERR,
+                  result->next(next));
+        EXPECT_FALSE(next);
+    }
+}
 
 // A window whose endpoints fall inside pages leaves whole pages in the middle.
 // Those are BOUNDARY pages restricted to [0, data_num), and a contiguous time

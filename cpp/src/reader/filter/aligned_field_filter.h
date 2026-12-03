@@ -37,8 +37,7 @@ struct Field;
 // Column-aware FIELD predicate. Aligned sources use batch evaluation and page
 // pruning when possible; non-aligned sources use the table reader's timestamp
 // merge and typed row evaluation. Mixed-device files may use both paths.
-// It deliberately does not implement TableFieldFilter::satisfy_row().
-class AlignedFieldFilter : public Filter {
+class AlignedFieldFilter {
    public:
     struct ColumnView {
         std::string name;
@@ -57,12 +56,12 @@ class AlignedFieldFilter : public Filter {
     const Expression& expression() const { return *expression_; }
     static int bind(const Expression& expr, TableSchema& schema, Ptr& result);
 
-    // Conservatively decides whether any row in a page can satisfy the filter.
-    // Missing or unsupported statistics always return true.
-    bool may_match(const std::map<std::string, Statistic*>& statistics,
-                   int64_t row_count) const;
-    bool all_match(const std::map<std::string, Statistic*>& statistics,
-                   int64_t row_count) const;
+    enum class StatisticsMatch { None, Possible, All };
+    // Classify the rows in an aligned chunk or page using its shared time
+    // count.
+    StatisticsMatch classify(
+        const std::map<std::string, Statistic*>& statistics,
+        int64_t row_count) const;
 
     // Evaluates against block.get_vector(0) as time and column_names[i] as
     // block.get_vector(i + 1). The mask is reset to block row count.

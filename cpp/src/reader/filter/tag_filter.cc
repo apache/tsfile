@@ -73,6 +73,9 @@ int TagFilter::bind(const Expression& expr, TableSchema& schema,
         auto& operand = *node.operand_;
         const int order = schema.find_id_column_order(operand.reference);
         if (order < 0) return common::E_COLUMN_NOT_EXIST;
+        if (schema.get_column_schema(operand.reference).data_type_ !=
+            common::STRING)
+            return common::E_NOT_SUPPORT;
         operand.index = order + 1;
         if (node.type_ == IS_NULL || node.type_ == IS_NOT_NULL)
             return common::E_OK;

@@ -43,7 +43,6 @@
 #include "common/statistic.h"
 #include "common/tablet.h"
 #include "common/tsfile_common.h"
-#include "reader/filter/tag_filter.h"
 #include "reader/result_set.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
@@ -743,18 +742,9 @@ PreparedSeriesHandle tsfile_reader_prepare_table_series(
     try {
         std::shared_ptr<storage::PreparedSeries> prepared;
         auto* r = static_cast<storage::TsFileReader*>(reader);
-        std::unique_ptr<storage::TagFilter> bound;
-        if (tag_filter) {
-            std::shared_ptr<storage::TableSchema> schema;
-            *err_code = r->get_table_schema(table_name, schema);
-            if (*err_code != common::E_OK) return nullptr;
-            *err_code = storage::TagFilter::bind(
-                *static_cast<const storage::Expression*>(tag_filter), *schema,
-                bound);
-            if (*err_code != common::E_OK) return nullptr;
-        }
-        *err_code = r->prepare_table_series(table_name, column_name,
-                                            bound.get(), prepared);
+        *err_code = r->prepare_table_series(
+            table_name, column_name,
+            static_cast<const storage::Expression*>(tag_filter), prepared);
         if (*err_code != common::E_OK) {
             return nullptr;
         }

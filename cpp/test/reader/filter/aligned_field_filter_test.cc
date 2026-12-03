@@ -296,6 +296,8 @@ TEST(SelectionMaskTest, SelectedRunsMatchScalarOracle) {
     }
 }
 
+using Match = AlignedFieldFilter::StatisticsMatch;
+
 TEST(AlignedFieldFilterTest, PageStatisticsAreConservative) {
     Int64Statistic statistic;
     statistic.count_ = 5;
@@ -305,20 +307,20 @@ TEST(AlignedFieldFilterTest, PageStatisticsAreConservative) {
 
     auto below = bind_field(Expression::compare("a", Expression::CompareOp::LT,
                                                 Expression::Literal::int64(5)));
-    EXPECT_FALSE(below->may_match(stats, 5));
+    EXPECT_EQ(Match::None, below->classify(stats, 5));
 
     auto overlap = bind_field(Expression::compare(
         "a", Expression::CompareOp::LE, Expression::Literal::int64(10)));
-    EXPECT_TRUE(overlap->may_match(stats, 5));
+    EXPECT_NE(Match::None, overlap->classify(stats, 5));
 
     auto is_null = bind_field(Expression::is_null("a"));
-    EXPECT_FALSE(is_null->may_match(stats, 5));
+    EXPECT_EQ(Match::None, is_null->classify(stats, 5));
     statistic.count_ = 4;
-    EXPECT_TRUE(is_null->may_match(stats, 5));
+    EXPECT_NE(Match::None, is_null->classify(stats, 5));
 
     auto missing = bind_field(Expression::compare(
         "missing", Expression::CompareOp::EQ, Expression::Literal::int64(1)));
-    EXPECT_TRUE(missing->may_match(stats, 5));
+    EXPECT_NE(Match::None, missing->classify(stats, 5));
 }
 
 TEST(AlignedFieldFilterTest, UnknownRowCountCannotProveWholePageMatches) {
@@ -332,8 +334,7 @@ TEST(AlignedFieldFilterTest, UnknownRowCountCannotProveWholePageMatches) {
         Field::is_not_null("a"),
         Field::compare("b", Field::CompareOp::GT, Field::Literal::int64(10))));
 
-    EXPECT_TRUE(filter->may_match(stats, 0));
-    EXPECT_FALSE(filter->all_match(stats, 0));
+    EXPECT_EQ(Match::Possible, filter->classify(stats, 0));
 }
 
 TEST(AlignedFieldFilterTest, PageStatisticsAllMatchIsConservative) {
@@ -345,30 +346,30 @@ TEST(AlignedFieldFilterTest, PageStatisticsAllMatchIsConservative) {
 
     auto ge = bind_field(Expression::compare("a", Expression::CompareOp::GE,
                                              Expression::Literal::int64(10)));
-    EXPECT_TRUE(ge->all_match(stats, 5));
+    EXPECT_EQ(Match::All, ge->classify(stats, 5));
 
     auto lt = bind_field(Expression::compare("a", Expression::CompareOp::LT,
                                              Expression::Literal::int64(21)));
-    EXPECT_TRUE(lt->all_match(stats, 5));
+    EXPECT_EQ(Match::All, lt->classify(stats, 5));
 
     auto strict_lt = bind_field(Expression::compare(
         "a", Expression::CompareOp::LT, Expression::Literal::int64(20)));
-    EXPECT_FALSE(strict_lt->all_match(stats, 5));
+    EXPECT_NE(Match::All, strict_lt->classify(stats, 5));
 
     auto not_null = bind_field(Expression::is_not_null("a"));
-    EXPECT_TRUE(not_null->all_match(stats, 5));
+    EXPECT_EQ(Match::All, not_null->classify(stats, 5));
     statistic.count_ = 4;
-    EXPECT_FALSE(not_null->all_match(stats, 5));
+    EXPECT_NE(Match::All, not_null->classify(stats, 5));
     auto is_null = bind_field(Expression::is_null("a"));
     statistic.count_ = 0;
-    EXPECT_TRUE(is_null->all_match(stats, 5));
+    EXPECT_EQ(Match::All, is_null->classify(stats, 5));
 
     statistic.count_ = 5;
     auto combined = bind_field(Expression::and_filter(
         Expression::compare("a", Expression::CompareOp::GE,
                             Expression::Literal::int64(10)),
         Expression::is_not_null("a")));
-    EXPECT_TRUE(combined->all_match(stats, 5));
+    EXPECT_EQ(Match::All, combined->classify(stats, 5));
 }
 
 TEST(AlignedFieldFilterTest, CollectsReferencedColumnsOnce) {
@@ -390,13 +391,11 @@ TEST(AlignedFieldFilterTest, NaNStatisticsCannotProvePageMatchesOrExclusion) {
                         Expression::CompareOp::GT, Expression::CompareOp::GE}) {
             auto filter =
                 bind_field(Expression::compare("v", op, literal), literal.type);
-            EXPECT_TRUE(filter->may_match(stats, 3));
-            EXPECT_FALSE(filter->all_match(stats, 3));
+            EXPECT_EQ(Match::Possible, filter->classify(stats, 3));
             auto negated = bind_field(
                 Expression::not_filter(Expression::compare("v", op, literal)),
                 literal.type);
-            EXPECT_TRUE(negated->may_match(stats, 3));
-            EXPECT_FALSE(negated->all_match(stats, 3));
+            EXPECT_EQ(Match::Possible, negated->classify(stats, 3));
         }
     };
     FloatStatistic floats;
@@ -424,13 +423,13 @@ TEST(AlignedFieldFilterTest, FiniteFloatingStatisticsRetainFastPaths) {
     auto d = bind_field(Expression::compare("v", Expression::CompareOp::EQ,
                                             Expression::Literal::float64(1)),
                         common::DOUBLE);
-    EXPECT_TRUE(f->all_match({{"v", &floats}}, 3));
-    EXPECT_TRUE(d->all_match({{"v", &doubles}}, 3));
+    EXPECT_EQ(Match::All, f->classify({{"v", &floats}}, 3));
+    EXPECT_EQ(Match::All, d->classify({{"v", &doubles}}, 3));
     auto below =
         bind_field(Expression::compare("v", Expression::CompareOp::LT,
                                        Expression::Literal::float32(0)),
                    common::FLOAT);
-    EXPECT_FALSE(below->may_match({{"v", &floats}}, 3));
+    EXPECT_EQ(Match::None, below->classify({{"v", &floats}}, 3));
 }
 
 TEST(AlignedFieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
@@ -480,22 +479,23 @@ TEST(AlignedFieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
                 auto filter =
                     bind_field(A::not_filter(A::compare("v", op, literal)),
                                (is_float ? common::FLOAT : common::DOUBLE));
-                EXPECT_EQ(filter->may_match(stats, 3), matches != 0);
-                EXPECT_EQ(filter->all_match(stats, 3), matches == 3);
+                EXPECT_EQ(filter->classify(stats, 3) != Match::None,
+                          matches != 0);
+                EXPECT_EQ(filter->classify(stats, 3) == Match::All,
+                          matches == 3);
                 // The same non-NULL statistics can describe a page with
                 // another NULL row, which must never match a comparison.
-                EXPECT_EQ(filter->may_match(stats, 4), matches != 0);
-                EXPECT_FALSE(filter->all_match(stats, 4));
+                EXPECT_EQ(filter->classify(stats, 4) != Match::None,
+                          matches != 0);
+                EXPECT_NE(Match::All, filter->classify(stats, 4));
                 auto original =
                     bind_field(A::compare("v", op, literal),
                                (is_float ? common::FLOAT : common::DOUBLE));
                 auto twice = bind_field(
                     A::not_filter(A::not_filter(A::compare("v", op, literal))),
                     (is_float ? common::FLOAT : common::DOUBLE));
-                EXPECT_EQ(twice->may_match(stats, 3),
-                          original->may_match(stats, 3));
-                EXPECT_EQ(twice->all_match(stats, 3),
-                          original->all_match(stats, 3));
+                EXPECT_EQ(twice->classify(stats, 3),
+                          original->classify(stats, 3));
             }
             const auto nan =
                 is_float ? A::Literal::float32(
@@ -505,15 +505,13 @@ TEST(AlignedFieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
             auto filter =
                 bind_field(A::not_filter(A::compare("v", op, nan)),
                            (is_float ? common::FLOAT : common::DOUBLE));
-            EXPECT_TRUE(filter->may_match(stats, 3));
-            EXPECT_FALSE(filter->all_match(stats, 3));
+            EXPECT_EQ(Match::Possible, filter->classify(stats, 3));
         }
         auto mismatched =
             bind_field(A::not_filter(A::compare("v", A::CompareOp::LT,
                                                 A::Literal::int32(15))),
                        common::INT32);
-        EXPECT_TRUE(mismatched->may_match(stats, 3));
-        EXPECT_FALSE(mismatched->all_match(stats, 3));
+        EXPECT_EQ(Match::Possible, mismatched->classify(stats, 3));
     }
 }
 
