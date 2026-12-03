@@ -105,7 +105,8 @@ bool page_comparison(const S& stat, const Expression& leaf, bool negated,
         leaf, negated, [&](Op op, const Literal& literal, bool invert) {
             if (literal.type != type) return !all;
             const T value = literal.*member;
-            if (invert && op != Op::EQ && op != Op::NE && std::isnan(value))
+            if (invert && op != Op::EQ && op != Op::NE &&
+                std::isnan(static_cast<double>(value)))
                 return !all;
             return range_matches(stat.min_value_, stat.max_value_, value,
                                  invert ? negate_comparison(op) : op, all,
