@@ -172,17 +172,12 @@ set_property(DIRECTORY PROPERTY LINK_LIBRARIES
 unset(_TSFILE_SRC_LINK_LIBRARIES)
 
 if (TSFILE_BUILD_SHARED)
-    # Keep each ABI in its own real file even when two SDK builds share a
-    # project version. An existing SONAME must never point at a different ABI.
-    set_target_properties(tsfile PROPERTIES SOVERSION ${TSFILE_ABI_VERSION})
-    if (APPLE)
-        set_target_properties(tsfile PROPERTIES MACHO_CURRENT_VERSION ${TSFILE_PACKAGE_VERSION})
-    endif()
-    if (WIN32)
-        # PE imports identify the runtime by filename. Keep the import library
-        # name stable for consumers linking with -ltsfile or TsFile::tsfile.
-        set_target_properties(tsfile PROPERTIES RUNTIME_OUTPUT_NAME "tsfile-${TSFILE_ABI_VERSION}")
-    endif()
+    # Keep development suffixes out of the install name and SONAME. The ABI
+    # epoch changes only for incompatible binary interface changes.
+    set(LIBTSFILE_PROJECT_VERSION ${TSFILE_PACKAGE_VERSION})
+    set(LIBTSFILE_SO_VERSION ${TSFILE_ABI_VERSION})
+    set_target_properties(tsfile PROPERTIES VERSION ${LIBTSFILE_PROJECT_VERSION})
+    set_target_properties(tsfile PROPERTIES SOVERSION ${LIBTSFILE_SO_VERSION})
 endif()
 
 add_library(TsFile::tsfile ALIAS tsfile)

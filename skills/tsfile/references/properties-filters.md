@@ -91,9 +91,9 @@ Aligned chunks and pages use the same statistics to classify the match before
 decoding values. Offset and limit apply to matching rows. A TAG expression
 passed to `prepare_table_series` must select a single device.
 
-The C++ shared-library ABI epoch is 2. Rebuild C++ applications and use headers
-and binaries from the same SDK when migrating from epoch 1. Replace indexed
-TAG constructors and FIELD filter builders with the named factories above.
+When upgrading, replace indexed TAG constructors and FIELD filter builders
+with the named factories above. Recompile and relink C++ applications against
+the headers and library shipped in the new SDK.
 
 ## Source Anchors
 

@@ -141,15 +141,15 @@ class SDKBuildConfigTest(unittest.TestCase):
             root = Path(temporary)
             package = root / "tsfile"
             package.mkdir()
-            (root / "libtsfile.so.1").write_bytes(b"old-abi")
-            (root / "libtsfile.so.2").write_bytes(b"current-abi")
+            source = root / "libtsfile.so.2.5.0"
+            source.write_bytes(b"native-library")
             for name in ("libtsfile.so", "libtsfile.so.1", "libtsfile.so.2.5.0"):
                 (package / name).write_bytes(b"old-copy")
             target = support.copy_runtime_library(
-                package, root, {"runtime_library": "libtsfile.so.2"}
+                package, source, {"runtime_library": "libtsfile.so.1"}
             )
-            self.assertEqual([p.name for p in package.iterdir()], ["libtsfile.so.2"])
-            self.assertEqual(target.read_bytes(), b"current-abi")
+            self.assertEqual([p.name for p in package.iterdir()], ["libtsfile.so.1"])
+            self.assertEqual(target.read_bytes(), source.read_bytes())
 
     def test_runtime_filename_cannot_escape_package(self):
         with tempfile.TemporaryDirectory() as temporary:

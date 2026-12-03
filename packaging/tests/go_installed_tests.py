@@ -91,8 +91,8 @@ def main():
         triple = {"amd64": "x86_64", "arm64": "aarch64"}[goarch] + "-w64-mingw32"
         environment["CC"] = (tools / f"{triple}-clang.exe").as_posix()
         environment["CXX"] = (tools / f"{triple}-clang++.exe").as_posix()
-        bin_dir = prefix / "bin"
-        dlls = [*bin_dir.glob("tsfile-*.dll"), *bin_dir.glob("libtsfile-*.dll")]
+        dlls = [prefix / "bin" / name for name in ("tsfile.dll", "libtsfile.dll")]
+        dlls = [dll for dll in dlls if dll.is_file()]
         if len(dlls) != 1:
             raise ValueError(f"Expected one installed TsFile DLL: {dlls}")
         dll = dlls[0]

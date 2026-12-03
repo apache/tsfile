@@ -51,11 +51,6 @@ class WheelContentsTest(unittest.TestCase):
             }
         )
 
-    def test_windows_abi_versioned_runtime_is_accepted(self):
-        for runtime in ("tsfile-2.dll", "libtsfile-2.dll"):
-            with self.subTest(runtime=runtime):
-                self.check({f"tsfile/{runtime}": b"native", "tsfile/reader.pyd": b"binding"})
-
     def test_development_wheel_filename_and_metadata_must_match_requested_version(self):
         for expected in ("2.5.1.dev0", "2.5.1.dev2"):
             for filename_version, directory_version, metadata_version in (
@@ -101,7 +96,7 @@ class WheelContentsTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(
                 ValueError, "Build-only"
             ):
-                self.check({"tsfile/tsfile-2.dll": b"native", name: b"build-input"})
+                self.check({"tsfile/tsfile.dll": b"native", name: b"build-input"})
 
     def test_library_alias_copies_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "one TsFile runtime library"):

@@ -96,7 +96,7 @@ def check_wheel(path, expected_version=None):
             name
             for name in names
             if Path(name).name.startswith("libtsfile")
-            or Path(name).match("tsfile-*.dll")
+            or Path(name).name == "tsfile.dll"
         ]
         if len(native) != 1:
             raise ValueError(f"Expected one TsFile runtime library in {path}: {native}")
