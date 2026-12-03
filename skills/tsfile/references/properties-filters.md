@@ -92,7 +92,10 @@ int ret = reader.queryByRow("weather", {"temperature"}, 0, 100,
 // Consume rows and call reader.destroy_query_data_set(rows) after success.
 ```
 
-Pass `nullptr` for either `tag_filter` or `field_filter` to omit that condition.
+The two-filter C++ overloads of `query` and `queryByRow` take
+`const Expression*` for both `tag_filter` and `field_filter`.
+Pass `nullptr` for either to omit that condition. The older TAG-only overloads
+take a borrowed `Filter*`. The caller must keep it alive while reading the result.
 Time bounds restrict the timestamps scanned. Offset and limit count rows that
 pass the filters. TAG references bind to device-ID segments. FIELD references
 bind to column types and support page pruning. TAG regular expressions operate

@@ -23,6 +23,47 @@
 #include "utils/db_utils.h"
 
 namespace storage {
+namespace {
+
+int bind_field(const Expression& expression, TableSchema& schema,
+               ColumnMapping& columns, std::unique_ptr<Filter>& result) {
+    AlignedFieldFilter::Ptr bound;
+    const int ret = AlignedFieldFilter::bind(expression, schema, bound);
+    if (ret != common::E_OK) return ret;
+    columns.add(bound->expression());
+    result = std::move(bound);
+    return common::E_OK;
+}
+
+int prepare_filters(const Expression* tag, const Expression* field,
+                    TableSchema& schema, ColumnMapping& columns,
+                    std::shared_ptr<const Filter>& device_filter,
+                    std::unique_ptr<Filter>& value_filter) {
+    if (tag) {
+        std::unique_ptr<TagFilter> filter;
+        const int ret = TagFilter::bind(*tag, schema, filter);
+        if (ret != common::E_OK) return ret;
+        device_filter = std::move(filter);
+    }
+    return field ? bind_field(*field, schema, columns, value_filter)
+                 : common::E_OK;
+}
+
+int prepare_filters(Filter* tag, std::unique_ptr<Filter> field,
+                    TableSchema& schema, ColumnMapping& columns,
+                    std::shared_ptr<const Filter>& device_filter,
+                    std::unique_ptr<Filter>& value_filter) {
+    // The indexed API borrows the caller's TAG for the lifetime of the scan.
+    device_filter =
+        std::shared_ptr<const Filter>(std::shared_ptr<const Filter>(), tag);
+    if (auto* aligned = dynamic_cast<AlignedFieldFilter*>(field.get()))
+        return bind_field(aligned->expression(), schema, columns, value_filter);
+    value_filter = std::move(field);
+    return common::E_OK;
+}
+
+}  // namespace
+
 int TableQueryExecutor::query(const std::string& table_name,
                               const std::vector<std::string>& columns,
                               Filter* time_filter, Filter* tag_filter,
@@ -37,7 +78,8 @@ int TableQueryExecutor::query(const std::string& table_name,
                               Filter* field_filter, int offset, int limit,
                               ResultSet*& ret_qds) {
     return query_impl(table_name, columns, time_filter, tag_filter,
-                      field_filter, nullptr, nullptr, offset, limit, ret_qds);
+                      std::unique_ptr<Filter>(field_filter), offset, limit,
+                      ret_qds);
 }
 
 int TableQueryExecutor::query(const std::string& table_name,
@@ -45,18 +87,17 @@ int TableQueryExecutor::query(const std::string& table_name,
                               Filter* time_filter, int offset, int limit,
                               ResultSet*& ret_qds, const Expression* tag_filter,
                               const Expression* field_filter) {
-    return query_impl(table_name, columns, time_filter, nullptr, nullptr,
-                      tag_filter, field_filter, offset, limit, ret_qds);
+    return query_impl(table_name, columns, time_filter, tag_filter,
+                      field_filter, offset, limit, ret_qds);
 }
 
+template <typename Tag, typename Field>
 int TableQueryExecutor::query_impl(const std::string& table_name,
                                    const std::vector<std::string>& columns,
-                                   Filter* time_filter, Filter* tag_filter,
-                                   Filter* field_filter,
-                                   const Expression* tag_expression,
-                                   const Expression* field_expression,
-                                   int offset, int limit, ResultSet*& ret_qds) {
-    std::unique_ptr<Filter> owned_time(time_filter), owned_field(field_filter);
+                                   Filter* time_filter, Tag tag_filter,
+                                   Field field_filter, int offset, int limit,
+                                   ResultSet*& ret_qds) {
+    std::unique_ptr<Filter> owned_time(time_filter);
     int ret = common::E_OK;
     TsFileMeta* file_metadata = nullptr;
     ret_qds = nullptr;
@@ -88,25 +129,16 @@ int TableQueryExecutor::query_impl(const std::string& table_name,
         }
         data_types.push_back(table_schema->get_data_types()[ind]);
     }
-    std::unique_ptr<TagFilter> bound_tag;
-    if (tag_expression) {
-        ret = TagFilter::bind(*tag_expression, *table_schema, bound_tag);
-        if (ret != common::E_OK) return ret;
-    }
-    if (auto* filter = dynamic_cast<AlignedFieldFilter*>(owned_field.get()))
-        field_expression = &filter->expression();
-    if (field_expression) {
-        AlignedFieldFilter::Ptr bound;
-        ret = AlignedFieldFilter::bind(*field_expression, *table_schema, bound);
-        if (ret != common::E_OK) return ret;
-        column_mapping->add(bound->expression());
-        owned_field = std::move(bound);
-    }
+    std::shared_ptr<const Filter> device_filter;
+    std::unique_ptr<Filter> value_filter;
+    ret = prepare_filters(tag_filter, std::move(field_filter), *table_schema,
+                          *column_mapping, device_filter, value_filter);
+    if (ret != common::E_OK) return ret;
 
-    auto device_task_iterator = std::unique_ptr<DeviceTaskIterator>(
-        new DeviceTaskIterator(lower_case_column_names, table_root,
-                               column_mapping, meta_data_querier_, tag_filter,
-                               table_schema, std::move(bound_tag)));
+    auto device_task_iterator =
+        std::unique_ptr<DeviceTaskIterator>(new DeviceTaskIterator(
+            lower_case_column_names, table_root, column_mapping,
+            meta_data_querier_, std::move(device_filter), table_schema));
 
     std::unique_ptr<TsBlockReader> tsblock_reader;
     switch (table_query_ordering_) {
@@ -115,7 +147,7 @@ int TableQueryExecutor::query_impl(const std::string& table_name,
                 new DeviceOrderedTsBlockReader(
                     std::move(device_task_iterator), meta_data_querier_,
                     block_size_, tsfile_io_reader_, owned_time.release(),
-                    owned_field.release(), offset, limit));
+                    value_filter.release(), offset, limit));
             break;
         case TableQueryOrdering::TIME:
         default:

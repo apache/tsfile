@@ -95,11 +95,10 @@ class TableQueryExecutor {
     void destroy_query_data_set(ResultSet* qds);
 
    private:
+    template <typename Tag, typename Field>
     int query_impl(const std::string& table_name,
                    const std::vector<std::string>& columns, Filter* time_filter,
-                   Filter* tag_filter, Filter* field_filter,
-                   const Expression* tag_expression,
-                   const Expression* field_expression, int offset, int limit,
+                   Tag tag_filter, Field field_filter, int offset, int limit,
                    ResultSet*& result);
     IMetadataQuerier* meta_data_querier_;
     TsFileIOReader* tsfile_io_reader_;
