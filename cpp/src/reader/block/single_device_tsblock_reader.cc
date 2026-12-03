@@ -37,39 +37,6 @@ common::TsBlock* reusable_block_factory(void* ctx,
 }
 }  // namespace
 
-SingleDeviceTsBlockReader::SingleDeviceTsBlockReader(
-    DeviceQueryTask* device_query_task, uint32_t block_size,
-    IMetadataQuerier* metadata_querier, TsFileIOReader* tsfile_io_reader,
-    Filter* time_filter, AlignedFieldFilter* field_filter)
-    : device_query_task_(device_query_task),
-      field_filter_(field_filter),
-      block_size_(block_size),
-      tuple_desc_(),
-      tsfile_io_reader_(tsfile_io_reader) {}
-
-int SingleDeviceTsBlockReader::init(DeviceQueryTask* device_query_task,
-                                    uint32_t block_size, Filter* time_filter,
-                                    AlignedFieldFilter* field_filter) {
-    remaining_offset_ = 0;
-    remaining_limit_ = -1;
-    dense_row_count_ = -1;
-    row_offset_pushed_to_ssi_ = false;
-    return init_internal(device_query_task, block_size, time_filter,
-                         field_filter);
-}
-
-int SingleDeviceTsBlockReader::init(DeviceQueryTask* device_query_task,
-                                    uint32_t block_size, Filter* time_filter,
-                                    AlignedFieldFilter* field_filter,
-                                    int row_offset, int row_limit) {
-    remaining_offset_ = row_offset;
-    remaining_limit_ = row_limit;
-    dense_row_count_ = -1;
-    row_offset_pushed_to_ssi_ = false;
-    return init_internal(device_query_task, block_size, time_filter,
-                         field_filter);
-}
-
 int32_t SingleDeviceTsBlockReader::compute_dense_row_count(
     const std::vector<ITimeseriesIndex*>& ts_indexes) {
     int64_t reference_time_count = -1;
@@ -152,10 +119,16 @@ int32_t SingleDeviceTsBlockReader::compute_dense_row_count(
     return static_cast<int32_t>(reference_time_count);
 }
 
-int SingleDeviceTsBlockReader::init_internal(DeviceQueryTask* device_query_task,
-                                             uint32_t block_size,
-                                             Filter* time_filter,
-                                             AlignedFieldFilter* field_filter) {
+int SingleDeviceTsBlockReader::init(DeviceQueryTask* device_query_task,
+                                    uint32_t block_size, Filter* time_filter,
+                                    const FieldFilter* field_filter,
+                                    int row_offset, int row_limit) {
+    device_query_task_ = device_query_task;
+    block_size_ = block_size;
+    field_filter_ = field_filter;
+    remaining_offset_ = row_offset;
+    remaining_limit_ = row_limit;
+    row_offset_pushed_to_ssi_ = false;
     int ret = common::E_OK;
     pa_.init(512, common::AllocModID::MOD_TSFILE_READER);
     tuple_desc_.reset();
@@ -787,7 +760,7 @@ int SingleDeviceTsBlockReader::satisfy_field_filter(bool& satisfied) {
     const uint8_t notnull = 0x80;
     std::vector<common::String> strings;
     strings.reserve(names.size());
-    std::vector<AlignedFieldFilter::ColumnView> views;
+    std::vector<FieldFilter::ColumnView> views;
     views.reserve(names.size());
     for (const auto& name : names) {
         char* value = nullptr;
@@ -803,7 +776,7 @@ int SingleDeviceTsBlockReader::satisfy_field_filter(bool& satisfied) {
                 RET_FAIL(context->second->get_current_value(value, length)))
                 return ret;
         }
-        AlignedFieldFilter::ColumnView view;
+        FieldFilter::ColumnView view;
         view.name = name;
         view.type = device_query_task_->get_table_schema()
                         ->get_column_schema(name)
@@ -1198,7 +1171,7 @@ int VectorMeasurementColumnContext::init(
     DeviceQueryTask* device_query_task,
     const std::vector<std::string>& measurement_names, Filter* time_filter,
     std::vector<std::vector<int32_t>>& pos_in_result, common::PageArena& pa,
-    AlignedFieldFilter* field_filter, int ssi_offset, int ssi_limit,
+    const FieldFilter* field_filter, int ssi_offset, int ssi_limit,
     ReusableTsBlock* reusable_block) {
     int ret = common::E_OK;
     pos_in_result_ = pos_in_result;
@@ -1326,8 +1299,8 @@ uint32_t VectorMeasurementColumnContext::available_rows() const {
     return time_iter_->remaining();
 }
 
-int VectorMeasurementColumnContext::evaluate_filter(
-    const AlignedFieldFilter& filter, SelectionMask& mask) {
+int VectorMeasurementColumnContext::evaluate_filter(const FieldFilter& filter,
+                                                    SelectionMask& mask) {
     if (tsblock_ == nullptr) return common::E_NO_MORE_DATA;
     if (ssi_ != nullptr && ssi_->field_filter_applied_in_chunk()) {
         mask.reset(tsblock_->get_row_count());

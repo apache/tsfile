@@ -32,7 +32,7 @@
 #include "common/tablet.h"
 #include "file/local_random_access_read_file.h"
 #include "file/write_file.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
 #include "reader/table_query_executor.h"
@@ -69,7 +69,7 @@ bool compare(double value, double literal, A::CompareOp op) {
     return false;
 }
 
-class AlignedFieldFilterRegressionTest
+class FieldFilterRegressionTest
     : public ::testing::TestWithParam<std::tuple<bool, int>> {
    protected:
     void SetUp() override {
@@ -85,7 +85,7 @@ class AlignedFieldFilterRegressionTest
 #endif
         static std::atomic<uint64_t> filename_counter{0};
         filename_ =
-            "aligned_field_filter_regression_" +
+            "field_filter_regression_" +
             std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()) +
             "_" + std::to_string(process_id) + "_" +
@@ -104,13 +104,14 @@ class AlignedFieldFilterRegressionTest
         ASSERT_EQ(file.create(filename_, flags, 0666), E_OK);
     }
     Rows scan(const std::vector<std::string>& columns, A::Ptr filter,
-              int offset = 0, int limit = -1, Filter* time_filter = nullptr) {
+              int offset = 0, int limit = -1,
+              std::unique_ptr<Filter> time_filter = nullptr) {
         LocalRandomAccessReadFile file;
         EXPECT_EQ(file.open(filename_), E_OK);
         TableQueryExecutor executor(&file, std::get<1>(GetParam()));
         ResultSet* result = nullptr;
-        EXPECT_EQ(executor.query("t", columns, time_filter, offset, limit,
-                                 result, nullptr, filter.get()),
+        EXPECT_EQ(executor.query("t", columns, std::move(time_filter), offset,
+                                 limit, result, nullptr, filter.get()),
                   E_OK);
         Rows rows;
         if (!result) return rows;
@@ -328,8 +329,7 @@ class AlignedFieldFilterRegressionTest
         std::numeric_limits<double>::quiet_NaN()};
 };
 
-TEST_P(AlignedFieldFilterRegressionTest,
-       NonAlignedAndMixedSourcesUseTheRowEvaluator) {
+TEST_P(FieldFilterRegressionTest, NonAlignedAndMixedSourcesUseTheRowEvaluator) {
     auto make_filter = [](int predicate) -> A::Ptr {
         switch (predicate) {
             case 0:
@@ -448,7 +448,8 @@ TEST_P(AlignedFieldFilterRegressionTest,
                              offset, offset == 0 ? -1 : 4,
                              window == 0
                                  ? nullptr
-                                 : TimeFilter::between(start, end, false)),
+                                 : std::unique_ptr<Filter>(
+                                       TimeFilter::between(start, end, false))),
                         Rows(expected.begin() + begin,
                              expected.begin() + end_row));
                 }
@@ -457,7 +458,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
     }
 }
 
-TEST_P(AlignedFieldFilterRegressionTest, FloatingStatisticsKeepNaNRowsCorrect) {
+TEST_P(FieldFilterRegressionTest, FloatingStatisticsKeepNaNRowsCorrect) {
     write_floats();
     for (bool is_float : {true, false}) {
         for (auto op : {A::CompareOp::EQ, A::CompareOp::NE, A::CompareOp::LT,
@@ -483,7 +484,7 @@ TEST_P(AlignedFieldFilterRegressionTest, FloatingStatisticsKeepNaNRowsCorrect) {
     }
 }
 
-TEST_P(AlignedFieldFilterRegressionTest, RangesBindBothBoundsAndExcludeNulls) {
+TEST_P(FieldFilterRegressionTest, RangesBindBothBoundsAndExcludeNulls) {
     write_floats();
     for (double upper : {2.0, -1.0, std::numeric_limits<double>::quiet_NaN()}) {
         for (bool outside : {false, true}) {
@@ -506,7 +507,7 @@ TEST_P(AlignedFieldFilterRegressionTest, RangesBindBothBoundsAndExcludeNulls) {
     }
 }
 
-TEST_P(AlignedFieldFilterRegressionTest, NotPreservesFloatingNaNRowSemantics) {
+TEST_P(FieldFilterRegressionTest, NotPreservesFloatingNaNRowSemantics) {
     write_floats();
     // Control: d2 has no float data at all, so IS NULL must see all of its
     // rows. This proves the NULL device is actually part of the result stream
@@ -543,8 +544,7 @@ TEST_P(AlignedFieldFilterRegressionTest, NotPreservesFloatingNaNRowSemantics) {
     }
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
-       NumericLiteralsUseTheDeclaredColumnType) {
+TEST_P(FieldFilterRegressionTest, NumericLiteralsUseTheDeclaredColumnType) {
     write_floats();
     for (const std::string column : {"v", "f", "d"}) {
         for (const auto& literal :
@@ -577,8 +577,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
     }
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
-       InvalidLiteralTypesFailBeforeReadingAnyData) {
+TEST_P(FieldFilterRegressionTest, InvalidLiteralTypesFailBeforeReadingAnyData) {
     for (int contents : {0, 1, 2}) {
         {
             TableSchema schema(
@@ -663,7 +662,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
     }
 }
 
-TEST_P(AlignedFieldFilterRegressionTest, IncompleteOrCannotBypassEvaluation) {
+TEST_P(FieldFilterRegressionTest, IncompleteOrCannotBypassEvaluation) {
     write_floats();
     // Every row of every page satisfies the left operand, so page statistics
     // classify the page as a full match. The missing right operand must still
@@ -691,7 +690,7 @@ TEST_P(AlignedFieldFilterRegressionTest, IncompleteOrCannotBypassEvaluation) {
     EXPECT_EQ(ret, E_INVALID_ARG);
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
+TEST_P(FieldFilterRegressionTest,
        InvalidTreesCannotBypassEmptyTableOrZeroLimit) {
     for (bool populated : {false, true}) {
         {
@@ -761,7 +760,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
     }
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
+TEST_P(FieldFilterRegressionTest,
        MissingFieldNamedLikeInternalContextRemainsNull) {
     write_missing_columns();
     const std::string internal_name = "__time_only_aligned_context__";
@@ -787,7 +786,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
     }
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
+TEST_P(FieldFilterRegressionTest,
        RealFieldNamedLikeInternalContextRetainsValues) {
     const std::string internal_name = "__time_only_aligned_context__";
     TableSchema schema(
@@ -821,7 +820,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
     EXPECT_EQ(scan(columns, A::is_not_null(internal_name)), nonnulls);
 }
 
-TEST_P(AlignedFieldFilterRegressionTest, PagePlanResumesAcrossSmallTsBlocks) {
+TEST_P(FieldFilterRegressionTest, PagePlanResumesAcrossSmallTsBlocks) {
     g_config_value_.page_writer_max_point_num_ = 32;
     g_config_value_.tsblock_max_memory_ = 128;
     const std::vector<ColumnSchema> columns{
@@ -856,7 +855,7 @@ TEST_P(AlignedFieldFilterRegressionTest, PagePlanResumesAcrossSmallTsBlocks) {
               Rows(all.begin() + 29, all.begin() + 67));
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
+TEST_P(FieldFilterRegressionTest,
        EmptyFieldMaskResumesIntoPartialAndFullPages) {
     g_config_value_.page_writer_max_point_num_ = 8;
     g_config_value_.tsblock_max_memory_ = 64;
@@ -891,13 +890,12 @@ TEST_P(AlignedFieldFilterRegressionTest,
     EXPECT_EQ(scan({"w"}, make_filter()), expected);
     EXPECT_EQ(scan({"w"}, make_filter(), 3, 6),
               Rows(expected.begin() + 3, expected.begin() + 9));
-    EXPECT_EQ(
-        scan({"w"}, make_filter(), 1, 4, TimeFilter::between(14, 20, false)),
-        Rows(expected.begin() + 3, expected.begin() + 7));
+    EXPECT_EQ(scan({"w"}, make_filter(), 1, 4,
+                   std::unique_ptr<Filter>(TimeFilter::between(14, 20, false))),
+              Rows(expected.begin() + 3, expected.begin() + 7));
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
-       MissingFilterAndProjectionColumnsAreNull) {
+TEST_P(FieldFilterRegressionTest, MissingFilterAndProjectionColumnsAreNull) {
     write_missing_columns();
     Rows null_filter, missing_projection;
     for (int d = 0; d < 2; ++d)
@@ -930,8 +928,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
                     {5, 105}}));
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
-       MissingStringFilterPreservesBinaryValues) {
+TEST_P(FieldFilterRegressionTest, MissingStringFilterPreservesBinaryValues) {
     write_missing_columns();
     Rows expected;
     for (int d = 1; d < 3; ++d)
@@ -943,7 +940,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
         expected);
 }
 
-TEST_P(AlignedFieldFilterRegressionTest, AllMissingColumnsUseSharedTimestamps) {
+TEST_P(FieldFilterRegressionTest, AllMissingColumnsUseSharedTimestamps) {
     write_missing_columns();
     Rows expected;
     for (int d = 0; d < 3; ++d)
@@ -951,11 +948,11 @@ TEST_P(AlignedFieldFilterRegressionTest, AllMissingColumnsUseSharedTimestamps) {
     EXPECT_EQ(scan({"ghost"}, A::is_null("ghost")), expected);
     EXPECT_TRUE(scan({"ghost"}, A::is_not_null("ghost")).empty());
     EXPECT_EQ(scan({"ghost"}, A::is_null("ghost"), 3, 4,
-                   TimeFilter::between(1, 4, false)),
+                   std::unique_ptr<Filter>(TimeFilter::between(1, 4, false))),
               (Rows{{4, kNull}, {1, kNull}, {2, kNull}, {3, kNull}}));
 }
 
-TEST_P(AlignedFieldFilterRegressionTest,
+TEST_P(FieldFilterRegressionTest,
        MissingColumnsApplyOffsetAfterFilterAcrossDevices) {
     write_missing_columns();
     for (int offset : {0, 3, 5, 6, 8, 20}) {
@@ -976,8 +973,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
 // stall the first ResultSet::next() forever: the single-column aligned decode
 // demanded a full batch before consuming input, so no block could ever be
 // filled and the caller retried without progress.
-TEST_P(AlignedFieldFilterRegressionTest,
-       SmallTsBlockCapacityResumesAlignedReads) {
+TEST_P(FieldFilterRegressionTest, SmallTsBlockCapacityResumesAlignedReads) {
     g_config_value_.page_writer_max_point_num_ = 5;
     g_config_value_.tsblock_max_memory_ = 128;
     TableSchema schema(
@@ -1038,7 +1034,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
 
 // A block that cannot hold even one row has no supported capacity; the read
 // must surface an error instead of reporting empty successful blocks forever.
-TEST_P(AlignedFieldFilterRegressionTest, UnusableTsBlockCapacityReportsError) {
+TEST_P(FieldFilterRegressionTest, UnusableTsBlockCapacityReportsError) {
     g_config_value_.tsblock_max_memory_ = 8;
     write_missing_columns();
     LocalRandomAccessReadFile file;
@@ -1060,7 +1056,7 @@ TEST_P(AlignedFieldFilterRegressionTest, UnusableTsBlockCapacityReportsError) {
 // tsblock_max_memory_ was smaller than one result row: the SSI's 0-row retry
 // branch saw has_more_data() stay true without any progress.  The read must
 // surface E_INVALID_ARG instead of looping.
-TEST_P(AlignedFieldFilterRegressionTest,
+TEST_P(FieldFilterRegressionTest,
        TimeBetweenFilterUnusableCapacityReportsError) {
     g_config_value_.tsblock_max_memory_ = 8;
     const int kTags = 10;
@@ -1117,9 +1113,9 @@ TEST_P(AlignedFieldFilterRegressionTest,
     LocalRandomAccessReadFile rfile;
     ASSERT_EQ(rfile.open(filename_), E_OK);
     TableQueryExecutor executor(&rfile, std::get<1>(GetParam()));
-    Filter* tf = new TimeBetween(kBase + 10, kBase + 80, false);
+    std::unique_ptr<Filter> tf(new TimeBetween(kBase + 10, kBase + 80, false));
     ResultSet* result = nullptr;
-    int ret = executor.query("t", query_columns, tf, 0, -1, result);
+    int ret = executor.query("t", query_columns, std::move(tf), 0, -1, result);
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;
@@ -1130,8 +1126,7 @@ TEST_P(AlignedFieldFilterRegressionTest,
     EXPECT_EQ(ret, E_INVALID_ARG);
 }
 
-INSTANTIATE_TEST_SUITE_P(RowAndBatchParallelModes,
-                         AlignedFieldFilterRegressionTest,
+INSTANTIATE_TEST_SUITE_P(RowAndBatchParallelModes, FieldFilterRegressionTest,
                          ::testing::Combine(::testing::Bool(),
                                             ::testing::Values(-1, 1, 4)));
 }  // namespace

@@ -19,9 +19,10 @@
 #ifndef READER_COLUMN_MAPPING_H
 #define READER_COLUMN_MAPPING_H
 
+#include <unordered_set>
+
 #include "common/schema.h"
-#include "expression.h"
-#include "reader/filter/aligned_field_filter.h"
+
 namespace storage {
 class ColumnMapping {
    public:

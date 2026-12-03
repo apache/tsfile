@@ -25,7 +25,7 @@
 #include "compress/compressor.h"
 #include "encoding/decoder.h"
 #include "file/random_access_read_file.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/filter.h"
 #include "reader/ichunk_reader.h"
 
@@ -138,7 +138,7 @@ class AlignedChunkReader : public IChunkReader {
           cur_value_index(-1) {}
     int init(RandomAccessReadFile* read_file, common::String m_name,
              common::TSDataType data_type, Filter* time_filter) override;
-    void set_field_filter(AlignedFieldFilter* field_filter) {
+    void set_field_filter(const FieldFilter* field_filter) {
         field_filter_ = field_filter;
     }
     bool field_filter_applied() const {
@@ -346,7 +346,7 @@ class AlignedChunkReader : public IChunkReader {
     Compressor* time_compressor_;
     Compressor* value_compressor_;
     Filter* time_filter_;
-    AlignedFieldFilter* field_filter_ = nullptr;
+    const FieldFilter* field_filter_ = nullptr;
     bool chunk_field_all_match_ = false;
 
     Decoder* time_decoder_;

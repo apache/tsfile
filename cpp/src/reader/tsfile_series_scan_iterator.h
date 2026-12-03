@@ -29,7 +29,7 @@
 #include "file/random_access_read_file.h"
 #include "file/tsfile_io_reader.h"
 #include "reader/chunk_reader.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/filter.h"
 #include "utils/util_define.h"
 
@@ -64,7 +64,7 @@ class TsFileSeriesScanIterator {
              const std::string& measurement_name,
              RandomAccessReadFile* read_file, Filter* time_filter,
              common::PageArena& data_pa,
-             AlignedFieldFilter* field_filter = nullptr) {
+             const FieldFilter* field_filter = nullptr) {
         ASSERT(read_file != nullptr);
         device_id_ = device_id;
         measurement_name_ = measurement_name;
@@ -220,7 +220,7 @@ class TsFileSeriesScanIterator {
     FORCE_INLINE ChunkMeta* get_current_chunk_meta() {
         return chunk_meta_cursor_.get();
     }
-    AlignedFieldFilter::StatisticsMatch classify_multi_chunk(
+    FieldFilter::StatisticsMatch classify_multi_chunk(
         ChunkMeta* time, const std::vector<ChunkMeta*>& values) const;
     bool should_skip_chunk_by_time(ChunkMeta* cm, int64_t min_time_hint);
     bool should_skip_chunk_by_offset(ChunkMeta* cm);
@@ -252,7 +252,7 @@ class TsFileSeriesScanIterator {
     common::TupleDesc tuple_desc_;
     common::TsBlock* tsblock_;
     Filter* time_filter_;
-    AlignedFieldFilter* field_filter_;
+    const FieldFilter* field_filter_;
     // Keeps the arena-backed index alive until the chunk reader has released
     // every pointer into it. Empty for the legacy path-owned metadata arena.
     std::shared_ptr<PreparedSeries> prepared_;

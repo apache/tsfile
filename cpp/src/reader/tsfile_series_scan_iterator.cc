@@ -269,10 +269,9 @@ bool TsFileSeriesScanIterator::should_skip_multi_aligned_chunk_by_offset(
     return false;
 }
 
-AlignedFieldFilter::StatisticsMatch
-TsFileSeriesScanIterator::classify_multi_chunk(
+FieldFilter::StatisticsMatch TsFileSeriesScanIterator::classify_multi_chunk(
     ChunkMeta* time, const std::vector<ChunkMeta*>& values) const {
-    if (!field_filter_) return AlignedFieldFilter::StatisticsMatch::All;
+    if (!field_filter_) return FieldFilter::StatisticsMatch::All;
     const auto* index =
         static_cast<const MultiAlignedTimeseriesIndex*>(itimeseries_index_);
     // A series with a single chunk stores its statistics in the series index.
@@ -328,10 +327,9 @@ int TsFileSeriesScanIterator::get_next(TsBlock*& ret_tsblock, bool alloc,
                         continue;
                     }
                     const auto match = classify_multi_chunk(time_cm, value_cms);
-                    if (match == AlignedFieldFilter::StatisticsMatch::None)
-                        continue;
+                    if (match == FieldFilter::StatisticsMatch::None) continue;
                     const bool field_all_match =
-                        match == AlignedFieldFilter::StatisticsMatch::All;
+                        match == FieldFilter::StatisticsMatch::All;
                     if (field_all_match &&
                         chunk_fully_satisfies_filter(time_cm, filter) &&
                         should_skip_multi_aligned_chunk_by_offset(time_cm,

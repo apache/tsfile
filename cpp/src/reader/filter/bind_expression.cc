@@ -25,7 +25,7 @@
 #include <utility>
 
 #include "common/schema.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "utils/storage_utils.h"
 
 namespace storage {
@@ -170,8 +170,8 @@ int bind_value_leaf(Expression& node, common::TSDataType type) {
 }
 }  // namespace
 
-int AlignedFieldFilter::bind(const Expression& expr, TableSchema& schema,
-                             Ptr& result) {
+int FieldFilter::bind(const Expression& expr, TableSchema& schema,
+                      Ptr& result) {
     result.reset();
     Expression::Ptr bound;
     const int ret = detail::bind_expression(
@@ -195,8 +195,7 @@ int AlignedFieldFilter::bind(const Expression& expr, TableSchema& schema,
             out = std::move(node);
             return common::E_OK;
         });
-    if (ret == common::E_OK)
-        result.reset(new AlignedFieldFilter(std::move(bound)));
+    if (ret == common::E_OK) result.reset(new FieldFilter(std::move(bound)));
     return ret;
 }
 

@@ -101,7 +101,7 @@ class TsFileIOReader {
                         const std::vector<std::string>& measurement_names,
                         TsFileSeriesScanIterator*& ssi, common::PageArena& pa,
                         Filter* time_filter = nullptr,
-                        AlignedFieldFilter* field_filter = nullptr);
+                        const FieldFilter* field_filter = nullptr);
 
     int prepare_series(const FileGeneration& generation,
                        const PreparedLocator& locator,

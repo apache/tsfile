@@ -28,7 +28,6 @@
 #include "common/tablet.h"
 #include "file/local_random_access_read_file.h"
 #include "file/write_file.h"
-#include "reader/filter/aligned_field_filter.h"
 #include "reader/filter/tag_filter.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
@@ -149,14 +148,15 @@ class TableFieldFilterTest
     }
     std::vector<int64_t> scan_field(const std::vector<std::string>& columns,
                                     Expression::Ptr expr, int offset = 0,
-                                    int limit = -1, Filter* time = nullptr,
+                                    int limit = -1,
+                                    std::unique_ptr<Filter> time = nullptr,
                                     const Expression* tag = nullptr) {
         LocalRandomAccessReadFile file;
         EXPECT_EQ(file.open(filename_), E_OK);
         TableQueryExecutor executor(&file, std::get<1>(GetParam()));
         ResultSet* result = nullptr;
-        EXPECT_EQ(executor.query("t", columns, time, offset, limit, result, tag,
-                                 expr.get()),
+        EXPECT_EQ(executor.query("t", columns, std::move(time), offset, limit,
+                                 result, tag, expr.get()),
                   E_OK);
         return read_times(executor, result, E_OK);
     }
@@ -228,6 +228,46 @@ TEST_P(TableFieldFilterTest, ResultOwnsTagAndFieldBindings) {
     ASSERT_EQ(E_OK, table->next(next));
     EXPECT_FALSE(next);
     reader.destroy_query_data_set(table);
+}
+
+TEST_P(TableFieldFilterTest, TimeFilterLifetimeOnBindFailureAndResultClose) {
+    class CountedTimeFilter : public TimeBetween {
+       public:
+        CountedTimeFilter(int64_t time, int& destructions)
+            : TimeBetween(time, time, false), destructions_(destructions) {}
+        ~CountedTimeFilter() override { ++destructions_; }
+
+       private:
+        int& destructions_;
+    };
+
+    LocalRandomAccessReadFile file;
+    ASSERT_EQ(E_OK, file.open(filename_));
+    TableQueryExecutor executor(&file, std::get<1>(GetParam()));
+    int destructions = 0;
+    auto time_filter = [&]() {
+        return std::unique_ptr<Filter>(
+            new CountedTimeFilter(base_ + 5, destructions));
+    };
+    ResultSet* result = nullptr;
+    auto wrong_field = Expression::is_null("id");
+    EXPECT_EQ(E_INVALID_ARG,
+              executor.query("t", {"v"}, time_filter(), 0, -1, result, nullptr,
+                             wrong_field.get()));
+    EXPECT_EQ(nullptr, result);
+    EXPECT_EQ(1, destructions);
+
+    ASSERT_EQ(E_OK, executor.query("t", {"v"}, time_filter(), 0, -1, result));
+    std::unique_ptr<ResultSet> rows(result);
+    ASSERT_NE(nullptr, rows);
+    bool has_next = false;
+    ASSERT_EQ(E_OK, rows->next(has_next));
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(1, destructions);
+    rows->close();
+    EXPECT_EQ(2, destructions);
+    rows.reset();
+    EXPECT_EQ(2, destructions);
 }
 
 TEST_P(TableFieldFilterTest, PageAfterTimeRangeAndOptionalFilters) {
@@ -360,7 +400,8 @@ TEST_P(TableFieldFilterTest, AlignedBatchFilterCombinesTimeAndFieldMask) {
     auto filter = Expression::compare("i", Expression::CompareOp::LE,
                                       Expression::Literal::int32(-5));
     EXPECT_EQ(scan_field({"v"}, std::move(filter), 0, -1,
-                         TimeFilter::between(base_ + 7, base_ + 10, false)),
+                         std::unique_ptr<Filter>(TimeFilter::between(
+                             base_ + 7, base_ + 10, false))),
               expected([](int t) { return t >= 7 && t <= 10 && t % 3 != 0; }));
 }
 
@@ -378,13 +419,15 @@ TEST_P(TableFieldFilterTest, TimeAndTagFiltersComposeWithFieldFilter) {
     auto field = Expression::compare("flag", Expression::CompareOp::EQ,
                                      Expression::Literal::boolean(false));
     EXPECT_EQ(scan_field({"id", "v"}, std::move(field), 1, 3,
-                         TimeFilter::gt_eq(base_ + 5), tag.get()),
+                         std::unique_ptr<Filter>(TimeFilter::gt_eq(base_ + 5)),
+                         tag.get()),
               std::vector<int64_t>({base_ + 8, base_ + 10, base_ + 12}));
 }
 
 TEST_P(TableFieldFilterTest, NullRowsOutsideValueStatisticsReachPredicate) {
     EXPECT_EQ(scan_field({"tail_null"}, Expression::is_null("tail_null"), 0, -1,
-                         TimeFilter::between(base_ + 1, base_ + 2, false)),
+                         std::unique_ptr<Filter>(
+                             TimeFilter::between(base_ + 1, base_ + 2, false))),
               expected([](int t) { return t == 1 || t == 2; }));
 }
 
@@ -416,7 +459,8 @@ TEST_P(TableFieldFilterTest, NullOnlyChunksAndAcceptedRowPagination) {
     EXPECT_EQ(scan_field({"empty"}, Expression::is_null("empty"), 15, 2),
               std::vector<int64_t>({base_ + 1, base_ + 2}));
     EXPECT_EQ(scan_field({"empty"}, Expression::is_null("empty"), 1, 2,
-                         TimeFilter::between(base_ + 1, base_ + 2, false)),
+                         std::unique_ptr<Filter>(
+                             TimeFilter::between(base_ + 1, base_ + 2, false))),
               std::vector<int64_t>({base_ + 2, base_ + 1}));
     EXPECT_TRUE(
         scan_field({"empty"}, Expression::is_not_null("empty")).empty());

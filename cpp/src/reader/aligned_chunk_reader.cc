@@ -1543,12 +1543,12 @@ void AlignedChunkReader::build_filter_column_mask() {
 int AlignedChunkReader::evaluate_page_field_mask(size_t page_idx) {
     if (field_filter_ == nullptr) return E_OK;
     const ChunkPageInfo& page_info = chunk_pages_[page_idx];
-    std::vector<AlignedFieldFilter::ColumnView> views;
+    std::vector<FieldFilter::ColumnView> views;
     for (uint32_t c = 0; c < value_columns_.size(); ++c) {
         if (!filter_column_mask_[c]) continue;
         auto* col = value_columns_[c];
         auto& pps = col->per_page_state[page_idx];
-        AlignedFieldFilter::ColumnView view;
+        FieldFilter::ColumnView view;
         view.name = col->chunk_meta->measurement_name_.to_std_string();
         view.type = col->chunk_header.data_type_;
         view.notnull_bitmap =
@@ -1666,9 +1666,8 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
                     : 0;
             const auto match =
                 field_filter_->classify(field_statistics, row_count);
-            field_page_skip =
-                match == AlignedFieldFilter::StatisticsMatch::None;
-            field_all_match = match == AlignedFieldFilter::StatisticsMatch::All;
+            field_page_skip = match == FieldFilter::StatisticsMatch::None;
+            field_all_match = match == FieldFilter::StatisticsMatch::All;
         }
 
         Statistic* stat = cur_time_page_header_.statistic_;

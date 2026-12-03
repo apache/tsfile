@@ -25,10 +25,10 @@
 namespace storage {
 int TableQueryExecutor::query(const std::string& table_name,
                               const std::vector<std::string>& columns,
-                              Filter* time_filter, int offset, int limit,
-                              ResultSet*& ret_qds, const Expression* tag_filter,
+                              std::unique_ptr<Filter> time_filter, int offset,
+                              int limit, ResultSet*& ret_qds,
+                              const Expression* tag_filter,
                               const Expression* field_filter) {
-    std::unique_ptr<Filter> owned_time(time_filter);
     int ret = common::E_OK;
     TsFileMeta* file_metadata = nullptr;
     ret_qds = nullptr;
@@ -65,10 +65,10 @@ int TableQueryExecutor::query(const std::string& table_name,
     if (tag_filter &&
         RET_FAIL(TagFilter::bind(*tag_filter, *table_schema, device_filter)))
         return ret;
-    AlignedFieldFilter::Ptr value_filter;
+    FieldFilter::Ptr value_filter;
     if (field_filter) {
-        if (RET_FAIL(AlignedFieldFilter::bind(*field_filter, *table_schema,
-                                              value_filter)))
+        if (RET_FAIL(
+                FieldFilter::bind(*field_filter, *table_schema, value_filter)))
             return ret;
         column_mapping->add_filter_columns(value_filter->referenced_columns());
     }
@@ -83,8 +83,8 @@ int TableQueryExecutor::query(const std::string& table_name,
         case TableQueryOrdering::DEVICE:
             tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
                 new DeviceOrderedTsBlockReader(
-                    std::move(device_task_iterator), meta_data_querier_,
-                    block_size_, tsfile_io_reader_, owned_time.release(),
+                    std::move(device_task_iterator), block_size_,
+                    tsfile_io_reader_, std::move(time_filter),
                     std::move(value_filter), offset, limit));
             break;
         case TableQueryOrdering::TIME:
@@ -101,15 +101,14 @@ int TableQueryExecutor::query(const std::string& table_name,
 int TableQueryExecutor::query_on_tree(
     const std::vector<std::shared_ptr<IDeviceID>>& devices,
     const std::vector<std::string>& tag_columns,
-    const std::vector<std::string>& field_columns, Filter* time_filter,
-    ResultSet*& ret_qds) {
+    const std::vector<std::string>& field_columns,
+    std::unique_ptr<Filter> time_filter, ResultSet*& ret_qds) {
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
     int ret = common::E_OK;
     ret_qds = nullptr;
     TsFileMeta* file_meta = nullptr;
     if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_meta))) {
-        delete time_filter;
         return ret;
     }
     std::unordered_set<MetaIndexNode*> table_inodes;
@@ -117,7 +116,6 @@ int TableQueryExecutor::query_on_tree(
         MetaIndexNode* table_inode = nullptr;
         if (RET_FAIL(file_meta->get_table_metaindex_node(
                 device->get_table_name(), table_inode))) {
-            delete time_filter;
             return ret;
         }
         table_inodes.insert(table_inode);
@@ -198,12 +196,12 @@ int TableQueryExecutor::query_on_tree(
         case TableQueryOrdering::DEVICE:
             tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
                 new DeviceOrderedTsBlockReader(
-                    std::move(device_task_iterator), meta_data_querier_,
-                    block_size_, tsfile_io_reader_, time_filter, nullptr));
+                    std::move(device_task_iterator), block_size_,
+                    tsfile_io_reader_, std::move(time_filter), nullptr));
             break;
         case TableQueryOrdering::TIME:
         default:
-            ret = common::E_UNSUPPORTED_ORDER;
+            return common::E_UNSUPPORTED_ORDER;
     }
     assert(tsblock_reader != nullptr);
     ret_qds = new TableResultSet(std::move(tsblock_reader),

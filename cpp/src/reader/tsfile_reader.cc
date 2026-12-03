@@ -439,8 +439,8 @@ int TsFileReader::query(const std::string& table_name,
     ensure_table_query_executor(batch_size);
     return table_query_executor_->query(
         to_lower(table_name), columns,
-        new TimeBetween(start_time, end_time, false), offset, limit, result_set,
-        tag_filter, field_filter);
+        std::unique_ptr<Filter>(new TimeBetween(start_time, end_time, false)),
+        offset, limit, result_set, tag_filter, field_filter);
 }
 
 int TsFileReader::queryByRow(const std::string& table_name,
@@ -536,11 +536,12 @@ int TsFileReader::query_table_on_tree(
     for (int i = 0; i < device_max_len; i++) {
         columns_names[i] = "col_" + std::to_string(i);
     }
-    Filter* time_filter = new TimeBetween(star_time, end_time, false);
+    std::unique_ptr<Filter> time_filter(
+        new TimeBetween(star_time, end_time, false));
     ensure_table_query_executor(-1);
     ret = table_query_executor_->query_on_tree(
         satisfied_device_ids, columns_names, measurement_names_to_query,
-        time_filter, result_set);
+        std::move(time_filter), result_set);
     return ret;
 }
 

@@ -66,15 +66,13 @@ int DeviceOrderedTsBlockReader::has_next(bool& has_next) {
             delete current_reader_;
             current_reader_ = nullptr;
         }
-        current_reader_ = new SingleDeviceTsBlockReader(
-            task, block_size_, metadata_querier_, tsfile_io_reader_,
-            time_filter_, field_filter_.get());
+        current_reader_ = new SingleDeviceTsBlockReader(tsfile_io_reader_);
         if (current_reader_ == nullptr) {
             return common::E_OOM;
         }
         current_reader_->set_reusable_block(&reusable_block_);
         if (RET_FAIL(current_reader_->init(
-                task, block_size_, time_filter_, field_filter_.get(),
+                task, block_size_, time_filter_.get(), field_filter_.get(),
                 remaining_offset_, remaining_limit_))) {
             delete current_reader_;
             current_reader_ = nullptr;
@@ -116,10 +114,7 @@ void DeviceOrderedTsBlockReader::close() {
     if (device_task_iterator_) {
         device_task_iterator_->flush_remaining_device_meta_cache();
     }
-    if (time_filter_ != nullptr) {
-        delete time_filter_;
-        time_filter_ = nullptr;
-    }
+    time_filter_.reset();
     field_filter_.reset();
 }
 

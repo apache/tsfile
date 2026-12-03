@@ -17,7 +17,7 @@
  * under the License.
  */
 
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 
 #include <gtest/gtest.h>
 
@@ -34,19 +34,19 @@
 namespace storage {
 namespace {
 
-AlignedFieldFilter::Ptr bind_field(Expression::Ptr expr,
-                                   common::TSDataType type = common::INT64) {
+FieldFilter::Ptr bind_field(Expression::Ptr expr,
+                            common::TSDataType type = common::INT64) {
     std::vector<common::ColumnSchema> columns;
     for (const auto& name : expr->referenced_columns())
         columns.emplace_back(name, type, common::UNCOMPRESSED, common::PLAIN,
                              common::ColumnCategory::FIELD);
     TableSchema schema("t", columns);
-    AlignedFieldFilter::Ptr filter;
-    EXPECT_EQ(common::E_OK, AlignedFieldFilter::bind(*expr, schema, filter));
+    FieldFilter::Ptr filter;
+    EXPECT_EQ(common::E_OK, FieldFilter::bind(*expr, schema, filter));
     return filter;
 }
 
-TEST(AlignedFieldFilterTest, MissingNotOperandsStayInvalidAfterRewriting) {
+TEST(FieldFilterTest, MissingNotOperandsStayInvalidAfterRewriting) {
     using namespace common;
     using A = Expression;
     TableSchema schema(
@@ -64,15 +64,14 @@ TEST(AlignedFieldFilterTest, MissingNotOperandsStayInvalidAfterRewriting) {
             SCOPED_TRACE(::testing::Message() << shape << ":" << depth);
             filter = A::not_filter(std::move(filter));
             ASSERT_NE(filter, nullptr);
-            AlignedFieldFilter::Ptr bound;
-            EXPECT_EQ(AlignedFieldFilter::bind(*filter, schema, bound),
-                      E_INVALID_ARG);
+            FieldFilter::Ptr bound;
+            EXPECT_EQ(FieldFilter::bind(*filter, schema, bound), E_INVALID_ARG);
             EXPECT_EQ(bound, nullptr);
         }
     }
 }
 
-TEST(AlignedFieldFilterTest, AlternatingNotPreservesNullSemanticsAfterBinding) {
+TEST(FieldFilterTest, AlternatingNotPreservesNullSemanticsAfterBinding) {
     using A = Expression;
     const int levels = 32;
     auto expr = A::is_null("v");
@@ -81,9 +80,9 @@ TEST(AlignedFieldFilterTest, AlternatingNotPreservesNullSemanticsAfterBinding) {
     }
     TableSchema schema("t", {{"v", common::INT64, common::UNCOMPRESSED,
                               common::PLAIN, common::ColumnCategory::FIELD}});
-    AlignedFieldFilter::Ptr bound;
-    ASSERT_EQ(common::E_OK, AlignedFieldFilter::bind(*expr, schema, bound));
-    AlignedFieldFilter::ColumnView v;
+    FieldFilter::Ptr bound;
+    ASSERT_EQ(common::E_OK, FieldFilter::bind(*expr, schema, bound));
+    FieldFilter::ColumnView v;
     v.name = "v";
     v.type = common::INT64;
     SelectionMask mask;
@@ -91,14 +90,14 @@ TEST(AlignedFieldFilterTest, AlternatingNotPreservesNullSemanticsAfterBinding) {
     EXPECT_EQ((levels % 2) == 1, mask.test(0));
 }
 
-TEST(AlignedFieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
+TEST(FieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
     using namespace common;
     using A = Expression;
     const uint8_t bitmap = 0x90;  // rows 0 and 3 have values
     const int64_t values[] = {4, 9};
     const String strings[] = {String("a", 1), String("b", 1)};
     for (bool text : {false, true}) {
-        AlignedFieldFilter::ColumnView view;
+        FieldFilter::ColumnView view;
         view.name = "v";
         view.type = text ? STRING : INT64;
         view.notnull_bitmap = &bitmap;
@@ -133,7 +132,7 @@ TEST(AlignedFieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
     }
 }
 
-TEST(AlignedFieldFilterTest, NumericBindingHandlesNarrowingAndRounding) {
+TEST(FieldFilterTest, NumericBindingHandlesNarrowingAndRounding) {
     using namespace common;
     using A = Expression;
     using L = A::Literal;
@@ -296,9 +295,9 @@ TEST(SelectionMaskTest, SelectedRunsMatchScalarOracle) {
     }
 }
 
-using Match = AlignedFieldFilter::StatisticsMatch;
+using Match = FieldFilter::StatisticsMatch;
 
-TEST(AlignedFieldFilterTest, PageStatisticsAreConservative) {
+TEST(FieldFilterTest, PageStatisticsAreConservative) {
     Int64Statistic statistic;
     statistic.count_ = 5;
     statistic.min_value_ = 10;
@@ -323,7 +322,7 @@ TEST(AlignedFieldFilterTest, PageStatisticsAreConservative) {
     EXPECT_NE(Match::None, missing->classify(stats, 5));
 }
 
-TEST(AlignedFieldFilterTest, UnknownRowCountCannotProveWholePageMatches) {
+TEST(FieldFilterTest, UnknownRowCountCannotProveWholePageMatches) {
     using Field = Expression;
     Int64Statistic empty, values;
     values.update(1, int64_t(5));
@@ -337,7 +336,7 @@ TEST(AlignedFieldFilterTest, UnknownRowCountCannotProveWholePageMatches) {
     EXPECT_EQ(Match::Possible, filter->classify(stats, 0));
 }
 
-TEST(AlignedFieldFilterTest, PageStatisticsAllMatchIsConservative) {
+TEST(FieldFilterTest, PageStatisticsAllMatchIsConservative) {
     Int64Statistic statistic;
     statistic.count_ = 5;
     statistic.min_value_ = 10;
@@ -372,7 +371,7 @@ TEST(AlignedFieldFilterTest, PageStatisticsAllMatchIsConservative) {
     EXPECT_EQ(Match::All, combined->classify(stats, 5));
 }
 
-TEST(AlignedFieldFilterTest, CollectsReferencedColumnsOnce) {
+TEST(FieldFilterTest, CollectsReferencedColumnsOnce) {
     auto left = Expression::compare("a", Expression::CompareOp::EQ,
                                     Expression::Literal::int32(1));
     auto right = Expression::or_filter(
@@ -383,7 +382,7 @@ TEST(AlignedFieldFilterTest, CollectsReferencedColumnsOnce) {
     EXPECT_EQ(root->referenced_columns(), (std::vector<std::string>{"a", "b"}));
 }
 
-TEST(AlignedFieldFilterTest, NaNStatisticsCannotProvePageMatchesOrExclusion) {
+TEST(FieldFilterTest, NaNStatisticsCannotProvePageMatchesOrExclusion) {
     const auto check = [](Statistic& stat, const Expression::Literal& literal) {
         const std::map<std::string, Statistic*> stats{{"v", &stat}};
         for (auto op : {Expression::CompareOp::EQ, Expression::CompareOp::NE,
@@ -410,7 +409,7 @@ TEST(AlignedFieldFilterTest, NaNStatisticsCannotProvePageMatchesOrExclusion) {
     check(doubles, Expression::Literal::float64(1));
 }
 
-TEST(AlignedFieldFilterTest, FiniteFloatingStatisticsRetainFastPaths) {
+TEST(FieldFilterTest, FiniteFloatingStatisticsRetainFastPaths) {
     FloatStatistic floats;
     DoubleStatistic doubles;
     for (int r = 0; r < 3; ++r) {
@@ -432,7 +431,7 @@ TEST(AlignedFieldFilterTest, FiniteFloatingStatisticsRetainFastPaths) {
     EXPECT_EQ(Match::None, below->classify({{"v", &floats}}, 3));
 }
 
-TEST(AlignedFieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
+TEST(FieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
     using A = Expression;
     FloatStatistic floats;
     DoubleStatistic doubles;

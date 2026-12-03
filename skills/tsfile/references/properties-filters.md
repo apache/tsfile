@@ -85,8 +85,8 @@ int ret = reader.queryByRow("weather", {"temperature"}, 0, 100, rows,
 ```
 
 TAG expressions match STRING columns in device IDs. A missing trailing TAG
-satisfies `is_null` and `NOT(tag = x)`. FIELD expressions evaluate typed
-values. A NULL value is excluded by both a comparison and its negation.
+satisfies `is_null` and `NOT(tag = x)`. FIELD expressions bind to the same `FieldFilter` for aligned and non-aligned
+series. It evaluates typed values at each candidate timestamp. A NULL value is excluded by both a comparison and its negation.
 Aligned chunks and pages use the same statistics to classify the match before
 decoding values. Offset and limit apply to matching rows. A TAG expression
 passed to `prepare_table_series` must select a single device.

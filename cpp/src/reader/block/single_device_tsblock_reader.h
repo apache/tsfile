@@ -20,11 +20,11 @@
 #define READER_SINGLE_DEVICE_TSBLOCK_READER_H
 
 #include "common/tsblock/tsblock.h"
+#include "file/tsfile_io_reader.h"
 #include "reader/block/tsblock_reader.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/filter.h"
 #include "reader/filter/selection_mask.h"
-#include "reader/imeta_data_querier.h"
 #include "reader/task/device_query_task.h"
 
 namespace storage {
@@ -107,20 +107,14 @@ class ReusableTsBlock {
 
 class SingleDeviceTsBlockReader : public TsBlockReader {
    public:
-    explicit SingleDeviceTsBlockReader(DeviceQueryTask* device_query_task,
-                                       uint32_t block_size,
-                                       IMetadataQuerier* metadata_querier,
-                                       TsFileIOReader* tsfile_io_reader,
-                                       Filter* time_filter,
-                                       AlignedFieldFilter* field_filter);
+    explicit SingleDeviceTsBlockReader(TsFileIOReader* tsfile_io_reader)
+        : tsfile_io_reader_(tsfile_io_reader) {}
     ~SingleDeviceTsBlockReader() { close(); }
     int has_next(bool& has_next) override;
     int next(common::TsBlock*& ret_block) override;
     int init(DeviceQueryTask* device_query_task, uint32_t block_size,
-             Filter* time_filter, AlignedFieldFilter* field_filter);
-    int init(DeviceQueryTask* device_query_task, uint32_t block_size,
-             Filter* time_filter, AlignedFieldFilter* field_filter,
-             int row_offset, int row_limit);
+             Filter* time_filter, const FieldFilter* field_filter,
+             int row_offset = 0, int row_limit = -1);
     void close() override;
 
     // Borrow a block that can be reused across devices (see ReusableTsBlock).
@@ -131,8 +125,6 @@ class SingleDeviceTsBlockReader : public TsBlockReader {
     int32_t get_dense_row_count() const { return dense_row_count_; }
 
    private:
-    int init_internal(DeviceQueryTask* device_query_task, uint32_t block_size,
-                      Filter* time_filter, AlignedFieldFilter* field_filter);
     int construct_column_context(const ITimeseriesIndex* time_series_index,
                                  Filter* time_filter, int ssi_offset,
                                  int ssi_limit);
@@ -149,9 +141,9 @@ class SingleDeviceTsBlockReader : public TsBlockReader {
     int has_next_aligned(bool& has_next);
     int has_next_aligned_filtered(bool& has_next);
 
-    DeviceQueryTask* device_query_task_;
-    AlignedFieldFilter* field_filter_;
-    uint32_t block_size_;
+    DeviceQueryTask* device_query_task_ = nullptr;
+    const FieldFilter* field_filter_ = nullptr;
+    uint32_t block_size_ = 0;
     common::TsBlock* current_block_ = nullptr;
     std::vector<common::ColAppender*> col_appenders_;
     common::RowAppender* row_appender_ = nullptr;
@@ -282,7 +274,7 @@ class VectorMeasurementColumnContext final : public MeasurementColumnContext {
              const std::vector<std::string>& measurement_names,
              Filter* time_filter,
              std::vector<std::vector<int32_t>>& pos_in_result,
-             common::PageArena& pa, AlignedFieldFilter* field_filter = nullptr,
+             common::PageArena& pa, const FieldFilter* field_filter = nullptr,
              int ssi_offset = 0, int ssi_limit = -1,
              ReusableTsBlock* reusable_block = nullptr);
     int get_next_tsblock(bool alloc_mem) override;
@@ -295,7 +287,7 @@ class VectorMeasurementColumnContext final : public MeasurementColumnContext {
                        common::RowAppender* row_appender,
                        uint32_t count) override;
     int skip_rows(uint32_t count) override;
-    int evaluate_filter(const AlignedFieldFilter& filter, SelectionMask& mask);
+    int evaluate_filter(const FieldFilter& filter, SelectionMask& mask);
     int filtered_bulk_copy_into(
         std::vector<common::ColAppender*>& col_appenders,
         common::ColAppender* time_appender,

@@ -50,14 +50,15 @@ common::TSDataType prepared_value_data_type(ITimeseriesIndex* index) {
 
 int PreparedSeriesTsBlockReader::init(
     TsFileIOReader* io_reader, const std::shared_ptr<PreparedSeries>& prepared,
-    Filter* owned_time_filter, int offset, int limit, uint32_t block_rows) {
-    owned_time_filter_ = owned_time_filter;
+    std::unique_ptr<Filter> time_filter, int offset, int limit,
+    uint32_t block_rows) {
     block_rows_ = block_rows == 0 ? PREPARED_BATCH_ROWS : block_rows;
     if (io_reader == nullptr || prepared == nullptr ||
         prepared->index() == nullptr || offset < 0 || closed_) {
         return common::E_INVALID_ARG;
     }
 
+    time_filter_ = std::move(time_filter);
     io_reader_ = io_reader;
     prepared_ = prepared;
     remaining_limit_ = limit;
@@ -75,7 +76,7 @@ int PreparedSeriesTsBlockReader::init(
     }
 
     int ret = io_reader_->alloc_prepared_ssi(prepared_, ssi_, pa_,
-                                             owned_time_filter_);
+                                             time_filter_.get());
     if (ret == common::E_NO_MORE_DATA) {
         exhausted_ = true;
         return common::E_OK;
@@ -93,13 +94,14 @@ int PreparedSeriesTsBlockReader::init(
 int PreparedSeriesTsBlockReader::init_multi(
     TsFileIOReader* io_reader,
     const std::vector<std::shared_ptr<PreparedSeries>>& prepared,
-    Filter* owned_time_filter, int offset, int limit, uint32_t block_rows) {
-    owned_time_filter_ = owned_time_filter;
+    std::unique_ptr<Filter> time_filter, int offset, int limit,
+    uint32_t block_rows) {
     block_rows_ = block_rows == 0 ? PREPARED_BATCH_ROWS : block_rows;
     if (io_reader == nullptr || prepared.empty() || offset < 0 || closed_) {
         return common::E_INVALID_ARG;
     }
 
+    time_filter_ = std::move(time_filter);
     io_reader_ = io_reader;
     remaining_limit_ = limit;
     value_data_types_.reserve(prepared.size());
@@ -122,7 +124,7 @@ int PreparedSeriesTsBlockReader::init_multi(
     }
 
     int ret = io_reader_->alloc_prepared_multi_ssi(prepared, ssi_, pa_,
-                                                   owned_time_filter_);
+                                                   time_filter_.get());
     if (ret == common::E_NO_MORE_DATA) {
         exhausted_ = true;
         return common::E_OK;
@@ -237,8 +239,7 @@ void PreparedSeriesTsBlockReader::close() {
         io_reader_->revert_ssi(ssi_);
         ssi_ = nullptr;
     }
-    delete owned_time_filter_;
-    owned_time_filter_ = nullptr;
+    time_filter_.reset();
     pa_.destroy();
     prepared_.reset();
     std::vector<common::TSDataType>().swap(value_data_types_);

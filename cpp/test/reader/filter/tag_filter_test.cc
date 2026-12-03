@@ -22,7 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "common/schema.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 
 using namespace storage;
 
@@ -482,7 +482,7 @@ TEST_F(TagFilterTest, RejectsNonStringTagColumnAtBinding) {
 }
 
 TEST_F(TagFilterTest, SameNotExpressionPreservesTagAndFieldNullSemantics) {
-    using Field = AlignedFieldFilter;
+    using Field = FieldFilter;
     auto predicate =
         E::not_filter(E::compare("name", Op::EQ, Literal::string("x")));
     auto tag = bind(predicate);

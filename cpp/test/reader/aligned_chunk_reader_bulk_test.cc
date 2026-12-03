@@ -43,7 +43,7 @@
 #include "file/tsfile_io_reader.h"
 #include "file/write_file.h"
 #include "reader/aligned_chunk_reader.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/time_operator.h"
 #include "reader/table_query_executor.h"
 #include "writer/tsfile_table_writer.h"
@@ -443,12 +443,12 @@ TEST_F(AlignedBulkCopyTest, RowsSpanMultipleBlocks) {
 // partially matching page must stay on the row-by-row path. Page 1 (rows 8..15)
 // is only half retained; if it were bulk-copied, rows 8..11 would leak out.
 TEST_F(AlignedBulkCopyTest, FieldFilterKeepsPartialPageOnSlowPath) {
-    AlignedFieldFilter::Ptr field_filter;
-    ASSERT_EQ(common::E_OK,
-              AlignedFieldFilter::bind(
-                  *Expression::compare("v", Expression::CompareOp::GE,
-                                       Expression::Literal::int64(12)),
-                  *schema_, field_filter));
+    FieldFilter::Ptr field_filter;
+    ASSERT_EQ(
+        common::E_OK,
+        FieldFilter::bind(*Expression::compare("v", Expression::CompareOp::GE,
+                                               Expression::Literal::int64(12)),
+                          *schema_, field_filter));
     ASSERT_NE(field_filter, nullptr);
     reader_->set_field_filter(field_filter.get());
     const std::vector<Row> rows = read_all({"v", "w"}, nullptr, kRowCount);

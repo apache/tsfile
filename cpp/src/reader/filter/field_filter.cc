@@ -17,7 +17,7 @@
  * under the License.
  */
 
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 
 #include <cmath>
 #include <cstring>
@@ -30,7 +30,7 @@ namespace {
 
 using Op = Expression::CompareOp;
 using Literal = Expression::Literal;
-using ColumnView = AlignedFieldFilter::ColumnView;
+using ColumnView = FieldFilter::ColumnView;
 
 Op negate_comparison(Op op) {
     switch (op) {
@@ -339,7 +339,7 @@ int evaluate_leaf(const Expression& expr, common::TsBlock& block,
 
 }  // namespace
 
-AlignedFieldFilter::StatisticsMatch AlignedFieldFilter::classify(
+FieldFilter::StatisticsMatch FieldFilter::classify(
     const std::map<std::string, Statistic*>& statistics, int64_t rows) const {
     if (!statistics_match(*expression_, statistics, rows, false, false))
         return StatisticsMatch::None;
@@ -349,9 +349,9 @@ AlignedFieldFilter::StatisticsMatch AlignedFieldFilter::classify(
     return StatisticsMatch::Possible;
 }
 
-int AlignedFieldFilter::evaluate(common::TsBlock& block,
-                                 const std::vector<std::string>& column_names,
-                                 SelectionMask& mask) const {
+int FieldFilter::evaluate(common::TsBlock& block,
+                          const std::vector<std::string>& column_names,
+                          SelectionMask& mask) const {
     std::map<std::string, uint32_t> column_index;
     for (uint32_t i = 0; i < column_names.size(); ++i) {
         column_index[column_names[i]] = i + 1;
@@ -364,9 +364,9 @@ int AlignedFieldFilter::evaluate(common::TsBlock& block,
         });
 }
 
-int AlignedFieldFilter::evaluate_columns(const std::vector<ColumnView>& columns,
-                                         uint32_t row_count,
-                                         SelectionMask& mask) const {
+int FieldFilter::evaluate_columns(const std::vector<ColumnView>& columns,
+                                  uint32_t row_count,
+                                  SelectionMask& mask) const {
     std::map<std::string, uint32_t> column_index;
     for (uint32_t i = 0; i < columns.size(); ++i) {
         column_index[columns[i].name] = i;

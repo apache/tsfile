@@ -17,8 +17,8 @@
  * under the License.
  */
 
-#ifndef READER_FILTER_ALIGNED_FIELD_FILTER_H
-#define READER_FILTER_ALIGNED_FIELD_FILTER_H
+#ifndef READER_FILTER_FIELD_FILTER_H
+#define READER_FILTER_FIELD_FILTER_H
 
 #include <cstdint>
 #include <map>
@@ -36,7 +36,7 @@ class TableSchema;
 // Column-aware FIELD predicate. Aligned sources use batch evaluation and page
 // pruning when possible; non-aligned sources use the table reader's timestamp
 // merge and typed row evaluation. Mixed-device files may use both paths.
-class AlignedFieldFilter {
+class FieldFilter {
    public:
     struct ColumnView {
         std::string name;
@@ -51,7 +51,7 @@ class AlignedFieldFilter {
         uint32_t value_count = 0;
     };
 
-    using Ptr = std::unique_ptr<AlignedFieldFilter>;
+    using Ptr = std::unique_ptr<FieldFilter>;
     const std::vector<std::string>& referenced_columns() const {
         return columns_;
     }
@@ -73,7 +73,7 @@ class AlignedFieldFilter {
                          uint32_t row_count, SelectionMask& mask) const;
 
    private:
-    explicit AlignedFieldFilter(Expression::Ptr expr)
+    explicit FieldFilter(Expression::Ptr expr)
         : expression_(std::move(expr)),
           columns_(expression_->referenced_columns()) {}
     Expression::Ptr expression_;
@@ -82,4 +82,4 @@ class AlignedFieldFilter {
 
 }  // namespace storage
 
-#endif  // READER_FILTER_ALIGNED_FIELD_FILTER_H
+#endif  // READER_FILTER_FIELD_FILTER_H

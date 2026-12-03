@@ -277,9 +277,9 @@ class AlignedReaderFailureTest : public ::testing::Test {
         }
         const auto target_offset = payload_offset(
             file, target == "time" ? time : values.at(target), page_number);
-        AlignedFieldFilter::Ptr filter;
+        FieldFilter::Ptr filter;
         ASSERT_EQ(common::E_OK,
-                  AlignedFieldFilter::bind(
+                  FieldFilter::bind(
                       *Expression::compare("v", Expression::CompareOp::GE,
                                            Expression::Literal::int64(3)),
                       *schema_, filter));
@@ -428,8 +428,7 @@ TEST_F(AlignedReaderFailureTest, CloseIsSafeBeforeAndAfterExhaustion) {
             auto device = std::make_shared<StringArrayDeviceID>(
                 std::vector<std::string>{"t"});
             DeviceQueryTask task(device, names, mapping, nullptr, schema_);
-            SingleDeviceTsBlockReader reader(&task, 7, nullptr, &io, nullptr,
-                                             nullptr);
+            SingleDeviceTsBlockReader reader(&io);
             ASSERT_EQ(reader.init(&task, 7, nullptr, nullptr), E_OK);
             if (exhaust) {
                 int rows = 0;
