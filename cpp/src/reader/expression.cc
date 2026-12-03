@@ -19,10 +19,122 @@
 
 #include "expression.h"
 
+#include <set>
+
 #include "reader/filter/and_filter.h"
 #include "reader/filter/or_filter.h"
 
 namespace storage {
+
+Expression::Literal Expression::Literal::boolean(bool value) {
+    Literal literal;
+    literal.type = common::BOOLEAN;
+    literal.bool_value = value;
+    return literal;
+}
+
+Expression::Literal Expression::Literal::int32(int32_t value) {
+    Literal literal;
+    literal.type = common::INT32;
+    literal.int32_value = value;
+    return literal;
+}
+
+Expression::Literal Expression::Literal::int64(int64_t value) {
+    Literal literal;
+    literal.type = common::INT64;
+    literal.int64_value = value;
+    return literal;
+}
+
+Expression::Literal Expression::Literal::float32(float value) {
+    Literal literal;
+    literal.type = common::FLOAT;
+    literal.float_value = value;
+    return literal;
+}
+
+Expression::Literal Expression::Literal::float64(double value) {
+    Literal literal;
+    literal.type = common::DOUBLE;
+    literal.double_value = value;
+    return literal;
+}
+
+Expression::Literal Expression::Literal::string(std::string value) {
+    Literal literal;
+    literal.type = common::STRING;
+    literal.string_value = std::move(value);
+    return literal;
+}
+
+namespace {
+Expression::Ptr named(ExpressionType type, std::string reference,
+                      Expression::CompareOp op = Expression::CompareOp::EQ,
+                      Expression::Literal value = {},
+                      Expression::Literal upper = {}) {
+    Expression::Ptr node(new Expression(type));
+    node->operand_.reset(new Expression::Operand(
+        std::move(reference), op, std::move(value), std::move(upper)));
+    return node;
+}
+Expression::Ptr logical(ExpressionType type, Expression::Ptr left,
+                        Expression::Ptr right) {
+    Expression::Ptr node(new Expression(type));
+    node->left_ = left.release();
+    node->right_ = right.release();
+    return node;
+}
+}  // namespace
+
+Expression::Ptr Expression::compare(std::string reference, CompareOp op,
+                                    Literal literal) {
+    return named(ExpressionType::COMPARISON, std::move(reference), op,
+                 std::move(literal));
+}
+Expression::Ptr Expression::is_null(std::string reference) {
+    return named(ExpressionType::IS_NULL, std::move(reference));
+}
+Expression::Ptr Expression::is_not_null(std::string reference) {
+    return named(ExpressionType::IS_NOT_NULL, std::move(reference));
+}
+Expression::Ptr Expression::and_filter(Ptr left, Ptr right) {
+    return logical(AND_EXPR, std::move(left), std::move(right));
+}
+Expression::Ptr Expression::or_filter(Ptr left, Ptr right) {
+    return logical(OR_EXPR, std::move(left), std::move(right));
+}
+Expression::Ptr Expression::not_filter(Ptr child) {
+    return logical(ExpressionType::NOT, std::move(child), nullptr);
+}
+Expression::Ptr Expression::between(std::string reference, Literal lower,
+                                    Literal upper, bool negated) {
+    return named(
+        negated ? ExpressionType::NOT_BETWEEN : ExpressionType::BETWEEN,
+        std::move(reference), CompareOp::EQ, std::move(lower),
+        std::move(upper));
+}
+Expression::Ptr Expression::regexp(std::string reference, std::string pattern,
+                                   bool negated) {
+    return named(negated ? ExpressionType::NOT_REGEXP : ExpressionType::REGEXP,
+                 std::move(reference), CompareOp::EQ,
+                 Literal::string(std::move(pattern)));
+}
+
+std::vector<std::string> Expression::referenced_columns() const {
+    std::vector<std::string> columns;
+    std::set<std::string> seen;
+    std::vector<const Expression*> pending{this};
+    while (!pending.empty()) {
+        const auto* node = pending.back();
+        pending.pop_back();
+        if (node->operand_ && seen.insert(node->operand_->reference).second)
+            columns.push_back(node->operand_->reference);
+        if (node->right_) pending.push_back(node->right_);
+        if (node->left_) pending.push_back(node->left_);
+    }
+    return columns;
+}
 
 void QueryExpression::add_time_filter_to_series_filter(
     Filter* time_filter, Expression* single_series_expr) {

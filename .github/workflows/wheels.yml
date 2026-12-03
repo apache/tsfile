@@ -113,7 +113,7 @@ jobs:
           # setup.py consumes DLLs and import libraries together under lib/.
           Copy-Item "$sdkRoot/bin/*.dll" "$sdkRoot/lib/"
           if (-not (Test-Path "$sdkRoot/lib/tsfile.lib")) { throw 'Missing MSVC import library' }
-          if (-not (Test-Path "$sdkRoot/lib/tsfile.dll")) { throw 'Missing TsFile DLL' }
+          if (-not (Test-Path "$sdkRoot/lib/tsfile-2.dll")) { throw 'Missing TsFile DLL' }
 
       - name: Install wheel build tools
         run: python -m pip install cibuildwheel==3.4.1

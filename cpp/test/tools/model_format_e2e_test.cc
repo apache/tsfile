@@ -609,6 +609,8 @@ TEST(IndependentFixtures, NullableTagsHaveExactPredicateResults) {
     expect_cli_exact(cat({"id1", "neq", "dev_a"}), 0,
                      "time,id1,s1\n1,\"\",20\n4,dev_b,50\n2,null,30\n", "");
     expect_cli_exact(cat({"id1", "regexp", "dev"}), 0, "time,id1,s1\n", "");
+    expect_cli_exact(cat({"id1", "regexp", "dev|dev_b"}), 0,
+                     "time,id1,s1\n4,dev_b,50\n", "");
     expect_cli_exact(cat({"id1", "regexp", "dev_.*"}), 0,
                      "time,id1,s1\n3,dev_a,40\n4,dev_b,50\n", "");
 

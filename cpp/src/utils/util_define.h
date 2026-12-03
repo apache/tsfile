@@ -66,7 +66,7 @@ typedef int mode_t;
 
 /* ======== library symbol visibility ========
  *
- * Functions are exported from tsfile.dll automatically via
+ * Functions are exported from the TsFile DLL automatically via
  * CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS, but global DATA symbols (plain variables,
  * static class members) are not reliably auto-exported, and a consumer must
  * see __declspec(dllimport) to reference them across the DLL boundary. Mark

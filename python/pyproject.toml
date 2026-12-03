@@ -69,8 +69,8 @@ namespaces = false
 tsfile = [
     "libtsfile.so*",
     "libtsfile*.dylib",
-    "tsfile.dll",
-    "libtsfile.dll",
+    "tsfile-*.dll",
+    "libtsfile-*.dll",
     "libstdc++-6.dll",
     "libgcc_s_seh-1.dll",
     "libwinpthread-1.dll",

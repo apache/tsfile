@@ -370,14 +370,14 @@ if (WIN32 AND TSFILE_BUILD_SHARED)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:tsfile>
             "$<TARGET_FILE_DIR:TsFile_Test>"
-            COMMENT "Copying libtsfile.dll to test executable directory"
+            COMMENT "Copying the TsFile DLL to the test executable directory"
             VERBATIM
     )
 endif ()
 
 include(GoogleTest)
 # On Windows, delay test discovery until ctest runs (PRE_TEST) so the test exe
-# runs with the correct env (e.g. PATH has MinGW, libtsfile.dll is present).
+# runs with the correct env (e.g. PATH has MinGW, the TsFile DLL is present).
 # Avoids 0xc0000139 when discovery runs at build time.
 #
 # DISCOVERY_TIMEOUT is raised well above the 5s default: the first execution of

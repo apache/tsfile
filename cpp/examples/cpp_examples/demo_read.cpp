@@ -18,7 +18,6 @@
  */
 
 #include <iostream>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -41,17 +40,12 @@ int demo_read() {
     columns.emplace_back("id2");
     columns.emplace_back("s1");
 
-    std::shared_ptr<storage::TableSchema> table_schema;
-    HANDLE_ERROR(reader.get_table_schema(table_name, table_schema));
-    storage::Filter* tag_filter1 =
-        storage::TagFilterBuilder(table_schema.get()).eq("id1", "id1_filed_1");
-    storage::Filter* tag_filter2 =
-        storage::TagFilterBuilder(table_schema.get()).eq("id2", "id1_filed_2");
-    storage::Filter* tag_filter = storage::TagFilterBuilder(table_schema.get())
-                                      .and_filter(tag_filter1, tag_filter2);
-    // Column vector contains the columns you want to select.
-    HANDLE_ERROR(
-        reader.query(table_name, columns, 0, 100, temp_ret, tag_filter));
+    using E = storage::Expression;
+    auto tag_filter = E::and_filter(
+        E::compare("id1", E::CompareOp::EQ, E::Literal::string("id1_filed_1")),
+        E::compare("id2", E::CompareOp::EQ, E::Literal::string("id1_filed_2")));
+    HANDLE_ERROR(reader.query(table_name, columns, 0, 100, temp_ret,
+                              tag_filter.get(), nullptr));
 
     // Get query handler.
     auto ret = dynamic_cast<storage::TableResultSet*>(temp_ret);
@@ -104,10 +98,9 @@ int demo_read() {
     }
 
     // Close query result set.
-    ret->close();
+    reader.destroy_query_data_set(ret);
 
     // Close reader.
     reader.close();
-    delete tag_filter;
     return 0;
 }

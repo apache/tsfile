@@ -1021,7 +1021,7 @@ jobs:
           cmake --install cpp/target/build --config Release --prefix $sdkRoot
           $requiredPaths = @(
             "$sdkRoot/bin/tsfile-cli.exe"
-            "$sdkRoot/bin/tsfile.dll"
+            "$sdkRoot/bin/tsfile-2.dll"
             "$sdkRoot/lib/tsfile.lib"
             "$sdkRoot/include/tsfile/cwrapper/tsfile_cwrapper.h"
             "$sdkRoot/lib/cmake/TsFile/TsFileConfig.cmake"
@@ -1078,7 +1078,7 @@ jobs:
             })
             $requiredSuffixes = @(
               'bin/tsfile-cli.exe'
-              'bin/tsfile.dll'
+              'bin/tsfile-2.dll'
               'lib/tsfile.lib'
               'include/tsfile/cwrapper/tsfile_cwrapper.h'
             )
@@ -1194,7 +1194,7 @@ jobs:
           cmake --install cpp/target/build --config Release --prefix $sdkRoot
           $requiredPaths = @(
             "$sdkRoot/bin/tsfile-cli.exe"
-            "$sdkRoot/bin/tsfile.dll"
+            "$sdkRoot/bin/tsfile-2.dll"
             "$sdkRoot/lib/tsfile.lib"
             "$sdkRoot/include/tsfile/cwrapper/tsfile_cwrapper.h"
             "$sdkRoot/lib/cmake/TsFile/TsFileConfig.cmake"
@@ -1245,7 +1245,7 @@ jobs:
             $entryPaths = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
             foreach ($suffix in @(
               'bin/tsfile-cli.exe'
-              'bin/tsfile.dll'
+              'bin/tsfile-2.dll'
               'lib/tsfile.lib'
               'include/tsfile/cwrapper/tsfile_cwrapper.h'
             )) {
@@ -1407,7 +1407,7 @@ jobs:
           # setup.py consumes libraries from lib/; the installed SDK stores DLLs in bin/.
           Copy-Item "$sdkRoot/bin/*.dll" "$sdkRoot/lib/"
           if (-not (Test-Path "$sdkRoot/lib/tsfile.lib")) { throw 'Missing MSVC import library' }
-          if (-not (Test-Path "$sdkRoot/lib/tsfile.dll")) { throw 'Missing TsFile DLL' }
+          if (-not (Test-Path "$sdkRoot/lib/tsfile-2.dll")) { throw 'Missing TsFile DLL' }
           "TSFILE_CPP_BUILD=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install wheel build tools

@@ -118,30 +118,23 @@ win_toolchain = None
 runtime_lib_dst = None
 
 if sys.platform.startswith("linux"):
-    candidates = sorted(
-        CPP_LIB.rglob("libtsfile.so*"), key=lambda p: len(p.name), reverse=True
-    )
-    if not candidates:
-        raise FileNotFoundError("missing libtsfile.so* in build output")
-    src = candidates[0]
+    src = _find_lib(CPP_LIB, ["libtsfile.so"])
+    if src is None:
+        raise FileNotFoundError("missing libtsfile.so in build output")
     sdk_config = read_sdk_config(CPP_OUT, src)
-    runtime_lib_dst = copy_runtime_library(PKG, src, sdk_config)
     native_link_dir = src.parent
+    runtime_lib_dst = copy_runtime_library(PKG, native_link_dir, sdk_config)
 
 elif sys.platform == "darwin":
-    candidates = sorted(CPP_LIB.rglob("libtsfile.*.dylib")) or list(
-        CPP_LIB.rglob("libtsfile.dylib")
-    )
-    if not candidates:
-        raise FileNotFoundError("missing libtsfile*.dylib in build output")
-    src = candidates[0]
+    src = _find_lib(CPP_LIB, ["libtsfile.dylib"])
+    if src is None:
+        raise FileNotFoundError("missing libtsfile.dylib in build output")
     sdk_config = read_sdk_config(CPP_OUT, src)
-    runtime_lib_dst = copy_runtime_library(PKG, src, sdk_config)
     native_link_dir = src.parent
+    runtime_lib_dst = copy_runtime_library(PKG, native_link_dir, sdk_config)
 
 elif sys.platform == "win32":
-    # The shared library is named tsfile.dll (MSVC) or libtsfile.dll (MinGW).
-    dll_src = _find_lib(CPP_LIB, ["tsfile*.dll", "libtsfile*.dll"])
+    dll_src = _find_lib(CPP_LIB, ["tsfile-*.dll", "libtsfile-*.dll"])
     if dll_src is None:
         raise FileNotFoundError(f"missing tsfile DLL in build output: {CPP_LIB}")
 
@@ -159,16 +152,13 @@ elif sys.platform == "win32":
             f"missing tsfile import library (*.lib or *.dll.a) in {CPP_LIB}"
         )
 
-    # For MSVC the DLL is already named tsfile.dll.  For MinGW, keep the original
-    # name (libtsfile.dll): the import library (libtsfile.dll.a) has that name
-    # baked in, so Cython .pyd files record "libtsfile.dll" in their PE import
-    # table and Windows must find it by that exact name at runtime.
+    # Preserve the ABI-specific DLL name recorded in each PE import table.
     sdk_config = read_sdk_config(CPP_OUT, dll_src)
-    dll_dst = copy_runtime_library(PKG, dll_src, sdk_config)
+    dll_dst = copy_runtime_library(PKG, dll_src.parent, sdk_config)
     runtime_lib_dst = dll_dst
     native_link_dir = PKG
 
-    # Copy import library with a name matching the DLL.
+    # The extension links with the unversioned import library name.
     if win_toolchain == "mingw":
         imp_dst = PKG / "tsfile.dll.a"
     else:
@@ -180,13 +170,13 @@ elif sys.platform == "win32":
     )
 
     if win_toolchain == "mingw":
-        # Copy MinGW runtime DLLs next to tsfile.dll so Python can find them.
+        # Copy MinGW runtime DLLs next to the TsFile DLL so Python can find them.
         # Python 3.8+ does not search PATH for DLLs; they must sit in the
         # same directory as the .pyd extensions (os.add_dll_directory).
         # Prefer runtime DLLs captured from the same MSYS2 environment that
-        # built libtsfile.dll.  Mixing MinGW runtime DLLs from a different
+        # built the TsFile DLL.  Mixing MinGW runtime DLLs from a different
         # install can load successfully but fail later with WinError 127 when
-        # libtsfile.dll imports a newer runtime symbol.
+        # the TsFile DLL imports a newer runtime symbol.
         _mingw_search_dirs = [CPP_LIB]
         for _dir in os.environ.get("PATH", "").split(os.pathsep):
             if _dir:
@@ -322,7 +312,7 @@ elif sys.platform == "darwin":
 elif sys.platform == "win32":
     if win_toolchain == "mingw":
         # Resolve EH/runtime symbols from MinGW runtimes before libtsfile.dll.a.
-        # Otherwise _Unwind_Resume is recorded against libtsfile.dll and loading
+        # Otherwise _Unwind_Resume is recorded against the TsFile DLL and loading
         # the .pyd fails with WinError 127 on Windows.
         libraries = ["gcc_s", "stdc++", "tsfile"]
         extra_compile_args += [

@@ -112,8 +112,8 @@ jobs:
         shell: pwsh
         run: |
           $nativeLib = Join-Path $env:GITHUB_WORKSPACE "cpp\target\build\lib"
-          $dll = Get-ChildItem -Path $nativeLib -Filter "tsfile.dll" -Recurse -ErrorAction SilentlyContinue
+          $dll = Get-ChildItem -Path $nativeLib -Filter "tsfile-2.dll" -Recurse -ErrorAction SilentlyContinue
           $importLib = Get-ChildItem -Path $nativeLib -Filter "tsfile.lib" -Recurse -ErrorAction SilentlyContinue
-          if (-not $dll) { throw "MSVC tsfile.dll was not produced under $nativeLib" }
+          if (-not $dll) { throw "MSVC tsfile-2.dll was not produced under $nativeLib" }
           if (-not $importLib) { throw "MSVC tsfile.lib import library was not produced under $nativeLib" }
           Write-Host "Verified MSVC outputs: $($dll.FullName) and $($importLib.FullName)"

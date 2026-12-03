@@ -237,7 +237,7 @@ plus an external CMake SDK consumer before producing
 `tsfile-<archive-version>-windows-arm64.zip`. Each archive is one combined ZIP
 rather than one archive per CPack component, and contains the runtime,
 development files, and tools under a relocatable prefix. The MSVC outputs are
-installed as `bin/tsfile.dll`, `lib/tsfile.lib`, and `bin/tsfile-cli.exe`.
+installed as `bin/tsfile-2.dll`, `lib/tsfile.lib`, and `bin/tsfile-cli.exe`.
 
 The portable ZIP targets Windows 10 / Windows Server 2022 or newer and uses
 the static MSVC runtime (`/MT`) in Release. `TSFILE_MSVC_STATIC_RUNTIME=ON`
@@ -256,7 +256,7 @@ compiler used to build that architecture and `/MT`
 NEW before `project()`). Keep allocation and release paired through the public
 APIs; CRT-owned objects such as `FILE*` must not cross DLL boundaries. The
 installed-consumer fixture demonstrates a public setting/getter round trip
-that requires real symbols from `tsfile.dll`.
+that requires real symbols from `tsfile-2.dll`.
 
 The workflow uploads the ZIPs as `native-windows-msvc-x86_64` and
 `native-windows-msvc-arm64` for 14 days. Like the Linux jobs, it validates the

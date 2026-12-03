@@ -45,6 +45,7 @@
 #include "reader/aligned_chunk_reader.h"
 #include "reader/filter/aligned_field_filter.h"
 #include "reader/filter/time_operator.h"
+#include "reader/table_query_executor.h"
 #include "writer/tsfile_table_writer.h"
 #ifdef ENABLE_THREADS
 #include "common/thread_pool.h"
@@ -321,6 +322,38 @@ class AlignedBulkCopyTest : public ::testing::Test {
     AlignedChunkReader* reader_ = nullptr;
 };
 
+TEST_F(AlignedBulkCopyTest, FieldStatisticsRejectChunkBeforeReadingHeaders) {
+    class RejectChunkRead : public LocalRandomAccessReadFile {
+       public:
+        explicit RejectChunkRead(int64_t offset) : blocked_(offset) {}
+        int read(int64_t offset, char* buf, int32_t len,
+                 int32_t& read_len) override {
+            if (offset == blocked_) {
+                read_len = 0;
+                return E_FILE_READ_ERR;
+            }
+            return LocalRandomAccessReadFile::read(offset, buf, len, read_len);
+        }
+
+       private:
+        int64_t blocked_;
+    };
+    RejectChunkRead file(time_meta_->offset_of_chunk_header_);
+    ASSERT_EQ(E_OK, file.open(path_));
+    TableQueryExecutor executor(&file);
+    for (auto op : {Expression::CompareOp::LT, Expression::CompareOp::GE}) {
+        auto expr = Expression::compare("v", op, Expression::Literal::int64(0));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(E_OK, executor.query("t", {"w"}, nullptr, 0, -1, result,
+                                       nullptr, expr.get()));
+        std::unique_ptr<ResultSet> owned(result);
+        bool next = false;
+        EXPECT_EQ(op == Expression::CompareOp::LT ? E_OK : E_FILE_READ_ERR,
+                  result->next(next));
+        EXPECT_FALSE(next);
+    }
+}
+
 // A window whose endpoints fall inside pages leaves whole pages in the middle.
 // Those are BOUNDARY pages restricted to [0, data_num), and a contiguous time
 // filter proves every row in that range matches, so they are bulk-copied.
@@ -410,9 +443,12 @@ TEST_F(AlignedBulkCopyTest, RowsSpanMultipleBlocks) {
 // partially matching page must stay on the row-by-row path. Page 1 (rows 8..15)
 // is only half retained; if it were bulk-copied, rows 8..11 would leak out.
 TEST_F(AlignedBulkCopyTest, FieldFilterKeepsPartialPageOnSlowPath) {
-    auto field_filter =
-        AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::GE,
-                                    AlignedFieldFilter::Literal::int64(12));
+    AlignedFieldFilter::Ptr field_filter;
+    ASSERT_EQ(common::E_OK,
+              AlignedFieldFilter::bind(
+                  *Expression::compare("v", Expression::CompareOp::GE,
+                                       Expression::Literal::int64(12)),
+                  *schema_, field_filter));
     ASSERT_NE(field_filter, nullptr);
     reader_->set_field_filter(field_filter.get());
     const std::vector<Row> rows = read_all({"v", "w"}, nullptr, kRowCount);

@@ -142,8 +142,7 @@ class TsFileSeriesScanIterator {
     // Multi-value: number of value columns in the TsBlock
     uint32_t get_value_column_count() const {
         if (is_multi_value_ && chunk_reader_) {
-            auto* acr = static_cast<AlignedChunkReader*>(chunk_reader_);
-            return acr->get_value_column_count();
+            return itimeseries_index_->get_value_column_count();
         }
         return 1;
     }
@@ -221,6 +220,8 @@ class TsFileSeriesScanIterator {
     FORCE_INLINE ChunkMeta* get_current_chunk_meta() {
         return chunk_meta_cursor_.get();
     }
+    AlignedFieldFilter::StatisticsMatch classify_multi_chunk(
+        ChunkMeta* time, const std::vector<ChunkMeta*>& values) const;
     bool should_skip_chunk_by_time(ChunkMeta* cm, int64_t min_time_hint);
     bool should_skip_chunk_by_offset(ChunkMeta* cm);
     bool should_skip_aligned_chunk_by_offset(ChunkMeta* time_cm,

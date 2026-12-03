@@ -73,14 +73,14 @@ def msvc_runtime_flag(config):
     return MSVC_RUNTIME_FLAGS[runtime]
 
 
-def copy_runtime_library(package, library, config):
+def copy_runtime_library(package, library_dir, config):
     package = Path(package)
     # Repeated ABI builds must not retain aliases from an earlier SDK view.
-    for pattern in ("libtsfile.so*", "libtsfile*.dylib", "tsfile.dll", "libtsfile.dll"):
+    for pattern in ("libtsfile.so*", "libtsfile*.dylib", "tsfile*.dll", "libtsfile*.dll"):
         for stale in package.glob(pattern):
             stale.unlink()
     target = package / config["runtime_library"]
-    shutil.copy2(library, target)
+    shutil.copy2(Path(library_dir) / config["runtime_library"], target)
     return target
 
 
@@ -107,7 +107,8 @@ SANITIZER_SYMBOL_PREFIX = "__asan_"
 
 
 def is_runtime_library(path):
-    return Path(path).name.startswith(("libtsfile", "tsfile.dll"))
+    name = Path(path).name
+    return name.startswith("libtsfile") or (name.startswith("tsfile") and name.endswith(".dll"))
 
 
 def native_binaries(root):

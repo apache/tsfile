@@ -121,6 +121,10 @@ struct hash<common::TSDataType> {
 #endif
 
 namespace common {
+FORCE_INLINE bool is_string_type(TSDataType type) {
+    return type == STRING || type == TEXT || type == BLOB;
+}
+
 FORCE_INLINE const char* get_data_type_name(TSDataType type) {
     ASSERT(type >= BOOLEAN && type <= STRING);
     return s_data_type_names[type];

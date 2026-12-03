@@ -112,15 +112,15 @@ class SingleDeviceTsBlockReader : public TsBlockReader {
                                        IMetadataQuerier* metadata_querier,
                                        TsFileIOReader* tsfile_io_reader,
                                        Filter* time_filter,
-                                       Filter* field_filter);
+                                       AlignedFieldFilter* field_filter);
     ~SingleDeviceTsBlockReader() { close(); }
     int has_next(bool& has_next) override;
     int next(common::TsBlock*& ret_block) override;
     int init(DeviceQueryTask* device_query_task, uint32_t block_size,
-             Filter* time_filter, Filter* field_filter);
+             Filter* time_filter, AlignedFieldFilter* field_filter);
     int init(DeviceQueryTask* device_query_task, uint32_t block_size,
-             Filter* time_filter, Filter* field_filter, int row_offset,
-             int row_limit);
+             Filter* time_filter, AlignedFieldFilter* field_filter,
+             int row_offset, int row_limit);
     void close() override;
 
     // Borrow a block that can be reused across devices (see ReusableTsBlock).
@@ -132,7 +132,7 @@ class SingleDeviceTsBlockReader : public TsBlockReader {
 
    private:
     int init_internal(DeviceQueryTask* device_query_task, uint32_t block_size,
-                      Filter* time_filter, Filter* field_filter);
+                      Filter* time_filter, AlignedFieldFilter* field_filter);
     int construct_column_context(const ITimeseriesIndex* time_series_index,
                                  Filter* time_filter, int ssi_offset,
                                  int ssi_limit);
@@ -150,8 +150,7 @@ class SingleDeviceTsBlockReader : public TsBlockReader {
     int has_next_aligned_filtered(bool& has_next);
 
     DeviceQueryTask* device_query_task_;
-    Filter* field_filter_;
-    AlignedFieldFilter* aligned_field_filter_ = nullptr;
+    AlignedFieldFilter* field_filter_;
     uint32_t block_size_;
     common::TsBlock* current_block_ = nullptr;
     std::vector<common::ColAppender*> col_appenders_;
