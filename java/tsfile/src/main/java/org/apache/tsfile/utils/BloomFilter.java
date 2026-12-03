@@ -30,7 +30,11 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.BitSet;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 
 import static org.apache.tsfile.utils.RamUsageEstimator.sizeOfLongArray;
 
@@ -151,6 +155,46 @@ public class BloomFilter {
     if (measurements.isEmpty()) {
       return matches;
     }
+    Predicate<String> mightContain = measurementMatcher(device);
+    int index = 0;
+    for (String measurement : measurements) {
+      if (mightContain.test(measurement)) {
+        matches.set(index);
+      }
+      index++;
+    }
+    return matches;
+  }
+
+  /**
+   * Removes measurements that this filter rules out, using the same path rules as {@link
+   * #mightContainBatch}. Calls {@code onAbsent} with the device and each removed measurement
+   * immediately after removal. Measurements left in the set may still be absent from the file.
+   *
+   * @param measurements a mutable set whose iterator supports removal
+   * @param onAbsent receives each removal and must not modify the set
+   * @throws NullPointerException if any argument is null
+   */
+  public void removeNotExistingMeasurements(
+      IDeviceID device, Set<String> measurements, BiConsumer<IDeviceID, String> onAbsent) {
+    Objects.requireNonNull(device);
+    Objects.requireNonNull(measurements);
+    Objects.requireNonNull(onAbsent);
+    if (measurements.isEmpty()) {
+      return;
+    }
+    Predicate<String> mightContain = measurementMatcher(device);
+    Iterator<String> iterator = measurements.iterator();
+    while (iterator.hasNext()) {
+      String measurement = iterator.next();
+      if (!mightContain.test(measurement)) {
+        iterator.remove();
+        onAbsent.accept(device, measurement);
+      }
+    }
+  }
+
+  private Predicate<String> measurementMatcher(IDeviceID device) {
     String deviceName = device.toString();
     String prefix = deviceName + TsFileConstant.PATH_SEPARATOR;
     // The file's existing hashes use the default charset. Stateful encodings and byte-order marks
@@ -160,18 +204,12 @@ public class BloomFilter {
             ? new Murmur128Hash.PrefixHasher(
                 prefix.getBytes(StandardCharsets.UTF_8), SEEDS, hashFunctionSize)
             : null;
-    int index = 0;
-    for (String measurement : measurements) {
-      if (measurement != null) {
-        boolean matchesFullPath =
-            hasher == null ? contains(prefix + measurement) : mightContain(hasher, measurement);
-        if (matchesFullPath || (deviceName.isEmpty() && contains(measurement))) {
-          matches.set(index);
-        }
-      }
-      index++;
-    }
-    return matches;
+    return measurement ->
+        measurement != null
+            && ((hasher == null
+                    ? contains(prefix + measurement)
+                    : mightContain(hasher, measurement))
+                || (deviceName.isEmpty() && contains(measurement)));
   }
 
   private boolean mightContain(Murmur128Hash.PrefixHasher hasher, String measurement) {

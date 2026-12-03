@@ -32,8 +32,10 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
@@ -108,6 +110,27 @@ public class BloomFilterTest {
   }
 
   @Test
+  public void testRemoveNotExistingMeasurements() {
+    IDeviceID device = IDeviceID.Factory.DEFAULT_FACTORY.create("root.d");
+    BloomFilter filter = BloomFilter.getEmptyBloomFilter(0.01, 100);
+    filter.add(new FullPath(device, ""));
+    filter.add(new FullPath(device, "温度"));
+    Set<String> pending = new LinkedHashSet<>(Arrays.asList("missing", "", null, "温度"));
+    Set<String> removed = new LinkedHashSet<>();
+
+    filter.removeNotExistingMeasurements(
+        device,
+        pending,
+        (id, name) -> {
+          assertEquals(device, id);
+          assertFalse(pending.contains(name));
+          assertTrue(removed.add(name));
+        });
+    assertEquals(new LinkedHashSet<>(Arrays.asList("missing", null)), removed);
+    assertEquals(new LinkedHashSet<>(Arrays.asList("", "温度")), pending);
+  }
+
+  @Test
   public void testBatchRejectsNullArguments() {
     BloomFilter filter = BloomFilter.getEmptyBloomFilter(0.05, 10);
     IDeviceID device = IDeviceID.Factory.DEFAULT_FACTORY.create("root.d");
@@ -132,6 +155,11 @@ public class BloomFilterTest {
         filter.add(path);
       }
       assertEquals(expected, filter.mightContainBatch(device, measurements));
+      Set<String> pending = new LinkedHashSet<>(measurements);
+      Set<String> removed = new LinkedHashSet<>();
+      filter.removeNotExistingMeasurements(device, pending, (id, name) -> removed.add(name));
+      assertEquals(new LinkedHashSet<>(Arrays.asList("s1", "")), pending);
+      assertEquals(new LinkedHashSet<>(Arrays.asList(null, "missing")), removed);
     }
   }
 
