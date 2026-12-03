@@ -293,6 +293,12 @@ int TsFileReader::prepare_table_series(
     if (RET_FAIL(file_metadata->get_table_schema(table, table_schema))) {
         return ret;
     }
+    if (!table_schema) return E_TABLE_NOT_EXIST;
+    std::unique_ptr<TagFilter> bound_tag;
+    if (tag_filter &&
+        RET_FAIL(TagFilter::bind(*tag_filter, *table_schema, bound_tag)))
+        return ret;
+
     MetaIndexNode* table_root = nullptr;
     file_metadata->get_table_metaindex_node(table, table_root);
     if (table_root == nullptr) {
@@ -301,10 +307,6 @@ int TsFileReader::prepare_table_series(
 
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
-    std::unique_ptr<TagFilter> bound_tag;
-    if (tag_filter &&
-        RET_FAIL(TagFilter::bind(*tag_filter, *table_schema, bound_tag)))
-        return ret;
     DeviceMetaIterator device_iterator(io_reader, table_root, bound_tag.get());
     bool has_next = false;
     if (RET_FAIL(device_iterator.has_next(has_next))) {

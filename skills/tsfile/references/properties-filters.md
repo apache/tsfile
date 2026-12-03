@@ -98,13 +98,15 @@ Pass `nullptr` for either to omit that condition. Build a named expression for
 TAG-only queries and for `prepare_table_series`. Each query owns its binding,
 so the caller can release the expression after preparation.
 Time bounds restrict the timestamps scanned. Offset and limit count rows that
-pass the filters. TAG references bind to device-ID segments. FIELD references
-bind to column types. TAG regular expressions operate
-on strings. Comparisons, inclusive ranges, null tests and Boolean composition
-are available for values. For a missing TAG, `NOT(column = x)` matches. For a
-NULL FIELD or tree measurement it excludes the row. Aligned chunks and pages use the same FIELD statistics test. A rejected chunk
-can be skipped before reading its headers. A complete match requires a known
-positive time-row count. Inconclusive statistics fall back to finer-grained evaluation.
+pass the filters. TAG references must resolve to STRING TAG columns and match
+device-ID segments. TAG regular expressions operate on these strings. FIELD
+references bind to column types. Comparisons, inclusive ranges, null tests and
+Boolean composition are available for values. For a missing TAG,
+`NOT(column = x)` matches. For a NULL FIELD or tree measurement it excludes the
+row. Aligned chunks and pages use the same FIELD statistics test. A rejected
+chunk can be skipped before reading its headers. A complete match requires a
+known positive time-row count. Inconclusive statistics fall back to finer-grained
+evaluation.
 
 For a tree query, pass selected `Path` objects and the same named expression
 to `reader.query(paths, *hot, rows)`. Tree references are case-sensitive.

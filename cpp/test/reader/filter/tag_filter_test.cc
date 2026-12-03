@@ -30,15 +30,15 @@ class TagFilterTest : public ::testing::Test {
    protected:
     void SetUp() override {
         std::vector<common::ColumnSchema> column_schemas;
-        column_schemas.emplace_back("name", common::TSDataType::TEXT,
+        column_schemas.emplace_back("name", common::TSDataType::STRING,
                                     common::ColumnCategory::TAG);
-        column_schemas.emplace_back("age", common::TSDataType::TEXT,
+        column_schemas.emplace_back("age", common::TSDataType::STRING,
                                     common::ColumnCategory::TAG);
-        column_schemas.emplace_back("department", common::TSDataType::TEXT,
+        column_schemas.emplace_back("department", common::TSDataType::STRING,
                                     common::ColumnCategory::TAG);
-        column_schemas.emplace_back("status", common::TSDataType::TEXT,
+        column_schemas.emplace_back("status", common::TSDataType::STRING,
                                     common::ColumnCategory::TAG);
-        column_schemas.emplace_back("score", common::TSDataType::TEXT,
+        column_schemas.emplace_back("score", common::TSDataType::STRING,
                                     common::ColumnCategory::TAG);
 
         schema_ = new TableSchema("test_table", column_schemas);
