@@ -81,6 +81,19 @@ def test_tablet_add_column():
     assert tablet.get_value_by_index(1, 2) == 22
 
 
+def test_tablet_column_names_are_case_insensitive():
+    tablet = Tablet(["First"], [TSDataType.INT32], 1)
+    tablet.add_column("NewField", TSDataType.INT32)
+    tablet.add_value_by_name("NEWFIELD", 0, 42)
+
+    assert tablet.get_column_name_list() == ["first", "newfield"]
+    assert tablet.get_value_by_name("NewField", 0) == 42
+    assert tablet.get_value_list_by_name("NEWFIELD") == [42]
+    tablet.remove_column("FIRST")
+    assert tablet.get_column_name_list() == ["newfield"]
+    assert tablet.get_value_by_index(0, 0) == 42
+
+
 def test_tablet_remove_column_with_repeated_type():
     tablet = Tablet(
         ["a", "b", "c", "d"],

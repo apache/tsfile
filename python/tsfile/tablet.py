@@ -95,12 +95,12 @@ class Tablet(object):
 
     def add_column(self, column_name: str, data_type: TSDataType):
         values = [None] * self.max_row_num
-        self.column_name_list.append(column_name)
+        self.column_name_list.append(column_name.lower())
         self.type_list.append(data_type)
         self.data_list.append(values)
 
     def remove_column(self, column_name: str):
-        col_index = self.column_name_list.index(column_name)
+        col_index = self.column_name_list.index(column_name.lower())
         del self.column_name_list[col_index]
         del self.type_list[col_index]
         del self.data_list[col_index]
@@ -178,7 +178,7 @@ class Tablet(object):
 
     def get_value_by_name(self, column_name: str, row_index: int):
         try:
-            col_index = self.column_name_list.index(column_name)
+            col_index = self.column_name_list.index(column_name.lower())
         except ValueError:
             raise ValueError(f"Column '{column_name}' does not exist") from None
         if not (0 <= row_index < self.max_row_num):
@@ -189,7 +189,7 @@ class Tablet(object):
 
     def get_value_list_by_name(self, column_name: str):
         try:
-            col_index = self.column_name_list.index(column_name)
+            col_index = self.column_name_list.index(column_name.lower())
         except ValueError:
             raise ValueError(f"Column '{column_name}' does not exist") from None
         return self.data_list[col_index]
