@@ -147,15 +147,9 @@ storage::Expression::Ptr tag_expression(const char* column, const char* value,
 
 TagFilterHandle combine_tag_filters(storage::ExpressionType op,
                                     TagFilterHandle left,
-                                    TagFilterHandle right) {
-    try {
-        // The C caller retains both operands if allocating the parent fails.
-        return new storage::Expression(
-            op, static_cast<storage::Expression*>(left),
-            static_cast<storage::Expression*>(right));
-    } catch (...) {
-        return nullptr;
-    }
+                                    TagFilterHandle right) noexcept {
+    return new storage::Expression(op, static_cast<storage::Expression*>(left),
+                                   static_cast<storage::Expression*>(right));
 }
 
 }  // namespace

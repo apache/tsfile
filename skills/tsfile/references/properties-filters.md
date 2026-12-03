@@ -64,7 +64,11 @@ Pass them to the table query alongside the time range or row window.
   with a schema to obtain an executable filter.
 - C wrapper: construct `TagFilterHandle` values with the declared factory and
   composition functions, pass them to the tag-filter query entry point, and
-  release them with `tsfile_tag_filter_free`.
+  release them with `tsfile_tag_filter_free`. A successful AND, OR or NOT
+  owns its operands. Passing a null operand or passing the same handle twice
+  to a binary operator returns `NULL` and leaves ownership with the caller.
+  Memory exhaustion while constructing the compound filter terminates the
+  calling process, including when invoked through Python or Go.
 
 Do not translate operator names mechanically across bindings: Java additionally
 exposes LIKE, while current C++/Python expose explicit null predicates.
