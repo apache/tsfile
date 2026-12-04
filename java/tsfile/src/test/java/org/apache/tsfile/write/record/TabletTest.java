@@ -60,6 +60,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 public class TabletTest {
 
@@ -218,6 +221,45 @@ public class TabletTest {
   }
 
   @Test
+  public void testTypedNullOverwritesDeserializedValues() throws IOException {
+    Tablet source =
+        new Tablet(
+            "root.sg.d1",
+            List.of(
+                new MeasurementSchema("text", TSDataType.TEXT),
+                new MeasurementSchema("blob", TSDataType.BLOB),
+                new MeasurementSchema("path", TSDataType.OBJECT),
+                new MeasurementSchema("pathBytes", TSDataType.OBJECT),
+                new MeasurementSchema("date", TSDataType.DATE)),
+            2);
+    for (int row = 0; row < 2; row++) {
+      source.addTimestamp(row, row);
+      source.addValue(row, 0, "text");
+      source.addValue(row, 1, new byte[] {1});
+      source.addObjectPathValue(row, 2, "file");
+      source.addObjectPathValue(row, 3, new byte[] {2});
+      source.addValue(row, 4, LocalDate.of(2024, 1, 1));
+    }
+
+    Tablet copy = Tablet.deserialize(source.serialize());
+    copy.addValue(0, "text", (String) null);
+    copy.addValue(0, "blob", (byte[]) null);
+    copy.addObjectPathValue(0, "path", (String) null);
+    copy.addObjectPathValue(0, "pathBytes", (byte[]) null);
+    copy.addValue(0, "date", (LocalDate) null);
+
+    for (int col = 0; col < 4; col++) {
+      assertEquals(Binary.EMPTY_VALUE, ((Binary[]) copy.getValues()[col])[0]);
+    }
+    assertEquals(LocalDate.of(1000, 1, 1), ((LocalDate[]) copy.getValues()[4])[0]);
+    Tablet reread = Tablet.deserialize(copy.serialize());
+    for (int col = 0; col < source.getSchemas().size(); col++) {
+      assertTrue(reread.isNull(0, col));
+      assertEquals(source.getValue(1, col), reread.getValue(1, col));
+    }
+  }
+
+  @Test
   public void testEditDeserializedTabletWithOmittedColumnBitMap() throws IOException {
     Tablet tablet =
         new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 2);
@@ -358,6 +400,39 @@ public class TabletTest {
     Tablet reread = Tablet.deserialize(target.serialize());
     assertNull(reread.getValue(2, 0));
     assertNull(reread.getValue(63, 0));
+  }
+
+  @Test
+  public void testReuseAfterInspectingBitMapsDoesNotRescanOtherColumns() {
+    Tablet tablet =
+        new Tablet(
+            "root.sg.d1",
+            List.of(
+                new MeasurementSchema("a", TSDataType.INT32),
+                new MeasurementSchema("b", TSDataType.INT32)),
+            4);
+    tablet.addTimestamp(0, 10);
+    tablet.addValue(0, 1, 7);
+    BitMap[] bitMaps = tablet.getBitMaps();
+    BitMap otherColumn = spy(bitMaps[1].getRegion(0, 1));
+    bitMaps[1] = otherColumn;
+    tablet.addTimestamp(1, 20);
+    assertEquals(7, tablet.getValue(0, 1));
+    assertNull(tablet.getValue(1, 1));
+
+    clearInvocations(otherColumn);
+    tablet.addValue(2, 0, 30);
+    tablet.addTimestamp(2, 30);
+    verifyNoInteractions(otherColumn);
+
+    tablet.getBitMaps();
+    tablet.reset();
+    clearInvocations(otherColumn);
+    tablet.addTimestamp(0, 40);
+    tablet.addValue(0, 0, 40);
+    tablet.addValue(1, 0, 50);
+    tablet.addTimestamp(1, 50);
+    verifyNoInteractions(otherColumn);
   }
 
   @Test
@@ -679,6 +754,8 @@ public class TabletTest {
     addValueWithException2(tablet, 8, 0, "str");
     addValueWithException2(tablet, 9, 0, 1L);
     addValueWithException2(tablet, 10, 0, "str");
+    Assert.assertThrows(
+        IllegalArgumentException.class, () -> tablet.addObjectPathValue(0, 5, (String) null));
   }
 
   private void addValueWithException2(Tablet tablet, int columnIndex, int rowIndex, Object value) {

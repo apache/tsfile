@@ -28,6 +28,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.StringArrayDeviceID;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.type.DateType;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Accountable;
 import org.apache.tsfile.utils.Binary;
@@ -106,8 +107,6 @@ public class Tablet implements Accountable {
   private BitMapMode bitMapMode = BitMapMode.DIRECT;
   // All columns have writable bitmaps with null flags initialized through maxRowNumber.
   private boolean bitMapsReady;
-  // Callers can trim or remove individual bitmaps through an array they retain.
-  private boolean bitMapsShared;
 
   private int rowSize;
 
@@ -269,7 +268,6 @@ public class Tablet implements Accountable {
     this.timestamps = timestamps;
     this.values = values;
     this.bitMaps = bitMaps;
-    this.bitMapsShared = bitMaps != null;
     this.bitMapMode = BitMapMode.POPULATED;
     this.maxRowNumber = maxRowNumber;
     // rowSize == maxRowNumber in this case
@@ -304,7 +302,6 @@ public class Tablet implements Accountable {
       this.bitMaps[column] = bitMap;
     }
     bitMapsReady = bitMapMode == BitMapMode.AUTO;
-    bitMapsShared = false;
   }
 
   @TsFileApi
@@ -434,12 +431,10 @@ public class Tablet implements Accountable {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
     }
-    if (val == null) {
-      return;
-    }
     final Binary[] sensor = (Binary[]) values[columnIndex];
-    sensor[rowIndex] = new Binary(val, TSFileConfig.STRING_CHARSET);
-    updateBitMap(rowIndex, columnIndex, false);
+    sensor[rowIndex] =
+        val == null ? Binary.EMPTY_VALUE : new Binary(val, TSFileConfig.STRING_CHARSET);
+    updateBitMap(rowIndex, columnIndex, val == null);
   }
 
   @TsFileApi
@@ -456,10 +451,10 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addObjectPathValue(int rowIndex, int columnIndex, String objectPath) {
-    if (objectPath == null) {
-      return;
-    }
-    addObjectPathValue(rowIndex, columnIndex, objectPath.getBytes(TSFileConfig.STRING_CHARSET));
+    addObjectPathValue(
+        rowIndex,
+        columnIndex,
+        objectPath == null ? null : objectPath.getBytes(TSFileConfig.STRING_CHARSET));
   }
 
   @TsFileApi
@@ -475,12 +470,9 @@ public class Tablet implements Accountable {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "OBJECT"));
     }
-    if (objectPath == null) {
-      return;
-    }
     final Binary[] sensor = (Binary[]) values[columnIndex];
-    sensor[rowIndex] = new Binary(objectPath);
-    updateBitMap(rowIndex, columnIndex, false);
+    sensor[rowIndex] = objectPath == null ? Binary.EMPTY_VALUE : new Binary(objectPath);
+    updateBitMap(rowIndex, columnIndex, objectPath == null);
   }
 
   @TsFileApi
@@ -490,12 +482,9 @@ public class Tablet implements Accountable {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
     }
-    if (val == null) {
-      return;
-    }
     final Binary[] sensor = (Binary[]) values[columnIndex];
-    sensor[rowIndex] = new Binary(val);
-    updateBitMap(rowIndex, columnIndex, false);
+    sensor[rowIndex] = val == null ? Binary.EMPTY_VALUE : new Binary(val);
+    updateBitMap(rowIndex, columnIndex, val == null);
   }
 
   @TsFileApi
@@ -510,12 +499,8 @@ public class Tablet implements Accountable {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "DATE"));
     }
-    if (val == null) {
-      return;
-    }
-    final LocalDate[] sensor = (LocalDate[]) values[columnIndex];
-    sensor[rowIndex] = val;
-    updateBitMap(rowIndex, columnIndex, false);
+    DateType.DATE.addValue(rowIndex, val, values[columnIndex]);
+    updateBitMap(rowIndex, columnIndex, val == null);
   }
 
   public void addValue(int rowIndex, int columnIndex, boolean isEOF, long offset, byte[] content) {
@@ -599,7 +584,7 @@ public class Tablet implements Accountable {
       }
     }
     bitMapMode = BitMapMode.AUTO;
-    bitMapsReady = !bitMapsShared;
+    bitMapsReady = true;
   }
 
   public List<IMeasurementSchema> getSchemas() {
@@ -618,7 +603,7 @@ public class Tablet implements Accountable {
       // No API writes yet. Allow the caller to refill the arrays directly.
       bitMapMode = BitMapMode.DIRECT;
     }
-    bitMapsReady = bitMapMode == BitMapMode.AUTO && bitMaps != null && !bitMapsShared;
+    bitMapsReady = bitMapMode == BitMapMode.AUTO && bitMaps != null;
     if (bitMaps != null) {
       for (BitMap bitMap : bitMaps) {
         if (bitMap == null) {
@@ -1185,17 +1170,17 @@ public class Tablet implements Accountable {
     this.values = values;
   }
 
+  /**
+   * Returns the live column bitmaps. Call this method before replacing entries, or pass the
+   * modified array to {@link #setBitMaps(BitMap[])} before the next write.
+   */
   public BitMap[] getBitMaps() {
-    if (bitMaps != null) {
-      bitMapsShared = true;
-      bitMapsReady = false;
-    }
+    bitMapsReady = false;
     return bitMaps;
   }
 
   public void setBitMaps(BitMap[] bitMaps) {
     this.bitMaps = bitMaps;
-    bitMapsShared = bitMaps != null;
     bitMapsReady = false;
   }
 
