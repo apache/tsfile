@@ -91,6 +91,8 @@ the current `TableSchema`; do not infer constructor positions from memory.
   a measurement name or column index and a `String` or `byte[]` path.
 - Use `Tablet.serializedSize()` to allocate or validate the serialized Tablet
   payload. Do not replace it with a RAM-size estimate.
+- After `Tablet.deserialize(...)`, use `addValue` or `addTimestamp` to edit
+  an existing row. Other cells retain their values and null flags.
 
 ## Custom and Buffered Input
 

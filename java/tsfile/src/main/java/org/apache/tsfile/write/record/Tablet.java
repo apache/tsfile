@@ -91,10 +91,13 @@ public class Tablet implements Accountable {
 
   private BitMap[] bitMaps;
 
-  /**
-   * For compatibility with the usage of directly modifying Tablet content through public fields.
-   */
-  private boolean autoUpdateBitMaps = false;
+  private enum BitMapMode {
+    DIRECT,
+    DESERIALIZED,
+    AUTO
+  }
+
+  private BitMapMode bitMapMode = BitMapMode.DIRECT;
 
   private int rowSize;
 
@@ -539,11 +542,17 @@ public class Tablet implements Accountable {
     if (bitMaps == null) {
       initBitMaps();
     }
-    if (!autoUpdateBitMaps) {
-      autoUpdateBitMaps = true;
-      for (BitMap bitMap : bitMaps) {
-        bitMap.markAll();
+    if (bitMapMode != BitMapMode.AUTO) {
+      for (int i = 0; i < bitMaps.length; i++) {
+        if (bitMaps[i] == null) {
+          // A serialized column without nulls has no bitmap.
+          bitMaps[i] = new BitMap(maxRowNumber);
+        }
+        if (bitMapMode == BitMapMode.DIRECT) {
+          bitMaps[i].markAll();
+        }
       }
+      bitMapMode = BitMapMode.AUTO;
     }
   }
 
@@ -559,12 +568,16 @@ public class Tablet implements Accountable {
   /** Reset Tablet to the default state - set the rowSize to 0 and reset bitMaps */
   public void reset() {
     this.rowSize = 0;
+    if (bitMapMode == BitMapMode.DESERIALIZED) {
+      // No API writes yet. Allow the caller to refill the arrays directly.
+      bitMapMode = BitMapMode.DIRECT;
+    }
     if (bitMaps != null) {
       for (BitMap bitMap : bitMaps) {
         if (bitMap == null) {
           continue;
         }
-        if (autoUpdateBitMaps) {
+        if (bitMapMode == BitMapMode.AUTO) {
           bitMap.markAll();
         } else {
           bitMap.reset();
@@ -877,6 +890,7 @@ public class Tablet implements Accountable {
 
     Tablet tablet =
         new Tablet(deviceId, schemas, columnCategories, times, values, bitMaps, rowSize);
+    tablet.bitMapMode = BitMapMode.DESERIALIZED;
     tablet.constructMeasurementIndexMap();
     return tablet;
   }

@@ -196,6 +196,83 @@ public class TabletTest {
   }
 
   @Test
+  public void testEditDeserializedTabletPreservesOtherRows() throws IOException {
+    Tablet tablet =
+        new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 3);
+    tablet.addTimestamp(0, 10);
+    tablet.addValue(0, 0, 70);
+    tablet.addTimestamp(1, 20);
+    tablet.addValue(1, 0, 80);
+    tablet.addTimestamp(2, 30);
+
+    Tablet copy = Tablet.deserialize(tablet.serialize());
+    copy.addValue(0, 0, 71);
+    Tablet reread = Tablet.deserialize(copy.serialize());
+    assertEquals(71, reread.getValue(0, 0));
+    assertEquals(80, reread.getValue(1, 0));
+    assertNull(reread.getValue(2, 0));
+
+    copy.reset();
+    copy.addTimestamp(0, 40);
+    assertNull(copy.getValue(0, 0));
+  }
+
+  @Test
+  public void testEditDeserializedTabletWithOmittedColumnBitMap() throws IOException {
+    Tablet tablet =
+        new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 2);
+    tablet.addTimestamp(0, 10);
+    tablet.addValue(0, 0, 70);
+    tablet.addTimestamp(1, 20);
+    tablet.addValue(1, 0, 80);
+
+    Tablet copy = Tablet.deserialize(tablet.serialize());
+    copy.addValue("s", 0, null);
+    assertNull(copy.getValue(0, 0));
+    assertEquals(80, copy.getValue(1, 0));
+  }
+
+  @Test
+  public void testEditDeserializedTabletWithoutBitMaps() throws IOException {
+    Tablet tablet =
+        new Tablet(
+            "root.sg.d1",
+            List.of(new MeasurementSchema("s", TSDataType.INT32)),
+            new long[] {10, 20},
+            new Object[] {new int[] {70, 80}},
+            null,
+            2);
+
+    Tablet copy = Tablet.deserialize(tablet.serialize());
+    copy.addTimestamp(0, 11);
+    assertEquals(70, copy.getValue(0, 0));
+    assertEquals(80, copy.getValue(1, 0));
+    copy.addValue("s", 0, null);
+    assertNull(copy.getValue(0, 0));
+    assertEquals(80, copy.getValue(1, 0));
+  }
+
+  @Test
+  public void testResetDeserializedTabletBeforeFirstEdit() throws IOException {
+    Tablet tablet =
+        new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 2);
+    tablet.addTimestamp(0, 10);
+    tablet.addTimestamp(1, 20);
+    tablet.addValue(1, 0, 80);
+
+    Tablet copy = Tablet.deserialize(tablet.serialize());
+    copy.reset();
+    copy.getTimestamps()[0] = 30;
+    ((int[]) copy.getValues()[0])[0] = 90;
+    copy.setRowSize(1);
+    assertEquals(90, copy.getValue(0, 0));
+
+    copy.reset();
+    copy.addTimestamp(0, 40);
+    assertNull(copy.getValue(0, 0));
+  }
+
+  @Test
   public void testSerializationAndDeSerialization() {
     final String deviceId = "root.sg";
     final List<IMeasurementSchema> measurementSchemas = new ArrayList<>();
