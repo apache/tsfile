@@ -224,6 +224,13 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
 
   public AlignedChunkWriterImpl(
       List<IMeasurementSchema> schemaList, EncryptParameter encryptParam) {
+    this(schemaList, encryptParam, 0);
+  }
+
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity) {
     this.encryptParam = encryptParam;
     TSEncoding timeEncoding =
         TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder());
@@ -246,7 +253,8 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               schemaList.get(i).getType(),
               schemaList.get(i).getEncodingType(),
               schemaList.get(i).getValueEncoder(),
-              this.encryptParam));
+              this.encryptParam,
+              valueOutInitialCapacity));
     }
 
     this.valueIndex = 0;

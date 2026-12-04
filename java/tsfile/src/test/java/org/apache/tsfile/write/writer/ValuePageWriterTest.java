@@ -34,6 +34,7 @@ import org.apache.tsfile.write.page.ValuePageWriter;
 
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
@@ -42,6 +43,34 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
 public class ValuePageWriterTest {
+
+  // The requested initial value-buffer capacity is used while encoding and the page stays readable.
+  @Test
+  public void testValueOutInitialCapacity() throws IOException {
+    int initialCapacity = 4096;
+    Encoder encoder =
+        new PlainEncoder(TSDataType.FLOAT, 0) {
+          @Override
+          public void encode(float value, ByteArrayOutputStream out) {
+            assertEquals(initialCapacity, ((PublicBAOS) out).getBuf().length);
+            super.encode(value, out);
+          }
+        };
+    ValuePageWriter pageWriter =
+        new ValuePageWriter(
+            encoder,
+            ICompressor.getCompressor(CompressionType.UNCOMPRESSED),
+            TSDataType.FLOAT,
+            initialCapacity);
+
+    pageWriter.write(1L, 42.0f, false);
+
+    ByteBuffer page = pageWriter.getUncompressedBytes();
+    assertEquals(1, page.getInt());
+    assertEquals((byte) 0x80, page.get());
+    assertEquals(42.0f, page.getFloat(), 0.0f);
+    assertEquals(0, page.remaining());
+  }
 
   @Test
   public void testWriteNull() throws IOException {
