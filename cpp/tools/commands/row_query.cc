@@ -33,27 +33,12 @@
 #include "common/schema.h"
 #include "format/result_set_format.h"
 #include "format/staged_output.h"
-#include "reader/filter/tag_filter.h"
+#include "reader/expression.h"
 #include "reader/tsfile_reader.h"
 
 namespace tsfile_cli {
 namespace {
 
-class CliFullMatchTagRegExp : public storage::TagFilter {
-   public:
-    CliFullMatchTagRegExp(int col_idx, const std::string& pattern)
-        : storage::TagFilter(col_idx, pattern), pattern_(pattern) {}
-
-    bool satisfyRow(std::vector<std::string*> segments) const override {
-        if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr) {
-            return false;
-        }
-        return std::regex_match(*segments[col_idx_], pattern_);
-    }
-
-   private:
-    std::regex pattern_;
-};
 bool can_push_down_row_window(const ParsedArgs& args, long long offset,
                               long long limit) {
     return !args.has_start && !args.has_end && offset == 0 &&
@@ -241,12 +226,10 @@ int resolve_row_query_selection(const ParsedArgs& args,
     return kExitOk;
 }
 
-}  // namespace
-
 int build_table_tag_filter(const ParsedArgs& args,
                            storage::TsFileReader& reader,
                            const std::string& table_name, std::ostream& err,
-                           std::unique_ptr<storage::Filter>& ret_filter) {
+                           storage::Expression::Ptr& ret_filter) {
     if (!args.has_tag_filter) {
         return kExitOk;
     }
@@ -262,16 +245,17 @@ int build_table_tag_filter(const ParsedArgs& args,
         return kExitFile;
     }
 
-    storage::TagFilterBuilder builder(schema.get());
-    std::unique_ptr<storage::Filter> combined;
-    for (const ParsedArgs::TagFilterSpec& spec : args.tag_filters) {
-        storage::Filter* filter = nullptr;
+    using E = storage::Expression;
+    E::Ptr combined;
+    for (const auto& spec : args.tag_filters) {
+        E::Ptr filter;
         switch (spec.op) {
             case ParsedArgs::TagFilterOp::kEq:
-                filter = builder.eq(spec.column, spec.value);
-                break;
             case ParsedArgs::TagFilterOp::kNeq:
-                filter = builder.neq(spec.column, spec.value);
+                filter = E::compare(spec.column,
+                                    spec.op == ParsedArgs::TagFilterOp::kEq
+                                        ? E::CompareOp::EQ : E::CompareOp::NE,
+                                    E::Literal::string(spec.value));
                 break;
             case ParsedArgs::TagFilterOp::kRegexp:
                 try {
@@ -282,41 +266,36 @@ int build_table_tag_filter(const ParsedArgs& args,
                         << spec.column << "'\n";
                     return kExitUsage;
                 }
-                {
-                    int tag_order = schema->find_id_column_order(spec.column);
-                    if (tag_order >= 0) {
-                        filter = new CliFullMatchTagRegExp(tag_order + 1,
-                                                           spec.value);
-                    }
-                }
+                // CLI patterns match the entire TAG value, including alternatives.
+                filter = E::regexp(spec.column, "^(?:" + spec.value + ")$");
                 break;
             case ParsedArgs::TagFilterOp::kIsNull:
-                filter = builder.is_null(spec.column);
+                filter = E::is_null(spec.column);
                 break;
             case ParsedArgs::TagFilterOp::kNotNull:
-                filter = builder.is_not_null(spec.column);
+                filter = E::is_not_null(spec.column);
                 break;
             case ParsedArgs::TagFilterOp::kNone:
                 break;
         }
-        if (filter == nullptr) {
+        if (!filter || schema->find_id_column_order(spec.column) < 0) {
             err << "Error: invalid tag filter column '" << spec.column
                 << "' for table " << table_name << "\n";
             return kExitUsage;
         }
         if (!combined) {
-            combined.reset(filter);
+            combined = std::move(filter);
         } else if (args.tag_match == "any") {
-            combined.reset(storage::TagFilterBuilder::or_filter(
-                combined.release(), filter));
+            combined = E::or_filter(std::move(combined), std::move(filter));
         } else {
-            combined.reset(storage::TagFilterBuilder::and_filter(
-                combined.release(), filter));
+            combined = E::and_filter(std::move(combined), std::move(filter));
         }
     }
     ret_filter = std::move(combined);
     return kExitOk;
 }
+
+}  // namespace
 
 std::vector<std::string> collect_tree_query_paths(
     const ParsedArgs& args, storage::TsFileReader& reader) {
@@ -392,7 +371,7 @@ int run_row_query(const ParsedArgs& args, storage::TsFileReader& reader,
     const bool push_down = can_push_down_row_window(args, offset, limit);
     const std::string tree_device_prefix =
         selection.table_model ? "" : selection.object;
-    std::unique_ptr<storage::Filter> tag_filter;
+    storage::Expression::Ptr tag_filter;
     if (selection.table_model) {
         const int filter_ret = build_table_tag_filter(
             args, reader, selection.object, err, tag_filter);
@@ -401,10 +380,10 @@ int run_row_query(const ParsedArgs& args, storage::TsFileReader& reader,
             qret = reader.queryByRow(selection.object, selection.columns,
                                      to_reader_row_bound(offset),
                                      to_reader_row_bound(limit), rs,
-                                     tag_filter.get());
+                                     tag_filter.get(), nullptr);
         } else {
             qret = reader.query(selection.object, selection.columns, start, end,
-                                rs, tag_filter.get());
+                                rs, tag_filter.get(), nullptr);
         }
     } else if (push_down) {
         qret = reader.queryByRow(selection.columns, to_reader_row_bound(offset),

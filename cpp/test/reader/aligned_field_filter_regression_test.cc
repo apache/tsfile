@@ -47,7 +47,7 @@
 namespace {
 using namespace common;
 using namespace storage;
-using A = AlignedFieldFilter;
+using A = Expression;
 using Rows = std::vector<std::vector<int64_t>>;
 const int64_t kNull = INT64_MIN;
 
@@ -109,8 +109,8 @@ class AlignedFieldFilterRegressionTest
         EXPECT_EQ(file.open(filename_), E_OK);
         TableQueryExecutor executor(&file, std::get<1>(GetParam()));
         ResultSet* result = nullptr;
-        EXPECT_EQ(executor.query("t", columns, time_filter, nullptr,
-                                 filter.release(), offset, limit, result),
+        EXPECT_EQ(executor.query("t", columns, time_filter, offset, limit,
+                                 result, nullptr, filter.get()),
                   E_OK);
         Rows rows;
         if (!result) return rows;
@@ -483,6 +483,29 @@ TEST_P(AlignedFieldFilterRegressionTest, FloatingStatisticsKeepNaNRowsCorrect) {
     }
 }
 
+TEST_P(AlignedFieldFilterRegressionTest, RangesBindBothBoundsAndExcludeNulls) {
+    write_floats();
+    for (double upper : {2.0, -1.0, std::numeric_limits<double>::quiet_NaN()}) {
+        for (bool outside : {false, true}) {
+            for (bool negate : {false, true}) {
+                auto expr = A::between("f", A::Literal::int32(1),
+                                       A::Literal::float64(upper), outside);
+                if (negate) expr = A::not_filter(std::move(expr));
+                Rows expected;
+                for (int device = 0; device < 2; ++device) {
+                    for (uint32_t r = 0; r < float_values_.size(); ++r) {
+                        const auto value = float_values_[r];
+                        const bool inside = value >= 1.0 && value <= upper;
+                        if (inside != (outside != negate))
+                            expected.push_back({r, device * 100 + r});
+                    }
+                }
+                EXPECT_EQ(scan({"v"}, std::move(expr)), expected);
+            }
+        }
+    }
+}
+
 TEST_P(AlignedFieldFilterRegressionTest, NotPreservesFloatingNaNRowSemantics) {
     write_floats();
     // Control: d2 has no float data at all, so IS NULL must see all of its
@@ -521,7 +544,7 @@ TEST_P(AlignedFieldFilterRegressionTest, NotPreservesFloatingNaNRowSemantics) {
 }
 
 TEST_P(AlignedFieldFilterRegressionTest,
-       JavaNumericLiteralsUseTheDeclaredColumnType) {
+       NumericLiteralsUseTheDeclaredColumnType) {
     write_floats();
     for (const std::string column : {"v", "f", "d"}) {
         for (const auto& literal :
@@ -623,11 +646,11 @@ TEST_P(AlignedFieldFilterRegressionTest,
                 TableQueryExecutor executor(&file, std::get<1>(GetParam()));
                 ResultSet* result = nullptr;
                 const int ret =
-                    mode == 0 ? executor.query("t", {"v"}, nullptr, nullptr,
-                                               filter.release(), result)
-                              : executor.query("t", {"v"}, nullptr, nullptr,
-                                               filter.release(), 0,
-                                               mode == 1 ? 0 : -1, result);
+                    mode == 0 ? executor.query("t", {"v"}, nullptr, 0, -1,
+                                               result, nullptr, filter.get())
+                              : executor.query("t", {"v"}, nullptr, 0,
+                                               mode == 1 ? 0 : -1, result,
+                                               nullptr, filter.get());
                 EXPECT_EQ(ret, E_NOT_SUPPORT);
                 EXPECT_EQ(result, nullptr);
                 if (result != nullptr) executor.destroy_query_data_set(result);
@@ -651,8 +674,8 @@ TEST_P(AlignedFieldFilterRegressionTest, IncompleteOrCannotBypassEvaluation) {
     ASSERT_EQ(file.open(filename_), E_OK);
     TableQueryExecutor executor(&file, std::get<1>(GetParam()));
     ResultSet* result = nullptr;
-    int ret = executor.query("t", {"v"}, nullptr, nullptr, filter.release(), 0,
-                             -1, result);
+    int ret = executor.query("t", {"v"}, nullptr, 0, -1, result, nullptr,
+                             filter.get());
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;
@@ -713,11 +736,11 @@ TEST_P(AlignedFieldFilterRegressionTest,
                         ResultSet* result = nullptr;
                         const int ret =
                             mode == 0
-                                ? executor.query("t", {"v"}, nullptr, nullptr,
-                                                 filter.release(), result)
-                                : executor.query("t", {"v"}, nullptr, nullptr,
-                                                 filter.release(), 0,
-                                                 mode == 2 ? 0 : -1, result);
+                                ? executor.query("t", {"v"}, nullptr, 0, -1,
+                                                 result, nullptr, filter.get())
+                                : executor.query("t", {"v"}, nullptr, 0,
+                                                 mode == 2 ? 0 : -1, result,
+                                                 nullptr, filter.get());
                         EXPECT_EQ(ret, malformed ? E_INVALID_ARG : E_OK);
                         if (malformed) EXPECT_EQ(result, nullptr);
                         if (result != nullptr) {

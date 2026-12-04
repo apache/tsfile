@@ -46,9 +46,8 @@ the property manually does not enable it.
 
 ## Table TAG Filters
 
-Build TAG predicates against a `TableSchema`, apply them only to Table-model
-queries, and pass field/time restrictions through their separate query
-arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
+TAG filters apply to table-model device-ID columns and use string values.
+Pass them to the table query alongside the time range or row window.
 
 - Java `TagFilterBuilder`: `eq`, `neq`, `lt`, `lteq`, `gt`, `gteq`,
   `betweenAnd`, `notBetweenAnd`, `regExp`, `notRegExp`, `like`, `notLike`, plus
@@ -59,16 +58,57 @@ arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
   `tag_is_not_null`, `tag_between`, and `tag_not_between`. Compose with `&`,
   `|`, and `~`, then pass `tag_filter=` to `query_table` or
   `query_table_by_row`.
-- C++ `TagFilterBuilder`: use `eq`/`neq`/comparison, regex, null, range, and
-  static logical builders from `cpp/src/reader/filter/tag_filter.h`; pass the
-  resulting `Filter*` to the matching `TsFileReader::query` or `queryByRow`
-  overload and follow the current ownership implementation.
+- C++: construct a named `storage::Expression` and pass it to the TAG argument
+  of `TsFileReader::query` or `queryByRow`. The reader binds names to the
+  queried table. For standalone segment evaluation, use `TagFilter::bind`
+  with a schema to obtain an executable filter.
 - C wrapper: construct `TagFilterHandle` values with the declared factory and
   composition functions, pass them to the tag-filter query entry point, and
-  release them with `tsfile_tag_filter_free`.
+  release them with `tsfile_tag_filter_free`. A successful AND, OR or NOT
+  owns its operands. Passing a null operand or passing the same handle twice
+  to a binary operator returns `NULL` and leaves ownership with the caller.
+  Memory exhaustion while constructing the compound filter terminates the
+  calling process, including when invoked through Python or Go.
 
 Do not translate operator names mechanically across bindings: Java additionally
 exposes LIKE, while current C++/Python expose explicit null predicates.
+
+## C++ table and tree predicates
+
+Build named conditions with `storage::Expression` from `reader/expression.h`.
+Use the same factories for TAGs, FIELDs and tree measurements. For example,
+use `Expression::compare` for a FIELD comparison. A comparison retains its
+reference, operator and typed literal. Queries bind
+their own copy, so an expression can be used against multiple schemas and
+released once the query returns.
+
+```cpp
+using E = storage::Expression;
+auto hot = E::compare("temperature", E::CompareOp::GT, E::Literal::float64(22.5));
+auto site = E::compare("site", E::CompareOp::EQ, E::Literal::string("west"));
+storage::ResultSet* rows = nullptr;
+int ret = reader.queryByRow("weather", {"temperature"}, 0, 100,
+                            rows, site.get(), hot.get());
+// Consume rows and call reader.destroy_query_data_set(rows) after success.
+```
+
+Pass `nullptr` for either `tag_filter` or `field_filter` to omit that condition.
+Time bounds restrict the timestamps scanned. Offset and limit count rows that
+pass the filters. TAG references bind to device-ID segments. FIELD references
+bind to column types and support page pruning. TAG regular expressions operate
+on strings. Comparisons, inclusive ranges, null tests and Boolean composition
+are available for values. For a missing TAG, `NOT(column = x)` matches. For a
+NULL FIELD or tree measurement it excludes the row. FIELD page pruning requires
+a known positive row count to accept a whole page.
+
+For a tree query, pass selected `Path` objects and the same named expression
+to `reader.query(paths, *hot, rows)`. Tree references are case-sensitive.
+A full path can reference an unprojected series. A short name resolves to a
+unique selected measurement, or to another measurement when the projection
+identifies a single device. Ambiguous names fail binding. Rows are evaluated
+after merging timestamps from projected and filter-only series. Only selected
+series are exposed in the result. Existing path/time filter queries and
+standalone TAG filter subclasses retain their original interfaces.
 
 ## Source Anchors
 

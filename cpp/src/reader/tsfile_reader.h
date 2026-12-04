@@ -134,6 +134,18 @@ class TsFileReader {
               int64_t end_time, int offset, int limit, ResultSet*& result_set,
               Filter* tag_filter = nullptr, int batch_size = 0);
 
+    // Each expression may be null. The result owns its query-time bindings.
+    int query(const std::string& table_name,
+              const std::vector<std::string>& columns, int64_t start_time,
+              int64_t end_time, ResultSet*& result_set,
+              const Expression* tag_filter, const Expression* field_filter,
+              int batch_size = 0);
+    int query(const std::string& table_name,
+              const std::vector<std::string>& columns, int64_t start_time,
+              int64_t end_time, int offset, int limit, ResultSet*& result_set,
+              const Expression* tag_filter, const Expression* field_filter,
+              int batch_size = 0);
+
     /**
      * @brief Query tree-model time series by row with offset and limit.
      *
@@ -201,6 +213,16 @@ class TsFileReader {
                    int limit, ResultSet*& result_set,
                    Filter* tag_filter = nullptr, int batch_size = 0);
 
+    int queryByRow(const std::string& table_name,
+                   const std::vector<std::string>& columns, int offset,
+                   int limit, ResultSet*& result_set,
+                   const Expression* tag_filter, const Expression* field_filter,
+                   int batch_size = 0);
+
+    // Expressions are borrowed for query preparation; the result owns its
+    // bindings.
+    int query(const std::vector<Path>& selected_series,
+              const Expression& predicate, ResultSet*& result);
     int query_table_on_tree(const std::vector<std::string>& measurement_names,
                             int64_t star_time, int64_t end_time,
                             ResultSet*& result_set);

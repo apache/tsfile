@@ -35,6 +35,7 @@
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
 #include "reader/table_query_executor.h"
+#include "reader/tsfile_reader.h"
 #include "writer/tsfile_table_writer.h"
 
 #ifdef _WIN32
@@ -265,11 +266,22 @@ class TableFieldFilterTest
         g_config_value_ = saved_;
         libtsfile_destroy();
     }
+    std::vector<int64_t> scan_field(const std::vector<std::string>& columns,
+                                    Expression::Ptr expr, int offset = 0,
+                                    int limit = -1, Filter* time = nullptr) {
+        LocalRandomAccessReadFile file;
+        EXPECT_EQ(file.open(filename_), E_OK);
+        TableQueryExecutor executor(&file, std::get<1>(GetParam()));
+        ResultSet* result = nullptr;
+        EXPECT_EQ(executor.query("t", columns, time, offset, limit, result,
+                                 nullptr, expr.get()),
+                  E_OK);
+        return read_times(executor, result, E_OK);
+    }
     std::vector<int64_t> scan(const std::vector<std::string>& columns,
                               Filter* filter, int offset = 0, int limit = -1,
                               Filter* time = nullptr, Filter* tag = nullptr,
                               int expected_error = E_OK) {
-        std::vector<int64_t> times;
         LocalRandomAccessReadFile file;
         EXPECT_EQ(file.open(filename_), E_OK);
         TableQueryExecutor executor(&file, std::get<1>(GetParam()));
@@ -277,6 +289,12 @@ class TableFieldFilterTest
         EXPECT_EQ(executor.query("t", columns, time, tag, filter, offset, limit,
                                  result),
                   E_OK);
+        return read_times(executor, result, expected_error);
+    }
+
+    std::vector<int64_t> read_times(TableQueryExecutor& executor,
+                                    ResultSet* result, int expected_error) {
+        std::vector<int64_t> times;
         if (!result) return times;
         bool next = false;
         int ret = E_OK;
@@ -323,18 +341,106 @@ class TableFieldFilterTest
     const int64_t base_ = INT64_C(1099511627776);
 };
 
-TEST_P(TableFieldFilterTest, AlignedBatchFilterAndOrUsesFilterOnlyColumns) {
-    auto left = AlignedFieldFilter::and_filter(
-        AlignedFieldFilter::compare("i", AlignedFieldFilter::CompareOp::LE,
-                                    AlignedFieldFilter::Literal::int32(-4)),
-        AlignedFieldFilter::compare(
-            "flag", AlignedFieldFilter::CompareOp::EQ,
-            AlignedFieldFilter::Literal::boolean(true)));
-    auto right = AlignedFieldFilter::is_not_null("tail_null");
-    auto filter =
-        AlignedFieldFilter::or_filter(std::move(left), std::move(right));
+TEST_P(TableFieldFilterTest, ReuseNamedExpressionForTableAndTree) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(filename_));
+    auto field = Expression::compare("v", Expression::CompareOp::EQ,
+                                     Expression::Literal::float64(5.9));
+    auto tag = Expression::compare("id", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("d0"));
+    ResultSet *table = nullptr, *tree = nullptr;
+    ASSERT_EQ(E_OK, reader.queryByRow("t", {"i"}, 0, -1, table, tag.get(),
+                                      field.get()));
+    std::vector<std::shared_ptr<IDeviceID>> devices;
+    ASSERT_EQ(E_OK, reader.get_all_devices("t", devices));
+    ASSERT_EQ(2u, devices.size());
+    Path path;
+    path.device_id_ = devices.front();
+    path.measurement_ = "v";
+    path.full_path_ = path.device_id_->get_device_name() + ".v";
+    ASSERT_EQ(E_OK, reader.query({path}, *field, tree));
+    EXPECT_EQ(common::DOUBLE, field->operand_->literal.type);
+    tag.reset();
+    field.reset();
+    for (auto* result : {table, tree}) {
+        bool next = false;
+        ASSERT_EQ(E_OK, result->next(next));
+        ASSERT_TRUE(next);
+        EXPECT_EQ(base_ + 5, result->get_value<int64_t>(1));
+        ASSERT_EQ(E_OK, result->next(next));
+        EXPECT_FALSE(next);
+        reader.destroy_query_data_set(result);
+    }
+}
 
-    EXPECT_EQ(scan({"v"}, filter.release()), expected([](int t) {
+TEST_P(TableFieldFilterTest, PageAfterTimeRangeAndOptionalFilters) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(filename_));
+    auto tag = Expression::compare("id", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("d1"));
+    auto field = Expression::compare("flag", Expression::CompareOp::EQ,
+                                     Expression::Literal::boolean(true));
+    // In [2, 7] the matching odd timestamps are 3, 5 and 7 on each device.
+    auto check = [&](const Expression* tag_filter,
+                     const Expression* field_filter, int64_t expected_value) {
+        ResultSet* rows = nullptr;
+        ASSERT_EQ(E_OK, reader.query("t", {"v"}, base_ + 2, base_ + 7, 1, 1,
+                                     rows, tag_filter, field_filter));
+        bool next = false;
+        ASSERT_EQ(E_OK, rows->next(next));
+        ASSERT_TRUE(next);
+        EXPECT_EQ(expected_value, rows->get_value<int64_t>(2));
+        ASSERT_EQ(E_OK, rows->next(next));
+        EXPECT_FALSE(next);
+        reader.destroy_query_data_set(rows);
+    };
+    check(nullptr, nullptr, 3);
+    check(tag.get(), nullptr, 103);
+    check(nullptr, field.get(), 5);
+    check(tag.get(), field.get(), 105);
+}
+
+TEST_P(TableFieldFilterTest, BindTagAgainstQuerySchemaAndRejectWrongCategory) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(filename_));
+    auto tag = Expression::compare("id", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("d1"));
+    TableSchema schema("other", {{"unused", STRING, ColumnCategory::TAG},
+                                 {"id", STRING, ColumnCategory::TAG}});
+    std::unique_ptr<TagFilter> bound;
+    ASSERT_EQ(E_OK, TagFilter::bind(*tag, schema, bound));
+    std::string d0 = "d0", d1 = "d1";
+    EXPECT_TRUE(bound->satisfyRow(0, {nullptr, &d0, &d1}));
+    EXPECT_FALSE(bound->satisfyRow(0, {nullptr, &d1, &d0}));
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK,
+              reader.queryByRow("t", {"v"}, 0, 1, rows, tag.get(), nullptr));
+    tag.reset();
+    bool next;
+    ASSERT_EQ(E_OK, rows->next(next));
+    ASSERT_TRUE(next);
+    EXPECT_EQ(100, rows->get_value<int64_t>(2));
+    reader.destroy_query_data_set(rows);
+    auto wrong = Expression::is_null("v");
+    EXPECT_EQ(E_COLUMN_NOT_EXIST,
+              reader.queryByRow("t", {"v"}, 0, 0, rows, wrong.get(), nullptr));
+    EXPECT_EQ(nullptr, rows);
+    wrong = Expression::is_null("id");
+    EXPECT_EQ(E_INVALID_ARG,
+              reader.query("t", {"v"}, 0, 0, rows, nullptr, wrong.get()));
+    EXPECT_EQ(nullptr, rows);
+}
+
+TEST_P(TableFieldFilterTest, AlignedBatchFilterAndOrUsesFilterOnlyColumns) {
+    auto left = Expression::and_filter(
+        Expression::compare("i", Expression::CompareOp::LE,
+                            Expression::Literal::int32(-4)),
+        Expression::compare("flag", Expression::CompareOp::EQ,
+                            Expression::Literal::boolean(true)));
+    auto right = Expression::is_not_null("tail_null");
+    auto filter = Expression::or_filter(std::move(left), std::move(right));
+
+    EXPECT_EQ(scan_field({"v"}, std::move(filter)), expected([](int t) {
                   const bool and_branch = t % 3 != 0 && t >= 4 && (t % 2 == 1);
                   const bool or_branch = t % 3 == 0;
                   return and_branch || or_branch;
@@ -342,77 +448,70 @@ TEST_P(TableFieldFilterTest, AlignedBatchFilterAndOrUsesFilterOnlyColumns) {
 }
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterSupportsNotAndChunkNulls) {
-    auto filter = AlignedFieldFilter::not_filter(
-        AlignedFieldFilter::is_null("chunk_null"));
-    EXPECT_EQ(scan({"v"}, filter.release()),
+    auto filter = Expression::not_filter(Expression::is_null("chunk_null"));
+    EXPECT_EQ(scan_field({"v"}, std::move(filter)),
               expected([](int t) { return t < 7; }));
 }
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterNotComparisonExcludesNulls) {
     // NOT over a nullable comparison must exclude NULL rows (SQL three-valued
     // logic): NOT(i <= -5) == i > -5, and NULL > -5 is still NULL, not TRUE.
-    auto filter = AlignedFieldFilter::not_filter(
-        AlignedFieldFilter::compare("i", AlignedFieldFilter::CompareOp::LE,
-                                    AlignedFieldFilter::Literal::int32(-5)));
-    EXPECT_EQ(scan({"v"}, filter.release()),
+    auto filter = Expression::not_filter(Expression::compare(
+        "i", Expression::CompareOp::LE, Expression::Literal::int32(-5)));
+    EXPECT_EQ(scan_field({"v"}, std::move(filter)),
               expected([](int t) { return t % 3 != 0 && t < 5; }));
 }
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterAppliesOffsetAfterMask) {
     for (int offset : {0, 1, 3, 8}) {
         for (int limit : {0, 1, 4, -1}) {
-            auto filter = AlignedFieldFilter::compare(
-                "i", AlignedFieldFilter::CompareOp::LE,
-                AlignedFieldFilter::Literal::int32(-5));
+            auto filter = Expression::compare("i", Expression::CompareOp::LE,
+                                              Expression::Literal::int32(-5));
             auto all = expected([](int t) { return t % 3 != 0 && t >= 5; });
             auto begin = all.begin() + std::min<size_t>(offset, all.size());
             auto end = limit < 0
                            ? all.end()
                            : begin + std::min<size_t>(limit, all.end() - begin);
             std::vector<int64_t> wanted(begin, end);
-            EXPECT_EQ(
-                scan({"v"}, filter.release(), offset, limit, nullptr, nullptr),
-                wanted);
+            EXPECT_EQ(scan_field({"v"}, std::move(filter), offset, limit),
+                      wanted);
         }
     }
 }
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterSharedProjectionColumn) {
-    auto filter =
-        AlignedFieldFilter::compare("i", AlignedFieldFilter::CompareOp::LE,
-                                    AlignedFieldFilter::Literal::int32(-5));
-    EXPECT_EQ(scan({"i"}, filter.release()),
+    auto filter = Expression::compare("i", Expression::CompareOp::LE,
+                                      Expression::Literal::int32(-5));
+    EXPECT_EQ(scan_field({"i"}, std::move(filter)),
               expected([](int t) { return t % 3 != 0 && t >= 5; }));
 }
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterAllMatchFastPath) {
-    auto filter =
-        AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::GE,
-                                    AlignedFieldFilter::Literal::int64(0));
-    EXPECT_EQ(scan({"v"}, filter.release()),
+    auto filter = Expression::compare("v", Expression::CompareOp::GE,
+                                      Expression::Literal::int64(0));
+    EXPECT_EQ(scan_field({"v"}, std::move(filter)),
               expected([](int) { return true; }));
 }
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterAllNullFilterOnlyColumn) {
-    auto filter = AlignedFieldFilter::is_null("empty");
-    EXPECT_EQ(scan({"v"}, filter.release()),
+    auto filter = Expression::is_null("empty");
+    EXPECT_EQ(scan_field({"v"}, std::move(filter)),
               expected([](int) { return true; }));
 }
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterCombinesTimeAndFieldMask) {
-    auto filter =
-        AlignedFieldFilter::compare("i", AlignedFieldFilter::CompareOp::LE,
-                                    AlignedFieldFilter::Literal::int32(-5));
-    EXPECT_EQ(scan({"v"}, filter.release(), 0, -1,
-                   TimeFilter::between(base_ + 7, base_ + 10, false)),
+    auto filter = Expression::compare("i", Expression::CompareOp::LE,
+                                      Expression::Literal::int32(-5));
+    EXPECT_EQ(scan_field({"v"}, std::move(filter), 0, -1,
+                         TimeFilter::between(base_ + 7, base_ + 10, false)),
               expected([](int t) { return t >= 7 && t <= 10 && t % 3 != 0; }));
 }
 
 TEST_P(TableFieldFilterTest, AlignedBatchFilterSupportsStringLiterals) {
-    auto filter = AlignedFieldFilter::compare(
-        "s", AlignedFieldFilter::CompareOp::EQ,
-        AlignedFieldFilter::Literal::string(std::string("a\0b", 3)));
-    EXPECT_EQ(scan({"v"}, filter.release()),
+    auto filter = Expression::compare(
+        "s", Expression::CompareOp::EQ,
+        Expression::Literal::string(std::string("a\0b", 3)));
+    EXPECT_EQ(scan_field({"v"}, std::move(filter)),
               expected([](int t) { return t % 2 == 1; }));
 }
 
