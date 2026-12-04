@@ -95,8 +95,10 @@ the current `TableSchema`; do not infer constructor positions from memory.
   an existing row with `addValue` or `addTimestamp` preserves the values and
   null flags of other cells. An omitted column bitmap means its values are
   all present.
-- If `append(other, preferredCapacity)` reserves space beyond the last row,
-  use `addTimestamp` to add a row there. Its values are null until set.
+- Appending two tablets with omitted bitmaps keeps those columns bitmap-free
+  while reserving capacity. When `addTimestamp` makes a reserved row active,
+  its unset cells and any skipped rows' unset cells are null. Values set with
+  `addValue` before their timestamps are preserved.
 
 ## Custom and Buffered Input
 

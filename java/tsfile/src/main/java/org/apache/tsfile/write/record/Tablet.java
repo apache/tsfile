@@ -98,6 +98,10 @@ public class Tablet implements Accountable {
   }
 
   private BitMapMode bitMapMode = BitMapMode.DIRECT;
+  // All columns have writable bitmaps with null flags initialized through maxRowNumber.
+  private boolean bitMapsReady;
+  // Callers can trim or remove individual bitmaps through an array they retain.
+  private boolean bitMapsShared;
 
   private int rowSize;
 
@@ -259,6 +263,7 @@ public class Tablet implements Accountable {
     this.timestamps = timestamps;
     this.values = values;
     this.bitMaps = bitMaps;
+    this.bitMapsShared = bitMaps != null;
     this.bitMapMode = BitMapMode.POPULATED;
     this.maxRowNumber = maxRowNumber;
     // rowSize == maxRowNumber in this case
@@ -287,14 +292,21 @@ public class Tablet implements Accountable {
     this.bitMaps = new BitMap[schemas.size()];
     for (int column = 0; column < schemas.size(); column++) {
       BitMap bitMap = new BitMap(getMaxRowNumber());
+      if (bitMapMode == BitMapMode.AUTO) {
+        bitMap.markRange(rowSize, maxRowNumber - rowSize);
+      }
       this.bitMaps[column] = bitMap;
     }
+    bitMapsReady = bitMapMode == BitMapMode.AUTO;
+    bitMapsShared = false;
   }
 
   @TsFileApi
   public void addTimestamp(int rowIndex, long timestamp) {
     timestamps[rowIndex] = timestamp;
-    initBitMapsWithApiUsage();
+    if (!bitMapsReady && (bitMapMode != BitMapMode.AUTO || rowIndex >= rowSize)) {
+      initializeBitMapsForWrite();
+    }
     this.rowSize = Math.max(this.rowSize, rowIndex + 1);
   }
 
@@ -528,28 +540,51 @@ public class Tablet implements Accountable {
   }
 
   private void updateBitMap(int rowIndex, int columnIndex, boolean mark) {
-    initBitMapsWithApiUsage();
+    if (!bitMapsReady && !prepareColumnBitMap(rowIndex, columnIndex, mark)) {
+      return;
+    }
+    BitMap bitMap = bitMaps[columnIndex];
     if (mark) {
-      bitMaps[columnIndex].mark(rowIndex);
+      bitMap.mark(rowIndex);
     } else {
-      bitMaps[columnIndex].unmark(rowIndex);
+      bitMap.unmark(rowIndex);
     }
   }
 
-  private void initBitMapsWithApiUsage() {
-    if (bitMapMode != BitMapMode.AUTO || bitMaps == null) {
-      initializeBitMapsFromRow(bitMapMode == BitMapMode.DIRECT ? 0 : rowSize);
-      bitMapMode = BitMapMode.AUTO;
+  private boolean prepareColumnBitMap(int rowIndex, int columnIndex, boolean mark) {
+    if (bitMapMode != BitMapMode.AUTO || rowIndex >= rowSize) {
+      initializeBitMapsForWrite();
+    } else if (bitMaps == null || bitMaps[columnIndex] == null) {
+      // A compacted column already represents a present value in every active row.
+      if (!mark) {
+        return false;
+      }
+      if (bitMaps == null) {
+        bitMaps = new BitMap[schemas.size()];
+      }
+      bitMaps[columnIndex] = new BitMap(maxRowNumber);
+      bitMaps[columnIndex].markRange(rowSize, maxRowNumber - rowSize);
     }
+    return true;
   }
 
-  private void initializeBitMapsFromRow(int firstNullRow) {
+  private void initializeBitMapsForWrite() {
     if (bitMaps == null) {
-      initBitMaps();
+      bitMaps = new BitMap[schemas.size()];
     }
     for (int i = 0; i < bitMaps.length; i++) {
+      int firstNullRow = bitMapMode == BitMapMode.DIRECT ? 0 : rowSize;
       if (bitMaps[i] == null) {
         bitMaps[i] = new BitMap(maxRowNumber);
+      } else {
+        if (bitMapMode == BitMapMode.AUTO) {
+          // Preserve values already written ahead of their timestamps.
+          firstNullRow = bitMaps[i].getSize();
+          if (firstNullRow >= maxRowNumber) {
+            continue;
+          }
+        }
+        bitMaps[i].extend(maxRowNumber);
       }
       if (firstNullRow == 0) {
         bitMaps[i].markAll();
@@ -557,6 +592,8 @@ public class Tablet implements Accountable {
         bitMaps[i].markRange(firstNullRow, maxRowNumber - firstNullRow);
       }
     }
+    bitMapMode = BitMapMode.AUTO;
+    bitMapsReady = !bitMapsShared;
   }
 
   public List<IMeasurementSchema> getSchemas() {
@@ -575,12 +612,15 @@ public class Tablet implements Accountable {
       // No API writes yet. Allow the caller to refill the arrays directly.
       bitMapMode = BitMapMode.DIRECT;
     }
+    bitMapsReady = bitMapMode == BitMapMode.AUTO && bitMaps != null && !bitMapsShared;
     if (bitMaps != null) {
       for (BitMap bitMap : bitMaps) {
         if (bitMap == null) {
+          bitMapsReady = false;
           continue;
         }
         if (bitMapMode == BitMapMode.AUTO) {
+          bitMap.extend(maxRowNumber);
           bitMap.markAll();
         } else {
           bitMap.reset();
@@ -1140,11 +1180,17 @@ public class Tablet implements Accountable {
   }
 
   public BitMap[] getBitMaps() {
+    if (bitMaps != null) {
+      bitMapsShared = true;
+      bitMapsReady = false;
+    }
     return bitMaps;
   }
 
   public void setBitMaps(BitMap[] bitMaps) {
     this.bitMaps = bitMaps;
+    bitMapsShared = bitMaps != null;
+    bitMapsReady = false;
   }
 
   /**
@@ -1231,14 +1277,11 @@ public class Tablet implements Accountable {
     int prevCapacity = timestamps.length;
     appendTimestamps(another, preferredCapacity);
     appendValues(another, prevCapacity, preferredCapacity);
-    appendBitMaps(another, prevCapacity, preferredCapacity);
-
-    maxRowNumber = Math.max(preferredCapacity, Math.max(maxRowNumber, rowSize + another.rowSize));
-    rowSize = rowSize + another.rowSize;
-    int firstReservedRow = Math.max(prevCapacity, rowSize);
-    if (bitMapMode == BitMapMode.AUTO && firstReservedRow < maxRowNumber) {
-      initializeBitMapsFromRow(firstReservedRow);
-    }
+    int newRowSize = rowSize + another.rowSize;
+    int newCapacity = Math.max(preferredCapacity, Math.max(maxRowNumber, newRowSize));
+    appendBitMaps(another, newRowSize, newCapacity);
+    rowSize = newRowSize;
+    maxRowNumber = newCapacity;
     return true;
   }
 
@@ -1285,68 +1328,38 @@ public class Tablet implements Accountable {
     }
   }
 
-  private void appendBitMaps(Tablet another, int prevCapacity, int preferredCapacity) {
-    if (bitMaps == null && another.bitMaps == null) {
-      return;
-    }
-
+  private void appendBitMaps(Tablet another, int newRowSize, int newCapacity) {
     if (bitMaps == null) {
-      appendBitMapsWhenThisNull(another, prevCapacity, preferredCapacity);
-    } else if (another.bitMaps == null) {
-      appendBitMapsWhenThatNull(another, prevCapacity, preferredCapacity);
-    } else {
-      appendBitMapsWhenNoNull(another, prevCapacity, preferredCapacity);
-    }
-  }
-
-  private void appendBitMapsWhenThisNull(Tablet another, int prevCapacity, int preferredCapacity) {
-    int thisSize = rowSize;
-    int thatSize = another.rowSize;
-    bitMaps = new BitMap[schemas.size()];
-    int totalSize = Math.max(prevCapacity, Math.max(thisSize + thatSize, preferredCapacity));
-    for (int i = 0; i < bitMaps.length; i++) {
-      if (another.bitMaps[i] != null) {
-        bitMaps[i] = new BitMap(totalSize);
-        bitMaps[i].append(another.bitMaps[i], thisSize, thatSize);
+      if (another.bitMaps == null) {
+        return;
       }
+      bitMaps = new BitMap[schemas.size()];
     }
-  }
-
-  private void appendBitMapsWhenThatNull(Tablet another, int prevCapacity, int preferredCapacity) {
-    int thisSize = rowSize;
-    int thatSize = another.rowSize;
-    int totalSize = Math.max(prevCapacity, Math.max(thisSize + thatSize, preferredCapacity));
-    for (BitMap bitMap : bitMaps) {
-      if (bitMap != null) {
-        bitMap.extend(totalSize);
-        for (int j = 0; j < thatSize; j++) {
-          bitMap.unmark(j + thisSize);
-        }
-      }
-    }
-  }
-
-  private void appendBitMapsWhenNoNull(Tablet another, int prevCapacity, int preferredCapacity) {
-    int thisSize = rowSize;
-    int thatSize = another.rowSize;
-    int totalSize = Math.max(prevCapacity, Math.max(thisSize + thatSize, preferredCapacity));
 
     for (int i = 0; i < bitMaps.length; i++) {
-      if (bitMaps[i] == null && another.bitMaps[i] == null) {
+      BitMap source = another.bitMaps == null ? null : another.bitMaps[i];
+      BitMap target = bitMaps[i];
+      if (target == null && source == null) {
         continue;
       }
 
-      if (bitMaps[i] == null && another.bitMaps[i] != null) {
-        bitMaps[i] = new BitMap(totalSize);
-        bitMaps[i].append(another.bitMaps[i], thisSize, thatSize);
-      } else if (bitMaps[i] != null && another.bitMaps[i] == null) {
-        bitMaps[i].extend(totalSize);
-        for (int j = 0; j < thatSize; j++) {
-          bitMaps[i].unmark(j + thisSize);
-        }
-      } else if (bitMaps[i] != null && another.bitMaps[i] != null) {
-        bitMaps[i].extend(totalSize);
-        bitMaps[i].append(another.bitMaps[i], thisSize, thatSize);
+      // A new column bitmap describes only the appended rows. An existing bitmap can
+      // also contain values written ahead of their timestamps within the old logical capacity.
+      int firstReservedRow = newRowSize;
+      if (target == null) {
+        target = new BitMap(newCapacity);
+        bitMaps[i] = target;
+      } else {
+        firstReservedRow = Math.max(newRowSize, Math.min(maxRowNumber, target.getSize()));
+        target.extend(newCapacity);
+      }
+      if (source == null) {
+        target.unmarkRange(rowSize, another.rowSize);
+      } else {
+        target.append(source, rowSize, another.rowSize);
+      }
+      if (bitMapMode == BitMapMode.AUTO && firstReservedRow < newCapacity) {
+        target.markRange(firstReservedRow, newCapacity - firstReservedRow);
       }
     }
   }
