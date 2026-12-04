@@ -62,11 +62,43 @@ int TsFileExecutor::init(const std::string& file_path) {
     return ret;
 }
 
+namespace {
+bool has_named_operand(const Expression* expr) {
+    if (!expr) return false;
+    if (expr->type_ == AND_EXPR || expr->type_ == OR_EXPR)
+        return !expr->left_ || !expr->right_ ||
+               has_named_operand(expr->left_) ||
+               has_named_operand(expr->right_);
+    return expr->type_ != SERIES_EXPR && expr->type_ != GLOBALTIME_EXPR &&
+           expr->type_ != INVALID_EXPR;
+}
+int execute_predicate(TsFileIOReader* reader, QueryExpression* query,
+                      const Expression& predicate, ResultSet*& result,
+                      int offset = 0, int limit = -1) {
+    result = nullptr;
+    std::unique_ptr<QDSWithoutTimeGenerator> rows(
+        new QDSWithoutTimeGenerator());
+    int ret = rows->init(reader, query, predicate, offset, limit);
+    if (ret == E_OK) result = rows.release();
+    return ret;
+}
+}  // namespace
+
+int TsFileExecutor::execute(const std::vector<Path>& paths,
+                            const Expression& predicate, ResultSet*& result) {
+    return execute_predicate(&io_reader_,
+                             QueryExpression::create(paths, nullptr), predicate,
+                             result);
+}
+
 int TsFileExecutor::execute(QueryExpression* query_expr, ResultSet*& ret_qds) {
     ASSERT(is_inited_);
     query_exprs_ = query_expr;
     std::vector<Path> paths = query_exprs_->selected_series_;
     Expression* origin_expr = query_exprs_->expression_;
+    if (has_named_operand(origin_expr))
+        return execute_predicate(&io_reader_, query_expr, *origin_expr,
+                                 ret_qds);
     Expression* regular_expr = nullptr;
     if (query_exprs_->has_filter_) {
         regular_expr = query_exprs_->optimize(origin_expr, paths);
@@ -95,6 +127,10 @@ int TsFileExecutor::execute(QueryExpression* query_expr, ResultSet*& ret_qds,
     ASSERT(is_inited_);
     query_exprs_ = query_expr;
 
+    if (has_named_operand(query_expr->expression_))
+        return execute_predicate(&io_reader_, query_expr,
+                                 *query_expr->expression_, ret_qds, offset,
+                                 limit);
     int ret = E_OK;
     QDSWithoutTimeGenerator* qds = new QDSWithoutTimeGenerator;
     ret = qds->init(&io_reader_, query_expr, offset, limit);

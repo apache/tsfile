@@ -171,8 +171,9 @@ int DeviceMetaIterator::load_internal_node(MetaIndexNode* meta_index_node) {
 void DeviceMetaIterator::try_setup_direct_lookup(MetaIndexNode* root_node) {
     if (id_filter_ == nullptr || root_node == nullptr) return;
 
-    const auto* eq = dynamic_cast<const TagEq*>(id_filter_);
-    if (eq == nullptr) return;
+    const auto* tag = dynamic_cast<const TagFilter*>(id_filter_);
+    const auto* segment = tag ? tag->exact_device_id_segment() : nullptr;
+    if (!segment) return;
 
     if (root_node->children_.empty()) return;
 
@@ -190,7 +191,7 @@ void DeviceMetaIterator::try_setup_direct_lookup(MetaIndexNode* root_node) {
     for (int i = 1; i < actual_segment_count; i++) {
         segs[i] = "";
     }
-    segs[eq->col_idx_] = eq->value_;
+    segs[1] = *segment;
     direct_device_id_ = std::make_shared<StringArrayDeviceID>(segs);
     direct_root_node_ = root_node;
 }

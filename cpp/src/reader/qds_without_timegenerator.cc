@@ -91,8 +91,56 @@ int QDSWithoutTimeGenerator::init(TsFileIOReader* io_reader,
     return init_internal(io_reader, qe);
 }
 
+int QDSWithoutTimeGenerator::init(TsFileIOReader* io_reader,
+                                  QueryExpression* query,
+                                  const Expression& predicate, int offset,
+                                  int limit) {
+    remaining_offset_ = offset;
+    remaining_limit_ = limit;
+    return init_internal(io_reader, query, &predicate);
+}
+
+namespace {
+// Resolve short measurement names against the projection. A predicate may
+// also name a full path on a device absent from the projection.
+int resolve_series(const std::string& reference,
+                   const std::vector<Path>& selected, Path& path) {
+    const Path* match = nullptr;
+    for (const auto& candidate : selected) {
+        if (candidate.full_path_ == reference) {
+            path = candidate;
+            return E_OK;
+        }
+        if (candidate.measurement_ == reference) {
+            if (match && match->full_path_ != candidate.full_path_)
+                return E_INVALID_ARG;
+            match = &candidate;
+        }
+    }
+    if (match) {
+        path = *match;
+        return E_OK;
+    }
+    try {
+        path = Path(reference);
+    } catch (const std::runtime_error&) {
+        return E_INVALID_PATH;
+    }
+    if (path.full_path_ != path.measurement_) return E_OK;
+    if (selected.empty()) return E_INVALID_PATH;
+    const auto device = selected.front().device_id_->get_device_name();
+    for (const auto& candidate : selected)
+        if (candidate.device_id_->get_device_name() != device)
+            return E_INVALID_ARG;
+    path.device_id_ = selected.front().device_id_;
+    path.full_path_ = device + "." + path.measurement_;
+    return E_OK;
+}
+}  // namespace
+
 int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
-                                           QueryExpression* qe) {
+                                           QueryExpression* qe,
+                                           const Expression* predicate) {
     int ret = E_OK;  // cppcheck-suppress unreadVariable
     pa_.reset();
     pa_.init(512, common::MOD_TSFILE_READER);
@@ -100,7 +148,26 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
     qe_ = qe;
 
     std::vector<Path> paths = qe_->selected_series_;
-    size_t origin_path_count = paths.size();
+    const size_t selected_count = paths.size();
+    size_t projected_count = 0;
+    std::map<std::string, std::string> filter_paths;
+    if (predicate) {
+        for (const auto& path : paths) {
+            if (!path.device_id_ || path.measurement_.empty())
+                return E_INVALID_PATH;
+        }
+        for (const auto& name : predicate->referenced_columns()) {
+            Path path;
+            int status = resolve_series(name, qe_->selected_series_, path);
+            if (status != E_OK) return status;
+            filter_paths[name] = path.full_path_;
+            if (std::none_of(paths.begin(), paths.end(), [&](const Path& p) {
+                    return p.full_path_ == path.full_path_;
+                }))
+                paths.push_back(path);
+        }
+    }
+    const size_t origin_path_count = paths.size();
     std::vector<Path> valid_paths;
     std::vector<std::string> column_names;
     std::vector<common::TSDataType> data_types;
@@ -114,7 +181,7 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
     ssi_data_types.reserve(origin_path_count);
     Expression* global_time_expression = qe->expression_;
     Filter* global_time_filter = nullptr;
-    if (global_time_expression != nullptr) {
+    if (!predicate && global_time_expression != nullptr) {
         global_time_filter = global_time_expression->filter_;
     }
     index_lookup_.insert({"time", 0});
@@ -131,45 +198,29 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
             ret = E_OK;
             continue;
         }
-        if (ret == E_NO_MORE_DATA) {
-            // The series exists but has no data in the query time range. Keep
-            // its column (aligned with Java) so callers see a NULL value for it
-            // instead of a later column's value. No SSI is allocated, so a
-            // nullptr placeholder keeps the column indices aligned.
-            size_t col_idx = ssi_vec_.size();
-            index_lookup_.insert({paths[i].measurement_, col_idx + 1});
-            if (paths[i].full_path_ != paths[i].measurement_) {
-                index_lookup_.insert({paths[i].full_path_, col_idx + 1});
-            }
-            ssi_vec_.push_back(nullptr);
-            valid_paths.push_back(paths[i]);
-            column_names.push_back(paths[i].full_path_);
-            ssi_data_types.push_back(empty_series_type);
-            ret = E_OK;
-            continue;
-        }
-        if (ret != E_OK) {
-            for (size_t j = 0; j < ssi_vec_.size(); j++) {
-                if (ssi_vec_[j] != nullptr) {
-                    io_reader_->revert_ssi(ssi_vec_[j]);
-                }
+        if (ret != E_OK && ret != E_NO_MORE_DATA) {
+            for (auto* allocated : ssi_vec_) {
+                if (allocated) io_reader_->revert_ssi(allocated);
             }
             ssi_vec_.clear();
             return ret;
         }
-        size_t col_idx = ssi_vec_.size();
-        index_lookup_.insert({paths[i].measurement_, col_idx + 1});
-        if (paths[i].full_path_ != paths[i].measurement_) {
+        const size_t col_idx = ssi_vec_.size();
+        if (i < selected_count) {
+            ++projected_count;
+            index_lookup_.insert({paths[i].measurement_, col_idx + 1});
             index_lookup_.insert({paths[i].full_path_, col_idx + 1});
+            column_names.push_back(paths[i].full_path_);
         }
-        ssi_vec_.push_back(ssi);
         valid_paths.push_back(paths[i]);
-        column_names.push_back(paths[i].full_path_);
-        ssi_data_types.push_back(ssi->get_data_type());
+        ssi_vec_.push_back(ssi);
+        ssi_data_types.push_back(ssi ? ssi->get_data_type()
+                                     : empty_series_type);
+        ret = E_OK;
     }
 
     size_t path_count = valid_paths.size();
-    is_single_path_ = (path_count == 1);
+    is_single_path_ = (path_count == 1 && !predicate);
     // Only push offset/limit to SSI for single-path; multi-path applies at
     // merge.
     for (size_t i = 0; i < path_count; i++) {
@@ -178,15 +229,38 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
                                        is_single_path_ ? remaining_limit_ : -1);
         }
     }
-    row_record_ = new RowRecord(path_count + 1);
+    row_record_ = new RowRecord(projected_count + 1);
     tsblocks_.resize(path_count);
     time_iters_.resize(path_count);
     value_iters_.resize(path_count);
 
+    if (predicate) {
+        predicate_row_arena_.init(512, common::MOD_TSFILE_READER);
+        filter_only_row_.reset(new RowRecord(path_count - projected_count));
+        AlignedFieldFilter::SeriesBindings bindings;
+        std::map<std::string, size_t> indices;
+        for (size_t i = 0; i < path_count; ++i) {
+            indices.emplace(valid_paths[i].full_path_, i);
+            predicate_fields_.push_back(
+                i < projected_count
+                    ? row_record_->get_field(i + 1)
+                    : filter_only_row_->get_field(i - projected_count));
+        }
+        for (const auto& entry : filter_paths) {
+            auto found = indices.find(entry.second);
+            if (found == indices.end()) return E_COLUMN_NOT_EXIST;
+            size_t i = found->second;
+            bindings.emplace(entry.first, std::make_pair(i, ssi_data_types[i]));
+        }
+        if (RET_FAIL(
+                AlignedFieldFilter::bind(*predicate, bindings, row_predicate_)))
+            return ret;
+    }
+
     for (size_t i = 0; i < path_count; i++) {
         if (ssi_vec_[i] == nullptr) {
             // Empty-in-range column: keep it NULL with its real data type.
-            data_types.push_back(ssi_data_types[i]);
+            if (i < projected_count) data_types.push_back(ssi_data_types[i]);
             continue;
         }
         if (RET_FAIL(load_next_tsblock(i, true))) {
@@ -200,7 +274,7 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
         common::TSDataType col_type = value_iters_[i] != nullptr
                                           ? value_iters_[i]->get_data_type()
                                           : ssi_data_types[i];
-        data_types.push_back(col_type);
+        if (i < projected_count) data_types.push_back(col_type);
     }
     // Single-path: SSI may have consumed offset/limit by skipping chunks/pages
     // during first load_next_tsblock(); sync so QDS does not double-apply.
@@ -324,6 +398,10 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
     // Multi-path: apply offset/limit at merge layer.
     while (true) {
         row_record_->reset();
+        if (filter_only_row_) {
+            filter_only_row_->reset();
+            predicate_row_arena_.reset();
+        }
         if (heap_time_.size() == 0) {
             has_next = false;
             return E_OK;
@@ -348,8 +426,11 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
             void* val_ptr =
                 value_iters_[iter->second]->read(&len, &is_null_val);
             if (!is_null_val) {
-                row_record_->get_field(iter->second + 1)
-                    ->set_value(val_datatype, val_ptr, len, pa_);
+                auto* field = row_predicate_
+                                  ? predicate_fields_[iter->second]
+                                  : row_record_->get_field(iter->second + 1);
+                field->set_value(val_datatype, val_ptr, len,
+                                 row_predicate_ ? predicate_row_arena_ : pa_);
             }
             value_iters_[iter->second]->next();
             if (!time_iters_[iter->second]->end()) {
@@ -370,6 +451,13 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
             iter = heap_time_.erase(iter);
         }
 
+        if (row_predicate_) {
+            bool accepted;
+            read_error_ =
+                row_predicate_->evaluate_row(predicate_fields_, accepted);
+            if (read_error_ != E_OK) return read_error_;
+            if (!accepted) continue;
+        }
         // Apply offset: skip this row.
         if (remaining_offset_ > 0) {
             remaining_offset_--;

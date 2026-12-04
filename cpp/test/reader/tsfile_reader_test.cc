@@ -2352,6 +2352,70 @@ TEST_F(TsFileReaderTest, RepeatedGetTimeseriesMetadataDoesNotLeakArena) {
     reader.close();
 }
 
+TEST_F(TsFileReaderTest, BindPredicateToSparseCaseSensitiveTreePaths) {
+    std::string device = "root.shared";
+    for (const auto* name : {"v", "V"}) {
+        ASSERT_EQ(E_OK,
+                  tsfile_writer_->register_timeseries(
+                      device, MeasurementSchema(
+                                  name, TSDataType::DOUBLE, TSEncoding::PLAIN,
+                                  CompressionType::UNCOMPRESSED)));
+    }
+    for (int t = 1; t <= 4; ++t) {
+        TsRecord row(t, device);
+        if (t != 3) row.add_point("v", double(t));
+        if (t != 2) row.add_point("V", double(t) + 0.5);
+        ASSERT_EQ(E_OK, tsfile_writer_->write_record(row));
+    }
+    ASSERT_EQ(E_OK, tsfile_writer_->close());
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    auto condition =
+        Expression::or_filter(Expression::is_null("V"),
+                              Expression::not_filter(Expression::compare(
+                                  "root.shared.V", Expression::CompareOp::LT,
+                                  Expression::Literal::float64(3.5))));
+    ResultSet* result = nullptr;
+    ASSERT_EQ(E_OK, reader.query({Path("root.shared.v")}, *condition, result));
+    condition.reset();
+    EXPECT_EQ(2u, result->get_metadata()->get_column_count());
+    for (int time : {2, 3, 4}) {
+        bool next;
+        ASSERT_EQ(E_OK, result->next(next));
+        ASSERT_TRUE(next);
+        EXPECT_EQ(time, result->get_value<int64_t>(1));
+        EXPECT_EQ(time == 3, result->is_null(2));
+        EXPECT_EQ(2u, result->get_row_record()->get_col_num());
+    }
+    bool next;
+    ASSERT_EQ(E_OK, result->next(next));
+    EXPECT_FALSE(next);
+    reader.destroy_query_data_set(result);
+    auto range = Expression::between("V", Expression::Literal::float64(2.5),
+                                     Expression::Literal::float64(3.5));
+    ASSERT_EQ(E_OK, reader.query(QueryExpression::create(
+                                     {Path("root.shared.v")}, range.release()),
+                                 result));
+    ASSERT_EQ(E_OK, result->next(next));
+    ASSERT_TRUE(next);
+    EXPECT_EQ(3, result->get_value<int64_t>(1));
+    EXPECT_TRUE(result->is_null(2));
+    ASSERT_EQ(E_OK, result->next(next));
+    EXPECT_FALSE(next);
+    reader.destroy_query_data_set(result);
+    auto ambiguous = Expression::is_not_null("v");
+    EXPECT_EQ(E_INVALID_ARG,
+              reader.query({Path("root.shared.v"), Path("root.other.v")},
+                           *ambiguous, result));
+    EXPECT_EQ(nullptr, result);
+    EXPECT_EQ(E_INVALID_PATH, reader.query({Path()}, *ambiguous, result));
+    EXPECT_EQ(nullptr, result);
+    auto missing = Expression::is_null("root.shared.unknown");
+    EXPECT_EQ(E_COLUMN_NOT_EXIST,
+              reader.query({Path("root.shared.v")}, *missing, result));
+    EXPECT_EQ(nullptr, result);
+}
+
 TEST_F(TsFileReaderTest, MultiPathKeepsNullColumnForSeriesEmptyInRange) {
     const std::string device = "root.t";
     ASSERT_EQ(tsfile_writer_->register_timeseries(

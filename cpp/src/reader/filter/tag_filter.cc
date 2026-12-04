@@ -19,89 +19,154 @@
 
 #include "tag_filter.h"
 
-#include <algorithm>
 #include <utility>
+
+#include "reader/filter/bind_expression.h"
 
 namespace storage {
 
-// TagFilter base class implementation
-TagFilter::TagFilter(int col_idx, std::string tag_value)
-    : value_(std::move(tag_value)), value2_(""), col_idx_(col_idx) {}
-
-TagFilter::~TagFilter() = default;
-
-bool TagFilter::satisfyRow(int time, std::vector<std::string*> segments) const {
-    return satisfyRow(segments);
-}
-
-bool TagFilter::satisfyRow(std::vector<std::string*> segments) const {
+namespace {
+bool matches_segment(ExpressionType type, Expression::CompareOp op,
+                     size_t index, const std::string& literal,
+                     const std::string& upper,
+                     const std::vector<std::string*>& segments) {
+    const auto* value = index < segments.size() ? segments[index] : nullptr;
+    if (type == IS_NULL) return value == nullptr;
+    if (type == IS_NOT_NULL) return value != nullptr;
+    if (!value) return false;
+    if (type == COMPARISON)
+        return Expression::compare_values(*value, literal, op);
+    if (type == BETWEEN || type == NOT_BETWEEN)
+        return (literal <= *value && *value <= upper) == (type == BETWEEN);
     ASSERT(false);
     return false;
 }
 
-// TagEq implementation
-TagEq::TagEq(int col_idx, std::string tag_value)
-    : TagFilter(col_idx, std::move(tag_value)) {}
+bool matches_device(const Expression& expr,
+                    const std::vector<std::string*>& segments) {
+    switch (expr.type_) {
+        case AND_EXPR:
+            return matches_device(*expr.left_, segments) &&
+                   matches_device(*expr.right_, segments);
+        case OR_EXPR:
+            return matches_device(*expr.left_, segments) ||
+                   matches_device(*expr.right_, segments);
+        case NOT:
+            return !matches_device(*expr.left_, segments);
+        case REGEXP:
+        case NOT_REGEXP:
+            return expr.filter_->satisfyRow(0, segments);
+        default: {
+            const auto& leaf = *expr.operand_;
+            return matches_segment(expr.type_, leaf.comparison, leaf.index,
+                                   leaf.literal.string_value,
+                                   leaf.upper.string_value, segments);
+        }
+    }
+}
+}  // namespace
 
-bool TagEq::satisfyRow(std::vector<std::string*> segments) const {
-    if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
-        return false;
-    return *segments[col_idx_] == value_;
+int TagFilter::bind(const Expression& expr, TableSchema& schema,
+                    std::unique_ptr<TagFilter>& out) {
+    Expression::Ptr bound;
+    const int ret = bind_expression(expr, bound, [&](Expression& node) -> int {
+        auto& operand = *node.operand_;
+        const int order = schema.find_id_column_order(operand.reference);
+        if (order < 0) return common::E_COLUMN_NOT_EXIST;
+        operand.index = order + 1;
+        if (node.type_ == IS_NULL || node.type_ == IS_NOT_NULL)
+            return common::E_OK;
+        if (operand.literal.type != common::STRING)
+            return common::E_NOT_SUPPORT;
+        switch (node.type_) {
+            case COMPARISON:
+                return common::E_OK;
+            case BETWEEN:
+            case NOT_BETWEEN:
+                return operand.upper.type == common::STRING
+                           ? common::E_OK
+                           : common::E_NOT_SUPPORT;
+            case REGEXP:
+                node.filter_ =
+                    new TagRegExp(order + 1, operand.literal.string_value);
+                return common::E_OK;
+            case NOT_REGEXP:
+                node.filter_ =
+                    new TagNotRegExp(order + 1, operand.literal.string_value);
+                return common::E_OK;
+            default:
+                return common::E_NOT_SUPPORT;
+        }
+    });
+    if (ret == common::E_OK) out.reset(new TagFilter(std::move(bound)));
+    return ret;
 }
 
-// TagNeq implementation
-TagNeq::TagNeq(int col_idx, std::string tag_value)
-    : TagFilter(col_idx, std::move(tag_value)) {}
-
-bool TagNeq::satisfyRow(std::vector<std::string*> segments) const {
-    if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
-        return false;
-    return *segments[col_idx_] != value_;
+TagFilter::TagFilter(Expression::Ptr expression) : TagFilter(-1, "") {
+    expression_ = std::move(expression);
 }
 
-// TagLt implementation
-TagLt::TagLt(int col_idx, std::string tag_value)
-    : TagFilter(col_idx, std::move(tag_value)) {}
+TagFilter::TagFilter(int col_idx, std::string value)
+    : TagFilter(INVALID_EXPR, col_idx, std::move(value)) {}
 
-bool TagLt::satisfyRow(std::vector<std::string*> segments) const {
-    if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
-        return false;
-    return *segments[col_idx_] < value_;
+TagFilter::TagFilter(ExpressionType type, int col_idx, std::string value,
+                     Expression::CompareOp op)
+    : value_(std::move(value)),
+      col_idx_(col_idx),
+      type_(type),
+      comparison_(op) {}
+
+TagFilter::~TagFilter() = default;
+
+const std::string* TagFilter::exact_device_id_segment() const {
+    if (expression_) {
+        const auto* leaf = expression_->operand_.get();
+        if (expression_->type_ == COMPARISON &&
+            leaf->comparison == Expression::CompareOp::EQ && leaf->index == 1)
+            return &leaf->literal.string_value;
+    } else if (typeid(*this) == typeid(TagEq) && col_idx_ == 1) {
+        return &value_;
+    }
+    return nullptr;
 }
 
-// TagLteq implementation
-TagLteq::TagLteq(int col_idx, std::string tag_value)
-    : TagFilter(col_idx, std::move(tag_value)) {}
-
-bool TagLteq::satisfyRow(std::vector<std::string*> segments) const {
-    if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
-        return false;
-    return *segments[col_idx_] <= value_;
+bool TagFilter::satisfyRow(int time, std::vector<std::string*> segments) const {
+    return satisfyRow(std::move(segments));
 }
 
-// TagGt implementation
-TagGt::TagGt(int col_idx, std::string tag_value)
-    : TagFilter(col_idx, std::move(tag_value)) {}
-
-bool TagGt::satisfyRow(std::vector<std::string*> segments) const {
-    if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
-        return false;
-    return *segments[col_idx_] > value_;
+bool TagFilter::satisfyRow(std::vector<std::string*> segments) const {
+    if (expression_) return matches_device(*expression_, segments);
+    return matches_segment(type_, comparison_, col_idx_, value_, value2_,
+                           segments);
 }
 
-// TagGteq implementation
-TagGteq::TagGteq(int col_idx, std::string tag_value)
-    : TagFilter(col_idx, std::move(tag_value)) {}
+TagEq::TagEq(int col_idx, std::string value)
+    : TagFilter(ExpressionType::COMPARISON, col_idx, std::move(value),
+                Expression::CompareOp::EQ) {}
 
-bool TagGteq::satisfyRow(std::vector<std::string*> segments) const {
-    if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
-        return false;
-    return *segments[col_idx_] >= value_;
-}
+TagNeq::TagNeq(int col_idx, std::string value)
+    : TagFilter(ExpressionType::COMPARISON, col_idx, std::move(value),
+                Expression::CompareOp::NE) {}
+
+TagLt::TagLt(int col_idx, std::string value)
+    : TagFilter(ExpressionType::COMPARISON, col_idx, std::move(value),
+                Expression::CompareOp::LT) {}
+
+TagLteq::TagLteq(int col_idx, std::string value)
+    : TagFilter(ExpressionType::COMPARISON, col_idx, std::move(value),
+                Expression::CompareOp::LE) {}
+
+TagGt::TagGt(int col_idx, std::string value)
+    : TagFilter(ExpressionType::COMPARISON, col_idx, std::move(value),
+                Expression::CompareOp::GT) {}
+
+TagGteq::TagGteq(int col_idx, std::string value)
+    : TagFilter(ExpressionType::COMPARISON, col_idx, std::move(value),
+                Expression::CompareOp::GE) {}
 
 // TagRegExp implementation
 TagRegExp::TagRegExp(int col_idx, std::string tag_value)
-    : TagFilter(col_idx, std::move(tag_value)) {
+    : TagFilter(ExpressionType::REGEXP, col_idx, std::move(tag_value)) {
     try {
         pattern_ = std::regex(value_);
         is_valid_pattern_ = true;
@@ -123,7 +188,7 @@ bool TagRegExp::satisfyRow(std::vector<std::string*> segments) const {
 
 // TagNotRegExp implementation
 TagNotRegExp::TagNotRegExp(int col_idx, std::string tag_value)
-    : TagFilter(col_idx, std::move(tag_value)) {
+    : TagFilter(ExpressionType::NOT_REGEXP, col_idx, std::move(tag_value)) {
     try {
         pattern_ = std::regex(value_);
         is_valid_pattern_ = true;
@@ -143,193 +208,40 @@ bool TagNotRegExp::satisfyRow(std::vector<std::string*> segments) const {
     }
 }
 
-// TagIsNull implementation
-TagIsNull::TagIsNull(int col_idx) : TagFilter(col_idx, "") {}
-
-bool TagIsNull::satisfyRow(std::vector<std::string*> segments) const {
-    // A tag is null when its segment is an explicit null pointer or when the
-    // device id omits the (trailing) segment entirely.
-    return col_idx_ >= segments.size() || segments[col_idx_] == nullptr;
-}
-
-// TagIsNotNull implementation
-TagIsNotNull::TagIsNotNull(int col_idx) : TagFilter(col_idx, "") {}
-
-bool TagIsNotNull::satisfyRow(std::vector<std::string*> segments) const {
-    return col_idx_ < segments.size() && segments[col_idx_] != nullptr;
-}
+TagIsNull::TagIsNull(int col_idx)
+    : TagFilter(ExpressionType::IS_NULL, col_idx, "") {}
+TagIsNotNull::TagIsNotNull(int col_idx)
+    : TagFilter(ExpressionType::IS_NOT_NULL, col_idx, "") {}
 
 // TagBetween implementation
 TagBetween::TagBetween(int col_idx, std::string lower_value,
                        std::string upper_value)
-    : TagFilter(col_idx, std::move(lower_value)) {
+    : TagFilter(ExpressionType::BETWEEN, col_idx, std::move(lower_value)) {
     value2_ = std::move(upper_value);
-}
-
-bool TagBetween::satisfyRow(std::vector<std::string*> segments) const {
-    if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
-        return false;
-    const std::string& segment_value = *segments[col_idx_];
-    return segment_value >= value_ && segment_value <= value2_;
 }
 
 // TagNotBetween implementation
 TagNotBetween::TagNotBetween(int col_idx, std::string lower_value,
                              std::string upper_value)
-    : TagFilter(col_idx, std::move(lower_value)) {
+    : TagFilter(ExpressionType::NOT_BETWEEN, col_idx, std::move(lower_value)) {
     value2_ = std::move(upper_value);
 }
 
-bool TagNotBetween::satisfyRow(std::vector<std::string*> segments) const {
-    if (col_idx_ >= segments.size() || segments[col_idx_] == nullptr)
-        return false;
-    const std::string& segment_value = *segments[col_idx_];
-    return segment_value < value_ || segment_value > value2_;
-}
-
-// TagAnd implementation
 TagAnd::TagAnd(TagFilter* left, TagFilter* right)
     : TagFilter(-1, ""), left_(left), right_(right) {}
-
-TagAnd::~TagAnd() {
-    delete left_;
-    delete right_;
-}
-
 bool TagAnd::satisfyRow(std::vector<std::string*> segments) const {
-    return left_->satisfyRow(segments) && right_->satisfyRow(segments);
+    return left_->satisfyRow(segments) &&
+           right_->satisfyRow(std::move(segments));
 }
-
-// TagOr implementation
 TagOr::TagOr(TagFilter* left, TagFilter* right)
     : TagFilter(-1, ""), left_(left), right_(right) {}
-
-TagOr::~TagOr() {
-    delete left_;
-    delete right_;
-}
-
 bool TagOr::satisfyRow(std::vector<std::string*> segments) const {
-    return left_->satisfyRow(segments) || right_->satisfyRow(segments);
+    return left_->satisfyRow(segments) ||
+           right_->satisfyRow(std::move(segments));
 }
-
-// TagNot implementation
-TagNot::TagNot(TagFilter* filter) : TagFilter(-1, ""), filter_(filter) {}
-
-TagNot::~TagNot() { delete filter_; }
-
+TagNot::TagNot(TagFilter* child) : TagFilter(-1, ""), left_(child) {}
 bool TagNot::satisfyRow(std::vector<std::string*> segments) const {
-    return !filter_->satisfyRow(segments);
-}
-
-// TagFilterBuilder implementation
-TagFilterBuilder::TagFilterBuilder(TableSchema* schema)
-    : table_schema_(schema) {}
-
-Filter* TagFilterBuilder::eq(const std::string& columnName,
-                             const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagEq(idx, value);
-}
-
-Filter* TagFilterBuilder::neq(const std::string& columnName,
-                              const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagNeq(idx, value);
-}
-
-Filter* TagFilterBuilder::lt(const std::string& columnName,
-                             const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagLt(idx, value);
-}
-
-Filter* TagFilterBuilder::lteq(const std::string& columnName,
-                               const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagLteq(idx, value);
-}
-
-Filter* TagFilterBuilder::gt(const std::string& columnName,
-                             const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagGt(idx, value);
-}
-
-Filter* TagFilterBuilder::gteq(const std::string& columnName,
-                               const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagGteq(idx, value);
-}
-
-Filter* TagFilterBuilder::reg_exp(const std::string& columnName,
-                                  const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagRegExp(idx, value);
-}
-
-Filter* TagFilterBuilder::not_reg_exp(const std::string& columnName,
-                                      const std::string& value) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagNotRegExp(idx, value);
-}
-
-Filter* TagFilterBuilder::is_null(const std::string& columnName) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagIsNull(idx);
-}
-
-Filter* TagFilterBuilder::is_not_null(const std::string& columnName) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagIsNotNull(idx);
-}
-
-Filter* TagFilterBuilder::between_and(const std::string& columnName,
-                                      const std::string& lower,
-                                      const std::string& upper) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagBetween(idx, lower, upper);
-}
-
-Filter* TagFilterBuilder::not_between_and(const std::string& columnName,
-                                          const std::string& lower,
-                                          const std::string& upper) {
-    auto idx = get_tag_column_index(columnName);
-    if (idx < 0) return nullptr;
-    return new TagNotBetween(idx, lower, upper);
-}
-
-Filter* TagFilterBuilder::and_filter(Filter* left, Filter* right) {
-    return new TagAnd(dynamic_cast<TagFilter*>(left),
-                      dynamic_cast<TagFilter*>(right));
-}
-
-Filter* TagFilterBuilder::or_filter(Filter* left, Filter* right) {
-    return new TagOr(dynamic_cast<TagFilter*>(left),
-                     dynamic_cast<TagFilter*>(right));
-}
-
-Filter* TagFilterBuilder::not_filter(Filter* filter) {
-    return new TagNot(dynamic_cast<TagFilter*>(filter));
-}
-
-int TagFilterBuilder::get_tag_column_index(const std::string& columnName) {
-    int idColumnOrder = table_schema_->find_id_column_order(columnName);
-    if (idColumnOrder == -1) {
-        return -1;
-    }
-    return idColumnOrder + 1;
+    return !left_->satisfyRow(std::move(segments));
 }
 
 }  // namespace storage

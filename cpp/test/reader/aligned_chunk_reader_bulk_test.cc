@@ -410,9 +410,12 @@ TEST_F(AlignedBulkCopyTest, RowsSpanMultipleBlocks) {
 // partially matching page must stay on the row-by-row path. Page 1 (rows 8..15)
 // is only half retained; if it were bulk-copied, rows 8..11 would leak out.
 TEST_F(AlignedBulkCopyTest, FieldFilterKeepsPartialPageOnSlowPath) {
-    auto field_filter =
-        AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::GE,
-                                    AlignedFieldFilter::Literal::int64(12));
+    AlignedFieldFilter::Ptr field_filter;
+    ASSERT_EQ(common::E_OK,
+              AlignedFieldFilter::bind(
+                  *Expression::compare("v", Expression::CompareOp::GE,
+                                       Expression::Literal::int64(12)),
+                  *schema_, field_filter));
     ASSERT_NE(field_filter, nullptr);
     reader_->set_field_filter(field_filter.get());
     const std::vector<Row> rows = read_all({"v", "w"}, nullptr, kRowCount);
