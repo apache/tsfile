@@ -92,8 +92,14 @@ public class Tablet implements Accountable {
   private BitMap[] bitMaps;
 
   private enum BitMapMode {
+    /** Callers can fill the arrays directly. The first API write starts with every cell null. */
     DIRECT,
+    /**
+     * Supplied or deserialized rows already have null flags. The first API write preserves them. A
+     * reset before that write returns the tablet to direct array access.
+     */
     POPULATED,
+    /** API writes maintain null flags. After a reset, cells default to null until written. */
     AUTO
   }
 
