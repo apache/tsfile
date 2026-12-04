@@ -253,6 +253,66 @@ public class TabletTest {
   }
 
   @Test
+  public void testEditTabletWithSuppliedColumns() {
+    List<IMeasurementSchema> schemas =
+        List.of(
+            new MeasurementSchema("a", TSDataType.INT32),
+            new MeasurementSchema("b", TSDataType.INT32));
+    for (boolean tableModel : new boolean[] {false, true}) {
+      long[] timestamps = {10, 20};
+      Object[] values = {new int[] {1, 2}, new int[] {3, 4}};
+      BitMap[] bitMaps = {null, new BitMap(2)};
+      bitMaps[1].mark(0);
+      Tablet tablet =
+          tableModel
+              ? new Tablet(
+                  "t",
+                  schemas,
+                  List.of(ColumnCategory.FIELD, ColumnCategory.FIELD),
+                  timestamps,
+                  values,
+                  bitMaps,
+                  2)
+              : new Tablet("root.sg.d1", schemas, timestamps, values, bitMaps, 2);
+
+      tablet.addTimestamp(0, 11);
+      assertEquals(2, tablet.getValue(1, 0));
+      tablet.addValue("a", 1, null);
+      assertEquals(1, tablet.getValue(0, 0));
+      assertNull(tablet.getValue(1, 0));
+      assertNull(tablet.getValue(0, 1));
+      assertEquals(4, tablet.getValue(1, 1));
+    }
+  }
+
+  @Test
+  public void testTimestampOnlyRowsAfterAppendingToDeserializedTablet() throws IOException {
+    List<IMeasurementSchema> schemas =
+        List.of(
+            new MeasurementSchema("a", TSDataType.INT32),
+            new MeasurementSchema("b", TSDataType.INT32));
+    Tablet source = new Tablet("root.sg.d1", schemas, 1);
+    source.addTimestamp(0, 10);
+    source.addValue(0, 0, 1);
+    Tablet target = Tablet.deserialize(source.serialize());
+
+    assertTrue(target.append(source, 4));
+    target.addTimestamp(2, 30);
+    assertEquals(1, target.getValue(0, 0));
+    assertEquals(1, target.getValue(1, 0));
+    assertNull(target.getValue(1, 1));
+    assertNull(target.getValue(2, 0));
+    assertNull(target.getValue(2, 1));
+
+    assertTrue(target.append(source, 16));
+    target.addTimestamp(8, 90);
+    assertEquals(1, target.getValue(3, 0));
+    assertNull(target.getValue(3, 1));
+    assertNull(target.getValue(8, 0));
+    assertNull(target.getValue(8, 1));
+  }
+
+  @Test
   public void testResetDeserializedTabletBeforeFirstEdit() throws IOException {
     Tablet tablet =
         new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 2);

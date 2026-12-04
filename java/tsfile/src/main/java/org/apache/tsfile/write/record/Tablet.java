@@ -93,7 +93,7 @@ public class Tablet implements Accountable {
 
   private enum BitMapMode {
     DIRECT,
-    DESERIALIZED,
+    POPULATED,
     AUTO
   }
 
@@ -234,17 +234,14 @@ public class Tablet implements Accountable {
       Object[] values,
       BitMap[] bitMaps,
       int maxRowNumber) {
-    this.insertTargetName = deviceId;
-    this.schemas = schemas;
-    setColumnCategories(ColumnCategory.nCopy(ColumnCategory.FIELD, schemas.size()));
-    this.timestamps = timestamps;
-    this.values = values;
-    this.bitMaps = bitMaps;
-    this.maxRowNumber = maxRowNumber;
-    // rowSize == maxRowNumber in this case
-    this.rowSize = maxRowNumber;
-    measurementIndex = new HashMap<>();
-    constructMeasurementIndexMap();
+    this(
+        deviceId,
+        schemas,
+        ColumnCategory.nCopy(ColumnCategory.FIELD, schemas.size()),
+        timestamps,
+        values,
+        bitMaps,
+        maxRowNumber);
   }
 
   @TableModel
@@ -262,6 +259,7 @@ public class Tablet implements Accountable {
     this.timestamps = timestamps;
     this.values = values;
     this.bitMaps = bitMaps;
+    this.bitMapMode = BitMapMode.POPULATED;
     this.maxRowNumber = maxRowNumber;
     // rowSize == maxRowNumber in this case
     this.rowSize = maxRowNumber;
@@ -296,8 +294,8 @@ public class Tablet implements Accountable {
   @TsFileApi
   public void addTimestamp(int rowIndex, long timestamp) {
     timestamps[rowIndex] = timestamp;
-    this.rowSize = Math.max(this.rowSize, rowIndex + 1);
     initBitMapsWithApiUsage();
+    this.rowSize = Math.max(this.rowSize, rowIndex + 1);
   }
 
   public void addValue(final String measurementId, final int rowIndex, final Object value) {
@@ -539,20 +537,25 @@ public class Tablet implements Accountable {
   }
 
   private void initBitMapsWithApiUsage() {
+    if (bitMapMode != BitMapMode.AUTO || bitMaps == null) {
+      initializeBitMapsFromRow(bitMapMode == BitMapMode.DIRECT ? 0 : rowSize);
+      bitMapMode = BitMapMode.AUTO;
+    }
+  }
+
+  private void initializeBitMapsFromRow(int firstNullRow) {
     if (bitMaps == null) {
       initBitMaps();
     }
-    if (bitMapMode != BitMapMode.AUTO) {
-      for (int i = 0; i < bitMaps.length; i++) {
-        if (bitMaps[i] == null) {
-          // A serialized column without nulls has no bitmap.
-          bitMaps[i] = new BitMap(maxRowNumber);
-        }
-        if (bitMapMode == BitMapMode.DIRECT) {
-          bitMaps[i].markAll();
-        }
+    for (int i = 0; i < bitMaps.length; i++) {
+      if (bitMaps[i] == null) {
+        bitMaps[i] = new BitMap(maxRowNumber);
       }
-      bitMapMode = BitMapMode.AUTO;
+      if (firstNullRow == 0) {
+        bitMaps[i].markAll();
+      } else {
+        bitMaps[i].markRange(firstNullRow, maxRowNumber - firstNullRow);
+      }
     }
   }
 
@@ -568,7 +571,7 @@ public class Tablet implements Accountable {
   /** Reset Tablet to the default state - set the rowSize to 0 and reset bitMaps */
   public void reset() {
     this.rowSize = 0;
-    if (bitMapMode == BitMapMode.DESERIALIZED) {
+    if (bitMapMode == BitMapMode.POPULATED) {
       // No API writes yet. Allow the caller to refill the arrays directly.
       bitMapMode = BitMapMode.DIRECT;
     }
@@ -888,11 +891,7 @@ public class Tablet implements Accountable {
       values = readvaluesFromBuffer(byteBuffer, dataTypes, columnCategories, schemaSize, rowSize);
     }
 
-    Tablet tablet =
-        new Tablet(deviceId, schemas, columnCategories, times, values, bitMaps, rowSize);
-    tablet.bitMapMode = BitMapMode.DESERIALIZED;
-    tablet.constructMeasurementIndexMap();
-    return tablet;
+    return new Tablet(deviceId, schemas, columnCategories, times, values, bitMaps, rowSize);
   }
 
   /** deserialize bitmaps */
@@ -1236,6 +1235,10 @@ public class Tablet implements Accountable {
 
     maxRowNumber = Math.max(preferredCapacity, Math.max(maxRowNumber, rowSize + another.rowSize));
     rowSize = rowSize + another.rowSize;
+    int firstReservedRow = Math.max(prevCapacity, rowSize);
+    if (bitMapMode == BitMapMode.AUTO && firstReservedRow < maxRowNumber) {
+      initializeBitMapsFromRow(firstReservedRow);
+    }
     return true;
   }
 

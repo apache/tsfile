@@ -91,8 +91,12 @@ the current `TableSchema`; do not infer constructor positions from memory.
   a measurement name or column index and a `String` or `byte[]` path.
 - Use `Tablet.serializedSize()` to allocate or validate the serialized Tablet
   payload. Do not replace it with a RAM-size estimate.
-- After `Tablet.deserialize(...)`, use `addValue` or `addTimestamp` to edit
-  an existing row. Other cells retain their values and null flags.
+- When a Tablet is deserialized or constructed with populated arrays, editing
+  an existing row with `addValue` or `addTimestamp` preserves the values and
+  null flags of other cells. An omitted column bitmap means its values are
+  all present.
+- If `append(other, preferredCapacity)` reserves space beyond the last row,
+  use `addTimestamp` to add a row there. Its values are null until set.
 
 ## Custom and Buffered Input
 
