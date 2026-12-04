@@ -39,6 +39,10 @@ public interface IChunkWriter {
   /** estimate memory usage of this series. */
   long estimateMaxSeriesMemSize();
 
+  default long getRetainedSizeInBytes() {
+    return estimateMaxSeriesMemSize();
+  }
+
   /**
    * return the serialized size of the chunk header + all pages (not including the un-sealed page).
    * Notice, call this method before calling writeToFileWriter(), otherwise the page buffer in

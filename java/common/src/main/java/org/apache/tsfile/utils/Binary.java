@@ -19,6 +19,7 @@
 package org.apache.tsfile.utils;
 
 import java.io.Serializable;
+import java.lang.ref.WeakReference;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -34,9 +35,13 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
 
   private static final long INSTANCE_SIZE = shallowSizeOfInstance(Binary.class);
   private static final long serialVersionUID = 6394197743397020735L;
+  private static final long WEAK_REFERENCE_INSTANCE_SIZE =
+      shallowSizeOfInstance(WeakReference.class);
   public static final Binary EMPTY_VALUE = new Binary(new byte[0]);
 
   private byte[] values;
+  private transient WeakReference<ValuesModificationListener>[] valuesModificationListeners;
+  private transient int valuesModificationListenerCount;
 
   /** if the bytes v is modified, the modification is visible to this binary. */
   public Binary(byte[] v) {
@@ -120,12 +125,87 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
     return values;
   }
 
+  @SuppressWarnings("unchecked")
+  public synchronized void addValuesModificationListener(ValuesModificationListener listener) {
+    if (listener == null) {
+      throw new NullPointerException("listener");
+    }
+    compactValuesModificationListeners();
+    for (int i = 0; i < valuesModificationListenerCount; i++) {
+      if (valuesModificationListeners[i].get() == listener) {
+        return;
+      }
+    }
+    if (valuesModificationListeners == null) {
+      valuesModificationListeners = new WeakReference[1];
+    } else if (valuesModificationListenerCount == valuesModificationListeners.length) {
+      valuesModificationListeners =
+          Arrays.copyOf(valuesModificationListeners, valuesModificationListeners.length * 2);
+    }
+    valuesModificationListeners[valuesModificationListenerCount++] = new WeakReference<>(listener);
+  }
+
+  private synchronized ValuesModificationListener[] getValuesModificationListeners() {
+    if (valuesModificationListeners == null) {
+      return null;
+    }
+    ValuesModificationListener[] activeListeners =
+        new ValuesModificationListener[valuesModificationListenerCount];
+    int activeCount = 0;
+    for (int i = 0; i < valuesModificationListenerCount; i++) {
+      WeakReference<ValuesModificationListener> reference = valuesModificationListeners[i];
+      ValuesModificationListener listener = reference.get();
+      if (listener != null) {
+        valuesModificationListeners[activeCount] = reference;
+        activeListeners[activeCount++] = listener;
+      }
+    }
+    Arrays.fill(valuesModificationListeners, activeCount, valuesModificationListenerCount, null);
+    valuesModificationListenerCount = activeCount;
+    return activeCount == 0 ? null : Arrays.copyOf(activeListeners, activeCount);
+  }
+
+  private void compactValuesModificationListeners() {
+    if (valuesModificationListeners == null) {
+      return;
+    }
+    int activeCount = 0;
+    for (int i = 0; i < valuesModificationListenerCount; i++) {
+      WeakReference<ValuesModificationListener> reference = valuesModificationListeners[i];
+      if (reference.get() != null) {
+        valuesModificationListeners[activeCount++] = reference;
+      }
+    }
+    Arrays.fill(valuesModificationListeners, activeCount, valuesModificationListenerCount, null);
+    valuesModificationListenerCount = activeCount;
+  }
+
   public void setValues(byte[] values) {
+    if (this.values == values) {
+      return;
+    }
     this.values = values;
+    ValuesModificationListener[] listeners = getValuesModificationListeners();
+    if (listeners != null) {
+      for (ValuesModificationListener listener : listeners) {
+        listener.onValuesModified(this);
+      }
+    }
+  }
+
+  public interface ValuesModificationListener {
+    void onValuesModified(Binary binary);
   }
 
   @Override
   public long ramBytesUsed() {
-    return INSTANCE_SIZE + sizeOf(values);
+    synchronized (this) {
+      long retainedSize = INSTANCE_SIZE + sizeOf(values);
+      if (valuesModificationListeners != null) {
+        retainedSize += RamUsageEstimator.shallowSizeOf(valuesModificationListeners);
+        retainedSize += valuesModificationListenerCount * WEAK_REFERENCE_INSTANCE_SIZE;
+      }
+      return retainedSize;
+    }
   }
 }

@@ -267,9 +267,9 @@ public class AlignedChunkGroupWriterImpl implements IChunkGroupWriter {
 
   @Override
   public long updateMaxGroupMemSize() {
-    long bufferSize = timeChunkWriter.estimateMaxSeriesMemSize();
+    long bufferSize = timeChunkWriter.getRetainedSizeInBytes();
     for (ValueChunkWriter valueChunkWriter : valueChunkWriterMap.values()) {
-      bufferSize += valueChunkWriter.estimateMaxSeriesMemSize();
+      bufferSize += valueChunkWriter.getRetainedSizeInBytes();
     }
     return bufferSize;
   }
