@@ -60,6 +60,11 @@ Current time factories accept `PLAIN` or `TS_2DIFF`.
 | `GORILLA_V1`, `ALP` | `FLOAT`, `DOUBLE` |
 | `CAMEL` | `DOUBLE` |
 
+The C++ SPRINTZ decoders implement batched `skip_int32`, `skip_int64`,
+`skip_float`, and `skip_double`. These advance within decoded blocks without
+per-value read calls, retaining the scalar path's return codes, skipped counts,
+and position for subsequent reads. The on-disk representation is unchanged.
+
 `CompressorFactory::alloc_compressor` always supports `UNCOMPRESSED`; `SNAPPY`,
 `GZIP`, `LZO`, `LZ4`, `ZSTD`, and `LZMA2` require their corresponding compile
 definitions. LZMA2 is opt-in (`ENABLE_LZMA2=ON`); check the target build rather
