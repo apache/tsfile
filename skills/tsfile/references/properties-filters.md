@@ -114,6 +114,7 @@ int ret = reader.query("weather", {"temperature"}, start_time, end_time,
   `python/tests/test_tag_filter*.py`
 - C/C++: `cpp/src/reader/expression.h`,
   `cpp/src/reader/tsfile_reader.h`, and `cpp/src/cwrapper/tsfile_cwrapper.h`
+- C++ example combining TAG and FIELD expressions: `cpp/examples/cpp_examples/demo_read.cpp`
 - Properties: the current writer/reader interfaces plus
   `python/tests/test_tsfile_properties.py` and
   `cpp/test/writer/tsfile_properties_test.cc`

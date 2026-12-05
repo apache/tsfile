@@ -44,8 +44,11 @@ int demo_read() {
     auto tag_filter = E::and_filter(
         E::compare("id1", E::CompareOp::EQ, E::Literal::string("id1_filed_1")),
         E::compare("id2", E::CompareOp::EQ, E::Literal::string("id1_filed_2")));
+    // Within the selected device, keep rows where s1 >= 2.
+    auto field_filter =
+        E::compare("s1", E::CompareOp::GE, E::Literal::int64(2));
     HANDLE_ERROR(reader.query(table_name, columns, 0, 100, temp_ret,
-                              tag_filter.get(), nullptr));
+                              tag_filter.get(), field_filter.get()));
 
     // Get query handler.
     auto ret = dynamic_cast<storage::TableResultSet*>(temp_ret);
