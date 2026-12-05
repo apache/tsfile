@@ -45,7 +45,7 @@ class TagFilter {
     size_t segment_ = 0;
     std::string value_;
     std::string upper_;
-    std::unique_ptr<std::regex> pattern_;
+    std::shared_ptr<const std::regex> pattern_;
     Ptr left_, right_;
     std::shared_ptr<IDeviceID> exact_device_id_;
 };

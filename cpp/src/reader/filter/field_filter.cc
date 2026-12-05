@@ -67,12 +67,13 @@ bool matches_comparison(const Expression& leaf, bool negated, Compare compare) {
     const auto& operand = *leaf.operand_;
     if (leaf.type_ == COMPARISON)
         return compare(operand.comparison, operand.literal, negated);
-    const bool outside = (leaf.type_ == NOT_BETWEEN) != negated;
-    if (outside)
-        return compare(Op::GE, operand.literal, true) ||
-               compare(Op::LE, operand.upper, true);
-    return compare(Op::GE, operand.literal, false) &&
-           compare(Op::LE, operand.upper, false);
+    const bool outside = leaf.type_ == NOT_BETWEEN;
+    const bool lower =
+        compare(outside ? Op::LT : Op::GE, operand.literal, negated);
+    const auto upper_op = outside ? Op::GT : Op::LE;
+    if (outside != negated)
+        return lower || compare(upper_op, operand.upper, negated);
+    return lower && compare(upper_op, operand.upper, negated);
 }
 
 template <typename T>
@@ -113,9 +114,26 @@ bool statistics_comparison(const S& stat, const Expression& leaf, bool negated,
         });
 }
 
+// Min/max describe values before encoding. Only use them for floating-point
+// comparisons when the physical encoding preserves the decoded values.
+bool has_exact_float_bounds(common::TSEncoding encoding) {
+    switch (encoding) {
+        case common::PLAIN:
+        case common::GORILLA:
+        case common::GORILLA_V1:
+        case common::CHIMP:
+        case common::SPRINTZ:
+        case common::RLBE:
+        case common::ALP:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool statistics_match(const Expression& expr,
-                      const std::map<std::string, Statistic*>& statistics,
-                      int64_t rows, bool all, bool negated) {
+                      const FieldFilter::Statistics& statistics, int64_t rows,
+                      bool all, bool negated) {
     if (expr.type_ == NOT)
         return statistics_match(*expr.left_, statistics, rows, all, !negated);
     if (expr.type_ == AND_EXPR || expr.type_ == OR_EXPR) {
@@ -128,8 +146,8 @@ bool statistics_match(const Expression& expr,
                statistics_match(*expr.right_, statistics, rows, all, negated);
     }
     const auto it = statistics.find(expr.operand_->reference);
-    if (it == statistics.end() || !it->second) return !all;
-    const auto* stat = it->second;
+    if (it == statistics.end() || !it->second.statistic) return !all;
+    const auto* stat = it->second.statistic;
     const bool no_nulls = stat->count_ == rows;
     if (expr.type_ == IS_NULL || expr.type_ == IS_NOT_NULL) {
         const bool selects_null = (expr.type_ == IS_NULL) != negated;
@@ -145,12 +163,16 @@ bool statistics_match(const Expression& expr,
         return statistics_comparison(*typed, expr, negated, all, no_nulls,
                                      common::INT64, &Literal::int64_value);
     if (auto* typed = dynamic_cast<const FloatStatistic*>(stat)) {
-        if (has_nan_statistics(*typed)) return !all;
+        if (!has_exact_float_bounds(it->second.encoding) ||
+            has_nan_statistics(*typed))
+            return !all;
         return statistics_comparison(*typed, expr, negated, all, no_nulls,
                                      common::FLOAT, &Literal::float_value);
     }
     if (auto* typed = dynamic_cast<const DoubleStatistic*>(stat)) {
-        if (has_nan_statistics(*typed)) return !all;
+        if (!has_exact_float_bounds(it->second.encoding) ||
+            has_nan_statistics(*typed))
+            return !all;
         return statistics_comparison(*typed, expr, negated, all, no_nulls,
                                      common::DOUBLE, &Literal::double_value);
     }
@@ -340,7 +362,7 @@ int evaluate_leaf(const Expression& expr, common::TsBlock& block,
 }  // namespace
 
 FieldFilter::StatisticsMatch FieldFilter::classify(
-    const std::map<std::string, Statistic*>& statistics, int64_t rows) const {
+    const FieldFilter::Statistics& statistics, int64_t rows) const {
     if (!statistics_match(*expression_, statistics, rows, false, false))
         return StatisticsMatch::None;
     if (rows > 0 &&

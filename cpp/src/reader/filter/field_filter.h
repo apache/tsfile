@@ -57,12 +57,16 @@ class FieldFilter {
     }
     static int bind(const Expression& expr, TableSchema& schema, Ptr& result);
 
+    struct ColumnStatistics {
+        const Statistic* statistic;
+        common::TSEncoding encoding;
+    };
+    using Statistics = std::map<std::string, ColumnStatistics>;
     enum class StatisticsMatch { None, Possible, All };
     // Classify the rows in an aligned chunk or page using its shared time
     // count.
-    StatisticsMatch classify(
-        const std::map<std::string, Statistic*>& statistics,
-        int64_t row_count) const;
+    StatisticsMatch classify(const Statistics& statistics,
+                             int64_t row_count) const;
 
     // Evaluates against block.get_vector(0) as time and column_names[i] as
     // block.get_vector(i + 1). The mask is reset to block row count.

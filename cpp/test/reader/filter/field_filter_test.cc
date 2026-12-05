@@ -302,7 +302,7 @@ TEST(FieldFilterTest, PageStatisticsAreConservative) {
     statistic.count_ = 5;
     statistic.min_value_ = 10;
     statistic.max_value_ = 20;
-    const std::map<std::string, Statistic*> stats{{"a", &statistic}};
+    const FieldFilter::Statistics stats{{"a", {&statistic, common::PLAIN}}};
 
     auto below = bind_field(Expression::compare("a", Expression::CompareOp::LT,
                                                 Expression::Literal::int64(5)));
@@ -327,8 +327,8 @@ TEST(FieldFilterTest, UnknownRowCountCannotProveWholePageMatches) {
     Int64Statistic empty, values;
     values.update(1, int64_t(5));
     values.update(2, int64_t(15));
-    const std::map<std::string, Statistic*> stats{{"a", &empty},
-                                                  {"b", &values}};
+    const FieldFilter::Statistics stats{{"a", {&empty, common::PLAIN}},
+                                        {"b", {&values, common::PLAIN}}};
     auto filter = bind_field(Field::or_filter(
         Field::is_not_null("a"),
         Field::compare("b", Field::CompareOp::GT, Field::Literal::int64(10))));
@@ -341,7 +341,7 @@ TEST(FieldFilterTest, PageStatisticsAllMatchIsConservative) {
     statistic.count_ = 5;
     statistic.min_value_ = 10;
     statistic.max_value_ = 20;
-    const std::map<std::string, Statistic*> stats{{"a", &statistic}};
+    const FieldFilter::Statistics stats{{"a", {&statistic, common::PLAIN}}};
 
     auto ge = bind_field(Expression::compare("a", Expression::CompareOp::GE,
                                              Expression::Literal::int64(10)));
@@ -384,7 +384,7 @@ TEST(FieldFilterTest, CollectsReferencedColumnsOnce) {
 
 TEST(FieldFilterTest, NaNStatisticsCannotProvePageMatchesOrExclusion) {
     const auto check = [](Statistic& stat, const Expression::Literal& literal) {
-        const std::map<std::string, Statistic*> stats{{"v", &stat}};
+        const FieldFilter::Statistics stats{{"v", {&stat, common::PLAIN}}};
         for (auto op : {Expression::CompareOp::EQ, Expression::CompareOp::NE,
                         Expression::CompareOp::LT, Expression::CompareOp::LE,
                         Expression::CompareOp::GT, Expression::CompareOp::GE}) {
@@ -422,13 +422,14 @@ TEST(FieldFilterTest, FiniteFloatingStatisticsRetainFastPaths) {
     auto d = bind_field(Expression::compare("v", Expression::CompareOp::EQ,
                                             Expression::Literal::float64(1)),
                         common::DOUBLE);
-    EXPECT_EQ(Match::All, f->classify({{"v", &floats}}, 3));
-    EXPECT_EQ(Match::All, d->classify({{"v", &doubles}}, 3));
+    EXPECT_EQ(Match::All, f->classify({{"v", {&floats, common::PLAIN}}}, 3));
+    EXPECT_EQ(Match::All, d->classify({{"v", {&doubles, common::PLAIN}}}, 3));
     auto below =
         bind_field(Expression::compare("v", Expression::CompareOp::LT,
                                        Expression::Literal::float32(0)),
                    common::FLOAT);
-    EXPECT_EQ(Match::None, below->classify({{"v", &floats}}, 3));
+    EXPECT_EQ(Match::None,
+              below->classify({{"v", {&floats, common::PLAIN}}}, 3));
 }
 
 TEST(FieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
@@ -440,9 +441,11 @@ TEST(FieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
         doubles.update(value, static_cast<double>(value));
     }
     for (bool is_float : {true, false}) {
-        const std::map<std::string, Statistic*> stats{
-            {"v", is_float ? static_cast<Statistic*>(&floats)
-                           : static_cast<Statistic*>(&doubles)}};
+        const FieldFilter::Statistics stats{
+            {"v",
+             {is_float ? static_cast<Statistic*>(&floats)
+                       : static_cast<Statistic*>(&doubles),
+              common::PLAIN}}};
         for (auto op : {A::CompareOp::LT, A::CompareOp::LE, A::CompareOp::GT,
                         A::CompareOp::GE}) {
             for (double threshold :

@@ -116,9 +116,15 @@ Expression::Ptr Expression::between(std::string reference, Literal lower,
 }
 Expression::Ptr Expression::regexp(std::string reference, std::string pattern,
                                    bool negated) {
-    return named(negated ? ExpressionType::NOT_REGEXP : ExpressionType::REGEXP,
-                 std::move(reference), CompareOp::EQ,
-                 Literal::string(std::move(pattern)));
+    auto expr =
+        named(negated ? ExpressionType::NOT_REGEXP : ExpressionType::REGEXP,
+              std::move(reference));
+    try {
+        expr->operand_->pattern = std::make_shared<const std::regex>(pattern);
+    } catch (const std::regex_error&) {
+        // An invalid pattern matches no device, including for NOT_REGEXP.
+    }
+    return expr;
 }
 
 std::vector<std::string> Expression::referenced_columns() const {

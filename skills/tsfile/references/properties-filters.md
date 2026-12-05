@@ -84,15 +84,23 @@ int ret = reader.queryByRow("weather", {"temperature"}, 0, 100, rows,
 // On success, consume rows and call reader.destroy_query_data_set(rows).
 ```
 
-TAG expressions match device ID segments for TAG columns declared as STRING or TEXT. A missing trailing TAG
-satisfies `is_null` and `NOT(tag = x)`. FIELD expressions bind to the same
+TAG expressions match device ID segments for TAG columns declared as STRING or
+TEXT. A missing trailing TAG satisfies `is_null` and `NOT(tag = x)`. A TAG
+regular expression compiles once and can be reused across queries.
+
+FIELD expressions bind to the same
 `FieldFilter` for aligned and non-aligned series. It evaluates typed values
 at each candidate timestamp. A NULL value is excluded by both a comparison
-and its negation. Aligned chunks and pages use the same statistics to classify
-the match. When every row satisfies the FIELD predicate, the reader can still
-apply the time range without evaluating the FIELD predicate again. Offset and
-limit apply to matching rows. A TAG expression passed to `prepare_table_series`
-must select a single device.
+and its negation. FIELD `NOT BETWEEN` tests `value < lower || value > upper`,
+so a NaN value fails both comparisons. An explicit `NOT(BETWEEN(...))` negates
+the inclusive range test and selects a non-NULL NaN.
+
+Aligned chunk and page pruning uses floating-point min/max only when the
+physical encoding is known to preserve the values. With rounding encodings
+such as RLE and TS_2DIFF, the reader compares decoded values. When every row
+satisfies the FIELD predicate, the reader can apply the time range without
+evaluating the FIELD predicate again. Offset and limit apply to matching rows.
+A TAG expression passed to `prepare_table_series` must select a single device.
 
 When upgrading, replace indexed TAG constructors and FIELD filter builders
 with the named factories above. In both `query` and `queryByRow`, the FIELD

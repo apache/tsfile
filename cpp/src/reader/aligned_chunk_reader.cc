@@ -1639,12 +1639,13 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         bool field_page_skip = false;
         page_info.needs_field_mask = field_filter_ && !chunk_field_all_match_;
         if (page_info.needs_field_mask) {
-            std::map<std::string, Statistic*> field_statistics;
+            FieldFilter::Statistics field_statistics;
             for (uint32_t c = 0; c < num_cols; ++c) {
                 auto* col = value_columns_[c];
                 field_statistics[col->chunk_meta->measurement_name_
-                                     .to_std_string()] =
-                    col->cur_page_header.statistic_;
+                                     .to_std_string()] = {
+                    col->cur_page_header.statistic_,
+                    col->chunk_header.encoding_type_};
             }
             const int64_t row_count =
                 cur_time_page_header_.statistic_ != nullptr

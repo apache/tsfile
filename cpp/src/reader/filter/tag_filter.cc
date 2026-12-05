@@ -63,6 +63,10 @@ int TagFilter::bind_operand(const Expression::Operand& operand,
         return common::E_NOT_SUPPORT;
     segment_ = static_cast<size_t>(order) + 1;
     if (type_ == IS_NULL || type_ == IS_NOT_NULL) return common::E_OK;
+    if (type_ == REGEXP || type_ == NOT_REGEXP) {
+        pattern_ = operand.pattern;
+        return common::E_OK;
+    }
     if (operand.literal.type != common::STRING) return common::E_NOT_SUPPORT;
     value_ = operand.literal.string_value;
     switch (type_) {
@@ -74,15 +78,6 @@ int TagFilter::bind_operand(const Expression::Operand& operand,
             if (operand.upper.type != common::STRING)
                 return common::E_NOT_SUPPORT;
             upper_ = operand.upper.string_value;
-            break;
-        case REGEXP:
-        case NOT_REGEXP:
-            try {
-                pattern_.reset(new std::regex(value_));
-            } catch (const std::regex_error&) {
-                // An invalid pattern matches no device, including for
-                // NOT_REGEXP.
-            }
             break;
         default:
             return common::E_NOT_SUPPORT;

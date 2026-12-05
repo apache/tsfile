@@ -282,10 +282,13 @@ FieldFilter::StatisticsMatch TsFileSeriesScanIterator::classify_multi_chunk(
                                                   : chunk->statistic_;
     };
     const auto* time_stats = statistics(time, index->time_ts_idx_);
-    std::map<std::string, Statistic*> field_stats;
+    FieldFilter::Statistics field_stats;
     for (size_t i = 0; i < values.size(); ++i) {
-        field_stats.emplace(values[i]->measurement_name_.to_std_string(),
-                            statistics(values[i], index->value_ts_idxs_[i]));
+        // Deserialized chunk metadata omits the encoding. Preserve that
+        // distinction until the physical chunk header is available.
+        field_stats[values[i]->measurement_name_.to_std_string()] = {
+            statistics(values[i], index->value_ts_idxs_[i]),
+            values[i]->encoding_};
     }
     return field_filter_->classify(field_stats,
                                    time_stats ? time_stats->count_ : 0);

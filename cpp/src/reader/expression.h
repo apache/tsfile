@@ -20,6 +20,7 @@
 #define READER_EXPRESSION_H
 
 #include <memory>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -104,6 +105,7 @@ struct Expression {
         CompareOp comparison;
         Literal literal;
         Literal upper;
+        std::shared_ptr<const std::regex> pattern;
         Operand(std::string name, CompareOp op, Literal value,
                 Literal upper_bound)
             : reference(std::move(name)),

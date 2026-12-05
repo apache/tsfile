@@ -457,6 +457,54 @@ TEST_P(FieldFilterRegressionTest, NonAlignedAndMixedSourcesUseTheRowEvaluator) {
     }
 }
 
+TEST_P(FieldFilterRegressionTest, FloatingRangesUseDecodedValues) {
+    g_config_value_.page_writer_max_point_num_ = 2;
+    for (auto encoding : {RLE, TS_2DIFF, PLAIN}) {
+        for (bool multi_page : {false, true}) {
+            SCOPED_TRACE(::testing::Message()
+                         << int(encoding) << ":" << multi_page);
+            const std::vector<double> values =
+                multi_page ? std::vector<double>{0, 0, 1.234, 1.234, 2, 2}
+                           : std::vector<double>{1.234};
+            std::vector<ColumnSchema> columns{
+                {"v", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+                {"f", FLOAT, UNCOMPRESSED, encoding, ColumnCategory::FIELD},
+                {"d", DOUBLE, UNCOMPRESSED, encoding, ColumnCategory::FIELD}};
+            TableSchema schema("t", columns);
+            {
+                WriteFile file;
+                create(file);
+                TsFileTableWriter writer(&file, &schema);
+                Tablet tablet("t", schema.get_measurement_names(),
+                              schema.get_data_types(),
+                              schema.get_column_categories(), values.size());
+                for (uint32_t i = 0; i < values.size(); ++i) {
+                    ASSERT_EQ(tablet.add_timestamp(i, i), E_OK);
+                    ASSERT_EQ(tablet.add_value(i, "v", int64_t(i)), E_OK);
+                    ASSERT_EQ(tablet.add_value(i, "f", float(values[i])), E_OK);
+                    ASSERT_EQ(tablet.add_value(i, "d", values[i]), E_OK);
+                }
+                ASSERT_EQ(writer.write_table(tablet), E_OK);
+                ASSERT_EQ(writer.close(), E_OK);
+            }
+            for (double literal : {1.23, 1.234}) {
+                const Rows selected =
+                    multi_page ? Rows{{2, 2}, {3, 3}} : Rows{{0, 0}};
+                const Rows expected =
+                    literal == (encoding == PLAIN ? 1.234 : 1.23) ? selected
+                                                                  : Rows{};
+                EXPECT_EQ(scan({"v"},
+                               A::compare("f", A::CompareOp::EQ,
+                                          A::Literal::float32(float(literal)))),
+                          expected);
+                EXPECT_EQ(scan({"v"}, A::compare("d", A::CompareOp::EQ,
+                                                 A::Literal::float64(literal))),
+                          expected);
+            }
+        }
+    }
+}
+
 TEST_P(FieldFilterRegressionTest, FloatingStatisticsKeepNaNRowsCorrect) {
     write_floats();
     for (bool is_float : {true, false}) {
@@ -495,8 +543,10 @@ TEST_P(FieldFilterRegressionTest, RangesBindBothBoundsAndExcludeNulls) {
                 for (int device = 0; device < 2; ++device) {
                     for (uint32_t r = 0; r < float_values_.size(); ++r) {
                         const auto value = float_values_[r];
-                        const bool inside = value >= 1.0 && value <= upper;
-                        if (inside != (outside != negate))
+                        const bool selected =
+                            outside ? value < 1.0 || value > upper
+                                    : value >= 1.0 && value <= upper;
+                        if (selected != negate)
                             expected.push_back({r, device * 100 + r});
                     }
                 }
