@@ -42,7 +42,7 @@ class WriteFile : public RandomAccessWriteFile {
     // the fd — harmless on POSIX (unlink works on open files) but on Windows it
     // keeps the file locked so a subsequent remove() fails.  close() is
     // idempotent, so this is a no-op when the file was already closed normally.
-    ~WriteFile() override { close(); }
+    ~WriteFile() override { WriteFile::close(); }
     int create(const std::string& file_name, int flags, mode_t mode);
     /** Kept for source compatibility; use is_opened(). */
     bool file_opened() const { return is_opened(); }

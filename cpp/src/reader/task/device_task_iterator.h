@@ -36,11 +36,11 @@ class DeviceTaskIterator {
                                 IMetadataQuerier* metadata_querier,
                                 const Filter* id_filter,
                                 std::shared_ptr<TableSchema> table_schema)
-        : column_names_(column_names),
-          column_mapping_(column_mapping),
+        : column_names_(std::move(column_names)),
+          column_mapping_(std::move(column_mapping)),
           device_meta_iterator_(
               metadata_querier->device_iterator(index_root, id_filter)),
-          table_schema_(table_schema) {
+          table_schema_(std::move(table_schema)) {
         pa_.init(512, common::MOD_DEVICE_TASK_ITER);
     }
 
@@ -50,11 +50,11 @@ class DeviceTaskIterator {
                        IMetadataQuerier* metadata_querier,
                        const Filter* id_filter,
                        std::shared_ptr<TableSchema> table_schema)
-        : column_names_(column_names),
-          column_mapping_(column_mapping),
-          device_meta_iterator_(
-              metadata_querier->device_iterator(index_roots, id_filter)),
-          table_schema_(table_schema) {
+        : column_names_(std::move(column_names)),
+          column_mapping_(std::move(column_mapping)),
+          device_meta_iterator_(metadata_querier->device_iterator(
+              std::move(index_roots), id_filter)),
+          table_schema_(std::move(table_schema)) {
         pa_.init(512, common::MOD_DEVICE_TASK_ITER);
     }
 

@@ -235,9 +235,9 @@ std::vector<std::string> StringArrayDeviceID::split_device_id_string(
     if (segment_cnt == 1) {
         // "root" -> {"root"}
         final_segments.push_back(splits[0]);
-    } else if (segment_cnt <
-               static_cast<size_t>(storage::DEFAULT_SEGMENT_NUM_FOR_TABLE_NAME +
-                                   1)) {
+    } else if (segment_cnt < static_cast<size_t>(
+                                 storage::DEFAULT_SEGMENT_NUM_FOR_TABLE_NAME) +
+                                 1) {
         // "root.a" -> {"root", "a"}
         // "root.a.b" -> {"root.a", "b"}
         std::string table_name = std::accumulate(

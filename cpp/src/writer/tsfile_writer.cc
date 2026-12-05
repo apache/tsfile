@@ -171,7 +171,8 @@ int TsFileWriter::init(std::unique_ptr<RandomAccessWriteFile> write_file) {
     if (ret != E_OK) {
         return ret;
     }
-    write_file.release();
+    // release() yields the raw pointer that init() already stored.
+    write_file.release();  // NOLINT(bugprone-unused-return-value)
     if (previous != nullptr && previous != raw) {
         delete previous;
     }
@@ -386,7 +387,8 @@ int TsFileWriter::register_aligned_timeseries(
         }
     }
     schemas_.insert(std::make_pair(id, group.get()));
-    group.release();
+    // Ownership is tracked through schemas_; the pointer is stored.
+    group.release();  // NOLINT(bugprone-unused-return-value)
     return E_OK;
 }
 
@@ -553,7 +555,7 @@ std::shared_ptr<TableSchema> TsFileWriter::get_table_schema(
 
 template <typename MeasurementNamesGetter>
 int TsFileWriter::do_check_schema(
-    std::shared_ptr<IDeviceID> device_id,
+    const std::shared_ptr<IDeviceID>& device_id,
     MeasurementNamesGetter& measurement_names,
     SimpleVector<ChunkWriter*>& chunk_writers,
     SimpleVector<common::TSDataType>& data_types) {
@@ -634,7 +636,7 @@ int TsFileWriter::ensure_aligned_value_chunk_writer(
 
 template <typename MeasurementNamesGetter>
 int TsFileWriter::do_check_schema_aligned(
-    std::shared_ptr<IDeviceID> device_id,
+    const std::shared_ptr<IDeviceID>& device_id,
     MeasurementNamesGetter& measurement_names,
     storage::TimeChunkWriter*& time_chunk_writer,
     common::SimpleVector<storage::ValueChunkWriter*>& value_chunk_writers,
@@ -676,7 +678,7 @@ int TsFileWriter::do_check_schema_aligned(
 }
 
 int TsFileWriter::do_check_schema_table(
-    std::shared_ptr<IDeviceID> device_id, Tablet& tablet,
+    const std::shared_ptr<IDeviceID>& device_id, Tablet& tablet,
     storage::TimeChunkWriter*& time_chunk_writer,
     common::SimpleVector<storage::ValueChunkWriter*>& value_chunk_writers) {
     int ret = E_OK;

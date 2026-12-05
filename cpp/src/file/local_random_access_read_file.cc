@@ -97,10 +97,10 @@ int LocalRandomAccessReadFile::generation(uint64_t& size,
 int LocalRandomAccessReadFile::get_file_generation_from_descriptor(
     uint64_t& size, uint64_t& fingerprint) const {
     int64_t mtime_ns = 0;
-#ifdef _WIN32
     if (fd_ < 0) {
         return E_FILE_READ_ERR;
     }
+#ifdef _WIN32
     intptr_t handle_value = _get_osfhandle(fd_);
     if (handle_value == -1) {
         return E_FILE_READ_ERR;

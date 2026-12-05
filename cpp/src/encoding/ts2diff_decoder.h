@@ -475,7 +475,7 @@ class TS2DIFFDecoder : public Decoder {
 
 template <>
 inline int32_t TS2DIFFDecoder<int32_t>::decode(common::ByteStream& in) {
-    int32_t ret_value = stored_value_;
+    int32_t ret_value = 0;
     if (UNLIKELY(current_index_ == 0)) {
         if (read_header(in) != common::E_OK) {
             // Poison the block state so callers stop; value is undefined
@@ -518,7 +518,7 @@ inline int32_t TS2DIFFDecoder<int32_t>::decode(common::ByteStream& in) {
 
 template <>
 inline int64_t TS2DIFFDecoder<int64_t>::decode(common::ByteStream& in) {
-    int64_t ret_value = stored_value_;
+    int64_t ret_value = 0;
     if (UNLIKELY(current_index_ == 0)) {
         if (read_header(in) != common::E_OK) {
             write_index_ = 0;

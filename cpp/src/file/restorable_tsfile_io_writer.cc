@@ -826,6 +826,22 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
         return E_TSFILE_CORRUPTED;
     }
 
+    // Read errors during the scan are treated as a truncated tail and
+    // recovered below, but an allocation failure is not corruption: surface
+    // it instead of silently returning a recovered writer.
+    if (ret == common::E_OOM) {
+        // The pending chunk group lives in the self-check arena and was
+        // never registered for cleanup. Release its device reference
+        // before the arena is torn down without running destructors.
+        if (cur_cgm != nullptr) {
+            cur_cgm->device_id_.reset();
+            cur_cgm = nullptr;
+        }
+        cur_device_id.reset();
+        reader.close();
+        return ret;
+    }
+
     flush_chunk_group();
     get_schema()->finalize_table_schemas();
     reader.close();

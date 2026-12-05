@@ -32,7 +32,7 @@ namespace storage {
 class ZstdCompressor : public Compressor {
    public:
     ZstdCompressor() : compressed_buf_(nullptr), uncompressed_buf_(nullptr) {}
-    ~ZstdCompressor() OVERRIDE { destroy(); }
+    ~ZstdCompressor() OVERRIDE { ZstdCompressor::destroy(); }
 
     int reset(bool for_compress) OVERRIDE;
     void destroy() OVERRIDE;

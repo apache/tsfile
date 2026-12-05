@@ -113,7 +113,9 @@ class SingleDeviceTsBlockReader : public TsBlockReader {
                                        TsFileIOReader* tsfile_io_reader,
                                        Filter* time_filter,
                                        Filter* field_filter);
-    ~SingleDeviceTsBlockReader() { close(); }
+    // Qualified call: close() is virtual, but a destructor must not dispatch
+    // to derived overrides.
+    ~SingleDeviceTsBlockReader() { SingleDeviceTsBlockReader::close(); }
     int has_next(bool& has_next) override;
     int next(common::TsBlock*& ret_block) override;
     int init(DeviceQueryTask* device_query_task, uint32_t block_size,

@@ -845,6 +845,7 @@ ResultSet tsfile_query_table(TsFileReader reader, const char* table_name,
     auto* r = static_cast<storage::TsFileReader*>(reader);
     storage::ResultSet* table_result_set = nullptr;
     std::vector<std::string> column_names;
+    column_names.reserve(column_num);
     for (uint32_t i = 0; i < column_num; i++) {
         column_names.emplace_back(columns[i]);
     }
@@ -859,6 +860,7 @@ ResultSet tsfile_query_table_on_tree(TsFileReader reader, char** columns,
     auto* r = static_cast<storage::TsFileReader*>(reader);
     storage::ResultSet* table_result_set = nullptr;
     std::vector<std::string> column_names;
+    column_names.reserve(column_num);
     for (uint32_t i = 0; i < column_num; i++) {
         column_names.emplace_back(columns[i]);
     }
@@ -998,6 +1000,7 @@ ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
     auto* r = static_cast<storage::TsFileReader*>(reader);
     storage::ResultSet* table_result_set = nullptr;
     std::vector<std::string> column_names;
+    column_names.reserve(column_num);
     for (uint32_t i = 0; i < column_num; i++) {
         column_names.emplace_back(columns[i]);
     }
@@ -2049,6 +2052,9 @@ ERRNO populate_c_metadata_map_from_cpp(
                 if (idx == nullptr) {
                     continue;
                 }
+                // slot stays below timeseries_count: the array is sized
+                // by the non-null count and incremented once per entry.
+                // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound)
                 TimeseriesMetadata& m = e.timeseries[slot];
                 common::String mn = idx->get_measurement_name();
                 m.measurement_name = strdup(mn.to_std_string().c_str());
@@ -3001,6 +3007,7 @@ ResultSet tsfile_query_table_with_tag_filter(
     auto* r = static_cast<storage::TsFileReader*>(reader);
     storage::ResultSet* table_result_set = nullptr;
     std::vector<std::string> column_names;
+    column_names.reserve(column_num);
     for (uint32_t i = 0; i < column_num; i++) {
         column_names.emplace_back(columns[i]);
     }

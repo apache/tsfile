@@ -284,7 +284,10 @@ int TsFileSeriesScanIterator::get_next(TsBlock*& ret_tsblock, bool alloc,
     bool force_load_next_chunk = false;
     while (true) {
         if (!chunk_reader_->has_more_data() || force_load_next_chunk) {
-            force_load_next_chunk = false;
+            // Defensive reset; the flag is only re-read through the outer
+            // condition after being set again below.
+            force_load_next_chunk =
+                false;  // NOLINT(clang-analyzer-deadcode.DeadStores)
             while (true) {
                 if (!has_next_chunk()) {
                     return E_NO_MORE_DATA;

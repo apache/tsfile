@@ -24,6 +24,9 @@
 
 namespace storage {
 
+// By-value parameters keep the tag-filter virtual interface ABI-compatible.
+// NOLINTBEGIN(performance-unnecessary-value-param)
+
 // TagFilter base class implementation
 TagFilter::TagFilter(int col_idx, std::string tag_value)
     : value_(std::move(tag_value)), value2_(""), col_idx_(col_idx) {}
@@ -331,5 +334,7 @@ int TagFilterBuilder::get_tag_column_index(const std::string& columnName) {
     }
     return idColumnOrder + 1;
 }
+
+// NOLINTEND(performance-unnecessary-value-param)
 
 }  // namespace storage

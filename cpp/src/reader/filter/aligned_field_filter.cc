@@ -286,21 +286,25 @@ AlignedFieldFilter::AlignedFieldFilter(Kind kind, std::string column,
 AlignedFieldFilter::AlignedFieldFilter(Kind kind, Ptr left, Ptr right)
     : kind_(kind), left_(std::move(left)), right_(std::move(right)) {}
 
-AlignedFieldFilter::Ptr AlignedFieldFilter::compare(std::string column,
-                                                    CompareOp op,
-                                                    Literal literal) {
+AlignedFieldFilter::Ptr AlignedFieldFilter::compare(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::string column, CompareOp op, Literal literal) {
     return Ptr(new AlignedFieldFilter(Kind::COMPARISON,
                                       normalize_column_name(column), op,
                                       std::move(literal)));
 }
 
-AlignedFieldFilter::Ptr AlignedFieldFilter::is_null(std::string column) {
+AlignedFieldFilter::Ptr AlignedFieldFilter::is_null(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::string column) {
     return Ptr(new AlignedFieldFilter(Kind::IS_NULL,
                                       normalize_column_name(column),
                                       CompareOp::EQ, Literal()));
 }
 
-AlignedFieldFilter::Ptr AlignedFieldFilter::is_not_null(std::string column) {
+AlignedFieldFilter::Ptr AlignedFieldFilter::is_not_null(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::string column) {
     return Ptr(new AlignedFieldFilter(Kind::IS_NOT_NULL,
                                       normalize_column_name(column),
                                       CompareOp::EQ, Literal()));

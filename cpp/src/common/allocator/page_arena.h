@@ -84,9 +84,14 @@ class PageArena {
         }
         INLINE char* alloc(uint32_t size,
                            size_t alignment = alignof(std::max_align_t)) {
-            auto current = reinterpret_cast<uintptr_t>(cur_alloc_);
-            uintptr_t aligned = (current + alignment - 1) & ~(alignment - 1);
-            char* ret = reinterpret_cast<char*>(aligned);
+            // Compute the padding in address space and advance the pointer
+            // instead of casting an integer back to a pointer (which
+            // pessimizes aliasing analysis).
+            const uintptr_t misalignment =
+                reinterpret_cast<uintptr_t>(cur_alloc_) & (alignment - 1);
+            const uintptr_t padding =
+                (alignment - misalignment) & (alignment - 1);
+            char* ret = cur_alloc_ + padding;
             if (ret + size > page_end_) {
                 return nullptr;
             }

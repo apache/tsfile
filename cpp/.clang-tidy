@@ -1,0 +1,49 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# clang-tidy configuration for Apache TsFile C++.
+# Scope is tsfile's own sources (cpp/src); third_party is excluded by the
+# header filter below and by the run script's file regex.
+#
+# Enabled: clang-analyzer (real bug hunting), bugprone, performance.
+# Disabled noisy groups:
+#   -bugprone-assignment-in-if-condition        RET_FAIL/IS_SUCC macro idiom (717 hits)
+#   -bugprone-branch-clone                      switch tables share bodies (127 hits)
+#   -bugprone-macro-parentheses                 project macro style (59 hits)
+#   -bugprone-multi-level-implicit-pointer-conversion   cwrapper void* pattern (11 hits)
+#   -performance-enum-size                      enum base types are on-disk ABI
+# NOTE: no comment lines inside the folded scalar below; they would be
+# parsed as part of the checks list.
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  performance-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-reserved-identifier,
+  -bugprone-unhandled-self-assignment,
+  -performance-inefficient-string-concatenation,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-branch-clone,
+  -bugprone-macro-parentheses,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -performance-enum-size
+WarningsAsErrors: ''
+HeaderFilterRegex: '^.*/cpp/(src|test)/.*\.h$'
+FormatStyle: none
