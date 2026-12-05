@@ -442,11 +442,6 @@ read-ahead.
 
 ## Use TsFile
 
-When upgrading to the SDK with expression-based table filters, recompile and
-relink C++ applications and dependent native libraries against the matching
-SDK headers and library. The table-query symbols and C++ object layouts changed
-while the shared-library ABI epoch remains 1.
-
 You can find examples on how to read and write data in `demo_read.cpp` and `demo_write.cpp` located under `./examples/cpp_examples`. There are also examples under `./examples/c_examples` on how to use a C-style API to read and write data in a C environment. The examples will be built automatically when you run the main build command.
 
 ### File-level properties

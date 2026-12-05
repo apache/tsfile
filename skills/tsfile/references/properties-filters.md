@@ -105,12 +105,6 @@ int ret = reader.query("weather", {"temperature"}, start_time, end_time,
                        rows, site.get(), nullptr, batch_size);
 ```
 
-The table-query symbols, the layout of `Expression`, and the virtual methods of
-`Filter` have changed. When upgrading, recompile and relink C++ applications
-and dependent native libraries against the headers and library from the same
-SDK. The shared-library ABI epoch remains 1, so the loader can still select
-the new library for an application built with the earlier headers.
-
 ## Source Anchors
 
 - Java: `java/tsfile/src/main/java/org/apache/tsfile/read/filter/factory/TagFilterBuilder.java`,
