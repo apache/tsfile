@@ -26,13 +26,11 @@
 
 #include "common/config/config.h"
 #include "common/tablet.h"
-#include "file/local_random_access_read_file.h"
 #include "file/write_file.h"
 #include "reader/filter/tag_filter.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
-#include "reader/table_query_executor.h"
-#include "reader/tsfile_reader.h"
+#include "table_query_test_reader.h"
 #include "writer/tsfile_table_writer.h"
 
 #ifdef _WIN32
@@ -151,17 +149,17 @@ class TableFieldFilterTest
                                     int limit = -1,
                                     std::unique_ptr<Filter> time = nullptr,
                                     const Expression* tag = nullptr) {
-        LocalRandomAccessReadFile file;
-        EXPECT_EQ(file.open(filename_), E_OK);
-        TableQueryExecutor executor(&file, std::get<1>(GetParam()));
+        TableQueryTestReader reader;
+        EXPECT_EQ(reader.open(filename_), E_OK);
         ResultSet* result = nullptr;
-        EXPECT_EQ(executor.query("t", columns, std::move(time), offset, limit,
-                                 result, tag, expr.get()),
+        EXPECT_EQ(reader.query_table("t", columns, std::move(time), offset,
+                                     limit, result, tag, expr.get(),
+                                     std::get<1>(GetParam())),
                   E_OK);
-        return read_times(executor, result, E_OK);
+        return read_times(reader, result, E_OK);
     }
-    std::vector<int64_t> read_times(TableQueryExecutor& executor,
-                                    ResultSet* result, int expected_error) {
+    std::vector<int64_t> read_times(TsFileReader& reader, ResultSet* result,
+                                    int expected_error) {
         std::vector<int64_t> times;
         if (!result) return times;
         bool next = false;
@@ -193,7 +191,7 @@ class TableFieldFilterTest
         // EOF and errors stay stable on repeated calls.
         EXPECT_EQ(result->next(next), expected_error);
         EXPECT_FALSE(next);
-        executor.destroy_query_data_set(result);
+        reader.destroy_query_data_set(result);
         return times;
     }
     std::vector<int64_t> expected(const std::function<bool(int)>& predicate,
@@ -230,6 +228,74 @@ TEST_P(TableFieldFilterTest, ResultOwnsTagAndFieldBindings) {
     reader.destroy_query_data_set(table);
 }
 
+TEST_P(TableFieldFilterTest, LiveResultsSurviveQueriesWithOtherBatchSizes) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(filename_));
+    ResultSet* raw = nullptr;
+    ASSERT_EQ(E_OK, reader.queryByRow("t", {"v"}, 0, 2, raw));
+    std::unique_ptr<ResultSet> rows(raw);
+
+    ResultSet* missing = nullptr;
+    EXPECT_EQ(E_TABLE_NOT_EXIST,
+              reader.queryByRow("missing", {"v"}, 0, -1, missing, nullptr,
+                                nullptr, 4));
+    EXPECT_EQ(nullptr, missing);
+    EXPECT_EQ(E_TABLE_NOT_EXIST,
+              reader.query("missing", {"v"}, base_, base_ + 1, missing, nullptr,
+                           nullptr, 4));
+    EXPECT_EQ(nullptr, missing);
+
+    bool next = false;
+    ASSERT_EQ(E_OK, rows->next(next));
+    ASSERT_TRUE(next);
+    EXPECT_EQ(base_, rows->get_value<int64_t>(1));
+
+    ASSERT_EQ(E_OK, reader.query("t", {"v"}, base_ + 2, base_ + 2, raw, nullptr,
+                                 nullptr, 4));
+    std::unique_ptr<ResultSet> batches(raw);
+    ASSERT_EQ(E_OK, rows->next(next));
+    ASSERT_TRUE(next);
+    EXPECT_EQ(base_ + 1, rows->get_value<int64_t>(1));
+    rows.reset();
+    ASSERT_EQ(E_OK, batches->next(next));
+    ASSERT_TRUE(next);
+    TsBlock* block = nullptr;
+    ASSERT_EQ(E_OK, batches->get_next_tsblock(block));
+    ASSERT_NE(nullptr, block);
+    EXPECT_GT(block->get_row_count(), 0u);
+}
+
+TEST(JavaTextTagQueryTest, FiltersDeviceSegmentsByTextTag) {
+    // TsFileWriter.writeTable(TableViewTest.genTablet(genTableSchema(0), 0, 2))
+    // writes two devices with five TEXT tags and timestamps 0 through 9.
+    libtsfile_init();
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(std::string(TSFILE_CPP_SOURCE_DIR) +
+                                "/test/reader/fixtures/java_text_tags.tsfile"));
+    std::shared_ptr<TableSchema> schema;
+    ASSERT_EQ(E_OK, reader.get_table_schema("testTable0", schema));
+    ASSERT_EQ(TEXT, schema->get_column_schema("id1").data_type_);
+    auto tag = Expression::compare("id1", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("1"));
+    ResultSet* raw = nullptr;
+    ASSERT_EQ(E_OK,
+              reader.queryByRow("testTable0", {"s0"}, 0, -1, raw, tag.get()));
+    std::unique_ptr<ResultSet> rows(raw);
+    for (int64_t t = 0; t < 10; ++t) {
+        bool next = false;
+        ASSERT_EQ(E_OK, rows->next(next));
+        ASSERT_TRUE(next);
+        EXPECT_EQ(t, rows->get_value<int64_t>(1));
+        EXPECT_EQ(1, rows->get_value<int64_t>(2));
+    }
+    bool next = true;
+    EXPECT_EQ(E_OK, rows->next(next));
+    EXPECT_FALSE(next);
+    rows.reset();
+    reader.close();
+    libtsfile_destroy();
+}
+
 TEST_P(TableFieldFilterTest, TimeFilterLifetimeOnBindFailureAndResultClose) {
     class CountedTimeFilter : public TimeBetween {
        public:
@@ -241,9 +307,8 @@ TEST_P(TableFieldFilterTest, TimeFilterLifetimeOnBindFailureAndResultClose) {
         int& destructions_;
     };
 
-    LocalRandomAccessReadFile file;
-    ASSERT_EQ(E_OK, file.open(filename_));
-    TableQueryExecutor executor(&file, std::get<1>(GetParam()));
+    TableQueryTestReader reader;
+    ASSERT_EQ(E_OK, reader.open(filename_));
     int destructions = 0;
     auto time_filter = [&]() {
         return std::unique_ptr<Filter>(
@@ -251,13 +316,16 @@ TEST_P(TableFieldFilterTest, TimeFilterLifetimeOnBindFailureAndResultClose) {
     };
     ResultSet* result = nullptr;
     auto wrong_field = Expression::is_null("id");
-    EXPECT_EQ(E_INVALID_ARG,
-              executor.query("t", {"v"}, time_filter(), 0, -1, result, nullptr,
-                             wrong_field.get()));
+    EXPECT_EQ(
+        E_INVALID_ARG,
+        reader.query_table("t", {"v"}, time_filter(), 0, -1, result, nullptr,
+                           wrong_field.get(), std::get<1>(GetParam())));
     EXPECT_EQ(nullptr, result);
     EXPECT_EQ(1, destructions);
 
-    ASSERT_EQ(E_OK, executor.query("t", {"v"}, time_filter(), 0, -1, result));
+    ASSERT_EQ(E_OK,
+              reader.query_table("t", {"v"}, time_filter(), 0, -1, result,
+                                 nullptr, nullptr, std::get<1>(GetParam())));
     std::unique_ptr<ResultSet> rows(result);
     ASSERT_NE(nullptr, rows);
     bool has_next = false;

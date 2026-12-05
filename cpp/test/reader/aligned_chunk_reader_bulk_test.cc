@@ -45,7 +45,7 @@
 #include "reader/aligned_chunk_reader.h"
 #include "reader/filter/field_filter.h"
 #include "reader/filter/time_operator.h"
-#include "reader/table_query_executor.h"
+#include "reader/tsfile_reader.h"
 #include "writer/tsfile_table_writer.h"
 #ifdef ENABLE_THREADS
 #include "common/thread_pool.h"
@@ -339,14 +339,16 @@ TEST_F(AlignedBulkCopyTest, FieldStatisticsRejectChunkBeforeReadingHeaders) {
        private:
         int64_t blocked_;
     };
-    RejectChunkRead file(time_meta_->offset_of_chunk_header_);
-    ASSERT_EQ(E_OK, file.open(path_));
-    TableQueryExecutor executor(&file);
+    std::unique_ptr<RejectChunkRead> file(
+        new RejectChunkRead(time_meta_->offset_of_chunk_header_));
+    ASSERT_EQ(E_OK, file->open(path_));
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(std::move(file)));
     for (auto op : {Expression::CompareOp::LT, Expression::CompareOp::GE}) {
         auto expr = Expression::compare("v", op, Expression::Literal::int64(0));
         ResultSet* result = nullptr;
-        ASSERT_EQ(E_OK, executor.query("t", {"w"}, nullptr, 0, -1, result,
-                                       nullptr, expr.get()));
+        ASSERT_EQ(E_OK, reader.queryByRow("t", {"w"}, 0, -1, result, nullptr,
+                                          expr.get()));
         std::unique_ptr<ResultSet> owned(result);
         bool next = false;
         EXPECT_EQ(op == Expression::CompareOp::LT ? E_OK : E_FILE_READ_ERR,

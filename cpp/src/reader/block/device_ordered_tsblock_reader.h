@@ -20,6 +20,7 @@
 #define READER_DEVICE_ORDERED_TSBLOCK_READER_H
 #include "reader/block/single_device_tsblock_reader.h"
 #include "reader/block/tsblock_reader.h"
+#include "reader/filter/time_filter.h"
 #include "reader/task/device_task_iterator.h"
 namespace storage {
 
@@ -31,7 +32,7 @@ class DeviceOrderedTsBlockReader : public TsBlockReader {
     explicit DeviceOrderedTsBlockReader(
         std::unique_ptr<DeviceTaskIterator> device_task_iterator,
         int32_t block_size, TsFileIOReader* tsfile_io_reader,
-        std::unique_ptr<Filter> time_filter, FieldFilter::Ptr field_filter,
+        TimeFilter::Ptr time_filter, FieldFilter::Ptr field_filter,
         int row_offset = 0, int row_limit = -1)
         : device_task_iterator_(std::move(device_task_iterator)),
           block_size_(block_size),
@@ -51,7 +52,7 @@ class DeviceOrderedTsBlockReader : public TsBlockReader {
     int32_t block_size_;
     SingleDeviceTsBlockReader* current_reader_ = nullptr;
     TsFileIOReader* tsfile_io_reader_;
-    std::unique_ptr<Filter> time_filter_;
+    TimeFilter::Ptr time_filter_;
     FieldFilter::Ptr field_filter_;
     int remaining_offset_ = 0;
     int remaining_limit_ = -1;

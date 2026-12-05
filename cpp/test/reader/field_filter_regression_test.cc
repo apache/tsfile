@@ -30,12 +30,11 @@
 #include "common/config/config.h"
 #include "common/record.h"
 #include "common/tablet.h"
-#include "file/local_random_access_read_file.h"
 #include "file/write_file.h"
 #include "reader/filter/field_filter.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
-#include "reader/table_query_executor.h"
+#include "table_query_test_reader.h"
 #include "writer/tsfile_table_writer.h"
 
 #ifdef _WIN32
@@ -106,12 +105,12 @@ class FieldFilterRegressionTest
     Rows scan(const std::vector<std::string>& columns, A::Ptr filter,
               int offset = 0, int limit = -1,
               std::unique_ptr<Filter> time_filter = nullptr) {
-        LocalRandomAccessReadFile file;
-        EXPECT_EQ(file.open(filename_), E_OK);
-        TableQueryExecutor executor(&file, std::get<1>(GetParam()));
+        TableQueryTestReader reader;
+        EXPECT_EQ(reader.open(filename_), E_OK);
         ResultSet* result = nullptr;
-        EXPECT_EQ(executor.query("t", columns, std::move(time_filter), offset,
-                                 limit, result, nullptr, filter.get()),
+        EXPECT_EQ(reader.query_table("t", columns, std::move(time_filter),
+                                     offset, limit, result, nullptr,
+                                     filter.get(), std::get<1>(GetParam())),
                   E_OK);
         Rows rows;
         if (!result) return rows;
@@ -155,7 +154,7 @@ class FieldFilterRegressionTest
         EXPECT_FALSE(next);
         EXPECT_EQ(result->next(next), E_OK);
         EXPECT_FALSE(next);
-        executor.destroy_query_data_set(result);
+        reader.destroy_query_data_set(result);
         return rows;
     }
     void write_floats() {
@@ -640,19 +639,20 @@ TEST_P(FieldFilterRegressionTest, InvalidLiteralTypesFailBeforeReadingAnyData) {
                         A::compare("v", A::CompareOp::EQ,
                                    A::Literal::boolean(true)));
                 }
-                LocalRandomAccessReadFile file;
-                ASSERT_EQ(file.open(filename_), E_OK);
-                TableQueryExecutor executor(&file, std::get<1>(GetParam()));
+                TsFileReader reader;
+                ASSERT_EQ(reader.open(filename_), E_OK);
                 ResultSet* result = nullptr;
                 const int ret =
-                    mode == 0 ? executor.query("t", {"v"}, nullptr, 0, -1,
-                                               result, nullptr, filter.get())
-                              : executor.query("t", {"v"}, nullptr, 0,
-                                               mode == 1 ? 0 : -1, result,
-                                               nullptr, filter.get());
+                    mode == 0
+                        ? reader.query("t", {"v"}, INT64_MIN, INT64_MAX, result,
+                                       nullptr, filter.get(),
+                                       std::get<1>(GetParam()))
+                        : reader.queryByRow("t", {"v"}, 0, mode == 1 ? 0 : -1,
+                                            result, nullptr, filter.get(),
+                                            std::get<1>(GetParam()));
                 EXPECT_EQ(ret, E_NOT_SUPPORT);
                 EXPECT_EQ(result, nullptr);
-                if (result != nullptr) executor.destroy_query_data_set(result);
+                if (result != nullptr) reader.destroy_query_data_set(result);
             }
         }
         const Rows expected = contents == 2 ? Rows{{0, 1}, {1, 2}} : Rows{};
@@ -669,12 +669,11 @@ TEST_P(FieldFilterRegressionTest, IncompleteOrCannotBypassEvaluation) {
     // surface as an error instead of being silently accepted.
     auto filter = A::or_filter(
         A::compare("v", A::CompareOp::GE, A::Literal::int64(0)), nullptr);
-    LocalRandomAccessReadFile file;
-    ASSERT_EQ(file.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, std::get<1>(GetParam()));
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(filename_), E_OK);
     ResultSet* result = nullptr;
-    int ret = executor.query("t", {"v"}, nullptr, 0, -1, result, nullptr,
-                             filter.get());
+    int ret = reader.queryByRow("t", {"v"}, 0, -1, result, nullptr,
+                                filter.get(), std::get<1>(GetParam()));
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;
@@ -684,7 +683,7 @@ TEST_P(FieldFilterRegressionTest, IncompleteOrCannotBypassEvaluation) {
             // instead of failing, which would otherwise hang the test.
             if (++rows > 1000) break;
         }
-        executor.destroy_query_data_set(result);
+        reader.destroy_query_data_set(result);
         EXPECT_EQ(rows, 0) << "incomplete OR returned rows";
     }
     EXPECT_EQ(ret, E_INVALID_ARG);
@@ -728,18 +727,18 @@ TEST_P(FieldFilterRegressionTest,
                         }
                         for (int n = 0; n < negations; ++n)
                             filter = A::not_filter(std::move(filter));
-                        LocalRandomAccessReadFile file;
-                        ASSERT_EQ(file.open(filename_), E_OK);
-                        TableQueryExecutor executor(&file,
-                                                    std::get<1>(GetParam()));
+                        TsFileReader reader;
+                        ASSERT_EQ(reader.open(filename_), E_OK);
                         ResultSet* result = nullptr;
                         const int ret =
                             mode == 0
-                                ? executor.query("t", {"v"}, nullptr, 0, -1,
-                                                 result, nullptr, filter.get())
-                                : executor.query("t", {"v"}, nullptr, 0,
-                                                 mode == 2 ? 0 : -1, result,
-                                                 nullptr, filter.get());
+                                ? reader.query("t", {"v"}, INT64_MIN, INT64_MAX,
+                                               result, nullptr, filter.get(),
+                                               std::get<1>(GetParam()))
+                                : reader.queryByRow("t", {"v"}, 0,
+                                                    mode == 2 ? 0 : -1, result,
+                                                    nullptr, filter.get(),
+                                                    std::get<1>(GetParam()));
                         EXPECT_EQ(ret, malformed ? E_INVALID_ARG : E_OK);
                         if (malformed) EXPECT_EQ(result, nullptr);
                         if (result != nullptr) {
@@ -751,7 +750,7 @@ TEST_P(FieldFilterRegressionTest,
                                 EXPECT_EQ(next,
                                           populated && mode != 2 && matches);
                             }
-                            executor.destroy_query_data_set(result);
+                            reader.destroy_query_data_set(result);
                         }
                     }
                 }
@@ -1037,17 +1036,17 @@ TEST_P(FieldFilterRegressionTest, SmallTsBlockCapacityResumesAlignedReads) {
 TEST_P(FieldFilterRegressionTest, UnusableTsBlockCapacityReportsError) {
     g_config_value_.tsblock_max_memory_ = 8;
     write_missing_columns();
-    LocalRandomAccessReadFile file;
-    ASSERT_EQ(file.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, std::get<1>(GetParam()));
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(filename_), E_OK);
     ResultSet* result = nullptr;
-    int ret = executor.query("t", {"v", "ghost"}, nullptr, 0, -1, result);
+    int ret = reader.queryByRow("t", {"v", "ghost"}, 0, -1, result, nullptr,
+                                nullptr, std::get<1>(GetParam()));
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;
         ret = result->next(next);
         EXPECT_FALSE(next);
-        executor.destroy_query_data_set(result);
+        reader.destroy_query_data_set(result);
     }
     EXPECT_EQ(ret, E_INVALID_ARG);
 }
@@ -1110,18 +1109,17 @@ TEST_P(FieldFilterRegressionTest,
     for (int f = 0; f < kFields; ++f)
         query_columns.push_back("f" + std::to_string(f));
 
-    LocalRandomAccessReadFile rfile;
-    ASSERT_EQ(rfile.open(filename_), E_OK);
-    TableQueryExecutor executor(&rfile, std::get<1>(GetParam()));
-    std::unique_ptr<Filter> tf(new TimeBetween(kBase + 10, kBase + 80, false));
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(filename_), E_OK);
     ResultSet* result = nullptr;
-    int ret = executor.query("t", query_columns, std::move(tf), 0, -1, result);
+    int ret = reader.query("t", query_columns, kBase + 10, kBase + 80, result,
+                           nullptr, nullptr, std::get<1>(GetParam()));
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;
         ret = result->next(next);
         EXPECT_FALSE(next);
-        executor.destroy_query_data_set(result);
+        reader.destroy_query_data_set(result);
     }
     EXPECT_EQ(ret, E_INVALID_ARG);
 }

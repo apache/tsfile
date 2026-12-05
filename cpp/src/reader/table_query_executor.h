@@ -22,11 +22,13 @@
 #include <memory>
 
 #include "common/schema.h"
-#include "expression.h"
 #include "file/random_access_read_file.h"
 #include "reader/block/device_ordered_tsblock_reader.h"
 #include "reader/block/tsblock_reader.h"
 #include "reader/column_mapping.h"
+#include "reader/filter/field_filter.h"
+#include "reader/filter/tag_filter.h"
+#include "reader/filter/time_filter.h"
 #include "reader/meta_data_querier.h"
 #include "reader/task/device_task_iterator.h"
 #include "result_set.h"
@@ -47,21 +49,12 @@ class TableQueryExecutor {
         : meta_data_querier_(meta_data_querier),
           tsfile_io_reader_(tsfile_io_reader),
           table_query_ordering_(table_query_ordering),
-          block_size_(block_size),
-          return_mode_(RETURN_ROW) {}
-    TableQueryExecutor(RandomAccessReadFile* read_file,
-                       const int batch_size = -1) {
+          block_size_(block_size) {}
+    explicit TableQueryExecutor(RandomAccessReadFile* read_file)
+        : table_query_ordering_(TableQueryOrdering::DEVICE), block_size_(1024) {
         tsfile_io_reader_ = new TsFileIOReader();
         tsfile_io_reader_->init(read_file);
         meta_data_querier_ = new MetadataQuerier(tsfile_io_reader_);
-        table_query_ordering_ = TableQueryOrdering::DEVICE;
-        if (batch_size <= 0) {
-            block_size_ = 1024;
-            return_mode_ = RETURN_ROW;
-        } else {
-            block_size_ = batch_size;
-            return_mode_ = RETURN_BATCH;
-        }
     }
     ~TableQueryExecutor() {
         if (meta_data_querier_ != nullptr) {
@@ -73,6 +66,10 @@ class TableQueryExecutor {
             tsfile_io_reader_ = nullptr;
         }
     }
+    int get_whole_file_metadata(TsFileMeta*& metadata) const {
+        return meta_data_querier_->get_whole_file_metadata(metadata);
+    }
+
     // FIELD filters apply to both aligned and non-aligned table devices.
     // FieldFilter uses chunk and page pruning where possible and
     // otherwise evaluates merged rows. In the non-aligned path, candidate
@@ -80,15 +77,16 @@ class TableQueryExecutor {
     // series; values absent at a candidate timestamp are NULL. OFFSET/LIMIT
     // count accepted rows. A valid empty time range returns an empty result for
     // either layout.
-    int query(const std::string& table_name,
+    int query(const std::shared_ptr<TableSchema>& table_schema,
+              MetaIndexNode* table_root,
               const std::vector<std::string>& columns,
-              std::unique_ptr<Filter> time_filter, int offset, int limit,
-              ResultSet*& result, const Expression* tag_filter = nullptr,
-              const Expression* field_filter = nullptr);
+              TimeFilter::Ptr time_filter, int offset, int limit,
+              ResultSet*& result, TagFilter::Ptr tag_filter,
+              FieldFilter::Ptr field_filter, int batch_size);
     int query_on_tree(const std::vector<std::shared_ptr<IDeviceID>>& devices,
                       const std::vector<std::string>& tag_columns,
                       const std::vector<std::string>& field_columns,
-                      std::unique_ptr<Filter> time_filter, ResultSet*& ret_qds);
+                      TimeFilter::Ptr time_filter, ResultSet*& ret_qds);
     void destroy_query_data_set(ResultSet* qds);
 
    private:
@@ -96,7 +94,6 @@ class TableQueryExecutor {
     TsFileIOReader* tsfile_io_reader_;
     TableQueryOrdering table_query_ordering_;
     int32_t block_size_;
-    int return_mode_;
 };
 
 }  // namespace storage

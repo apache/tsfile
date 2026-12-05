@@ -84,7 +84,7 @@ int ret = reader.queryByRow("weather", {"temperature"}, 0, 100, rows,
 // On success, consume rows and call reader.destroy_query_data_set(rows).
 ```
 
-TAG expressions match STRING columns in device IDs. A missing trailing TAG
+TAG expressions match device ID segments for TAG columns declared as STRING or TEXT. A missing trailing TAG
 satisfies `is_null` and `NOT(tag = x)`. FIELD expressions bind to the same
 `FieldFilter` for aligned and non-aligned series. It evaluates typed values
 at each candidate timestamp. A NULL value is excluded by both a comparison
@@ -105,8 +105,11 @@ int ret = reader.query("weather", {"temperature"}, start_time, end_time,
                        rows, site.get(), nullptr, batch_size);
 ```
 
-Recompile and relink C++ applications against the headers and library shipped
-in the new SDK.
+The table-query symbols, the layout of `Expression`, and the virtual methods of
+`Filter` have changed. When upgrading, recompile and relink C++ applications
+and dependent native libraries against the headers and library from the same
+SDK. The shared-library ABI epoch remains 1, so the loader can still select
+the new library for an application built with the earlier headers.
 
 ## Source Anchors
 

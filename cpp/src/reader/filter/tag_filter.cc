@@ -58,8 +58,8 @@ int TagFilter::bind_operand(const Expression::Operand& operand,
                             TableSchema& schema) {
     const int order = schema.find_id_column_order(operand.reference);
     if (order < 0) return common::E_COLUMN_NOT_EXIST;
-    if (schema.get_column_schema(operand.reference).data_type_ !=
-        common::STRING)
+    const auto type = schema.get_column_schema(operand.reference).data_type_;
+    if (type != common::STRING && type != common::TEXT)
         return common::E_NOT_SUPPORT;
     segment_ = static_cast<size_t>(order) + 1;
     if (type_ == IS_NULL || type_ == IS_NOT_NULL) return common::E_OK;

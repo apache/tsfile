@@ -340,7 +340,12 @@ class TsFileReader {
    private:
     int open_source(std::unique_ptr<RandomAccessReadFile> read_file,
                     unsigned char file_version);
-    int ensure_table_query_executor(int batch_size);
+    TableQueryExecutor& table_query_executor();
+    int query_table(const std::string& table_name,
+                    const std::vector<std::string>& columns,
+                    TimeFilter::Ptr time_filter, int offset, int limit,
+                    ResultSet*& result_set, const Expression* tag_filter,
+                    const Expression* field_filter, int batch_size);
     int get_timeseries_metadata_impl(
         std::shared_ptr<IDeviceID> device_id,
         std::vector<std::shared_ptr<ITimeseriesIndex>>& result);
@@ -350,11 +355,11 @@ class TsFileReader {
     std::unique_ptr<storage::RandomAccessReadFile> read_file_;
     storage::TsFileExecutor* tsfile_executor_;
     storage::TableQueryExecutor* table_query_executor_;
-    int table_query_executor_batch_size_ = -1;
     unsigned char file_version_ = 0;
     common::PageArena tsfile_reader_meta_pa_;
     // Test-only hook for the unbounded-arena-growth regression check.
     friend class TsFileReaderMetaArenaTest;
+    friend class TableQueryTestReader;
 };
 
 }  // namespace storage

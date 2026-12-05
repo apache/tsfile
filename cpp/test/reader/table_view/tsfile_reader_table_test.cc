@@ -23,6 +23,7 @@
 #include <random>
 #include <utility>
 
+#include "../table_query_test_reader.h"
 #include "common/record.h"
 #include "common/schema.h"
 #include "common/tablet.h"
@@ -31,7 +32,6 @@
 #include "file/write_file.h"
 #include "reader/expression.h"
 #include "reader/filter/time_operator.h"
-#include "reader/table_query_executor.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
 #include "writer/chunk_writer.h"
@@ -342,9 +342,8 @@ TEST_P(TsFileTableReaderTimeFilterTest, QueryContinuesAfterEmptyPageInChunk) {
     ASSERT_EQ(writer.flush(), common::E_OK);
     ASSERT_EQ(writer.close(), common::E_OK);
 
-    LocalRandomAccessReadFile read_file;
-    ASSERT_EQ(read_file.open(file_name_), common::E_OK);
-    TableQueryExecutor executor(&read_file);
+    TableQueryTestReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
     for (int column_count : {1, 2}) {
         std::vector<std::string> columns{"s0"};
         if (column_count == 2) columns.push_back("s1");
@@ -358,11 +357,12 @@ TEST_P(TsFileTableReaderTimeFilterTest, QueryContinuesAfterEmptyPageInChunk) {
             // page is decoded with no matching rows rather than skipped.
             // The second filter also checks exhaustion after two empty pages.
             ResultSet* raw_result = nullptr;
-            ASSERT_EQ(executor.query(table_schema->get_table_name(), columns,
-                                     std::unique_ptr<Filter>(
-                                         new TimeIn(selected_times, false)),
-                                     0, -1, raw_result),
-                      common::E_OK);
+            ASSERT_EQ(
+                reader.query_table(
+                    table_schema->get_table_name(), columns,
+                    std::unique_ptr<Filter>(new TimeIn(selected_times, false)),
+                    0, -1, raw_result, nullptr, nullptr, -1),
+                common::E_OK);
             std::unique_ptr<ResultSet> result(raw_result);
             ASSERT_NE(result, nullptr);
             std::vector<int64_t> actual_times;
@@ -499,18 +499,17 @@ TEST_P(TsFileTableReaderTimeFilterTest, NotBetweenFullRangeReturnsNoRows) {
     ASSERT_EQ(writer.flush(), common::E_OK);
     ASSERT_EQ(writer.close(), common::E_OK);
 
-    LocalRandomAccessReadFile read_file;
-    ASSERT_EQ(read_file.open(file_name_), common::E_OK);
-    TableQueryExecutor executor(&read_file);
+    TableQueryTestReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
 
     const int64_t min_time = std::numeric_limits<int64_t>::min();
     const int64_t max_time = std::numeric_limits<int64_t>::max();
     ResultSet* result = nullptr;
-    ASSERT_EQ(executor.query(table_schema->get_table_name(),
-                             std::vector<std::string>{"s0", "s1"},
-                             std::unique_ptr<Filter>(new TimeBetween(
-                                 min_time, max_time, /*not_between=*/true)),
-                             0, -1, result),
+    ASSERT_EQ(reader.query_table(table_schema->get_table_name(),
+                                 std::vector<std::string>{"s0", "s1"},
+                                 std::unique_ptr<Filter>(new TimeBetween(
+                                     min_time, max_time, /*not_between=*/true)),
+                                 0, -1, result, nullptr, nullptr, -1),
               common::E_OK);
     ASSERT_NE(nullptr, result);
     bool has_next = false;
@@ -521,7 +520,7 @@ TEST_P(TsFileTableReaderTimeFilterTest, NotBetweenFullRangeReturnsNoRows) {
     }
     EXPECT_EQ(ret, common::E_OK);
     EXPECT_EQ(rows, 0);
-    executor.destroy_query_data_set(result);
+    reader.destroy_query_data_set(result);
 }
 
 // Regression for #1038: a page whose rows are all rejected by the time filter
@@ -581,16 +580,14 @@ TEST_P(TsFileTableReaderTimeFilterTest,
     }
     ASSERT_EQ(writer.close(), common::E_OK);
 
-    LocalRandomAccessReadFile read_file;
-    ASSERT_EQ(read_file.open(file_name_), common::E_OK);
-    // A 4096-byte budget holds the decoder's 129-row batch for these blocks.
-    TableQueryExecutor executor(&read_file);
+    TableQueryTestReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
     const std::vector<std::string> query_columns{"v", "ghost", "w", "v"};
     auto collect_times = [&](std::unique_ptr<Filter> time_filter,
                              std::vector<int64_t>& times) {
         ResultSet* result = nullptr;
-        ASSERT_EQ(executor.query("t", query_columns, std::move(time_filter), 0,
-                                 -1, result),
+        ASSERT_EQ(reader.query_table("t", query_columns, std::move(time_filter),
+                                     0, -1, result, nullptr, nullptr, -1),
                   common::E_OK);
         bool has_next = false;
         int ret = common::E_OK;
@@ -598,7 +595,7 @@ TEST_P(TsFileTableReaderTimeFilterTest,
             times.push_back(result->get_value<int64_t>(1));
         }
         EXPECT_EQ(ret, common::E_OK);
-        executor.destroy_query_data_set(result);
+        reader.destroy_query_data_set(result);
     };
 
     const std::vector<std::vector<int64_t>> selected_time_lists{

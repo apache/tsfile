@@ -135,8 +135,8 @@ int TsFileExecutor::execute_prepared(
         new PreparedSeriesTsBlockReader());
     int ret = tsblock_reader->init(
         &io_reader_, prepared,
-        std::unique_ptr<Filter>(new TimeBetween(start_time, end_time, false)),
-        offset, limit, block_rows);
+        TimeFilter::Ptr(new TimeBetween(start_time, end_time, false)), offset,
+        limit, block_rows);
     if (ret != E_OK) {
         return ret;
     }
@@ -162,8 +162,8 @@ int TsFileExecutor::execute_prepared_multi(
         new PreparedSeriesTsBlockReader());
     int ret = tsblock_reader->init_multi(
         &io_reader_, prepared,
-        std::unique_ptr<Filter>(new TimeBetween(start_time, end_time, false)),
-        offset, limit, block_rows);
+        TimeFilter::Ptr(new TimeBetween(start_time, end_time, false)), offset,
+        limit, block_rows);
     if (ret != E_OK) {
         return ret;
     }

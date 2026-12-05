@@ -2298,7 +2298,7 @@ void AlignedChunkReader::release_page_slot(size_t page_idx) {
 }
 
 int AlignedChunkReader::validate_page_slot(size_t page_idx,
-                                           bool outputs_skipped) const {
+                                           bool output_columns_skipped) const {
     const auto& page = chunk_pages_[page_idx];
     const auto& times = per_page_times_[page_idx];
     if (page.row_begin < 0 || page.row_end < page.row_begin ||
@@ -2307,7 +2307,7 @@ int AlignedChunkReader::validate_page_slot(size_t page_idx,
     }
     for (size_t c = 0; c < value_columns_.size(); ++c) {
         // An empty FIELD mask deliberately leaves output-only columns unread.
-        if (outputs_skipped && !filter_column_mask_[c]) continue;
+        if (output_columns_skipped && !filter_column_mask_[c]) continue;
         const auto& pps = value_columns_[c]->per_page_state[page_idx];
         // A zero-size value page represents an entirely NULL measurement.
         if (page.value_compressed_sizes[c] != 0 &&

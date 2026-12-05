@@ -253,6 +253,8 @@ reader.open(std::move(source));
 
 ## 使用 TsFile
 
+升级到使用表达式进行表查询过滤的 SDK 时，请使用同一版本的头文件和库重新编译、链接 C++ 应用及依赖旧 SDK 的原生库。表查询符号和 C++ 对象布局已有变化，动态库的 ABI epoch 仍为 1。
+
 你可以在 `./examples/cpp_examples` 目录下的 `demo_read.cpp` 和 `demo_write.cpp` 中查看读写数据的示例。
 
 在 `./examples/c_examples` 目录下，还提供了使用 C 风格 API 在 C 环境中读写数据的示例。

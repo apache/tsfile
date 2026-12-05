@@ -50,8 +50,7 @@ common::TSDataType prepared_value_data_type(ITimeseriesIndex* index) {
 
 int PreparedSeriesTsBlockReader::init(
     TsFileIOReader* io_reader, const std::shared_ptr<PreparedSeries>& prepared,
-    std::unique_ptr<Filter> time_filter, int offset, int limit,
-    uint32_t block_rows) {
+    TimeFilter::Ptr time_filter, int offset, int limit, uint32_t block_rows) {
     block_rows_ = block_rows == 0 ? PREPARED_BATCH_ROWS : block_rows;
     if (io_reader == nullptr || prepared == nullptr ||
         prepared->index() == nullptr || offset < 0 || closed_) {
@@ -94,8 +93,7 @@ int PreparedSeriesTsBlockReader::init(
 int PreparedSeriesTsBlockReader::init_multi(
     TsFileIOReader* io_reader,
     const std::vector<std::shared_ptr<PreparedSeries>>& prepared,
-    std::unique_ptr<Filter> time_filter, int offset, int limit,
-    uint32_t block_rows) {
+    TimeFilter::Ptr time_filter, int offset, int limit, uint32_t block_rows) {
     block_rows_ = block_rows == 0 ? PREPARED_BATCH_ROWS : block_rows;
     if (io_reader == nullptr || prepared.empty() || offset < 0 || closed_) {
         return common::E_INVALID_ARG;

@@ -291,7 +291,7 @@ class AlignedChunkReader : public IChunkReader {
     int get_next_page_multi_impl(common::TsBlock* ret_tsblock,
                                  Filter* oneshoot_filter, common::PageArena& pa,
                                  int& row_offset);
-    int validate_page_slot(size_t page_idx, bool outputs_skipped) const;
+    int validate_page_slot(size_t page_idx, bool output_columns_skipped) const;
     int get_next_page_multi_serial(common::TsBlock* ret_tsblock, Filter* filter,
                                    common::PageArena& pa, int& row_offset);
     int skip_cur_page_multi();

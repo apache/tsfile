@@ -23,25 +23,14 @@
 #include "utils/db_utils.h"
 
 namespace storage {
-int TableQueryExecutor::query(const std::string& table_name,
+int TableQueryExecutor::query(const std::shared_ptr<TableSchema>& table_schema,
+                              MetaIndexNode* table_root,
                               const std::vector<std::string>& columns,
-                              std::unique_ptr<Filter> time_filter, int offset,
+                              TimeFilter::Ptr time_filter, int offset,
                               int limit, ResultSet*& ret_qds,
-                              const Expression* tag_filter,
-                              const Expression* field_filter) {
-    int ret = common::E_OK;
-    TsFileMeta* file_metadata = nullptr;
+                              TagFilter::Ptr tag_filter,
+                              FieldFilter::Ptr field_filter, int batch_size) {
     ret_qds = nullptr;
-    if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_metadata))) {
-        return ret;
-    }
-    MetaIndexNode* table_root = nullptr;
-    std::shared_ptr<TableSchema> table_schema;
-    if (RET_FAIL(file_metadata->get_table_schema(table_name, table_schema))) {
-        return ret;
-    }
-    if (!table_schema) return common::E_TABLE_NOT_EXIST;
-    file_metadata->get_table_metaindex_node(table_name, table_root);
     std::vector<std::string> lower_case_column_names(columns);
     for (auto& column : lower_case_column_names) {
         to_lowercase_inplace(column);
@@ -61,48 +50,41 @@ int TableQueryExecutor::query(const std::string& table_name,
         }
         data_types.push_back(table_schema->get_data_types()[ind]);
     }
-    std::unique_ptr<TagFilter> device_filter;
-    if (tag_filter &&
-        RET_FAIL(TagFilter::bind(*tag_filter, *table_schema, device_filter)))
-        return ret;
-    FieldFilter::Ptr value_filter;
     if (field_filter) {
-        if (RET_FAIL(
-                FieldFilter::bind(*field_filter, *table_schema, value_filter)))
-            return ret;
-        column_mapping->add_filter_columns(value_filter->referenced_columns());
+        column_mapping->add_filter_columns(field_filter->referenced_columns());
     }
 
     auto device_task_iterator =
         std::unique_ptr<DeviceTaskIterator>(new DeviceTaskIterator(
             lower_case_column_names, table_root, column_mapping,
-            meta_data_querier_, std::move(device_filter), table_schema));
+            meta_data_querier_, std::move(tag_filter), table_schema));
 
     std::unique_ptr<TsBlockReader> tsblock_reader;
     switch (table_query_ordering_) {
         case TableQueryOrdering::DEVICE:
             tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
                 new DeviceOrderedTsBlockReader(
-                    std::move(device_task_iterator), block_size_,
+                    std::move(device_task_iterator),
+                    batch_size > 0 ? batch_size : block_size_,
                     tsfile_io_reader_, std::move(time_filter),
-                    std::move(value_filter), offset, limit));
+                    std::move(field_filter), offset, limit));
             break;
         case TableQueryOrdering::TIME:
         default:
             return common::E_UNSUPPORTED_ORDER;
     }
     assert(tsblock_reader != nullptr);
-    ret_qds =
-        new TableResultSet(std::move(tsblock_reader), lower_case_column_names,
-                           data_types, return_mode_);
-    return ret;
+    ret_qds = new TableResultSet(std::move(tsblock_reader),
+                                 lower_case_column_names, data_types,
+                                 batch_size > 0 ? RETURN_BATCH : RETURN_ROW);
+    return common::E_OK;
 }
 
 int TableQueryExecutor::query_on_tree(
     const std::vector<std::shared_ptr<IDeviceID>>& devices,
     const std::vector<std::string>& tag_columns,
-    const std::vector<std::string>& field_columns,
-    std::unique_ptr<Filter> time_filter, ResultSet*& ret_qds) {
+    const std::vector<std::string>& field_columns, TimeFilter::Ptr time_filter,
+    ResultSet*& ret_qds) {
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
     int ret = common::E_OK;
