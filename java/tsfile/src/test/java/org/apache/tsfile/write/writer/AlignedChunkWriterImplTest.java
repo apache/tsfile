@@ -18,6 +18,8 @@
  */
 package org.apache.tsfile.write.writer;
 
+import org.apache.tsfile.encoding.encoder.Encoder;
+import org.apache.tsfile.encoding.encoder.PlainEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
@@ -29,9 +31,11 @@ import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
+import org.apache.tsfile.write.schema.MeasurementSchema;
 
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -40,6 +44,33 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
 public class AlignedChunkWriterImplTest {
+
+  // A configured value-buffer capacity must reach the aligned column encoder before its first
+  // write.
+  @Test
+  public void testValuePageBufferInitialCapacity() {
+    int initialCapacity = 4096;
+    Encoder encoder =
+        new PlainEncoder(TSDataType.FLOAT, 0) {
+          @Override
+          public void encode(float value, ByteArrayOutputStream out) {
+            assertEquals(initialCapacity, ((PublicBAOS) out).getBuf().length);
+            super.encode(value, out);
+          }
+        };
+    MeasurementSchema schema =
+        new MeasurementSchema(
+            "s1", TSDataType.FLOAT, TSEncoding.PLAIN, CompressionType.UNCOMPRESSED) {
+          @Override
+          public Encoder getValueEncoder() {
+            return encoder;
+          }
+        };
+    AlignedChunkWriterImpl chunkWriter =
+        new AlignedChunkWriterImpl(Arrays.asList(schema), null, initialCapacity);
+
+    chunkWriter.write(1L, 42.0f, false, 0);
+  }
 
   @Test
   public void testBatchWrite() {
