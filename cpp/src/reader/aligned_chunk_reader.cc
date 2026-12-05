@@ -34,6 +34,18 @@
 using namespace common;
 namespace storage {
 
+ValueColumnState::~ValueColumnState() {
+    if (uncompressed_buf != nullptr && compressor != nullptr) {
+        compressor->after_uncompress(uncompressed_buf);
+    }
+    if (char* buf = in_stream.get_wrapped_buf()) {
+        mem_free(buf);
+        in_stream.clear_wrapped_buf();
+    }
+    DecoderFactory::free(decoder);
+    CompressorFactory::free(compressor);
+}
+
 int AlignedChunkReader::init(RandomAccessReadFile* read_file, String m_name,
                              TSDataType data_type, Filter* time_filter) {
     read_file_ = read_file;
@@ -152,9 +164,6 @@ void AlignedChunkReader::destroy() {
         value_compressor_->after_uncompress(value_uncompressed_buf_);
         value_uncompressed_buf_ = nullptr;
     }
-    // Multi-value readers keep the current page's decompressed buffers in
-    // ValueColumnState. Release them while the column compressors are still
-    // alive; the columns are deleted below and cannot release them afterwards.
     release_current_page_state();
     value_page_col_notnull_bitmap_.clear();
     value_page_col_notnull_bitmap_.shrink_to_fit();
@@ -193,28 +202,7 @@ void AlignedChunkReader::destroy() {
     std::string().swap(value_chunk_header_.measurement_name_);
 
     // Multi-value destroy
-    for (size_t ci = 0; ci < value_columns_.size(); ci++) {
-        auto* col = value_columns_[ci];
-        if (col->decoder != nullptr) {
-            DecoderFactory::free(col->decoder);
-            col->decoder = nullptr;
-        }
-        if (col->compressor != nullptr) {
-            CompressorFactory::free(col->compressor);
-            col->compressor = nullptr;
-        }
-        for (auto& pps : col->per_page_state) {
-            pps.predecode_pa.destroy();
-            pps.direct_values = nullptr;
-        }
-        col->per_page_state.clear();
-        col->pending_decoded_values.clear();
-        buf = col->in_stream.get_wrapped_buf();
-        if (buf != nullptr) {
-            mem_free(buf);
-            col->in_stream.clear_wrapped_buf();
-        }
-        col->cur_page_header.reset();
+    for (auto* col : value_columns_) {
         delete col;
     }
     // This reader is placement-new'd and torn down via destroy() + mem_free

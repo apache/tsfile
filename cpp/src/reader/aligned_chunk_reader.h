@@ -84,6 +84,8 @@ struct PageDecodedState {
 
 // Per-value-column state for multi-value AlignedChunkReader.
 struct ValueColumnState {
+    ~ValueColumnState();
+
     ChunkMeta* chunk_meta = nullptr;
     ChunkHeader chunk_header;
     Decoder* decoder = nullptr;
