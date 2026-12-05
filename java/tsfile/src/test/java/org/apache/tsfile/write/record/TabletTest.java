@@ -60,6 +60,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 public class TabletTest {
 
@@ -193,6 +196,333 @@ public class TabletTest {
     Assert.assertTrue(tablet.getBitMaps()[0].isAllMarked());
     Assert.assertTrue(tablet.getBitMaps()[0].isAllMarked());
     Assert.assertTrue(tablet.getBitMaps()[0].isAllMarked());
+  }
+
+  @Test
+  public void testEditDeserializedTabletPreservesOtherRows() throws IOException {
+    Tablet tablet =
+        new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 3);
+    tablet.addTimestamp(0, 10);
+    tablet.addValue(0, 0, 70);
+    tablet.addTimestamp(1, 20);
+    tablet.addValue(1, 0, 80);
+    tablet.addTimestamp(2, 30);
+
+    Tablet copy = Tablet.deserialize(tablet.serialize());
+    copy.addValue(0, 0, 71);
+    Tablet reread = Tablet.deserialize(copy.serialize());
+    assertEquals(71, reread.getValue(0, 0));
+    assertEquals(80, reread.getValue(1, 0));
+    assertNull(reread.getValue(2, 0));
+
+    copy.reset();
+    copy.addTimestamp(0, 40);
+    assertNull(copy.getValue(0, 0));
+  }
+
+  @Test
+  public void testTypedNullOverwritesDeserializedValues() throws IOException {
+    Tablet source =
+        new Tablet(
+            "root.sg.d1",
+            List.of(
+                new MeasurementSchema("text", TSDataType.TEXT),
+                new MeasurementSchema("blob", TSDataType.BLOB),
+                new MeasurementSchema("path", TSDataType.OBJECT),
+                new MeasurementSchema("pathBytes", TSDataType.OBJECT),
+                new MeasurementSchema("date", TSDataType.DATE)),
+            2);
+    for (int row = 0; row < 2; row++) {
+      source.addTimestamp(row, row);
+      source.addValue(row, 0, "text");
+      source.addValue(row, 1, new byte[] {1});
+      source.addObjectPathValue(row, 2, "file");
+      source.addObjectPathValue(row, 3, new byte[] {2});
+      source.addValue(row, 4, LocalDate.of(2024, 1, 1));
+    }
+
+    Tablet copy = Tablet.deserialize(source.serialize());
+    copy.addValue(0, "text", (String) null);
+    copy.addValue(0, "blob", (byte[]) null);
+    copy.addObjectPathValue(0, "path", (String) null);
+    copy.addObjectPathValue(0, "pathBytes", (byte[]) null);
+    copy.addValue(0, "date", (LocalDate) null);
+
+    for (int col = 0; col < 4; col++) {
+      assertEquals(Binary.EMPTY_VALUE, ((Binary[]) copy.getValues()[col])[0]);
+    }
+    assertEquals(LocalDate.of(1000, 1, 1), ((LocalDate[]) copy.getValues()[4])[0]);
+    Tablet reread = Tablet.deserialize(copy.serialize());
+    for (int col = 0; col < source.getSchemas().size(); col++) {
+      assertTrue(reread.isNull(0, col));
+      assertEquals(source.getValue(1, col), reread.getValue(1, col));
+    }
+  }
+
+  @Test
+  public void testEditDeserializedTabletWithOmittedColumnBitMap() throws IOException {
+    Tablet tablet =
+        new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 2);
+    tablet.addTimestamp(0, 10);
+    tablet.addValue(0, 0, 70);
+    tablet.addTimestamp(1, 20);
+    tablet.addValue(1, 0, 80);
+
+    Tablet copy = Tablet.deserialize(tablet.serialize());
+    copy.addValue("s", 0, null);
+    assertNull(copy.getValue(0, 0));
+    assertEquals(80, copy.getValue(1, 0));
+  }
+
+  @Test
+  public void testEditDeserializedTabletWithoutBitMaps() throws IOException {
+    Tablet tablet =
+        new Tablet(
+            "root.sg.d1",
+            List.of(new MeasurementSchema("s", TSDataType.INT32)),
+            new long[] {10, 20},
+            new Object[] {new int[] {70, 80}},
+            null,
+            2);
+
+    Tablet copy = Tablet.deserialize(tablet.serialize());
+    copy.addTimestamp(0, 11);
+    assertEquals(70, copy.getValue(0, 0));
+    assertEquals(80, copy.getValue(1, 0));
+    copy.addValue("s", 0, null);
+    assertNull(copy.getValue(0, 0));
+    assertEquals(80, copy.getValue(1, 0));
+  }
+
+  @Test
+  public void testEditTabletWithSuppliedColumns() {
+    List<IMeasurementSchema> schemas =
+        List.of(
+            new MeasurementSchema("a", TSDataType.INT32),
+            new MeasurementSchema("b", TSDataType.INT32));
+    for (boolean tableModel : new boolean[] {false, true}) {
+      long[] timestamps = {10, 20};
+      Object[] values = {new int[] {1, 2}, new int[] {3, 4}};
+      BitMap[] bitMaps = {null, new BitMap(2)};
+      bitMaps[1].mark(0);
+      Tablet tablet =
+          tableModel
+              ? new Tablet(
+                  "t",
+                  schemas,
+                  List.of(ColumnCategory.FIELD, ColumnCategory.FIELD),
+                  timestamps,
+                  values,
+                  bitMaps,
+                  2)
+              : new Tablet("root.sg.d1", schemas, timestamps, values, bitMaps, 2);
+
+      tablet.addTimestamp(0, 11);
+      assertEquals(2, tablet.getValue(1, 0));
+      tablet.addValue("a", 1, null);
+      assertEquals(1, tablet.getValue(0, 0));
+      assertNull(tablet.getValue(1, 0));
+      assertNull(tablet.getValue(0, 1));
+      assertEquals(4, tablet.getValue(1, 1));
+    }
+  }
+
+  @Test
+  public void testTimestampOnlyRowsAfterAppendingToDeserializedTablet() throws IOException {
+    List<IMeasurementSchema> schemas =
+        List.of(
+            new MeasurementSchema("a", TSDataType.INT32),
+            new MeasurementSchema("b", TSDataType.INT32));
+    Tablet source = new Tablet("root.sg.d1", schemas, 1);
+    source.addTimestamp(0, 10);
+    source.addValue(0, 0, 1);
+    Tablet target = Tablet.deserialize(source.serialize());
+
+    assertTrue(target.append(source, 4));
+    target.addTimestamp(2, 30);
+    assertEquals(1, target.getValue(0, 0));
+    assertEquals(1, target.getValue(1, 0));
+    assertNull(target.getValue(1, 1));
+    assertNull(target.getValue(2, 0));
+    assertNull(target.getValue(2, 1));
+
+    assertTrue(target.append(source, 16));
+    target.addTimestamp(8, 90);
+    assertEquals(1, target.getValue(3, 0));
+    assertNull(target.getValue(3, 1));
+    assertNull(target.getValue(8, 0));
+    assertNull(target.getValue(8, 1));
+  }
+
+  @Test
+  public void testAppendWithOversizedBackingArrays() throws IOException {
+    List<IMeasurementSchema> schemas = List.of(new MeasurementSchema("s", TSDataType.INT32));
+    Tablet target =
+        new Tablet(
+            "root.sg.d1",
+            schemas,
+            new long[] {10, 20, 0, 0, 0, 0, 0, 0},
+            new Object[] {new int[] {70, 80, 0, 733, 0, 0, 0, 0}},
+            null,
+            2);
+    target.addValue("s", 0, 71);
+    Tablet source =
+        new Tablet("root.sg.d1", schemas, new long[] {30}, new Object[] {new int[] {90}}, null, 1);
+
+    assertTrue(target.append(source, 8));
+    target.addTimestamp(3, 40);
+
+    Tablet reread = Tablet.deserialize(target.serialize());
+    assertEquals(71, reread.getValue(0, 0));
+    assertEquals(80, reread.getValue(1, 0));
+    assertEquals(90, reread.getValue(2, 0));
+    assertEquals(40, reread.getTimestamp(3));
+    assertNull(reread.getValue(3, 0));
+  }
+
+  @Test
+  public void testEditDeserializedTabletWithTrimmedBitMap() throws IOException {
+    Tablet source =
+        new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 64);
+    source.addTimestamp(0, 10);
+    source.addValue("s", 0, 70);
+    source.addTimestamp(63, 630);
+    source.addValue("s", 63, 99);
+
+    Tablet target = Tablet.deserialize(source.serialize());
+    target.setRowSize(2);
+    target.getBitMaps()[0] = target.getBitMaps()[0].getRegion(0, 2);
+    target.addValue("s", 0, 71);
+    assertEquals(71, target.getValue(0, 0));
+    assertNull(target.getValue(1, 0));
+
+    target.addTimestamp(63, 640);
+    Tablet reread = Tablet.deserialize(target.serialize());
+    assertNull(reread.getValue(2, 0));
+    assertNull(reread.getValue(63, 0));
+  }
+
+  @Test
+  public void testReuseAfterInspectingBitMapsDoesNotRescanOtherColumns() {
+    Tablet tablet =
+        new Tablet(
+            "root.sg.d1",
+            List.of(
+                new MeasurementSchema("a", TSDataType.INT32),
+                new MeasurementSchema("b", TSDataType.INT32)),
+            4);
+    tablet.addTimestamp(0, 10);
+    tablet.addValue(0, 1, 7);
+    BitMap[] bitMaps = tablet.getBitMaps();
+    BitMap otherColumn = spy(bitMaps[1].getRegion(0, 1));
+    bitMaps[1] = otherColumn;
+    tablet.addTimestamp(1, 20);
+    assertEquals(7, tablet.getValue(0, 1));
+    assertNull(tablet.getValue(1, 1));
+
+    clearInvocations(otherColumn);
+    tablet.addValue(2, 0, 30);
+    tablet.addTimestamp(2, 30);
+    verifyNoInteractions(otherColumn);
+
+    tablet.getBitMaps();
+    tablet.reset();
+    clearInvocations(otherColumn);
+    tablet.addTimestamp(0, 40);
+    tablet.addValue(0, 0, 40);
+    tablet.addValue(1, 0, 50);
+    tablet.addTimestamp(1, 50);
+    verifyNoInteractions(otherColumn);
+  }
+
+  @Test
+  public void testAppendPreservesCompactedBitMapsUntilReservedRowsAreUsed() throws IOException {
+    List<IMeasurementSchema> schemas =
+        List.of(
+            new MeasurementSchema("a", TSDataType.BOOLEAN),
+            new MeasurementSchema("b", TSDataType.BOOLEAN));
+    Tablet target = new Tablet("root.sg.d1", schemas, 1);
+    target.addTimestamp(0, 10);
+    target.addValue(0, 0, true);
+    target.addValue(0, 1, true);
+    target.setBitMaps(null);
+    Tablet source =
+        new Tablet(
+            "root.sg.d1",
+            schemas,
+            new long[] {20},
+            new Object[] {new boolean[] {false}, new boolean[] {true}},
+            null,
+            1);
+
+    assertTrue(target.append(source, 4096));
+    assertNull(target.getBitMaps());
+    target.addValue(3, 1, false);
+    target.addTimestamp(4, 50);
+
+    Tablet reread = Tablet.deserialize(target.serialize());
+    assertEquals(true, reread.getValue(0, 0));
+    assertEquals(false, reread.getValue(1, 0));
+    assertEquals(true, reread.getValue(1, 1));
+    assertNull(reread.getValue(2, 0));
+    assertNull(reread.getValue(2, 1));
+    assertNull(reread.getValue(3, 0));
+    assertEquals(false, reread.getValue(3, 1));
+    assertNull(reread.getValue(4, 0));
+    assertNull(reread.getValue(4, 1));
+  }
+
+  @Test
+  public void testAppendNullIntoPartiallyCompactedTablet() throws IOException {
+    List<IMeasurementSchema> schemas =
+        List.of(
+            new MeasurementSchema("a", TSDataType.INT32),
+            new MeasurementSchema("b", TSDataType.INT32),
+            new MeasurementSchema("c", TSDataType.INT32));
+    Tablet target = new Tablet("root.sg.d1", schemas, 8);
+    target.addTimestamp(0, 10);
+    target.addValue(0, 0, 11);
+    target.addValue(0, 1, 12);
+    target.addValue(4, 2, 43);
+    target.setBitMaps(new BitMap[] {null, null, target.getBitMaps()[2]});
+
+    Tablet source = new Tablet("root.sg.d1", schemas, 1);
+    source.addTimestamp(0, 20);
+    source.addValue(0, 1, 22);
+    source.getBitMaps()[1] = null;
+
+    assertTrue(target.append(source));
+    target.addValue("b", 0, null);
+    target.addTimestamp(4, 50);
+
+    Tablet reread = Tablet.deserialize(target.serialize());
+    assertEquals(11, reread.getValue(0, 0));
+    assertNull(reread.getValue(0, 1));
+    assertNull(reread.getValue(1, 0));
+    assertEquals(22, reread.getValue(1, 1));
+    assertNull(reread.getValue(4, 0));
+    assertNull(reread.getValue(4, 1));
+    assertEquals(43, reread.getValue(4, 2));
+  }
+
+  @Test
+  public void testResetDeserializedTabletBeforeFirstEdit() throws IOException {
+    Tablet tablet =
+        new Tablet("root.sg.d1", List.of(new MeasurementSchema("s", TSDataType.INT32)), 2);
+    tablet.addTimestamp(0, 10);
+    tablet.addTimestamp(1, 20);
+    tablet.addValue(1, 0, 80);
+
+    Tablet copy = Tablet.deserialize(tablet.serialize());
+    copy.reset();
+    copy.getTimestamps()[0] = 30;
+    ((int[]) copy.getValues()[0])[0] = 90;
+    copy.setRowSize(1);
+    assertEquals(90, copy.getValue(0, 0));
+
+    copy.reset();
+    copy.addTimestamp(0, 40);
+    assertNull(copy.getValue(0, 0));
   }
 
   @Test
@@ -424,6 +754,8 @@ public class TabletTest {
     addValueWithException2(tablet, 8, 0, "str");
     addValueWithException2(tablet, 9, 0, 1L);
     addValueWithException2(tablet, 10, 0, "str");
+    Assert.assertThrows(
+        IllegalArgumentException.class, () -> tablet.addObjectPathValue(0, 5, (String) null));
   }
 
   private void addValueWithException2(Tablet tablet, int columnIndex, int rowIndex, Object value) {

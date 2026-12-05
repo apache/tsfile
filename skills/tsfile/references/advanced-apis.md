@@ -91,6 +91,20 @@ the current `TableSchema`; do not infer constructor positions from memory.
   a measurement name or column index and a `String` or `byte[]` path.
 - Use `Tablet.serializedSize()` to allocate or validate the serialized Tablet
   payload. Do not replace it with a RAM-size estimate.
+- When a Tablet is deserialized or constructed with populated arrays, editing
+  an existing row with `addValue` or `addTimestamp` preserves the values and
+  null flags of other cells. An omitted column bitmap means its values are
+  all present.
+- To clear a cell, pass a typed null to the matching setter. For example,
+  `tablet.addValue(row, "label", (String) null)` clears a `STRING` value.
+  The `byte[]` and `LocalDate` overloads of `addValue` and both path types of
+  `addObjectPathValue` also accept null for their respective column types.
+- After a batch is written, `reset()` reuses full-capacity column bitmaps for
+  the next batch, including when the writer inspected them via `getBitMaps()`.
+- Appending two tablets with omitted bitmaps keeps those columns bitmap-free
+  while reserving capacity. When `addTimestamp` makes a reserved row active,
+  its unset cells and any skipped rows' unset cells are null. Values set with
+  `addValue` before their timestamps are preserved.
 
 ## Custom and Buffered Input
 
