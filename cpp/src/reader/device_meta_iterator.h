@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "file/tsfile_io_reader.h"
-#include "reader/expression.h"
+#include "reader/filter/tag_filter.h"
 
 namespace storage {
 
@@ -33,7 +33,7 @@ class DeviceMetaIterator {
    public:
     explicit DeviceMetaIterator(TsFileIOReader* io_reader,
                                 MetaIndexNode* meat_index_node,
-                                const Filter* id_filter)
+                                const TagFilter* id_filter)
         : io_reader_(io_reader),
           id_filter_(id_filter),
           should_split_device_name(false),
@@ -42,14 +42,14 @@ class DeviceMetaIterator {
         // an empty iterator instead of dereferencing it during has_next().
         if (meat_index_node != nullptr) {
             meta_index_nodes_.push({meat_index_node, false});
+            if (id_filter_) direct_device_id_ = id_filter_->exact_device_id();
         }
         pa_.init(512, common::MOD_DEVICE_META_ITER);
-        try_setup_direct_lookup(meat_index_node);
     }
 
     DeviceMetaIterator(TsFileIOReader* io_reader,
                        const std::vector<MetaIndexNode*>& meta_index_node_list,
-                       const Filter* id_filter)
+                       const TagFilter* id_filter)
         : io_reader_(io_reader),
           id_filter_(id_filter),
           direct_lookup_done_(false) {
@@ -73,7 +73,6 @@ class DeviceMetaIterator {
     int load_leaf_device(MetaIndexNode* meta_index_node);
     int load_internal_node(MetaIndexNode* meta_index_node);
 
-    void try_setup_direct_lookup(MetaIndexNode* root_node);
     int load_results_direct();
 
     TsFileIOReader* io_reader_;
@@ -82,14 +81,13 @@ class DeviceMetaIterator {
     std::queue<std::pair<MetaIndexNode*, bool>> meta_index_nodes_;
     std::queue<std::pair<std::shared_ptr<IDeviceID>, MetaIndexNode*>>
         result_cache_;
-    const Filter* id_filter_;
+    const TagFilter* id_filter_;
     common::PageArena pa_;
     bool should_split_device_name;
 
     int read_error_ = common::E_OK;
     bool direct_lookup_done_;
     std::shared_ptr<IDeviceID> direct_device_id_;
-    MetaIndexNode* direct_root_node_ = nullptr;
 };
 
 }  // end namespace storage

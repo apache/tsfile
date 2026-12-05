@@ -59,16 +59,59 @@ arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
   `tag_is_not_null`, `tag_between`, and `tag_not_between`. Compose with `&`,
   `|`, and `~`, then pass `tag_filter=` to `query_table` or
   `query_table_by_row`.
-- C++ `TagFilterBuilder`: use `eq`/`neq`/comparison, regex, null, range, and
-  static logical builders from `cpp/src/reader/filter/tag_filter.h`; pass the
-  resulting `Filter*` to the matching `TsFileReader::query` or `queryByRow`
-  overload and follow the current ownership implementation.
+- C++ table queries accept a named `storage::Expression` in each of the
+  `tag_filter` and `field_filter` arguments. Omit either with `nullptr`.
 - C wrapper: construct `TagFilterHandle` values with the declared factory and
   composition functions, pass them to the tag-filter query entry point, and
   release them with `tsfile_tag_filter_free`.
 
 Do not translate operator names mechanically across bindings: Java additionally
 exposes LIKE, while current C++/Python expose explicit null predicates.
+
+## C++ table queries
+
+Build an expression before opening a file or fetching its schema. Both
+`query` and `queryByRow` bind the names and literal types when called. A
+result owns its bound filters, so the caller can reuse or release the inputs.
+
+```cpp
+using E = storage::Expression;
+auto site = E::compare("site", E::CompareOp::EQ, E::Literal::string("west"));
+auto hot = E::compare("temperature", E::CompareOp::GT, E::Literal::float64(22.5));
+storage::ResultSet* rows = nullptr;
+int ret = reader.queryByRow("weather", {"temperature"}, 0, 100, rows,
+                            site.get(), hot.get());
+// On success, consume rows and call reader.destroy_query_data_set(rows).
+```
+
+TAG expressions match device ID segments for TAG columns declared as STRING or
+TEXT. A missing trailing TAG satisfies `is_null` and `NOT(tag = x)`. A TAG
+regular expression compiles once and can be reused across queries.
+
+FIELD expressions bind to the same
+`FieldFilter` for aligned and non-aligned series. It evaluates typed values
+at each candidate timestamp. A NULL value is excluded by both a comparison
+and its negation. FIELD `NOT BETWEEN` tests `value < lower || value > upper`,
+so a NaN value fails both comparisons. An explicit `NOT(BETWEEN(...))` negates
+the inclusive range test and selects a non-NULL NaN.
+
+Aligned chunk and page pruning uses floating-point min/max only when the
+physical encoding is known to preserve the values. With rounding encodings
+such as RLE and TS_2DIFF, the reader compares decoded values. When every row
+satisfies the FIELD predicate, the reader can apply the time range without
+evaluating the FIELD predicate again. Offset and limit apply to matching rows.
+A TAG expression passed to `prepare_table_series` must select a single device.
+
+When upgrading, replace indexed TAG constructors and FIELD filter builders
+with the named factories above. In both `query` and `queryByRow`, the FIELD
+expression now comes immediately before the batch size. For a TAG-only query
+with an explicit batch size, pass `nullptr` in that position.
+
+```cpp
+int batch_size = 1024;
+int ret = reader.query("weather", {"temperature"}, start_time, end_time,
+                       rows, site.get(), nullptr, batch_size);
+```
 
 ## Source Anchors
 
@@ -77,8 +120,9 @@ exposes LIKE, while current C++/Python expose explicit null predicates.
   `java/examples/src/main/java/org/apache/tsfile/v4/TagFilterExample.java`
 - Python: `python/tsfile/tag_filter.py`, `python/tsfile/tsfile_reader.pyx`, and
   `python/tests/test_tag_filter*.py`
-- C/C++: `cpp/src/reader/filter/tag_filter.h`,
+- C/C++: `cpp/src/reader/expression.h`,
   `cpp/src/reader/tsfile_reader.h`, and `cpp/src/cwrapper/tsfile_cwrapper.h`
+- C++ example combining TAG and FIELD expressions: `cpp/examples/cpp_examples/demo_read.cpp`
 - Properties: the current writer/reader interfaces plus
   `python/tests/test_tsfile_properties.py` and
   `cpp/test/writer/tsfile_properties_test.cc`

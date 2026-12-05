@@ -25,14 +25,17 @@ the listed current source.
 ## Row-window Queries
 
 - C++ exposes `TsFileReader::queryByRow` for Tree paths and for Table columns,
-  with `offset`, `limit`, optional Table TAG filter, and optional batch size.
+  with `offset` and `limit`. The Table overload also accepts optional
+  `tag_filter` and `field_filter` expressions followed by `batch_size`.
   `TsFileTreeReader::queryByRow` accepts device and measurement lists.
 - Python exposes `query_tree_by_row` and `query_table_by_row`; Table queries
   accept `tag_filter` and `batch_size`.
 - Treat `limit < 0` as unlimited and reject negative offsets. Close or destroy
   every result set through the binding that created it.
 - Table `TsFileReader::query` also has an overload combining start/end times,
-  offset/limit, a TAG filter, and batch size; `queryByRow` has no time bounds.
+  offset/limit, TAG and FIELD expressions, and batch size. Use `queryByRow`
+  for a row window without time bounds. See the
+  [C++ table query examples](properties-filters.md#c-table-queries).
 
 ## Timestamp Ordering
 

@@ -23,10 +23,11 @@
 
 #include "common/allocator/page_arena.h"
 #include "reader/block/tsblock_reader.h"
+#include "reader/filter/filter.h"
+#include "reader/filter/time_filter.h"
 
 namespace storage {
 
-class Filter;
 class PreparedSeries;
 class TsFileIOReader;
 class TsFileSeriesScanIterator;
@@ -41,11 +42,11 @@ class PreparedSeriesTsBlockReader final : public TsBlockReader {
 
     int init(TsFileIOReader* io_reader,
              const std::shared_ptr<PreparedSeries>& prepared,
-             Filter* owned_time_filter, int offset, int limit,
+             TimeFilter::Ptr time_filter, int offset, int limit,
              uint32_t block_rows = 0);
     int init_multi(TsFileIOReader* io_reader,
                    const std::vector<std::shared_ptr<PreparedSeries>>& prepared,
-                   Filter* owned_time_filter, int offset, int limit,
+                   TimeFilter::Ptr time_filter, int offset, int limit,
                    uint32_t block_rows = 0);
 
     int has_next(bool& has_next) override;
@@ -60,7 +61,7 @@ class PreparedSeriesTsBlockReader final : public TsBlockReader {
    private:
     TsFileIOReader* io_reader_ = nullptr;
     std::shared_ptr<PreparedSeries> prepared_;
-    Filter* owned_time_filter_ = nullptr;
+    TimeFilter::Ptr time_filter_;
     TsFileSeriesScanIterator* ssi_ = nullptr;
     common::PageArena pa_;
     common::TsBlock* block_ = nullptr;
