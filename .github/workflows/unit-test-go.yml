@@ -40,7 +40,7 @@ jobs:
         include:
           - os: ubuntu-22.04
             toolchain: native
-          - os: macos-14
+          - os: macos-latest
             toolchain: native
           # MinGW is the native cgo toolchain on Windows. Keep the runner
           # pinned to the same image used by the repository's C++ MinGW job.
