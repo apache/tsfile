@@ -232,49 +232,7 @@ int TsFileReader::query(const std::string& table_name,
                         int64_t start_time, int64_t end_time,
                         ResultSet*& result_set, int batch_size) {
     return this->query(table_name, columns_names, start_time, end_time,
-                       result_set, nullptr, batch_size);
-}
-
-int TsFileReader::query(const std::string& table_name,
-                        const std::vector<std::string>& columns_names,
-                        int64_t start_time, int64_t end_time,
-                        ResultSet*& result_set, Filter* tag_filter,
-                        int batch_size) {
-    return query(table_name, columns_names, start_time, end_time, 0, -1,
-                 result_set, tag_filter, batch_size);
-}
-
-int TsFileReader::query(const std::string& table_name,
-                        const std::vector<std::string>& columns_names,
-                        int64_t start_time, int64_t end_time, int offset,
-                        int limit, ResultSet*& result_set, Filter* tag_filter,
-                        int batch_size) {
-    if (tsfile_executor_ == nullptr) {
-        return E_INVALID_ARG;
-    }
-    int ret = E_OK;
-    TsFileMeta* tsfile_meta = nullptr;
-    if (RET_FAIL(tsfile_executor_->get_tsfile_meta(tsfile_meta))) {
-        return ret;
-    }
-    auto schema_it = tsfile_meta->table_schemas_.find(to_lower(table_name));
-    if (schema_it == tsfile_meta->table_schemas_.end() ||
-        schema_it->second == nullptr) {
-        return E_TABLE_NOT_EXIST;
-    }
-    if (offset < 0) {
-        return E_INVALID_ARG;
-    }
-    if (limit < 0) {
-        limit = -1;
-    }
-
-    Filter* time_filter = new TimeBetween(start_time, end_time, false);
-    ensure_table_query_executor(batch_size);
-    ret = table_query_executor_->query(to_lower(table_name), columns_names,
-                                       time_filter, tag_filter, nullptr, offset,
-                                       limit, result_set);
-    return ret;
+                       result_set, nullptr, nullptr, batch_size);
 }
 
 int TsFileReader::queryByRow(std::vector<std::string>& path_list, int offset,
@@ -316,7 +274,7 @@ int TsFileReader::prepare_series(
 
 int TsFileReader::prepare_table_series(
     const std::string& table_name, const std::string& column_name,
-    Filter* tag_filter, std::shared_ptr<PreparedSeries>& prepared) {
+    const Expression* tag_filter, std::shared_ptr<PreparedSeries>& prepared) {
     int ret = E_OK;
     prepared.reset();
     if (read_file_ == nullptr || tsfile_executor_ == nullptr) {
@@ -335,6 +293,12 @@ int TsFileReader::prepare_table_series(
     if (RET_FAIL(file_metadata->get_table_schema(table, table_schema))) {
         return ret;
     }
+    if (!table_schema) return E_TABLE_NOT_EXIST;
+    std::unique_ptr<TagFilter> bound_tag;
+    if (tag_filter &&
+        RET_FAIL(TagFilter::bind(*tag_filter, *table_schema, bound_tag)))
+        return ret;
+
     MetaIndexNode* table_root = nullptr;
     file_metadata->get_table_metaindex_node(table, table_root);
     if (table_root == nullptr) {
@@ -343,7 +307,7 @@ int TsFileReader::prepare_table_series(
 
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
-    DeviceMetaIterator device_iterator(io_reader, table_root, tag_filter);
+    DeviceMetaIterator device_iterator(io_reader, table_root, bound_tag.get());
     bool has_next = false;
     if (RET_FAIL(device_iterator.has_next(has_next))) {
         return ret;
@@ -455,29 +419,48 @@ int TsFileReader::query_prepared_multi(
         prepared, start_time, end_time, offset, limit, result_set, block_rows);
 }
 
-int TsFileReader::queryByRow(const std::string& table_name,
-                             const std::vector<std::string>& column_names,
-                             int offset, int limit, ResultSet*& result_set,
-                             Filter* tag_filter, int batch_size) {
-    if (tsfile_executor_ == nullptr) {
-        return E_INVALID_ARG;
-    }
-    int ret = E_OK;
-    TsFileMeta* tsfile_meta = nullptr;
-    if (RET_FAIL(tsfile_executor_->get_tsfile_meta(tsfile_meta))) {
-        return ret;
-    }
-    auto it = tsfile_meta->table_schemas_.find(to_lower(table_name));
-    if (it == tsfile_meta->table_schemas_.end() || it->second == nullptr) {
-        return E_TABLE_NOT_EXIST;
-    }
+int TsFileReader::query(const std::vector<Path>& paths,
+                        const Expression& predicate, ResultSet*& result) {
+    result = nullptr;
+    if (!tsfile_executor_) return E_INVALID_ARG;
+    return tsfile_executor_->execute(paths, predicate, result);
+}
 
+int TsFileReader::query(const std::string& table_name,
+                        const std::vector<std::string>& columns,
+                        int64_t start_time, int64_t end_time,
+                        ResultSet*& result_set, const Expression* tag_filter,
+                        const Expression* field_filter, int batch_size) {
+    return query(table_name, columns, start_time, end_time, 0, -1, result_set,
+                 tag_filter, field_filter, batch_size);
+}
+
+int TsFileReader::query(const std::string& table_name,
+                        const std::vector<std::string>& columns,
+                        int64_t start_time, int64_t end_time, int offset,
+                        int limit, ResultSet*& result_set,
+                        const Expression* tag_filter,
+                        const Expression* field_filter, int batch_size) {
+    result_set = nullptr;
+    if (!tsfile_executor_ || offset < 0) return E_INVALID_ARG;
     ensure_table_query_executor(batch_size);
-    ret = table_query_executor_->query(to_lower(table_name), column_names,
-                                       /*time_filter=*/nullptr, tag_filter,
-                                       /*field_filter=*/nullptr, offset, limit,
-                                       result_set);
-    return ret;
+    return table_query_executor_->query(
+        to_lower(table_name), columns,
+        new TimeBetween(start_time, end_time, false), offset, limit, result_set,
+        tag_filter, field_filter);
+}
+
+int TsFileReader::queryByRow(const std::string& table_name,
+                             const std::vector<std::string>& columns,
+                             int offset, int limit, ResultSet*& result_set,
+                             const Expression* tag_filter,
+                             const Expression* field_filter, int batch_size) {
+    result_set = nullptr;
+    if (!tsfile_executor_ || offset < 0) return E_INVALID_ARG;
+    ensure_table_query_executor(batch_size);
+    return table_query_executor_->query(to_lower(table_name), columns, nullptr,
+                                        offset, limit, result_set, tag_filter,
+                                        field_filter);
 }
 
 int TsFileReader::query_table_on_tree(

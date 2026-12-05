@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <type_traits>
 
 #include "common/global.h"
@@ -1241,7 +1242,8 @@ int AlignedChunkReader::get_next_page(TsBlock* ret_tsblock,
 // ══════════════════════════════════════════════════════════════════════════
 
 int AlignedChunkReader::load_by_aligned_meta_multi(
-    ChunkMeta* time_chunk_meta, const std::vector<ChunkMeta*>& value_metas) {
+    ChunkMeta* time_chunk_meta, const std::vector<ChunkMeta*>& value_metas,
+    bool field_all_match) {
     int ret = E_OK;
     multi_value_mode_ = true;
     time_chunk_meta_ = time_chunk_meta;
@@ -1252,6 +1254,8 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
     page_all_times_.clear();
     page_time_count_ = 0;
     page_time_cursor_ = 0;
+
+    chunk_field_all_match_ = field_all_match;
 
     // ── Load time chunk header ──
     file_data_time_buf_size_ = 1024;
@@ -1525,7 +1529,7 @@ void AlignedChunkReader::build_filter_column_mask() {
     filter_column_mask_.assign(value_columns_.size(), false);
     if (field_filter_ == nullptr) return;
     std::set<std::string> filter_columns;
-    for (const auto& name : field_filter_->referenced_columns()) {
+    for (const auto& name : field_filter_->expression().referenced_columns()) {
         filter_columns.insert(name);
     }
     for (uint32_t c = 0; c < value_columns_.size(); ++c) {
@@ -1592,13 +1596,6 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
     current_page_plan_index_ = 0;
     current_page_loaded_ = false;
     page_plan_built_ = false;
-    // A structurally broken predicate (e.g. an OR missing one operand) must
-    // fail here rather than be classified by page statistics: statistics-based
-    // FULL_PASS would otherwise return rows without ever running evaluation.
-    if (field_filter_ != nullptr && !field_filter_->is_valid()) {
-        return E_INVALID_ARG;
-    }
-
     const uint32_t num_cols = value_columns_.size();
     // For single-page chunks the times decoded while classifying the page are
     // exactly the ones the lazy decode path would decode again; keep them so
@@ -1654,8 +1651,8 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         }
 
         bool field_page_skip = false;
-        bool field_all_match = false;
-        if (field_filter_ != nullptr) {
+        bool field_all_match = chunk_field_all_match_;
+        if (field_filter_ && !field_all_match) {
             std::map<std::string, Statistic*> field_statistics;
             for (uint32_t c = 0; c < num_cols; ++c) {
                 auto* col = value_columns_[c];
@@ -1667,11 +1664,11 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
                 cur_time_page_header_.statistic_ != nullptr
                     ? cur_time_page_header_.statistic_->count_
                     : 0;
+            const auto match =
+                field_filter_->classify(field_statistics, row_count);
             field_page_skip =
-                !field_filter_->may_match(field_statistics, row_count);
-            field_all_match =
-                !field_page_skip &&
-                field_filter_->all_match(field_statistics, row_count);
+                match == AlignedFieldFilter::StatisticsMatch::None;
+            field_all_match = match == AlignedFieldFilter::StatisticsMatch::All;
         }
 
         Statistic* stat = cur_time_page_header_.statistic_;

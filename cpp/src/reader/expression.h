@@ -19,6 +19,7 @@
 #ifndef READER_EXPRESSION_H
 #define READER_EXPRESSION_H
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,10 +36,86 @@ enum ExpressionType {
     OR_EXPR,
     SERIES_EXPR,
     GLOBALTIME_EXPR,
-    INVALID_EXPR
+    INVALID_EXPR,
+    COMPARISON,
+    IS_NULL,
+    IS_NOT_NULL,
+    NOT,
+    BETWEEN,
+    NOT_BETWEEN,
+    REGEXP,
+    NOT_REGEXP
 };
 
 struct Expression {
+    using Ptr = std::unique_ptr<Expression>;
+    enum class CompareOp { EQ, NE, LT, LE, GT, GE };
+    template <typename T>
+    static bool compare_values(const T& value, const T& literal, CompareOp op) {
+        switch (op) {
+            case CompareOp::EQ:
+                return value == literal;
+            case CompareOp::NE:
+                return value != literal;
+            case CompareOp::LT:
+                return value < literal;
+            case CompareOp::LE:
+                return value <= literal;
+            case CompareOp::GT:
+                return value > literal;
+            case CompareOp::GE:
+                return value >= literal;
+        }
+        return false;
+    }
+
+    struct Literal {
+        common::TSDataType type = common::INVALID_DATATYPE;
+        bool bool_value = false;
+        int32_t int32_value = 0;
+        int64_t int64_value = 0;
+        float float_value = 0.0F;
+        double double_value = 0.0;
+        std::string string_value;
+
+        static Literal boolean(bool value);
+        static Literal int32(int32_t value);
+        static Literal int64(int64_t value);
+        static Literal float32(float value);
+        static Literal float64(double value);
+        static Literal string(std::string value);
+    };
+
+    // Named operands retain their spelling and literal until query preparation.
+    // Table queries resolve column names. Tree queries resolve series paths.
+    static Ptr compare(std::string reference, CompareOp op, Literal literal);
+    static Ptr is_null(std::string reference);
+    static Ptr is_not_null(std::string reference);
+    static Ptr and_filter(Ptr left, Ptr right);
+    static Ptr or_filter(Ptr left, Ptr right);
+    static Ptr not_filter(Ptr child);
+    static Ptr between(std::string reference, Literal lower, Literal upper,
+                       bool negated = false);
+    static Ptr regexp(std::string reference, std::string pattern,
+                      bool negated = false);
+
+    struct Operand {
+        std::string reference;
+        CompareOp comparison;
+        Literal literal;
+        Literal upper;
+        size_t index =
+            0;  // Device segment or series position resolved during binding.
+        Operand(std::string name, CompareOp op, Literal value,
+                Literal upper_bound)
+            : reference(std::move(name)),
+              comparison(op),
+              literal(std::move(value)),
+              upper(std::move(upper_bound)) {}
+    };
+    std::unique_ptr<Operand> operand_;
+    std::vector<std::string> referenced_columns() const;
+
     ExpressionType type_;
     Expression* left_;
     Expression* right_;
@@ -66,6 +143,7 @@ struct Expression {
           filter_(f),
           series_path_(path) {}
     void destroy() {
+        operand_.reset();
         if (filter_ != nullptr) {
             delete filter_;
             filter_ = nullptr;
@@ -79,6 +157,8 @@ struct Expression {
             right_ = nullptr;
         }
     }
+    Expression(const Expression&) = delete;
+    Expression& operator=(const Expression&) = delete;
     ~Expression() { destroy(); }
 };
 

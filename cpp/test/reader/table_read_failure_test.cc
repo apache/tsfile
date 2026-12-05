@@ -195,10 +195,13 @@ class TableReadFailureTest
             reader.open(std::unique_ptr<storage::RandomAccessReadFile>(source)),
             common::E_OK);
         out.open_reads = source->reads;
-        storage::TagEq eq(1, "d0");
+        using storage::Expression;
+        auto eq = Expression::compare("id0", Expression::CompareOp::EQ,
+                                      Expression::Literal::string("d0"));
         storage::ResultSet* result = nullptr;
-        out.ret = reader.query("test", {"id0", "value"}, 0, INT64_MAX, result,
-                               filter ? &eq : nullptr, batch_size);
+        out.ret =
+            reader.query("test", {"id0", "value"}, 0, INT64_MAX, result,
+                         filter ? eq.get() : nullptr, nullptr, batch_size);
         if (out.ret == common::E_OK) {
             ASSERT_NE(result, nullptr);
             bool next = false;
@@ -855,17 +858,17 @@ TEST_P(TableReadFailureTest, NullTagOperatorsAcceptNullValues) {
             }
             ASSERT_EQ(ret, common::E_OK);
             ASSERT_NE(filter, nullptr);
-            storage::ResultSet* result = nullptr;
-            ret = reader.query("test", {"value"}, 0, INT64_MAX, result,
-                               static_cast<storage::Filter*>(filter));
+            char value_column[] = "value";
+            char* columns[] = {value_column};
+            auto result = tsfile_query_table_with_tag_filter(
+                &reader, "test", columns, 1, 0, INT64_MAX, filter, 0, &ret);
             EXPECT_EQ(ret, common::E_OK);
             int rows = 0;
-            bool next = false;
             if (result != nullptr) {
-                while ((ret = result->next(next)) == common::E_OK && next) {
+                while (tsfile_result_set_next(result, &ret)) {
                     ++rows;
                 }
-                reader.destroy_query_data_set(result);
+                free_tsfile_result_set(&result);
             }
             tsfile_tag_filter_free(filter);
             EXPECT_EQ(ret, common::E_OK);

@@ -29,7 +29,6 @@
 #include "format/output_format.h"
 
 namespace storage {
-class Filter;
 class TableSchema;
 class TsFileReader;
 }  // namespace storage
@@ -50,10 +49,6 @@ std::vector<std::shared_ptr<storage::TableSchema>> sorted_table_schemas(
 std::vector<std::string> collect_tree_query_paths(
     const ParsedArgs& args, storage::TsFileReader& reader);
 
-int build_table_tag_filter(const ParsedArgs& args,
-                           storage::TsFileReader& reader,
-                           const std::string& table_name, std::ostream& err,
-                           std::unique_ptr<storage::Filter>& ret_filter);
 
 // Resolve the projected schema and reject name collisions without scanning
 // rows or preparing output files. Export calls this for every object first.

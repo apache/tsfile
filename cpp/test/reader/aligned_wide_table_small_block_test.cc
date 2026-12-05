@@ -139,8 +139,7 @@ TEST_F(AlignedWideTableSmallBlockTest, UnusableCapacityReportsError) {
     ASSERT_EQ(file.open(filename_), E_OK);
     TableQueryExecutor executor(&file, /*batch_size=*/16);
     ResultSet* result = nullptr;
-    int ret = executor.query("t", wide_columns(), nullptr, nullptr, nullptr, 0,
-                             -1, result);
+    int ret = executor.query("t", wide_columns(), nullptr, 0, -1, result);
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;

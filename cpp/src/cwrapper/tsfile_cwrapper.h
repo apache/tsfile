@@ -1338,22 +1338,24 @@ TagFilterHandle tsfile_tag_filter_gteq(TsFileReader reader,
                                        const char* value);
 
 /**
- * @brief Logical AND of two tag filters. Takes ownership of left and right
- * only on success. Returns NULL on failure; the caller still owns the inputs.
+ * @brief Logical AND of two tag filters. The result owns both inputs.
+ * Returns NULL for a NULL input or identical handles. In that case the caller
+ * retains ownership. Allocation failure terminates the process.
  */
 TagFilterHandle tsfile_tag_filter_and(TagFilterHandle left,
                                       TagFilterHandle right);
 
 /**
- * @brief Logical OR of two tag filters. Takes ownership of left and right
- * only on success. Returns NULL on failure; the caller still owns the inputs.
+ * @brief Logical OR of two tag filters. The result owns both inputs.
+ * Returns NULL for a NULL input or identical handles. In that case the caller
+ * retains ownership. Allocation failure terminates the process.
  */
 TagFilterHandle tsfile_tag_filter_or(TagFilterHandle left,
                                      TagFilterHandle right);
 
 /**
- * @brief Logical NOT of a tag filter. Takes ownership of filter only on
- * success. Returns NULL on failure; the caller still owns the input.
+ * @brief Logical NOT of a tag filter. The result owns the input.
+ * A NULL input returns NULL. Allocation failure terminates the process.
  */
 TagFilterHandle tsfile_tag_filter_not(TagFilterHandle filter);
 

@@ -36,6 +36,8 @@ class TsFileExecutor  // : public QueryExecutor
     int init(RandomAccessReadFile* read_file);
     int init(const std::string& file_path);
     int execute(QueryExpression* query_expr, ResultSet*& ret_qds);
+    int execute(const std::vector<Path>& paths, const Expression& predicate,
+                ResultSet*& result);
     int execute(QueryExpression* query_expr, ResultSet*& ret_qds, int offset,
                 int limit);
     int prepare_series(const FileGeneration& generation,

@@ -72,18 +72,17 @@ class TableQueryExecutor {
         }
     }
     // FIELD filters apply to both aligned and non-aligned table devices.
-    // AlignedFieldFilter uses batch/page pruning where possible and otherwise
-    // evaluates merged rows. In the non-aligned path, candidate timestamps are
-    // the union of the projected and filter-referenced FIELD series; values
-    // absent at a candidate timestamp are NULL. OFFSET/LIMIT count accepted
-    // rows. A valid empty time range returns an empty result for either layout.
+    // AlignedFieldFilter uses chunk and page pruning where possible and
+    // otherwise evaluates merged rows. In the non-aligned path, candidate
+    // timestamps are the union of the projected and filter-referenced FIELD
+    // series; values absent at a candidate timestamp are NULL. OFFSET/LIMIT
+    // count accepted rows. A valid empty time range returns an empty result for
+    // either layout.
     int query(const std::string& table_name,
               const std::vector<std::string>& columns, Filter* time_filter,
-              Filter* tag_filter, Filter* field_filter, ResultSet*& ret_qds);
-    int query(const std::string& table_name,
-              const std::vector<std::string>& columns, Filter* time_filter,
-              Filter* tag_filter, Filter* field_filter, int offset, int limit,
-              ResultSet*& ret_qds);
+              int offset, int limit, ResultSet*& result,
+              const Expression* tag_filter = nullptr,
+              const Expression* field_filter = nullptr);
     int query_on_tree(const std::vector<std::shared_ptr<IDeviceID>>& devices,
                       const std::vector<std::string>& tag_columns,
                       const std::vector<std::string>& field_columns,

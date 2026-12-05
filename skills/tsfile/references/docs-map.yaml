@@ -134,6 +134,7 @@ current_capabilities:
       - java/tsfile/src/main/java/org/apache/tsfile/read/filter/factory/TagFilterBuilder.java
       - java/tsfile/src/main/java/org/apache/tsfile/read/v4/ITsFileReader.java
       - java/tsfile/src/main/java/org/apache/tsfile/write/v4/ITsFileWriter.java
+      - cpp/src/reader/expression.h
       - cpp/src/reader/filter/tag_filter.h
       - cpp/src/reader/tsfile_reader.h
       - cpp/src/writer/tsfile_writer.h

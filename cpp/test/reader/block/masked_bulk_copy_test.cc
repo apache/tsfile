@@ -125,7 +125,10 @@ class MaskedBulkCopyTest : public ::testing::TestWithParam<bool> {
         auto device = std::make_shared<StringArrayDeviceID>(
             std::vector<std::string>{"t"});
         DeviceQueryTask task(device, names, mapping, nullptr, schema_);
-        auto source_filter = AlignedFieldFilter::is_not_null("v");
+        AlignedFieldFilter::Ptr source_filter;
+        ASSERT_EQ(common::E_OK,
+                  AlignedFieldFilter::bind(*Expression::is_not_null("v"),
+                                           *schema_, source_filter));
         VectorMeasurementColumnContext context(&reader);
         std::vector<std::vector<int32_t>> positions{{0, 4}, {1}, {2}, {}, {3}};
         ASSERT_EQ(context.init(&task, names, nullptr, positions, arena,

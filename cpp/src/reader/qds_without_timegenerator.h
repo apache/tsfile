@@ -26,6 +26,7 @@
 
 #include "expression.h"
 #include "file/tsfile_io_reader.h"
+#include "reader/filter/aligned_field_filter.h"
 #include "result_set.h"
 
 namespace storage {
@@ -50,6 +51,8 @@ class QDSWithoutTimeGenerator : public ResultSet {
     int init(TsFileIOReader* io_reader, QueryExpression* qe);
     int init(TsFileIOReader* io_reader, QueryExpression* qe, int offset,
              int limit);
+    int init(TsFileIOReader* io_reader, QueryExpression* query,
+             const Expression& predicate, int offset, int limit);
     int init_prepared(TsFileIOReader* io_reader,
                       const std::shared_ptr<PreparedSeries>& prepared,
                       Filter* owned_time_filter, int offset, int limit,
@@ -62,7 +65,8 @@ class QDSWithoutTimeGenerator : public ResultSet {
     std::shared_ptr<ResultSetMetadata> get_metadata();
 
    private:
-    int init_internal(TsFileIOReader* io_reader, QueryExpression* qe);
+    int init_internal(TsFileIOReader* io_reader, QueryExpression* qe,
+                      const Expression* predicate = nullptr);
     int load_next_tsblock(uint32_t index, bool alloc_mem);
     int load_next_tsblock_with_hint(uint32_t index, bool alloc_mem,
                                     int64_t min_time_hint);
@@ -81,6 +85,10 @@ class QDSWithoutTimeGenerator : public ResultSet {
     int remaining_limit_;
     Filter* owned_time_filter_;
     bool is_single_path_;
+    AlignedFieldFilter::Ptr row_predicate_;
+    common::PageArena predicate_row_arena_;
+    std::unique_ptr<RowRecord> filter_only_row_;
+    std::vector<Field*> predicate_fields_;
     // A failed block load leaves the merge iterators unusable. Keep reporting
     // the failure until the result is closed, including subsequent next calls.
     int read_error_;
