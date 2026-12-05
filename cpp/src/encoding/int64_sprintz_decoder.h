@@ -57,6 +57,10 @@ class Int64SprintzDecoder : public SprintzDecoder {
         predict_scheme_ = method;
     }
 
+    int skip_int64(int count, int& skipped, common::ByteStream& in) override {
+        return batch_skip(count, skipped, in, true, 1);
+    }
+
     void reset() override {
         SprintzDecoder::reset();
         current_value_ = 0;

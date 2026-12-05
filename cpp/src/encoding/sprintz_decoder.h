@@ -124,6 +124,43 @@ class SprintzDecoder : public Decoder {
         return common::E_OK;
     }
 
+    // Advance through reconstructed blocks without issuing per-value reads.
+    // The thresholds mirror each subclass's has_remaining() so mixed reads
+    // and skips leave the same residual state as the scalar path.
+    int batch_skip(int count, int& skipped, common::ByteStream& in,
+                   bool gate_tail, uint64_t min_block_bytes) {
+        skipped = 0;
+        int ret = common::E_OK;
+        while (skipped < count) {
+            if (!is_block_read_) {
+                if (in.remaining_size() < min_block_bytes) {
+                    break;
+                }
+                if (RET_FAIL(decode_block(in))) {
+                    return ret;
+                }
+            }
+            int usable = decode_size_ - current_count_;
+            if (usable > 0 && current_count_ + usable > block_size_) {
+                usable = block_size_ - current_count_;
+                if (!gate_tail || in.remaining_size() >= min_block_bytes) {
+                    ++usable;
+                }
+            }
+            if (usable <= 0) {
+                break;
+            }
+            const int n = usable < count - skipped ? usable : count - skipped;
+            skipped += n;
+            current_count_ += n;
+            if (current_count_ == decode_size_) {
+                is_block_read_ = false;
+                current_count_ = 0;
+            }
+        }
+        return common::E_OK;
+    }
+
    protected:
     int bit_width_;       // Current bit width being used
     int block_size_;      // Default is 8
