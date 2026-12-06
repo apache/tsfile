@@ -269,6 +269,31 @@ bool TsFileSeriesScanIterator::should_skip_multi_aligned_chunk_by_offset(
     return false;
 }
 
+FieldFilter::StatisticsMatch TsFileSeriesScanIterator::classify_multi_chunk(
+    ChunkMeta* time, const std::vector<ChunkMeta*>& values) const {
+    if (!field_filter_) return FieldFilter::StatisticsMatch::All;
+    const auto* index =
+        static_cast<const MultiAlignedTimeseriesIndex*>(itimeseries_index_);
+    // A series with a single chunk stores its statistics in the series index.
+    const bool single_chunk = index->get_time_chunk_meta_list()->size() == 1;
+    auto statistics = [single_chunk](const ChunkMeta* chunk,
+                                     const TimeseriesIndex* series) {
+        return single_chunk && !chunk->statistic_ ? series->get_statistic()
+                                                  : chunk->statistic_;
+    };
+    const auto* time_stats = statistics(time, index->time_ts_idx_);
+    FieldFilter::Statistics field_stats;
+    for (size_t i = 0; i < values.size(); ++i) {
+        // Deserialized chunk metadata omits the encoding. Preserve that
+        // distinction until the physical chunk header is available.
+        field_stats[values[i]->measurement_name_.to_std_string()] = {
+            statistics(values[i], index->value_ts_idxs_[i]),
+            values[i]->encoding_};
+    }
+    return field_filter_->classify(field_stats,
+                                   time_stats ? time_stats->count_ : 0);
+}
+
 int TsFileSeriesScanIterator::get_next(TsBlock*& ret_tsblock, bool alloc,
                                        Filter* oneshoot_filter,
                                        int64_t min_time_hint) {
@@ -304,7 +329,11 @@ int TsFileSeriesScanIterator::get_next(TsBlock*& ret_tsblock, bool alloc,
                     if (should_skip_chunk_by_time(time_cm, min_time_hint)) {
                         continue;
                     }
-                    if (field_filter_ == nullptr &&
+                    const auto match = classify_multi_chunk(time_cm, value_cms);
+                    if (match == FieldFilter::StatisticsMatch::None) continue;
+                    const bool field_all_match =
+                        match == FieldFilter::StatisticsMatch::All;
+                    if (field_all_match &&
                         chunk_fully_satisfies_filter(time_cm, filter) &&
                         should_skip_multi_aligned_chunk_by_offset(time_cm,
                                                                   value_cms)) {
@@ -312,9 +341,8 @@ int TsFileSeriesScanIterator::get_next(TsBlock*& ret_tsblock, bool alloc,
                     }
                     chunk_reader_->reset();
                     auto* acr = static_cast<AlignedChunkReader*>(chunk_reader_);
-                    if (RET_FAIL(acr->load_by_aligned_meta_multi(time_cm,
-                                                                 value_cms))) {
-                    }
+                    ret = acr->load_by_aligned_meta_multi(time_cm, value_cms,
+                                                          field_all_match);
                     break;
                 } else if (!is_aligned_) {
                     ChunkMeta* cm = get_current_chunk_meta();
@@ -523,9 +551,9 @@ int TsFileSeriesScanIterator::init_chunk_reader_multi() {
     }
     acr->set_field_filter(field_filter_);
 
-    // No chunks → nothing to load; iteration short-circuits via
-    // has_next_chunk() returning false.
-    if (time_chunk_count == 0) {
+    // Filtered scans classify every chunk in get_next() before reading its
+    // headers.
+    if (time_chunk_count == 0 || field_filter_) {
         return ret;
     }
 
@@ -545,7 +573,7 @@ int TsFileSeriesScanIterator::init_chunk_reader_multi() {
     time_chunk_meta_cursor_++;
     for (auto& cur : value_chunk_meta_cursors_) cur++;
 
-    return ret;
+    return E_OK;
 }
 
 TsBlock* TsFileSeriesScanIterator::alloc_or_reuse_tsblock() {
