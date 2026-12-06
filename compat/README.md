@@ -105,6 +105,7 @@ wrote it.
 | `strings` | Empty string, embedded NUL, multi-byte UTF-8, repeated values, long values. |
 | `dict_high` | One distinct string per row to stress dictionary growth. |
 | `blob` | Empty, all-zero, binary and text-like byte arrays. |
+| `unicode_tags` | The last two device keys are `😀` and `Ａ` in Java string order. With the default index degree of 256, three devices exercise a leaf index and 257 place the keys on opposite sides of a leaf boundary. Both readers verify point lookups and full scans. |
 
 The `rle_overflow` fixtures cover both models and all six compressions in both
 directions. The normal unit suites also verify their three page-header forms

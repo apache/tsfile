@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include "common/tag_order.h"
 #include "constant/tsfile_constant.h"
 #ifdef ENABLE_ANTLR4
 #include "parser/path_nodes_generator.h"
@@ -176,19 +177,19 @@ const std::vector<std::string*>& StringArrayDeviceID::get_segments() const {
 }
 
 bool StringArrayDeviceID::operator<(const IDeviceID& other) {
-    auto other_segments = other.get_segments();
+    const auto& other_segments = other.get_segments();
     return std::lexicographical_compare(
         segments_.begin(), segments_.end(), other_segments.begin(),
         other_segments.end(), [](const std::string* a, const std::string* b) {
             if (a == nullptr && b == nullptr) return false;  // equal
             if (a == nullptr) return true;   // nullptr < any string
             if (b == nullptr) return false;  // any string > nullptr
-            return *a < *b;
+            return compare_tag_values(*a, *b) < 0;
         });
 }
 
 bool StringArrayDeviceID::operator==(const IDeviceID& other) {
-    auto other_segments = other.get_segments();
+    const auto& other_segments = other.get_segments();
     return (segments_.size() == other_segments.size()) &&
            std::equal(segments_.begin(), segments_.end(),
                       other_segments.begin(),
