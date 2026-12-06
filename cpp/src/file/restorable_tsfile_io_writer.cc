@@ -207,7 +207,8 @@ static int recover_chunk_statistic(
     const ChunkHeader& chdr, const char* chunk_data, int32_t data_size,
     Statistic* out_stat, common::PageArena* pa,
     const std::vector<int64_t>* time_batch = nullptr,
-    std::vector<int64_t>* out_time_batch = nullptr) {
+    std::vector<int64_t>* out_time_batch = nullptr,
+    bool strict = false) {
     if (chunk_data == nullptr || data_size <= 0 || out_stat == nullptr) {
         return E_OK;
     }
@@ -228,6 +229,10 @@ static int recover_chunk_statistic(
                 return ret;
             }
             uint32_t comp = ph.compressed_size_;
+            if (comp > bs.remaining_size()) {
+                ph.reset();
+                return common::E_TSFILE_CORRUPTED;
+            }
             if (ph.statistic_ != nullptr) {
                 if (out_stat->merge_with(ph.statistic_) != common::E_OK) {
                     ph.reset();
@@ -256,9 +261,9 @@ static int recover_chunk_statistic(
     }
     if (ret != common::E_OK || ph.compressed_size_ == 0 ||
         bs.remaining_size() < ph.compressed_size_) {
-        // Align with Java selfCheck behavior: malformed/incomplete page in this
-        // chunk is treated as corrupted data.
-        return common::E_TSFILE_CORRUPTED;
+        // Malformed/incomplete page: refuse for a completed-file append,
+        // keep the original salvage behavior otherwise.
+        return strict ? common::E_TSFILE_CORRUPTED : E_OK;
     }
     const char* compressed_ptr =
         chunk_data + (data_size - static_cast<int32_t>(bs.remaining_size()));
@@ -302,6 +307,12 @@ static int recover_chunk_statistic(
         }
         while (time_decoder->has_remaining(time_in)) {
             if (time_decoder->read_int64(t, time_in) != common::E_OK) {
+                if (strict) {
+                    DecoderFactory::free(time_decoder);
+                    compressor->after_uncompress(uncompressed_buf);
+                    CompressorFactory::free(compressor);
+                    return common::E_TSFILE_CORRUPTED;
+                }
                 break;
             }
             out_stat->update(t);
@@ -334,7 +345,7 @@ static int recover_chunk_statistic(
         if (uncompressed_size < 4) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
-            return E_OK;
+            return strict ? common::E_TSFILE_CORRUPTED : E_OK;
         }
         uint32_t num_values =
             (static_cast<uint32_t>(
@@ -352,7 +363,7 @@ static int recover_chunk_statistic(
         if (uncompressed_size < 4 + bitmap_size) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
-            return E_OK;
+            return strict ? common::E_TSFILE_CORRUPTED : E_OK;
         }
         value_buf = uncompressed_buf + 4 + bitmap_size;
         value_buf_size = uncompressed_size - 4 - bitmap_size;
@@ -393,6 +404,12 @@ static int recover_chunk_statistic(
         int64_t t;
         while (time_decoder->has_remaining(time_in)) {
             if (time_decoder->read_int64(t, time_in) != common::E_OK) {
+                if (strict) {
+                    DecoderFactory::free(time_decoder);
+                    compressor->after_uncompress(uncompressed_buf);
+                    CompressorFactory::free(compressor);
+                    return common::E_TSFILE_CORRUPTED;
+                }
                 break;
             }
             time_decode_buf.push_back(t);
@@ -615,6 +632,7 @@ int RestorableTsFileIOWriter::adopt_recovered_file(
     if (ret != E_OK) {
         return ret;
     }
+    tsfile_properties_ = recovered_properties_;
 
     // --- Restore write_stream_ logical position from existing file size ---
     const int64_t restored_size = write_file_->get_position();
@@ -781,18 +799,9 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
             return E_TSFILE_CORRUPTED;
         }
         metadata_start = tsfile_meta.meta_offset_;
-        // The byte at the cut is the separator the footer points at. Checking
-        // it keeps a bogus meta_offset_ from aiming the trim at live chunk
-        // data instead of at the metadata tail.
-        char separator_byte = 0;
-        ret = reader.read(static_cast<int32_t>(metadata_start), &separator_byte,
-                          1, read_len);
-        if (ret != E_OK || read_len != 1 ||
-            separator_byte != SEPARATOR_MARKER) {
-            reader.close();
-            truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
-            return E_TSFILE_CORRUPTED;
-        }
+        recovered_properties_ = tsfile_meta.tsfile_properties_;
+        // The footer offset and the exact-consumption scan below are the
+        // validity checks; no particular byte at the cut is required (#923).
         scan_limit = metadata_start;
         trim_tail = true;
     }
@@ -922,7 +931,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
                             ret = recover_chunk_statistic(
                                 chdr, chunk_data.data(), chdr.data_size_, stat,
                                 &self_check_arena_, &cur_group_time_batch,
-                                &cur_group_time_batch);
+                                &cur_group_time_batch, trim_tail);
                         }
                         if (ret != E_OK) {
                             break;

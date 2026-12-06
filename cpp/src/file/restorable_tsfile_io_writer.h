@@ -185,6 +185,7 @@ class RestorableTsFileIOWriter : public TsFileIOWriter {
     bool crashed_;
     bool can_write_;
     bool append_on_complete_;
+    TsFileProperties recovered_properties_;
 
     std::set<std::shared_ptr<IDeviceID>, IDeviceIDComparator> aligned_devices_;
     common::PageArena self_check_arena_;

@@ -1272,6 +1272,10 @@ class SerializationUtil {
             // deserialize_buf_not_enough()).
             ret = common::E_PARTIAL_READ;
         } else {
+            if (len < 0 ||
+                static_cast<uint64_t>(len) > in.remaining_size()) {
+                return common::E_TSFILE_CORRUPTED;
+            }
             char* tmp_buf =
                 static_cast<char*>(mem_alloc(len + 1, in.get_mid()));
             if (tmp_buf == nullptr) return E_OOM;
