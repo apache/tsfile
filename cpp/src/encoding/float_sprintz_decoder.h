@@ -74,6 +74,10 @@ class FloatSprintzDecoder : public SprintzDecoder {
         return common::E_TYPE_NOT_MATCH;
     }
 
+    int skip_float(int count, int& skipped, common::ByteStream& in) override {
+        return batch_skip(count, skipped, in, false, sizeof(uint32_t) + 1);
+    }
+
     void reset() override {
         SprintzDecoder::reset();
         pre_value_ = 0;
