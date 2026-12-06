@@ -179,6 +179,7 @@ public class EncodingCompressionCompatibilityTest {
     RUNS,
     STRINGS,
     DICT_HIGH,
+    UNICODE_TAGS,
     BLOB
   }
 
@@ -1428,6 +1429,20 @@ public class EncodingCompressionCompatibilityTest {
     return DEVICE_PREFIX + device;
   }
 
+  private static String tableTag(FixtureCase fixtureCase, int device) {
+    if (fixtureCase.profile != ValueProfile.UNICODE_TAGS) {
+      return deviceId(device);
+    }
+    // Place U+1F600 before U+FF21 in UTF-16 order, after the ASCII keys.
+    if (device == fixtureCase.devices - 2) {
+      return "😀";
+    }
+    if (device == fixtureCase.devices - 1) {
+      return "Ａ";
+    }
+    return deviceId(1000 + device);
+  }
+
   private static MeasurementSchema valueSchema(FixtureCase fixtureCase) {
     Map<String, String> props =
         fixtureCase.profile == ValueProfile.TS2DIFF_MPN0
@@ -1467,7 +1482,7 @@ public class EncodingCompressionCompatibilityTest {
     int index = 0;
     for (int row = start; row < end; row++, index++) {
       tablet.addTimestamp(index, timeOf(fixtureCase, row));
-      tablet.addValue(TAG_COLUMN, index, deviceId(device));
+      tablet.addValue(TAG_COLUMN, index, tableTag(fixtureCase, device));
       if (isNull(fixtureCase, row)) {
         tablet.addValue(VALUE_COLUMN, index, null);
       } else {
@@ -1598,6 +1613,17 @@ public class EncodingCompressionCompatibilityTest {
   }
 
   private static void validateTableFixture(File file, FixtureCase fixtureCase) throws Exception {
+    if (fixtureCase.profile == ValueProfile.UNICODE_TAGS) {
+      // Table scans can succeed even if a point lookup follows the wrong subtree.
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        for (String tag : Arrays.asList("😀", "Ａ")) {
+          IDeviceID id = IDeviceID.Factory.DEFAULT_FACTORY.create(new String[] {TABLE_NAME, tag});
+          assertTrue(
+              fixtureCase.id + " missing " + tag,
+              reader.readDeviceMetadata(id).containsKey(VALUE_COLUMN));
+        }
+      }
+    }
     boolean nulls = fixtureCase.nullPattern != NullPattern.NONE;
     for (long[] range : queryRanges(fixtureCase)) {
       validateTableRange(file, fixtureCase, (int) range[0], (int) range[1], false);
@@ -1641,7 +1667,8 @@ public class EncodingCompressionCompatibilityTest {
           assertFalse(
               "tag is null at " + fixtureCase.id + " t=" + resultSet.getLong(1),
               resultSet.isNull(2));
-          assertEquals(fixtureCase.id + " tag", deviceId(device), resultSet.getString(2));
+          assertEquals(
+              fixtureCase.id + " tag", tableTag(fixtureCase, device), resultSet.getString(2));
           tagVerified = true;
         }
 

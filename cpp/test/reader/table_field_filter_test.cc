@@ -18,7 +18,6 @@
  */
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -264,45 +263,6 @@ TEST_P(TableFieldFilterTest, LiveResultsSurviveQueriesWithOtherBatchSizes) {
     ASSERT_EQ(E_OK, batches->get_next_tsblock(block));
     ASSERT_NE(nullptr, block);
     EXPECT_GT(block->get_row_count(), 0u);
-}
-
-TEST(UnicodeTagQueryTest, ReadsJavaLeafAndInternalDeviceIndexes) {
-    // Java TsFileWriter, t(id STRING TAG, v INT64 FIELD), index degrees 2
-    // and 256. NULL or "A" -> 10, U+1F600 -> 11, U+FF21 -> 12.
-    // UTF-8 byte order misses a different device in each index shape.
-    libtsfile_init();
-    for (const char* file :
-         {"java_unicode_tags.tsfile", "java_unicode_tags_leaf.tsfile"}) {
-        SCOPED_TRACE(file);
-        TsFileReader reader;
-        ASSERT_EQ(E_OK, reader.open(std::string(TSFILE_CPP_SOURCE_DIR) +
-                                    "/test/reader/fixtures/" + file));
-        auto check = [&](const Expression* filter,
-                         std::vector<int64_t> expected) {
-            ResultSet* raw = nullptr;
-            ASSERT_EQ(E_OK, reader.queryByRow("t", {"v"}, 0, -1, raw, filter));
-            std::unique_ptr<ResultSet> rows(raw);
-            std::vector<int64_t> actual;
-            bool next = false;
-            for (;;) {
-                ASSERT_EQ(E_OK, rows->next(next));
-                if (!next) break;
-                actual.push_back(rows->get_value<int64_t>(2));
-            }
-            std::sort(actual.begin(), actual.end());
-            EXPECT_EQ(expected, actual);
-        };
-        using E = Expression;
-        auto eq = [](const char* tag) {
-            return E::compare("id", E::CompareOp::EQ, E::Literal::string(tag));
-        };
-        check(nullptr, {10, 11, 12});
-        check(eq("\U0001F600").get(), {11});
-        check(eq("\uFF21").get(), {12});
-        check(eq("\U0001F601").get(), {});
-        reader.close();
-    }
-    libtsfile_destroy();
 }
 
 TEST(JavaTextTagQueryTest, FiltersDeviceSegmentsByTextTag) {
