@@ -155,6 +155,11 @@ class _Column:
             raise ValueError("Expected a nonempty column name without NUL")
         self.name = name
 
+    def __bool__(self):
+        raise TypeError(
+            "Compare a column explicitly, then combine expressions with &, | and ~"
+        )
+
     def __eq__(self, value):
         return Comparison(self.name, value, Comparison.EQ)
 

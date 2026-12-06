@@ -1231,6 +1231,8 @@ ERRNO tsfile_reader_get_all_timeseries_schemas_checked(
 
 // ---------- Table expressions ----------
 
+#define TSFILE_MAX_EXPRESSION_DEPTH 512
+
 typedef enum {
     TS_EXPR_EQ = 0,
     TS_EXPR_NEQ = 1,
@@ -1286,7 +1288,8 @@ ERRNO tsfile_expression_between(const char* column,
                                 ExpressionHandle* out);
 
 /** On success the parent owns the operands. On failure the caller retains them.
- * Binary operands must be distinct. Free only the root of a composed
+ * Binary operands must be distinct. A leaf has depth 1. Combining beyond
+ * TSFILE_MAX_EXPRESSION_DEPTH returns NULL. Free only the root of a composed
  * expression. */
 ExpressionHandle tsfile_expression_and(ExpressionHandle left,
                                        ExpressionHandle right);
@@ -1299,6 +1302,8 @@ void tsfile_expression_free(ExpressionHandle expression);
  * Queries borrow both optional expressions until the call returns. Bindings
  * belong to the result. Offset and limit count matching rows. A nonpositive
  * batch size selects row mode. Use the row variant to omit the time range.
+ * Numeric FIELD literals must bind exactly when either type is integral.
+ * FLOAT and DOUBLE allow rounding. Finite overflow fails binding.
  */
 ResultSet tsfile_query_table_with_filters(
     TsFileReader reader, const char* table_name, char** columns,

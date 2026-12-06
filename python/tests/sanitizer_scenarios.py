@@ -51,6 +51,7 @@ from tsfile import (
     col,
     tag_eq,
 )
+from tsfile.exceptions import TypeMismatchError
 
 ROWS = 1024
 BATCH_SIZE = 64
@@ -298,6 +299,17 @@ def table_full(base):
                 pass
             else:
                 raise AssertionError("Invalid expression unexpectedly succeeded")
+            try:
+                reader.query_table(
+                    "measures",
+                    columns,
+                    tag_filter=tag,
+                    field_filter=expr & (col("i32") == 1.5),
+                )
+            except TypeMismatchError:
+                pass
+            else:
+                raise AssertionError("Lossy expression unexpectedly bound")
 
         result = reader.query_table("measures", columns, 0, ROWS + 1)
         try:

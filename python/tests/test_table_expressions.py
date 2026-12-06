@@ -38,6 +38,7 @@ from tsfile.exceptions import (
     ColumnNotExistError,
     InvalidArgumentError,
     NotSupportedError,
+    TypeMismatchError,
 )
 
 
@@ -48,6 +49,7 @@ def table(tmp_path_factory):
         ColumnSchema("site", TSDataType.STRING, ColumnCategory.TAG),
         ColumnSchema("n", TSDataType.INT32, ColumnCategory.FIELD),
         ColumnSchema("temp", TSDataType.DOUBLE, ColumnCategory.FIELD),
+        ColumnSchema("ratio", TSDataType.FLOAT, ColumnCategory.FIELD),
         ColumnSchema("active", TSDataType.BOOLEAN, ColumnCategory.FIELD),
         ColumnSchema("name", TSDataType.STRING, ColumnCategory.FIELD),
     ]
@@ -62,6 +64,7 @@ def table(tmp_path_factory):
                 tablet.add_value_by_name("n", i, start + i)
                 if value is not None:
                     tablet.add_value_by_name("temp", i, value)
+                tablet.add_value_by_name("ratio", i, i / 10)
                 tablet.add_value_by_name("active", i, i % 2 == 0)
                 tablet.add_value_by_name("name", i, f"读数{i}")
             writer.write_table(tablet)
@@ -86,6 +89,8 @@ def times(result, batch_size):
     "expr,expected",
     [
         (col("N") == np.int64(7), [7]),
+        (col("n") == 7.0, [7]),
+        (col("ratio") == 0.1, [6]),
         (col("n") != 7, [5, 6, 8, 9]),
         (col("n") < 7, [5, 6]),
         (col("n") <= 7, [5, 6, 7]),
@@ -187,8 +192,55 @@ def test_bind_errors_and_recovery(table):
         with pytest.raises(ValueError, match="depth"):
             reader.query_table("readings", ["n"], tag_filter=deep, batch_size=2)
         assert times(
-            reader.query_table("readings", ["n"], field_filter=col("n") == 1.5), 0
+            reader.query_table("readings", ["n"], field_filter=col("n") == 1.0), 0
         ) == [1]
+
+
+@pytest.mark.parametrize("batch_size", [0, 2])
+@pytest.mark.parametrize(
+    "expr",
+    [
+        col("n") == 1.5,
+        col("n") > 2**31,
+        col("n") == 2**32 + 1,
+        col("n") == float("nan"),
+        col("n") != float("inf"),
+        col("n").between(0.5, 2),
+        col("n").not_between(0, 2.5),
+        (col("n") >= 0) | (col("n") < -0.5),
+        col("temp") == 2**53 + 1,
+        col("ratio") == 2**24 + 1,
+        col("ratio") == 1e100,
+    ],
+)
+def test_lossy_literals_fail_at_binding(table, expr, batch_size):
+    with TsFileReader(table) as reader:
+        for query in (reader.query_table, reader.query_table_by_row):
+            with pytest.raises(TypeMismatchError):
+                query("readings", ["name"], field_filter=expr, batch_size=batch_size)
+            assert not reader.get_active_query_result()
+
+
+def test_depth_limit_includes_leaf(table):
+    expr = col("n") == 1
+    for _ in range(511):
+        expr = ~expr
+    with TsFileReader(table) as reader:
+        assert times(reader.query_table("readings", ["n"], field_filter=expr), 0) == [
+            0,
+            *range(2, 10),
+        ]
+        with pytest.raises(ValueError, match="depth"):
+            reader.query_table("readings", ["n"], field_filter=~expr)
+
+
+def test_bare_column_has_no_truth_value():
+    with pytest.raises(TypeError, match="explicitly"):
+        col("active") and (col("n") > 4)
+    with pytest.raises(TypeError, match="explicitly"):
+        col("active") or (col("n") > 4)
+    with pytest.raises(TypeError, match="explicitly"):
+        not col("active")
 
 
 def test_expression_construction():

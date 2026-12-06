@@ -357,6 +357,17 @@ Combine parenthesized comparisons with `&`, `|` and `~`. Use `is_null()` or
 Pass `field_filter` by keyword to keep the existing positional arguments
 `tag_filter, batch_size` unchanged.
 
+Compare boolean columns explicitly, for example
+`(col("active") == True) & (col("value") > 4)`. Using a column or expression
+as a Python truth value raises `TypeError`. A leaf counts as one level of
+the 512-level expression depth limit.
+
+The reader checks numeric FIELD literals when the query starts, including
+both ends of a range. Conversions involving integers must be exact. An INT32
+column accepts `1.0` but rejects `1.5`, NaN and out-of-range values with
+`TypeMismatchError`. FLOAT and DOUBLE allow ordinary rounding, so a FLOAT
+column accepts `0.1`. A finite value that would overflow to infinity fails.
+
 ## Repeated point queries
 
 A batch query without a FIELD condition whose TAG filter selects exactly one device caches the resolved

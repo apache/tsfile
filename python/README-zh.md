@@ -209,6 +209,15 @@ with TsFileReader("data.tsfile") as reader:
 原来的 `tag_eq` 等 `tag_*` 函数也返回表达式，可以与新写法组合。
 `tag_filter, batch_size` 的位置保持不变，建议用关键字传入 `field_filter`。
 
+布尔列也要显式比较，例如 `(col("active") == True) & (col("value") > 4)`。
+把列或表达式直接当作 Python 真值使用会抛出 `TypeError`。
+表达式最多 512 层，单个叶子节点算一层。
+
+查询开始时，读取器会检查 FIELD 条件中的数值，包括范围的两个端点。
+涉及整数的转换必须精确。INT32 列接受 `1.0`，遇到 `1.5`、NaN 或越界值时
+会抛出 `TypeMismatchError`。FLOAT 和 DOUBLE 之间允许正常舍入，因此 FLOAT
+列可以与 `0.1` 比较。有限值溢出为无穷大时会报错。
+
 ## 重复点查
 
 批量查询未指定 FIELD 条件且 TAG 条件只命中一个设备时，会在 reader 上缓存已解析的字段列。

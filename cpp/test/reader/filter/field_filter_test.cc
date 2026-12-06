@@ -132,7 +132,7 @@ TEST(FieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
     }
 }
 
-TEST(FieldFilterTest, NumericBindingHandlesNarrowingAndRounding) {
+TEST(FieldFilterTest, NumericBindingAllowsExactConversionsAndFloatingRounding) {
     using namespace common;
     using A = Expression;
     using L = A::Literal;
@@ -143,30 +143,25 @@ TEST(FieldFilterTest, NumericBindingHandlesNarrowingAndRounding) {
     const double overflow = double(maximum) + std::ldexp(1.0, 103);
     const std::vector<Case> cases{
         {INT64, L::int32(10), L::int64(10)},
-        {INT32, L::int64(4294967297LL), L::int32(1)},
-        {INT32, L::int64(INT64_MAX), L::int32(-1)},
-        {INT32, L::int64(INT64_MIN), L::int32(0)},
-        {INT32, L::float64(1.9), L::int32(1)},
-        {INT32, L::float32(-1.9F), L::int32(-1)},
-        {INT32, L::float64(infinity), L::int32(INT32_MAX)},
-        {INT32, L::float64(-infinity), L::int32(INT32_MIN)},
-        {INT64, L::float64(nan), L::int64(0)},
-        {INT64, L::float64(infinity), L::int64(INT64_MAX)},
-        {INT64, L::float32(-infinity), L::int64(INT64_MIN)},
-        {INT64, L::float64(std::ldexp(1.0, 63)), L::int64(INT64_MAX)},
+        {INT32, L::int64(INT32_MIN), L::int32(INT32_MIN)},
+        {INT32, L::float64(INT32_MAX), L::int32(INT32_MAX)},
+        {INT32, L::float64(1.0), L::int32(1)},
+        {INT64, L::float64(-std::ldexp(1.0, 63)), L::int64(INT64_MIN)},
         {INT64, L::float64(std::nextafter(std::ldexp(1.0, 63), 0.0)),
          L::int64(9223372036854774784LL)},
-        {DATE, L::int64(4294967297LL), L::int32(1)},
+        {DATE, L::int64(1), L::int32(1)},
         {TIMESTAMP, L::int32(10), L::int64(10)},
-        {FLOAT, L::int64(16777217), L::float32(16777216)},
-        {DOUBLE, L::int64(9007199254740993LL), L::float64(9007199254740992.0)},
+        {FLOAT, L::int64(16777218), L::float32(16777218)},
+        {DOUBLE, L::int64(9007199254740994LL), L::float64(9007199254740994.0)},
+        {DOUBLE, L::int64(INT64_MIN), L::float64(-std::ldexp(1.0, 63))},
+        {FLOAT, L::float64(0.1), L::float32(0.1F)},
         {FLOAT, L::float64(std::nextafter(double(maximum), infinity)),
          L::float32(maximum)},
         {FLOAT, L::float64(std::nextafter(overflow, 0.0)), L::float32(maximum)},
-        {FLOAT, L::float64(overflow), L::float32(infinity)},
+        {FLOAT, L::float64(infinity), L::float32(infinity)},
         {FLOAT, L::float64(std::nextafter(-overflow, 0.0)),
          L::float32(-maximum)},
-        {FLOAT, L::float64(-overflow), L::float32(-infinity)},
+        {FLOAT, L::float64(-infinity), L::float32(-infinity)},
         {FLOAT, L::float64(nan), L::float32(nan)},
         {FLOAT, L::float64(-0.0), L::float32(-0.0F)},
         {DOUBLE, L::float32(1.9F), L::float64(1.89999997615814208984375)}};
@@ -200,6 +195,39 @@ TEST(FieldFilterTest, NumericBindingHandlesNarrowingAndRounding) {
                           std::signbit(expected.double_value));
             }
         }
+    }
+}
+
+TEST(FieldFilterTest, NumericBindingRejectsLossyConversions) {
+    using namespace common;
+    using L = Expression::Literal;
+    const double limit = std::ldexp(1.0, 63);
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double overflow =
+        double(std::numeric_limits<float>::max()) + std::ldexp(1.0, 103);
+    const std::vector<std::pair<TSDataType, L>> cases{
+        {INT32, L::int64(4294967297LL)},
+        {INT32, L::int64(int64_t(INT32_MIN) - 1)},
+        {INT32, L::int64(int64_t(INT32_MAX) + 1)},
+        {INT32, L::float64(1.5)},
+        {INT32, L::float32(-1.9F)},
+        {INT32, L::float64(infinity)},
+        {INT64, L::float32(-infinity)},
+        {INT64, L::float64(std::numeric_limits<double>::quiet_NaN())},
+        {INT64, L::float64(limit)},
+        {INT64, L::float64(std::nextafter(-limit, -infinity))},
+        {DATE, L::int64(4294967297LL)},
+        {TIMESTAMP, L::float64(-0.1)},
+        {FLOAT, L::int32(16777217)},
+        {FLOAT, L::int64(-16777217)},
+        {DOUBLE, L::int64(9007199254740993LL)},
+        {DOUBLE, L::int64(INT64_MAX)},
+        {FLOAT, L::float64(overflow)},
+        {FLOAT, L::float64(-overflow)}};
+    for (const auto& item : cases) {
+        L actual = item.second;
+        EXPECT_EQ(detail::bind_literal(actual, item.first), E_TYPE_NOT_MATCH)
+            << int(item.first) << ":" << int(actual.type);
     }
 }
 

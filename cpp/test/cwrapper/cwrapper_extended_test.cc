@@ -519,6 +519,50 @@ TEST(CWrapperExtendedTest, TableQueriesBorrowNamedExpressions) {
     std::remove(path.c_str());
 }
 
+TEST(CWrapperExtendedTest, DepthLimitPreservesBothOperandsOnFailure) {
+    ExpressionHandle deep = nullptr, leaf = nullptr;
+    ASSERT_EQ(RET_OK,
+              tsfile_expression_create("v", TS_EXPR_IS_NULL, nullptr, &deep));
+    for (int i = 1; i < TSFILE_MAX_EXPRESSION_DEPTH; ++i) {
+        ExpressionHandle parent = tsfile_expression_not(deep);
+        ASSERT_NE(nullptr, parent);
+        deep = parent;
+    }
+    ASSERT_EQ(RET_OK, tsfile_expression_create("v", TS_EXPR_IS_NOT_NULL,
+                                               nullptr, &leaf));
+    EXPECT_EQ(nullptr, tsfile_expression_not(deep));
+    EXPECT_EQ(nullptr, tsfile_expression_and(deep, leaf));
+    EXPECT_EQ(nullptr, tsfile_expression_or(leaf, deep));
+    tsfile_expression_free(deep);
+    tsfile_expression_free(leaf);
+}
+
+TEST(CWrapperExtendedTest, LossyFieldLiteralFailsAtQueryBinding) {
+    const std::string path = unique_path("cwrapper_strict_binding");
+    write_table_file(path);
+    ERRNO err = RET_OK;
+    TsFileReader reader = tsfile_reader_new(path.c_str(), &err);
+    ASSERT_EQ(RET_OK, err);
+    CStrArray columns(kTableColumns);
+    ExpressionLiteral literal{};
+    literal.type = TS_DATATYPE_DOUBLE;
+    literal.value.real = 1.5;
+    ExpressionHandle field = nullptr;
+    ASSERT_EQ(RET_OK,
+              tsfile_expression_create("INT32", TS_EXPR_EQ, &literal, &field));
+    EXPECT_EQ(nullptr, tsfile_query_table_by_row_with_filters(
+                           reader, kTableName, columns.data(), columns.size(),
+                           0, 0, nullptr, field, 0, &err));
+    EXPECT_EQ(RET_TYPE_NOT_MATCH, err);
+    EXPECT_EQ(nullptr, tsfile_query_table_with_filters(
+                           reader, kTableName, columns.data(), columns.size(),
+                           0, 10, 0, -1, nullptr, field, 2, &err));
+    EXPECT_EQ(RET_TYPE_NOT_MATCH, err);
+    tsfile_expression_free(field);
+    tsfile_reader_close(reader);
+    std::remove(path.c_str());
+}
+
 TEST(CWrapperExtendedTest, InvalidExpressionArgumentsClearOutput) {
     ExpressionHandle out = nullptr;
     ASSERT_EQ(RET_OK, tsfile_expression_create("v", TS_EXPR_IS_NOT_NULL,

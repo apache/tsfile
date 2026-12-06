@@ -62,21 +62,38 @@ values. Both conditions must hold. Pass the time range separately.
   `not_between(lo, hi)`. Only TAG supports `regexp()` and `not_regexp()`.
   For example, `field_filter=(col("x") > 0) & col("y").is_not_null()` can
   filter on `y` even when only `x` is projected. Python accepts bool, signed
-  64-bit integer, float and string literals. The reader converts numeric
-  literals to the column type when binding.
+  64-bit integer, float and string literals. Compare boolean columns explicitly,
+  e.g. `(col("active") == True) & (col("x") > 4)`. Testing a bare column or an
+  expression for truth raises `TypeError`. Depth above 512 raises `ValueError`
+  at query time, counting the leaf as level one.
 - C uses `tsfile_expression_create` and `tsfile_expression_between` to build
   an `ExpressionHandle` without a reader. Set `ExpressionLiteral.type` to
   `TS_DATATYPE_BOOLEAN`, `TS_DATATYPE_INT64`, `TS_DATATYPE_DOUBLE` or
   `TS_DATATYPE_STRING` and provide the corresponding union member. Strings
   require a byte length. The constructors copy the input. On success,
   `tsfile_expression_and`, `tsfile_expression_or` and `tsfile_expression_not`
-  take ownership of their operands. Pass the roots to
+  take ownership of their operands. On failure, including exceeding
+  `TSFILE_MAX_EXPRESSION_DEPTH` (512 levels), they return `NULL` and the caller
+  retains the operands. Pass the roots to
   `tsfile_query_table_with_filters` or `tsfile_query_table_by_row_with_filters`,
   using `NULL` for an omitted condition. Queries borrow the roots until return.
   Free each root with `tsfile_expression_free`. Existing `tsfile_tag_filter_*`
   functions and `TagFilterHandle` remain available.
 - C++ table queries accept a named `storage::Expression` in each of the
   `tag_filter` and `field_filter` arguments. Omit either with `nullptr`.
+
+### Numeric FIELD literals in C++, C and Python
+
+The reader checks each comparison and both bounds of a range during binding,
+even with a zero row limit. Conversions involving an integer must preserve
+the value exactly. DATE and TIMESTAMP use INT32 and INT64 respectively. An
+INT32 column accepts `1.0`, but rejects `1.5`, NaN, infinities and values
+outside its range. A FLOAT column rejects the integer `16777217` because it
+would round to `16777216`. Floating-point conversions between FLOAT and DOUBLE
+allow rounding (including `0.1` to FLOAT) and preserve NaN and infinities.
+A finite value that would overflow to infinity fails. Numeric conversion
+failures report `E_TYPE_NOT_MATCH` in C++, `RET_TYPE_NOT_MATCH` in C and
+`TypeMismatchError` in Python.
 
 ## C++ table queries
 

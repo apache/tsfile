@@ -73,12 +73,24 @@ ERRNO make_expression(const char* column, ExpressionHandle* out, Build build) {
     }
 }
 
+// Check before adopting either child. Binding and destruction recurse through
+// the tree, so even an expression that is never queried must be safe to free.
+bool fits_depth(const E* node, int remaining) {
+    if (!node) return true;
+    return remaining > 0 && fits_depth(node->left_, remaining - 1) &&
+           fits_depth(node->right_, remaining - 1);
+}
+
 ExpressionHandle combine(storage::ExpressionType op, ExpressionHandle left,
                          ExpressionHandle right) {
     if (!left || left == right || (!right && op != storage::NOT))
         return nullptr;
-    return new (std::nothrow)
-        E(op, static_cast<E*>(left), static_cast<E*>(right));
+    auto* lhs = static_cast<E*>(left);
+    auto* rhs = static_cast<E*>(right);
+    if (!fits_depth(lhs, TSFILE_MAX_EXPRESSION_DEPTH - 1) ||
+        !fits_depth(rhs, TSFILE_MAX_EXPRESSION_DEPTH - 1))
+        return nullptr;
+    return new (std::nothrow) E(op, lhs, rhs);
 }
 }  // namespace
 
