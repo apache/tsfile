@@ -207,8 +207,7 @@ static int recover_chunk_statistic(
     const ChunkHeader& chdr, const char* chunk_data, int32_t data_size,
     Statistic* out_stat, common::PageArena* pa,
     const std::vector<int64_t>* time_batch = nullptr,
-    std::vector<int64_t>* out_time_batch = nullptr,
-    bool strict = false) {
+    std::vector<int64_t>* out_time_batch = nullptr, bool strict = false) {
     if (chunk_data == nullptr || data_size <= 0 || out_stat == nullptr) {
         return E_OK;
     }
