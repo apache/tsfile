@@ -104,6 +104,10 @@ class Int32SprintzDecoder : public SprintzDecoder {
                           true, sizeof(int32_t) + 1);
     }
 
+    int skip_int32(int count, int& skipped, common::ByteStream& in) override {
+        return batch_skip(count, skipped, in, true, sizeof(int32_t) + 1);
+    }
+
     void reset() override {
         SprintzDecoder::reset();
         current_value_ = 0;
