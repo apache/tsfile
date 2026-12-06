@@ -40,6 +40,12 @@ For the current v4 API, the constructor order is
 deprecated `TsFileWriter.registerTimeseries(Path, ...)` examples from older
 source lines.
 
+## Table-Model Read
+
+After a table query's `ResultSet.next()` returns `true`, the timestamp is
+available at column 1. Both `isNull(1)` and `isNull("Time")` return `false`
+for that row. The requested columns start at index 2.
+
 ## Tree-Model Read
 
 ```java
