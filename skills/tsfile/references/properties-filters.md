@@ -88,6 +88,10 @@ TAG expressions match device ID segments for TAG columns declared as STRING or
 TEXT. A missing trailing TAG satisfies `is_null` and `NOT(tag = x)`. A TAG
 regular expression compiles once and can be reused across queries.
 
+For Unicode TAG values, C++ device indexes and range predicates follow
+Java `String.compareTo` order (UTF-16 code units). For example, `😀` sorts
+before `Ａ` (U+FF21). Equality is exact, with no Unicode normalization.
+
 FIELD expressions bind to the same
 `FieldFilter` for aligned and non-aligned series. It evaluates typed values
 at each candidate timestamp. A NULL value is excluded by both a comparison
