@@ -273,11 +273,11 @@ public class TsBlock {
     if (positionCount == 0) {
       return;
     }
-    setPositionCount(0);
     timeColumn.reset();
     for (Column valueColumn : valueColumns) {
       valueColumn.reset();
     }
+    setPositionCount(0);
   }
 
   public class TsBlockSingleColumnIterator implements IPointReader, IBatchDataIterator {

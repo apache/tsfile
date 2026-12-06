@@ -98,14 +98,25 @@ public class BinaryColumn implements Column {
     if (parent == null) {
       int end = arrayOffset + positionCount;
       measuredPositionCount = positionCount;
-      measuredValueSizeInBytes = sizeOfValues(arrayOffset, end);
+      long logicalValueSize = 0;
+      long retainedValueSize = sizeOfValues(0, arrayOffset);
+      for (int i = arrayOffset; i < end; i++) {
+        Binary value = values[i];
+        if (value != null) {
+          long valueSize = value.ramBytesUsed();
+          retainedValueSize += valueSize;
+          if (valueIsNull == null || !valueIsNull[i]) {
+            logicalValueSize += valueSize;
+          }
+        }
+      }
+      retainedValueSize += sizeOfValues(end, values.length);
+      measuredValueSizeInBytes = logicalValueSize;
       retainedSizeInBytes =
           INSTANCE_SIZE
               + sizeOfBooleanArray(positionCount)
               + sizeOfObjectArray(values.length)
-              + measuredValueSizeInBytes
-              + sizeOfValues(0, arrayOffset)
-              + sizeOfValues(end, values.length);
+              + retainedValueSize;
     } else {
       retainedSizeInBytes = parent.retainedSizeInBytes;
       measuredPositionCount = parent.measuredPositionCount;
@@ -231,6 +242,9 @@ public class BinaryColumn implements Column {
   public long getSizeInBytes() {
     long shallowSize =
         INSTANCE_SIZE + sizeOfBooleanArray(positionCount) + sizeOfObjectArray(positionCount);
+    if (positionCount == 0 || measuredPositionCount == 0) {
+      return shallowSize;
+    }
     if (positionCount == measuredPositionCount) {
       return shallowSize + measuredValueSizeInBytes;
     }
@@ -247,6 +261,17 @@ public class BinaryColumn implements Column {
     for (int i = from; i < end; i++) {
       Binary value = values[i];
       if (value != null) {
+        size += value.ramBytesUsed();
+      }
+    }
+    return size;
+  }
+
+  private long sizeOfNonNullValues(int from, int end) {
+    long size = 0;
+    for (int i = from; i < end; i++) {
+      Binary value = values[i];
+      if (value != null && (valueIsNull == null || !valueIsNull[i])) {
         size += value.ramBytesUsed();
       }
     }
@@ -274,7 +299,7 @@ public class BinaryColumn implements Column {
 
   @Override
   public Column subColumn(int fromIndex) {
-    if (fromIndex > positionCount) {
+    if (fromIndex < 0 || fromIndex > positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_from_index_invalid"));
     }
     return getRegion(fromIndex, positionCount - fromIndex);
@@ -349,13 +374,19 @@ public class BinaryColumn implements Column {
     int capacity =
         valueIsNull == null ? values.length : Math.min(values.length, valueIsNull.length);
     checkValidRegion(capacity - arrayOffset, 0, count);
-    if (count > positionCount && positionCount == measuredPositionCount) {
-      // Readers fill the backing array in place and publish the newly written positions here.
-      measuredValueSizeInBytes += sizeOfValues(arrayOffset + positionCount, arrayOffset + count);
+    if (count == 0) {
+      measuredValueSizeInBytes = 0;
+      measuredPositionCount = 0;
+    } else if (count > positionCount && positionCount == measuredPositionCount) {
+      // Readers fill the backing array in place and publish only [positionCount, count).
+      // Assumes callers did not overwrite already-published slots [0, positionCount) without
+      // an intervening reset() or setPositionCount(same).
+      measuredValueSizeInBytes +=
+          sizeOfNonNullValues(arrayOffset + positionCount, arrayOffset + count);
       measuredPositionCount = count;
-    } else if (count >= positionCount && count > 0) {
-      // The previous range was estimated, or existing positions have been filled again.
-      measuredValueSizeInBytes = sizeOfValues(arrayOffset, arrayOffset + count);
+    } else {
+      // Shrinking, refilling at the same count, or expanding an estimated view: remeasure.
+      measuredValueSizeInBytes = sizeOfNonNullValues(arrayOffset, arrayOffset + count);
       measuredPositionCount = count;
     }
     positionCount = count;
@@ -365,6 +396,27 @@ public class BinaryColumn implements Column {
   public void setNull(int start, int end) {
     if (valueIsNull == null) {
       valueIsNull = new boolean[values.length];
+    }
+    if (start >= 0 && start <= end && end <= valueIsNull.length) {
+      int overlapStart = Math.max(start, arrayOffset);
+      int overlapEnd = Math.min(end, arrayOffset + positionCount);
+      if (overlapStart < overlapEnd) {
+        if (positionCount == measuredPositionCount) {
+          long removedSize = 0;
+          for (int i = overlapStart; i < overlapEnd; i++) {
+            if (!valueIsNull[i] && values[i] != null) {
+              removedSize += values[i].ramBytesUsed();
+            }
+          }
+          Arrays.fill(valueIsNull, start, end, true);
+          measuredValueSizeInBytes = Math.max(0L, measuredValueSizeInBytes - removedSize);
+        } else {
+          Arrays.fill(valueIsNull, start, end, true);
+          measuredValueSizeInBytes = sizeOfNonNullValues(arrayOffset, arrayOffset + positionCount);
+          measuredPositionCount = positionCount;
+        }
+        return;
+      }
     }
     Arrays.fill(valueIsNull, start, end, true);
   }

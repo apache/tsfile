@@ -540,7 +540,14 @@ public class ColumnTest {
     long oneRow = new BinaryColumn(1, Optional.empty(), new Binary[1]).getSizeInBytes();
     Assert.assertEquals(
         oneRow + (largeBytes + 2 * smallBytes) / 3, direct.subColumn(2).getSizeInBytes());
-    Assert.assertEquals(new BinaryColumn(0).getSizeInBytes(), direct.subColumn(3).getSizeInBytes());
+    long zeroRows = new BinaryColumn(0).getSizeInBytes();
+    Assert.assertEquals(zeroRows, direct.subColumn(3).getSizeInBytes());
+    Assert.assertEquals(zeroRows, column.getRegion(0, 0).getSizeInBytes());
+    Assert.assertEquals(zeroRows, column.subColumn(8).getSizeInBytes());
+
+    Assert.assertThrows(IllegalArgumentException.class, () -> column.subColumn(-1));
+    Assert.assertThrows(IllegalArgumentException.class, () -> direct.subColumn(-1));
+    Assert.assertThrows(IllegalArgumentException.class, () -> column.subColumn(9));
   }
 
   @Test
@@ -562,13 +569,129 @@ public class ColumnTest {
 
   @Test
   public void binaryColumnSizeAfterSetPositionCountTest() {
-    Binary value = new Binary(new byte[1024]);
-    Column column = new BinaryColumn(2, Optional.empty(), new Binary[] {value, value});
-    Assert.assertTrue(column.getSizeInBytes() >= 2048);
+    Binary large = new Binary(new byte[4096]);
+    Binary small = new Binary(new byte[16]);
+    long compactLargeSize =
+        new BinaryColumn(1, Optional.empty(), new Binary[] {large}).getSizeInBytes();
+    long compactSmallSize =
+        new BinaryColumn(1, Optional.empty(), new Binary[] {small}).getSizeInBytes();
+    long compactNullSize =
+        new BinaryColumn(1, Optional.empty(), new Binary[] {null}).getSizeInBytes();
+    long emptySize = new BinaryColumn(0).getSizeInBytes();
 
-    column.setPositionCount(1);
-    Column compactColumn = new BinaryColumn(1, Optional.empty(), new Binary[] {value});
-    Assert.assertEquals(compactColumn.getSizeInBytes(), column.getSizeInBytes());
+    // Shrinking unequal values measures [arrayOffset, arrayOffset + count) and is idempotent.
+    Column unequal = new BinaryColumn(2, Optional.empty(), new Binary[] {large, small});
+    unequal.setPositionCount(1);
+    Assert.assertEquals(compactLargeSize, unequal.getSizeInBytes());
+    unequal.setPositionCount(1);
+    Assert.assertEquals(compactLargeSize, unequal.getSizeInBytes());
+
+    // Shrinking {null, large} to 1 measures only the null slot.
+    Column leadingNull = new BinaryColumn(2, Optional.empty(), new Binary[] {null, large});
+    leadingNull.setPositionCount(1);
+    Assert.assertEquals(compactNullSize, leadingNull.getSizeInBytes());
+    leadingNull.setPositionCount(1);
+    Assert.assertEquals(compactNullSize, leadingNull.getSizeInBytes());
+
+    // Overwriting slot 0 in place and shrinking in one step measures the new value.
+    Column overwriteAndShrink = new BinaryColumn(2, Optional.empty(), new Binary[] {small, small});
+    overwriteAndShrink.getBinaries()[0] = large;
+    overwriteAndShrink.setPositionCount(1);
+    Assert.assertEquals(compactLargeSize, overwriteAndShrink.getSizeInBytes());
+
+    // Shrinking to 0 resets measured state so the next incremental refill works accurately.
+    overwriteAndShrink.setPositionCount(0);
+    Assert.assertEquals(emptySize, overwriteAndShrink.getSizeInBytes());
+    overwriteAndShrink.getBinaries()[0] = small;
+    overwriteAndShrink.setPositionCount(1);
+    Assert.assertEquals(compactSmallSize, overwriteAndShrink.getSizeInBytes());
+
+    // Expanding an estimated shared view remeasures its logical range.
+    Column full = new BinaryColumn(3, Optional.empty(), new Binary[] {large, small, large});
+    Column view = full.getRegion(1, 1);
+    view.setPositionCount(2);
+    Assert.assertEquals(
+        new BinaryColumn(2, Optional.empty(), new Binary[] {small, large}).getSizeInBytes(),
+        view.getSizeInBytes());
+
+    // Bounds checks: count < 0 and count > capacity - arrayOffset.
+    Assert.assertThrows(IndexOutOfBoundsException.class, () -> unequal.setPositionCount(-1));
+    Assert.assertThrows(IndexOutOfBoundsException.class, () -> unequal.setPositionCount(3));
+    Assert.assertThrows(IndexOutOfBoundsException.class, () -> view.setPositionCount(3));
+    Column shorterNullMask = new BinaryColumn(1, 1, new boolean[2], new Binary[4]);
+    Assert.assertThrows(IndexOutOfBoundsException.class, () -> shorterNullMask.setPositionCount(2));
+  }
+
+  @Test
+  public void binaryColumnSizeIgnoresNullFlaggedValuesTest() {
+    Binary large = new Binary(new byte[4096]);
+    Binary small = new Binary(new byte[16]);
+    long twoRowsNoValues =
+        new BinaryColumn(2, Optional.empty(), new Binary[] {null, null}).getSizeInBytes();
+    long twoRowsWithSmall =
+        new BinaryColumn(2, Optional.empty(), new Binary[] {null, small}).getSizeInBytes();
+
+    // Constructor excludes valueIsNull[i] == true from getSizeInBytes but keeps it in retainedSize.
+    Column constructed =
+        new BinaryColumn(2, Optional.of(new boolean[] {true, false}), new Binary[] {large, small});
+    Assert.assertEquals(twoRowsWithSmall, constructed.getSizeInBytes());
+    Assert.assertEquals(
+        new BinaryColumn(2, Optional.empty(), new Binary[] {large, small}).getRetainedSizeInBytes(),
+        constructed.getRetainedSizeInBytes());
+
+    // Directly constructed range with arrayOffset > 0 skips null-flagged entries in one pass.
+    Binary mockedNullValue = Mockito.mock(Binary.class);
+    Mockito.when(mockedNullValue.ramBytesUsed()).thenReturn(2048L);
+    Binary mockedLiveValue = Mockito.mock(Binary.class);
+    Mockito.when(mockedLiveValue.ramBytesUsed()).thenReturn(64L);
+    Column offsetConstructed =
+        new BinaryColumn(
+            1,
+            2,
+            new boolean[] {false, true, false, false},
+            new Binary[] {small, mockedNullValue, mockedLiveValue, large});
+    Assert.assertEquals(twoRowsNoValues + 64L, offsetConstructed.getSizeInBytes());
+    long retainedBase =
+        new BinaryColumn(1, 2, new boolean[4], new Binary[4]).getRetainedSizeInBytes();
+    Assert.assertEquals(
+        retainedBase + small.ramBytesUsed() + 2048L + 64L + large.ramBytesUsed(),
+        offsetConstructed.getRetainedSizeInBytes());
+    Mockito.verify(mockedNullValue, Mockito.times(1)).ramBytesUsed();
+    Mockito.verify(mockedLiveValue, Mockito.times(1)).ramBytesUsed();
+
+    // setNull() on already-published positions updates measuredValueSizeInBytes idempotently.
+    Column published = new BinaryColumn(2, Optional.empty(), new Binary[] {large, small});
+    published.setNull(0, 1);
+    Assert.assertEquals(twoRowsWithSmall, published.getSizeInBytes());
+    published.setNull(0, 1);
+    Assert.assertEquals(twoRowsWithSmall, published.getSizeInBytes());
+    published.setNull(0, 2);
+    Assert.assertEquals(twoRowsNoValues, published.getSizeInBytes());
+
+    // setNull() on an estimated shared view remeasures its logical range.
+    Column view =
+        new BinaryColumn(3, Optional.empty(), new Binary[] {small, large, small}).getRegion(1, 2);
+    view.setNull(1, 2);
+    Assert.assertEquals(twoRowsWithSmall, view.getSizeInBytes());
+
+    // setNull() on unpublished positions leaves current size intact and is respected on publish.
+    Column reusable = new BinaryColumn(2);
+    reusable.getBinaries()[0] = large;
+    reusable.setPositionCount(1);
+    long oneRowWithLarge = reusable.getSizeInBytes();
+    reusable.getBinaries()[1] = large;
+    reusable.setNull(1, 2);
+    Assert.assertEquals(oneRowWithLarge, reusable.getSizeInBytes());
+    reusable.setPositionCount(2);
+    Assert.assertEquals(twoRowsNoValues + large.ramBytesUsed(), reusable.getSizeInBytes());
+
+    // Invalid setNull() ranges throw without corrupting measured size.
+    Column intact = new BinaryColumn(2, Optional.empty(), new Binary[] {large, small});
+    long intactSize = intact.getSizeInBytes();
+    Assert.assertThrows(IllegalArgumentException.class, () -> intact.setNull(2, 1));
+    Assert.assertThrows(ArrayIndexOutOfBoundsException.class, () -> intact.setNull(-1, 1));
+    Assert.assertThrows(ArrayIndexOutOfBoundsException.class, () -> intact.setNull(0, 3));
+    Assert.assertEquals(intactSize, intact.getSizeInBytes());
   }
 
   @Test
@@ -589,6 +712,9 @@ public class ColumnTest {
     Assert.assertEquals(fullSize, column.getSizeInBytes());
 
     column.setPositionCount(1);
+    Assert.assertEquals(
+        new BinaryColumn(1, Optional.empty(), new Binary[] {small}).getSizeInBytes(),
+        column.getSizeInBytes());
     column.setPositionCount(2);
     Assert.assertEquals(fullSize, column.getSizeInBytes());
     column.getBinaries()[0] = large;

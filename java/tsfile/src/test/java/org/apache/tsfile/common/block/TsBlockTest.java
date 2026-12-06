@@ -219,6 +219,24 @@ public class TsBlockTest {
     block.setPositionCount(1);
     assertEquals(
         smallBlockSize - small.ramBytesUsed() + large.ramBytesUsed(), block.getSizeInBytes());
+
+    block.reset();
+    assertEquals(emptySize, block.getSizeInBytes());
+    // Mark slot 0 null without clearing the stale Binary left in column.getBinaries()[0].
+    column.setNull(0, 1);
+    column.setPositionCount(1);
+    time.setPositionCount(1);
+    block.setPositionCount(1);
+    assertTrue(column.isNull(0));
+    assertEquals(smallBlockSize - small.ramBytesUsed(), block.getSizeInBytes());
+
+    block.reset();
+    assertEquals(emptySize, block.getSizeInBytes());
+    column.getBinaries()[0] = small;
+    column.setPositionCount(1);
+    time.setPositionCount(1);
+    block.setPositionCount(1);
+    assertEquals(smallBlockSize, block.getSizeInBytes());
   }
 
   @Test
