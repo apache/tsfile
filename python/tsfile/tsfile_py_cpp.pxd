@@ -65,6 +65,10 @@ cdef public api ErrorCode tsfile_writer_register_timeseries_py_cpp(TsFileWriter 
                                                         TimeseriesSchema *schema)
 cdef public api ErrorCode tsfile_writer_register_table_py_cpp(TsFileWriter writer, TableSchema *schema)
 cdef public api bint tsfile_result_set_is_null_by_name_c(ResultSet result_set, object name)
+cdef ResultSet query_table_with_filters_c(
+        TsFileReader reader, object table_name, object column_list, bint by_row,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        ExpressionHandle tag_filter, ExpressionHandle field_filter, int batch_size) except NULL
 cdef public api ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
                                             int64_t start_time, int64_t end_time)
 cdef public api ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object column_list,

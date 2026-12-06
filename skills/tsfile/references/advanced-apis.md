@@ -29,7 +29,8 @@ the listed current source.
   `tag_filter` and `field_filter` expressions followed by `batch_size`.
   `TsFileTreeReader::queryByRow` accepts device and measurement lists.
 - Python exposes `query_tree_by_row` and `query_table_by_row`; Table queries
-  accept `tag_filter` and `batch_size`.
+  accept `tag_filter`, `batch_size`, then `field_filter`. Use `col()` to build
+  expressions for either filter. Row offsets count matching rows.
 - Treat `limit < 0` as unlimited and reject negative offsets. Close or destroy
   every result set through the binding that created it.
 - Table `TsFileReader::query` also has an overload combining start/end times,

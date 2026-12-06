@@ -185,9 +185,33 @@ with fsspec.open("s3://bucket/example.tsfile", "rb") as source:
 该对象仍由调用方管理：`TsFileReader` 会在使用期间保持其存活、恢复其游标位置，
 但不会关闭它。本地 `FileReadBackend` 配置不适用于文件对象。
 
+## 表查询表达式
+
+用 `col()` 构造 `Expression` 时无需打开文件。`query_table` 和 `query_table_by_row`
+在查询时绑定列名，使用 `tag_filter` 选择设备，使用 `field_filter` 筛选行。
+过滤列可以不出现在返回列中。按行查询的偏移量和行数限制只计算匹配的行。
+
+```python
+from tsfile import TsFileReader, col, tag_eq
+
+device = col("device") == "dev_a"  # 等价于 tag_eq("device", "dev_a")
+values = col("value").between(10, 20) & col("quality").is_not_null()
+with TsFileReader("data.tsfile") as reader:
+    with reader.query_table(
+        "sensors", ["value"], tag_filter=device, field_filter=values
+    ) as result:
+        while result.next():
+            print(result.get_value_by_index(1), result.get_value_by_index(2))
+```
+
+用括号包住比较条件，再用 `&`、`|` 和 `~` 组合。判断空值用 `is_null()` 或
+`is_not_null()`。`between()` 包含两个端点。`regexp()` 和 `not_regexp()` 仅适用于 TAG。
+原来的 `tag_eq` 等 `tag_*` 函数也返回表达式，可以与新写法组合。
+`tag_filter, batch_size` 的位置保持不变，建议用关键字传入 `field_filter`。
+
 ## 重复点查
 
-批量查询在 tag 过滤条件只命中一个设备时，会在 reader 上缓存已解析的字段列。
+批量查询未指定 FIELD 条件且 TAG 条件只命中一个设备时，会在 reader 上缓存已解析的字段列。
 对同一 (表, tag 过滤条件, 列组合) 的重复查询不再重新解析设备与 timeseries 索引；
 单列走 `query_prepared`，多列走 `query_prepared_multi`。缓存是按
 `TSFILE_QUERY_CACHE_SIZE` 限制的 LRU（默认 `1024`，`0` 关闭），查询结果不变。

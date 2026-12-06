@@ -17,7 +17,7 @@
     under the License.
 -->
 
-# File Properties and TAG Filters
+# File Properties and Table Filters
 
 ## File-level Properties
 
@@ -44,29 +44,39 @@ Writers with duplicate timestamps enabled record `allowNonDecreasingTimestamps`
 as UTF-8 `true`. Configure the writer policy in `advanced-apis.md`; setting
 the property manually does not enable it.
 
-## Table TAG Filters
+## Table filters
 
-Build TAG predicates against a `TableSchema`, apply them only to Table-model
-queries, and pass field/time restrictions through their separate query
-arguments. TAG values are strings; do not apply a TAG builder to FIELD columns.
+Use separate TAG and FIELD expressions in Python, C and C++. A TAG expression
+selects devices by string segments. A FIELD expression selects rows by typed
+values. Both conditions must hold. Pass the time range separately.
 
 - Java `TagFilterBuilder`: `eq`, `neq`, `lt`, `lteq`, `gt`, `gteq`,
   `betweenAnd`, `notBetweenAnd`, `regExp`, `notRegExp`, `like`, `notLike`, plus
   `and`, `or`, and `not`. Pass the result to the five-argument
   `ITsFileReader.query(..., Filter tagFilter)` overload.
-- Python factories: `tag_eq`, `tag_neq`, `tag_lt`, `tag_lteq`, `tag_gt`,
-  `tag_gteq`, `tag_regexp`, `tag_not_regexp`, `tag_is_null`,
-  `tag_is_not_null`, `tag_between`, and `tag_not_between`. Compose with `&`,
-  `|`, and `~`, then pass `tag_filter=` to `query_table` or
-  `query_table_by_row`.
+- Python `query_table` and `query_table_by_row` accept `tag_filter` and
+  `field_filter` as expressions. Use `col("device") == "dev_a"` or the
+  equivalent `tag_eq("device", "dev_a")`. All existing `tag_*` helpers remain
+  available. Combine comparisons with `&`, `|` and `~` and parenthesize each
+  comparison. Use `is_null()`, `is_not_null()`, `between(lo, hi)` and
+  `not_between(lo, hi)`. Only TAG supports `regexp()` and `not_regexp()`.
+  For example, `field_filter=(col("x") > 0) & col("y").is_not_null()` can
+  filter on `y` even when only `x` is projected. Python accepts bool, signed
+  64-bit integer, float and string literals. The reader converts numeric
+  literals to the column type when binding.
+- C uses `tsfile_expression_create` and `tsfile_expression_between` to build
+  an `ExpressionHandle` without a reader. Set `ExpressionLiteral.type` to
+  `TS_DATATYPE_BOOLEAN`, `TS_DATATYPE_INT64`, `TS_DATATYPE_DOUBLE` or
+  `TS_DATATYPE_STRING` and provide the corresponding union member. Strings
+  require a byte length. The constructors copy the input. On success,
+  `tsfile_expression_and`, `tsfile_expression_or` and `tsfile_expression_not`
+  take ownership of their operands. Pass the roots to
+  `tsfile_query_table_with_filters` or `tsfile_query_table_by_row_with_filters`,
+  using `NULL` for an omitted condition. Queries borrow the roots until return.
+  Free each root with `tsfile_expression_free`. Existing `tsfile_tag_filter_*`
+  functions and `TagFilterHandle` remain available.
 - C++ table queries accept a named `storage::Expression` in each of the
   `tag_filter` and `field_filter` arguments. Omit either with `nullptr`.
-- C wrapper: construct `TagFilterHandle` values with the declared factory and
-  composition functions, pass them to the tag-filter query entry point, and
-  release them with `tsfile_tag_filter_free`.
-
-Do not translate operator names mechanically across bindings: Java additionally
-exposes LIKE, while current C++/Python expose explicit null predicates.
 
 ## C++ table queries
 
@@ -122,8 +132,8 @@ int ret = reader.query("weather", {"temperature"}, start_time, end_time,
 - Java: `java/tsfile/src/main/java/org/apache/tsfile/read/filter/factory/TagFilterBuilder.java`,
   `java/tsfile/src/main/java/org/apache/tsfile/read/v4/ITsFileReader.java`, and
   `java/examples/src/main/java/org/apache/tsfile/v4/TagFilterExample.java`
-- Python: `python/tsfile/tag_filter.py`, `python/tsfile/tsfile_reader.pyx`, and
-  `python/tests/test_tag_filter*.py`
+- Python: `python/tsfile/expression.py`, `python/tsfile/tag_filter.py`,
+  `python/tsfile/tsfile_reader.pyx` and `python/tests/test_table_expressions.py`
 - C/C++: `cpp/src/reader/expression.h`,
   `cpp/src/reader/tsfile_reader.h`, and `cpp/src/cwrapper/tsfile_cwrapper.h`
 - C++ example combining TAG and FIELD expressions: `cpp/examples/cpp_examples/demo_read.cpp`

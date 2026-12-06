@@ -330,9 +330,36 @@ contiguous block groups in parallel, so a full scan issues roughly
 `file_size / (block_size × max_readahead_blocks)` requests with several in
 flight.
 
+## Table expressions
+
+Use `col()` to build an `Expression` before opening a reader. Both
+`query_table` and `query_table_by_row` bind `tag_filter` to device tags and
+`field_filter` to row values. A filter can reference columns omitted from the
+output. Offset and limit count matching rows.
+
+```python
+from tsfile import TsFileReader, col, tag_eq
+
+device = col("device") == "dev_a"  # equivalent to tag_eq("device", "dev_a")
+values = col("value").between(10, 20) & col("quality").is_not_null()
+with TsFileReader("data.tsfile") as reader:
+    with reader.query_table(
+        "sensors", ["value"], tag_filter=device, field_filter=values
+    ) as result:
+        while result.next():
+            print(result.get_value_by_index(1), result.get_value_by_index(2))
+```
+
+Combine parenthesized comparisons with `&`, `|` and `~`. Use `is_null()` or
+`is_not_null()` for missing values. Ranges are inclusive. Regular expressions
+(`regexp`, `not_regexp`) apply to TAG columns only. Existing `tag_eq` and other
+`tag_*` helpers return expressions and can be combined with new conditions.
+Pass `field_filter` by keyword to keep the existing positional arguments
+`tag_filter, batch_size` unchanged.
+
 ## Repeated point queries
 
-A batch query whose tag filter selects exactly one device caches the resolved
+A batch query without a FIELD condition whose TAG filter selects exactly one device caches the resolved
 field columns on the reader. Repeated queries for the same
 (table, tag filter, columns) skip the device and timeseries-index lookup; one
 column is served by `query_prepared`, several aligned columns by

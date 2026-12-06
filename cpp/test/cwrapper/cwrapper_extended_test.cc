@@ -467,6 +467,69 @@ TEST(CWrapperExtendedTest, ReaderQueryTableHandlesOffsetLimitAndRange) {
     std::remove(path.c_str());
 }
 
+TEST(CWrapperExtendedTest, TableQueriesBorrowNamedExpressions) {
+    ExpressionLiteral device{};
+    device.type = TS_DATATYPE_STRING;
+    device.value.string = "devA";
+    device.string_length = 4;
+    ExpressionHandle tag = nullptr;
+    ASSERT_EQ(RET_OK,
+              tsfile_expression_create("TAG", TS_EXPR_EQ, &device, &tag));
+    ExpressionLiteral lower{}, upper{};
+    lower.type = TS_DATATYPE_INT64;
+    lower.value.integer = 1;
+    upper.type = TS_DATATYPE_DOUBLE;
+    upper.value.real = 3.0;
+    ExpressionHandle range = nullptr, missing = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_expression_between("INT32", &lower, &upper, false,
+                                                &range));
+    ASSERT_EQ(RET_OK, tsfile_expression_create("DOUBLE", TS_EXPR_IS_NULL,
+                                               nullptr, &missing));
+    ASSERT_EQ(nullptr, tsfile_expression_or(range, range));
+    ExpressionHandle field = tsfile_expression_or(range, missing);
+    ASSERT_NE(nullptr, field);
+
+    const std::string path = unique_path("cwrapper_expressions");
+    write_table_file(path);
+    ERRNO err = RET_OK;
+    TsFileReader reader = tsfile_reader_new(path.c_str(), &err);
+    ASSERT_EQ(RET_OK, err);
+    CStrArray columns(kTableColumns);
+    ResultSet timed = tsfile_query_table_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 2, 4, 1, -1, tag,
+        field, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ResultSet paged = tsfile_query_table_by_row_with_filters(
+        reader, kTableName, columns.data(), columns.size(), 1, 1, tag, field, 0,
+        &err);
+    ASSERT_EQ(RET_OK, err);
+    tsfile_expression_free(tag);
+    tsfile_expression_free(field);
+
+    const auto by_row = collect_row_identities(paged, &err);
+    ASSERT_EQ(1u, by_row.size());
+    EXPECT_EQ(2, by_row[0].time);
+    const auto by_time = collect_row_identities(timed, &err);
+    ASSERT_EQ(2u, by_time.size());
+    EXPECT_EQ(3, by_time[0].time);
+    EXPECT_EQ(4, by_time[1].time);
+    free_tsfile_result_set(&timed);
+    free_tsfile_result_set(&paged);
+    tsfile_reader_close(reader);
+    std::remove(path.c_str());
+}
+
+TEST(CWrapperExtendedTest, InvalidExpressionArgumentsClearOutput) {
+    ExpressionHandle out = nullptr;
+    ASSERT_EQ(RET_OK, tsfile_expression_create("v", TS_EXPR_IS_NOT_NULL,
+                                               nullptr, &out));
+    ExpressionHandle saved = out;
+    EXPECT_NE(RET_OK, tsfile_expression_create("v", TS_EXPR_EQ, nullptr, &out));
+    EXPECT_EQ(nullptr, out);
+    EXPECT_EQ(nullptr, tsfile_expression_and(saved, nullptr));
+    tsfile_expression_free(saved);
+}
+
 TEST(CWrapperExtendedTest, TagFilterCombinations) {
     const std::string path = unique_path("cwrapper_ext_tag");
     write_table_file(path);
