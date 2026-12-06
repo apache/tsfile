@@ -126,6 +126,7 @@ enum class ValueProfile {
     RUNS,
     STRINGS,
     DICT_HIGH,
+    UNICODE_TAGS,
     BLOB
 };
 
@@ -167,6 +168,8 @@ const char* ProfileName(ValueProfile profile) {
             return "STRINGS";
         case ValueProfile::DICT_HIGH:
             return "DICT_HIGH";
+        case ValueProfile::UNICODE_TAGS:
+            return "UNICODE_TAGS";
         case ValueProfile::BLOB:
             return "BLOB";
     }
@@ -738,6 +741,7 @@ bool ParseProfile(const std::string& value, ValueProfile& out) {
         ValueProfile::SPRINTZ_WIDE, ValueProfile::RLE_OVERFLOW,
         ValueProfile::RUNS,         ValueProfile::STRINGS,
         ValueProfile::DICT_HIGH,    ValueProfile::BLOB,
+        ValueProfile::UNICODE_TAGS,
     };
     for (ValueProfile profile : kProfiles) {
         if (upper == ProfileName(profile)) {
@@ -1263,6 +1267,17 @@ std::string DeviceId(int device) {
     return std::string(kDevicePrefix) + std::to_string(device);
 }
 
+std::string TableTag(const FixtureCase& fixture_case, int device) {
+    if (fixture_case.profile != ValueProfile::UNICODE_TAGS) {
+        return DeviceId(device);
+    }
+    // The last two keys are in Java UTF-16 order, reversed in UTF-8.
+    if (device == fixture_case.devices - 2) return "\U0001F600";
+    if (device == fixture_case.devices - 1) return "\uFF21";
+    // Keep the ASCII prefix in lexical order even past device 9.
+    return DeviceId(1000 + device);
+}
+
 TableSchema* CreateTableSchema(const FixtureCase& fixture_case) {
     std::vector<MeasurementSchema*> measurement_schemas;
     std::vector<ColumnCategory> column_categories;
@@ -1337,8 +1352,9 @@ Tablet CreateTablet(TableSchema* table_schema, const FixtureCase& fixture_case,
     uint32_t index = 0;
     for (int row = start; row < end; row++, index++) {
         EXPECT_EQ(E_OK, tablet.add_timestamp(index, TimeOf(fixture_case, row)));
-        EXPECT_EQ(E_OK, tablet.add_value(index, kTagColumn,
-                                         common::String(DeviceId(device))));
+        EXPECT_EQ(E_OK, tablet.add_value(
+                            index, kTagColumn,
+                            common::String(TableTag(fixture_case, device))));
         if (!IsNull(fixture_case, row)) {
             AddTabletValue(tablet, fixture_case, index, row);
         }
@@ -1490,17 +1506,11 @@ void AssertOnWireCodec(const std::string& directory,
 
     std::vector<std::shared_ptr<IDeviceID>> devices;
     if (fixture_case.model == Model::TABLE) {
-        MetaIndexNode* table_root = nullptr;
-        ASSERT_EQ(E_OK, tsfile_meta->get_table_metaindex_node(kTableName,
-                                                              table_root));
-        ASSERT_NE(nullptr, table_root);
-        for (const std::shared_ptr<IMetaIndexEntry>& entry :
-             table_root->children_) {
-            std::shared_ptr<IDeviceID> device_id = entry->get_device_id();
-            if (device_id != nullptr) {
-                devices.push_back(device_id);
-            }
-        }
+        // Internal nodes contain only the first key of each subtree.
+        TsFileReader reader;
+        ASSERT_EQ(E_OK, reader.open(path));
+        ASSERT_EQ(E_OK, reader.get_all_devices(kTableName, devices));
+        ASSERT_EQ(E_OK, reader.close());
     } else {
         for (int device = 0; device < fixture_case.devices; device++) {
             devices.push_back(
@@ -1735,7 +1745,7 @@ void ValidateTableRange(const std::string& directory,
         if (!tag_verified) {
             common::String* tag = owned_result->get_value<common::String*>(2);
             ASSERT_NE(nullptr, tag);
-            EXPECT_EQ(DeviceId(device), StringOf(tag));
+            EXPECT_EQ(TableTag(fixture_case, device), StringOf(tag));
             tag_verified = true;
         }
 
@@ -1763,6 +1773,36 @@ void ValidateTableRange(const std::string& directory,
     EXPECT_EQ(fixture_case.devices, device);
     EXPECT_EQ(fixture_case.devices * range_len, total_rows);
     owned_result.reset();
+    ASSERT_EQ(E_OK, reader.close());
+}
+
+// A full scan alone does not exercise the single-TAG equality fast path.
+void ValidateUnicodeTagLookups(const std::string& directory,
+                               const FixtureCase& fixture_case) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(JoinPath(directory, fixture_case.FileName())));
+    for (const char* tag : {"\U0001F600", "\uFF21", "\U0001F601"}) {
+        SCOPED_TRACE(tag);
+        auto filter = Expression::compare(kTagColumn, Expression::CompareOp::EQ,
+                                          Expression::Literal::string(tag));
+        ResultSet* raw = nullptr;
+        ASSERT_EQ(E_OK,
+                  reader.queryByRow(kTableName, {kTagColumn, kValueColumn}, 0,
+                                    -1, raw, filter.get()));
+        std::unique_ptr<ResultSet> rows(raw);
+        ASSERT_NE(nullptr, rows);
+        int count = 0;
+        bool next = false;
+        for (;;) {
+            ASSERT_EQ(E_OK, rows->next(next));
+            if (!next) break;
+            ASSERT_LT(count, fixture_case.row_count);
+            EXPECT_EQ(tag, StringOf(rows->get_value<common::String*>(2)));
+            ExpectTableValue(fixture_case, count++, rows.get());
+        }
+        EXPECT_EQ(std::string(tag) == "\U0001F601" ? 0 : fixture_case.row_count,
+                  count);
+    }
     ASSERT_EQ(E_OK, reader.close());
 }
 
@@ -1829,6 +1869,10 @@ void ValidateTreeRange(const std::string& directory,
 void ValidateFixture(const std::string& directory,
                      const FixtureCase& fixture_case) {
     SCOPED_TRACE(fixture_case.Describe());
+    if (fixture_case.profile == ValueProfile::UNICODE_TAGS) {
+        ASSERT_NO_FATAL_FAILURE(
+            ValidateUnicodeTagLookups(directory, fixture_case));
+    }
     for (const Range& range : QueryRanges(fixture_case)) {
         if (fixture_case.model == Model::TABLE) {
             ValidateTableRange(directory, fixture_case, range, false);

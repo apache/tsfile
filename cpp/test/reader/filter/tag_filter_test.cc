@@ -81,6 +81,19 @@ class TagFilterTest : public ::testing::Test {
     TableSchema* schema_ = nullptr;
 };
 
+TEST_F(TagFilterTest, UnicodeRangesFollowJavaStringOrder) {
+    auto emoji = Literal::string("\U0001F600");
+    auto full_width = Literal::string("\uFF21");
+    std::string tag = "\U0001F601";
+    std::vector<std::string*> segments{nullptr, &tag};
+    EXPECT_TRUE(
+        bind(E::compare("name", Op::LT, full_width))->matches(segments));
+    EXPECT_TRUE(bind(E::compare("name", Op::GT, emoji))->matches(segments));
+    EXPECT_TRUE(bind(E::between("name", emoji, full_width))->matches(segments));
+    EXPECT_FALSE(
+        bind(E::between("name", emoji, full_width, true))->matches(segments));
+}
+
 // Equality filter
 TEST_F(TagFilterTest, TagEqFilter) {
     auto filter = bind(E::compare("name", Op::EQ, Literal::string("john")));

@@ -21,6 +21,7 @@
 
 #include <algorithm>
 
+#include "common/tag_order.h"
 #include "reader/filter/bind_expression.h"
 
 namespace storage {
@@ -101,10 +102,15 @@ bool TagFilter::matches(const std::vector<std::string*>& segments) const {
     if (type_ == IS_NULL) return value == nullptr;
     if (type_ == IS_NOT_NULL) return value != nullptr;
     if (!value) return false;
-    if (type_ == COMPARISON)
-        return Expression::compare_values(*value, value_, comparison_);
+    if (type_ == COMPARISON) {
+        if (comparison_ == Expression::CompareOp::EQ) return *value == value_;
+        if (comparison_ == Expression::CompareOp::NE) return *value != value_;
+        return Expression::compare_values(compare_tag_values(*value, value_), 0,
+                                          comparison_);
+    }
     if (type_ == BETWEEN || type_ == NOT_BETWEEN)
-        return (value_ <= *value && *value <= upper_) == (type_ == BETWEEN);
+        return (compare_tag_values(value_, *value) <= 0 &&
+                compare_tag_values(*value, upper_) <= 0) == (type_ == BETWEEN);
     if (!pattern_) return false;
     try {
         return std::regex_search(*value, *pattern_) == (type_ == REGEXP);
