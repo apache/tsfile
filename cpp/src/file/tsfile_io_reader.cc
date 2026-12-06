@@ -342,7 +342,7 @@ int TsFileIOReader::alloc_multi_ssi(
     std::shared_ptr<IDeviceID> device_id,
     const std::vector<std::string>& measurement_names,
     TsFileSeriesScanIterator*& ssi, common::PageArena& pa, Filter* time_filter,
-    AlignedFieldFilter* field_filter) {
+    const FieldFilter* field_filter) {
     int ret = E_OK;
     if (RET_FAIL(load_tsfile_meta_if_necessary())) return ret;
 

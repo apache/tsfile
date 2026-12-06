@@ -483,6 +483,10 @@ TEST(CWrapperExtendedTest, TagFilterCombinations) {
         tsfile_tag_filter_eq(reader, kTableName, "TAG", "devB");
     ASSERT_NE(nullptr, dev_a);
     ASSERT_NE(nullptr, dev_b);
+    EXPECT_EQ(nullptr, tsfile_tag_filter_and(dev_a, dev_a));
+    EXPECT_EQ(nullptr, tsfile_tag_filter_or(dev_b, dev_b));
+    EXPECT_EQ(nullptr, tsfile_tag_filter_and(dev_a, nullptr));
+    EXPECT_EQ(nullptr, tsfile_tag_filter_or(nullptr, dev_b));
     TagFilterHandle both = tsfile_tag_filter_and(dev_a, dev_b);
     ASSERT_NE(nullptr, both);
     ResultSet and_result = tsfile_query_table_with_tag_filter(
@@ -505,9 +509,9 @@ TEST(CWrapperExtendedTest, TagFilterCombinations) {
         &err);
     ASSERT_EQ(RET_OK, err);
     ASSERT_NE(nullptr, or_result);
+    tsfile_tag_filter_free(either);
     EXPECT_EQ(10, count_result_rows(or_result, &err));
     free_tsfile_result_set(&or_result);
-    tsfile_tag_filter_free(either);
 
     dev_a = tsfile_tag_filter_eq(reader, kTableName, "TAG", "devA");
     ASSERT_NE(nullptr, dev_a);

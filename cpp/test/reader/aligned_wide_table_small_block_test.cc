@@ -28,9 +28,8 @@
 #include "common/config/config.h"
 #include "common/record.h"
 #include "common/tablet.h"
-#include "file/local_random_access_read_file.h"
 #include "file/write_file.h"
-#include "reader/table_query_executor.h"
+#include "reader/tsfile_reader.h"
 #include "writer/tsfile_table_writer.h"
 
 #ifdef _WIN32
@@ -135,18 +134,17 @@ class AlignedWideTableSmallBlockTest : public ::testing::Test {
 // empty successful blocks forever (which hung the first next()).
 TEST_F(AlignedWideTableSmallBlockTest, UnusableCapacityReportsError) {
     write_wide_table();
-    LocalRandomAccessReadFile file;
-    ASSERT_EQ(file.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, /*batch_size=*/16);
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(filename_), E_OK);
     ResultSet* result = nullptr;
-    int ret = executor.query("t", wide_columns(), nullptr, nullptr, nullptr, 0,
-                             -1, result);
+    int ret = reader.queryByRow("t", wide_columns(), 0, -1, result, nullptr,
+                                nullptr, /*batch_size=*/16);
     if (ret == E_OK) {
         ASSERT_NE(result, nullptr);
         bool next = false;
         ret = result->next(next);
         EXPECT_FALSE(next);
-        executor.destroy_query_data_set(result);
+        reader.destroy_query_data_set(result);
     }
     EXPECT_EQ(ret, E_INVALID_ARG);
 }
