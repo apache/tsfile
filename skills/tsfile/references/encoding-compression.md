@@ -65,6 +65,10 @@ The C++ SPRINTZ decoders implement batched `skip_int32`, `skip_int64`,
 per-value read calls, retaining the scalar path's return codes, skipped counts,
 and position for subsequent reads. The on-disk representation is unchanged.
 
+`TS_2DIFF` encodes and reconstructs integer differences modulo 2^32 or 2^64,
+according to the integer block width. This also applies to integer blocks
+inside floating-point pages.
+
 `CompressorFactory::alloc_compressor` always supports `UNCOMPRESSED`; `SNAPPY`,
 `GZIP`, `LZO`, `LZ4`, `ZSTD`, and `LZMA2` require their corresponding compile
 definitions. LZMA2 is opt-in (`ENABLE_LZMA2=ON`); check the target build rather
