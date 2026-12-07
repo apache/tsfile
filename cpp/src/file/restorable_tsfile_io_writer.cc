@@ -260,9 +260,9 @@ static int recover_chunk_statistic(
     }
     if (ret != common::E_OK || ph.compressed_size_ == 0 ||
         bs.remaining_size() < ph.compressed_size_) {
-        // Malformed/incomplete page: refuse for a completed-file append,
-        // keep the original salvage behavior otherwise.
-        return strict ? common::E_TSFILE_CORRUPTED : E_OK;
+        // Malformed/incomplete page in this chunk is treated as corrupted
+        // data, matching the pre-existing recovery behavior.
+        return common::E_TSFILE_CORRUPTED;
     }
     const char* compressed_ptr =
         chunk_data + (data_size - static_cast<int32_t>(bs.remaining_size()));
