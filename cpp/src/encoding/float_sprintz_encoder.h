@@ -77,6 +77,10 @@ class FloatSprintzEncoder : public SprintzEncoder {
         values_.push_back(value);
 
         if (values_.size() == (size_t)block_size_ + 1) {
+            // Seed prediction with the same NaN representation bit_pack()
+            // writes.
+            values_[0] = common::int_to_float(
+                common::float_to_int_canonical(values_[0]));
             fire_pred_.reset();
             for (int i = 1; i <= block_size_; ++i) {
                 convert_buffer_[i - 1] = predict(values_[i], values_[i - 1]);

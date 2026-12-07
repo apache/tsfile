@@ -185,11 +185,12 @@ class DoubleSprintzDecoder : public SprintzDecoder {
                                      : static_cast<int64_t>(v / 2 + 1);
         }
 
+        const int64_t base_bits =
+            common::double_to_long_canonical(current_buffer_[0]);
         if (predict_scheme_ == "delta") {
-            uint64_t prev_bits;
-            std::memcpy(&prev_bits, &current_buffer_[0], sizeof(prev_bits));
-            int64_t corrected0 = static_cast<int64_t>(
-                static_cast<uint64_t>(convert_buffer_[0]) + prev_bits);
+            int64_t corrected0 =
+                static_cast<int64_t>(static_cast<uint64_t>(convert_buffer_[0]) +
+                                     static_cast<uint64_t>(base_bits));
             convert_buffer_[0] = corrected0;
             double d0;
             std::memcpy(&d0, &corrected0, sizeof(corrected0));
@@ -207,9 +208,7 @@ class DoubleSprintzDecoder : public SprintzDecoder {
 
         } else if (predict_scheme_ == "fire") {
             fire_pred_.reset();
-            uint64_t prev_bits;
-            std::memcpy(&prev_bits, &current_buffer_[0], sizeof(prev_bits));
-            int64_t p = fire_pred_.predict(prev_bits);
+            int64_t p = fire_pred_.predict(base_bits);
             int64_t e0 = convert_buffer_[0];
             int64_t corrected0 = static_cast<int64_t>(
                 static_cast<uint64_t>(p) + static_cast<uint64_t>(e0));
@@ -217,7 +216,7 @@ class DoubleSprintzDecoder : public SprintzDecoder {
             double d0;
             std::memcpy(&d0, &corrected0, sizeof(corrected0));
             current_buffer_[1] = d0;
-            fire_pred_.train(prev_bits, corrected0, e0);
+            fire_pred_.train(base_bits, corrected0, e0);
 
             for (int i = 1; i < block_size_; ++i) {
                 uint64_t prev_bits_i;

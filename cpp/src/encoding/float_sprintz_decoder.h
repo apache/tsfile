@@ -188,13 +188,14 @@ class FloatSprintzDecoder : public SprintzDecoder {
                                      : static_cast<int32_t>(v / 2 + 1);
         }
 
+        const int32_t base_bits =
+            common::float_to_int_canonical(current_buffer_[0]);
         if (predict_scheme_ == "delta") {
-            uint32_t prev_bits;
-            std::memcpy(&prev_bits, &current_buffer_[0], sizeof(prev_bits));
             // Java: convertBuffer[0] = convertBuffer[0] +
             // Float.floatToIntBits(preValue);
-            int32_t corrected0 = static_cast<int32_t>(
-                static_cast<uint32_t>(convert_buffer_[0]) + prev_bits);
+            int32_t corrected0 =
+                static_cast<int32_t>(static_cast<uint32_t>(convert_buffer_[0]) +
+                                     static_cast<uint32_t>(base_bits));
             convert_buffer_[0] = corrected0;
             // Java: currentBuffer[1] = Float.intBitsToFloat(convertBuffer[0]);
             float f0;
@@ -214,10 +215,8 @@ class FloatSprintzDecoder : public SprintzDecoder {
 
         } else if (predict_scheme_ == "fire") {
             fire_pred_.reset();
-            uint32_t prev_bits;
-            std::memcpy(&prev_bits, &current_buffer_[0], sizeof(prev_bits));
             // Java: int p = firePred.predict(Float.floatToIntBits(preValue));
-            int32_t p = fire_pred_.predict(prev_bits);
+            int32_t p = fire_pred_.predict(base_bits);
             int32_t e0 = convert_buffer_[0];
             int32_t corrected0 = static_cast<int32_t>(
                 static_cast<uint32_t>(p) + static_cast<uint32_t>(e0));
@@ -227,7 +226,7 @@ class FloatSprintzDecoder : public SprintzDecoder {
             current_buffer_[1] = f0;
             // Java: firePred.train(Float.floatToIntBits(preValue),
             // convertBuffer[0], e);
-            fire_pred_.train(prev_bits, corrected0, e0);
+            fire_pred_.train(base_bits, corrected0, e0);
 
             for (int i = 1; i < block_size_; ++i) {
                 uint32_t prev_bits_i;

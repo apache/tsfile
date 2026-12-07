@@ -100,7 +100,7 @@ wrote it.
 | `ts2diff_mpn0` | Same values written with an explicit `max_point_number=0` property (Java only; the C++ writer has no property path). |
 | `rle_overflow` | FLOAT/DOUBLE RLE with 8-value runs in 64-row pages: ordinary scaled values, scaled overflow only, mixed scaled/unscaled/raw IEEE values (NaN, infinities and finite extremes), then ordinary values again and a single-row final page. |
 | `sprintz` | Predictor-friendly values well inside the SPRINTZ FIRE predictor's ordinary range. |
-| `sprintz_wide` | Full-range INT32/INT64 values, including `0 -> INT_MIN`, whose residual is the single value the ZigZag mapping represents with its `0xFF..FF` sentinel, and residuals that need the full 32/64-bit width. FLOAT/DOUBLE fixtures put mixed signs, finite extremes, subnormals and signed zeros in complete nine-value blocks. |
+| `sprintz_wide` | Full-range INT32/INT64 values, including `0 -> INT_MIN`, whose residual is the single value the ZigZag mapping represents with its `0xFF..FF` sentinel, and residuals that need the full 32/64-bit width. FLOAT/DOUBLE fixtures put mixed signs, finite extremes, subnormals and signed zeros in complete nine-value blocks. Two more blocks start with a negative NaN and a positive NaN with a nonzero payload, followed by finite values. |
 | `runs` | Long runs for RLE encodings. |
 | `strings` | Empty string, embedded NUL, multi-byte UTF-8, repeated values, long values. |
 | `dict_high` | One distinct string per row to stress dictionary growth. |

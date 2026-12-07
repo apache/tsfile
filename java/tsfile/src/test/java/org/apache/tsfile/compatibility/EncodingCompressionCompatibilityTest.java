@@ -1059,7 +1059,7 @@ public class EncodingCompressionCompatibilityTest {
     0x3ff8000000000000L
   };
 
-  // Two complete blocks. The second starts with the minimum signed residual after FIRE resets.
+  // Four complete blocks exercise the first prediction after each reset.
   private static final float[] SPRINTZ_WIDE_FLOAT_VALUES = {
     -4.5f,
     -3.5f,
@@ -1078,7 +1078,25 @@ public class EncodingCompressionCompatibilityTest {
     Float.MIN_VALUE,
     -0.0f,
     0.0f,
-    0.0f
+    0.0f,
+    Float.intBitsToFloat(0xffc00000),
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    Float.intBitsToFloat(0x7fc00001),
+    1,
+    -3,
+    2,
+    4,
+    -1,
+    1,
+    0,
+    2
   };
 
   private static final double[] SPRINTZ_WIDE_DOUBLE_VALUES = {
@@ -1099,7 +1117,25 @@ public class EncodingCompressionCompatibilityTest {
     Double.MIN_VALUE,
     -0.0,
     0.0,
-    0.0
+    0.0,
+    Double.longBitsToDouble(0xfff8000000000000L),
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    Double.longBitsToDouble(0x7ff8000000000001L),
+    1,
+    -3,
+    2,
+    4,
+    -1,
+    1,
+    0,
+    2
   };
 
   private static final LocalDate[] DATE_VALUES = {
