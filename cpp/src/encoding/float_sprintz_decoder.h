@@ -180,17 +180,22 @@ class FloatSprintzDecoder : public SprintzDecoder {
     int recalculate() override {
         int ret = common::E_OK;
         for (int i = 0; i < block_size_; ++i) {
-            int32_t v = convert_buffer_[i];
-            convert_buffer_[i] = (v % 2 == 0) ? -v / 2 : (v + 1) / 2;
+            // Mapped residuals use the full unsigned range; undo the
+            // mapping without signed overflow.
+            uint32_t v = static_cast<uint32_t>(convert_buffer_[i]);
+            convert_buffer_[i] = (v % 2 == 0)
+                                     ? static_cast<int32_t>(uint32_t(0) - v / 2)
+                                     : static_cast<int32_t>(v / 2 + 1);
         }
 
+        const int32_t base_bits =
+            common::float_to_int_canonical(current_buffer_[0]);
         if (predict_scheme_ == "delta") {
-            uint32_t prev_bits;
-            std::memcpy(&prev_bits, &current_buffer_[0], sizeof(prev_bits));
             // Java: convertBuffer[0] = convertBuffer[0] +
             // Float.floatToIntBits(preValue);
             int32_t corrected0 =
-                convert_buffer_[0] + static_cast<int32_t>(prev_bits);
+                static_cast<int32_t>(static_cast<uint32_t>(convert_buffer_[0]) +
+                                     static_cast<uint32_t>(base_bits));
             convert_buffer_[0] = corrected0;
             // Java: currentBuffer[1] = Float.intBitsToFloat(convertBuffer[0]);
             float f0;
@@ -199,7 +204,9 @@ class FloatSprintzDecoder : public SprintzDecoder {
 
             for (int i = 1; i < block_size_; ++i) {
                 // Java: convertBuffer[i] += convertBuffer[i - 1];
-                convert_buffer_[i] += convert_buffer_[i - 1];
+                convert_buffer_[i] = static_cast<int32_t>(
+                    static_cast<uint32_t>(convert_buffer_[i]) +
+                    static_cast<uint32_t>(convert_buffer_[i - 1]));
                 int32_t bits = convert_buffer_[i];
                 float fi;
                 std::memcpy(&fi, &bits, sizeof(bits));
@@ -208,19 +215,18 @@ class FloatSprintzDecoder : public SprintzDecoder {
 
         } else if (predict_scheme_ == "fire") {
             fire_pred_.reset();
-            uint32_t prev_bits;
-            std::memcpy(&prev_bits, &current_buffer_[0], sizeof(prev_bits));
             // Java: int p = firePred.predict(Float.floatToIntBits(preValue));
-            int32_t p = fire_pred_.predict(prev_bits);
+            int32_t p = fire_pred_.predict(base_bits);
             int32_t e0 = convert_buffer_[0];
-            int32_t corrected0 = p + e0;
+            int32_t corrected0 = static_cast<int32_t>(
+                static_cast<uint32_t>(p) + static_cast<uint32_t>(e0));
             convert_buffer_[0] = corrected0;
             float f0;
             std::memcpy(&f0, &corrected0, sizeof(corrected0));
             current_buffer_[1] = f0;
             // Java: firePred.train(Float.floatToIntBits(preValue),
             // convertBuffer[0], e);
-            fire_pred_.train(prev_bits, corrected0, e0);
+            fire_pred_.train(base_bits, corrected0, e0);
 
             for (int i = 1; i < block_size_; ++i) {
                 uint32_t prev_bits_i;
@@ -228,7 +234,8 @@ class FloatSprintzDecoder : public SprintzDecoder {
                             sizeof(prev_bits_i));
                 int32_t err = convert_buffer_[i];
                 int32_t pred = fire_pred_.predict(prev_bits_i);
-                int32_t corrected = pred + err;
+                int32_t corrected = static_cast<int32_t>(
+                    static_cast<uint32_t>(pred) + static_cast<uint32_t>(err));
                 convert_buffer_[i] = corrected;
                 float fi;
                 std::memcpy(&fi, &corrected, sizeof(corrected));

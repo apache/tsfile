@@ -1059,6 +1059,85 @@ public class EncodingCompressionCompatibilityTest {
     0x3ff8000000000000L
   };
 
+  // Four complete blocks exercise the first prediction after each reset.
+  private static final float[] SPRINTZ_WIDE_FLOAT_VALUES = {
+    -4.5f,
+    -3.5f,
+    -2.5f,
+    -1.5f,
+    0.5f,
+    1.5f,
+    2.5f,
+    3.5f,
+    4.5f,
+    -1,
+    1,
+    -Float.MAX_VALUE,
+    Float.MAX_VALUE,
+    -Float.MIN_VALUE,
+    Float.MIN_VALUE,
+    -0.0f,
+    0.0f,
+    0.0f,
+    Float.intBitsToFloat(0xffc00000),
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    Float.intBitsToFloat(0x7fc00001),
+    1,
+    -3,
+    2,
+    4,
+    -1,
+    1,
+    0,
+    2
+  };
+
+  private static final double[] SPRINTZ_WIDE_DOUBLE_VALUES = {
+    -4.5,
+    -3.5,
+    -2.5,
+    -1.5,
+    0.5,
+    1.5,
+    2.5,
+    3.5,
+    4.5,
+    -1,
+    1,
+    -Double.MAX_VALUE,
+    Double.MAX_VALUE,
+    -Double.MIN_VALUE,
+    Double.MIN_VALUE,
+    -0.0,
+    0.0,
+    0.0,
+    Double.longBitsToDouble(0xfff8000000000000L),
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    Double.longBitsToDouble(0x7ff8000000000001L),
+    1,
+    -3,
+    2,
+    4,
+    -1,
+    1,
+    0,
+    2
+  };
+
   private static final LocalDate[] DATE_VALUES = {
     LocalDate.of(1970, 1, 1),
     LocalDate.of(1999, 12, 31),
@@ -1213,6 +1292,8 @@ public class EncodingCompressionCompatibilityTest {
         return (float) ((row / 256) % 4 - 1);
       case SPRINTZ:
         return Float.intBitsToFloat(SPRINTZ_FLOAT_BITS[row % SPRINTZ_FLOAT_BITS.length]);
+      case SPRINTZ_WIDE:
+        return SPRINTZ_WIDE_FLOAT_VALUES[row % SPRINTZ_WIDE_FLOAT_VALUES.length];
       default:
         return Float.intBitsToFloat(FLOAT_BITS[row % FLOAT_BITS.length]);
     }
@@ -1229,6 +1310,8 @@ public class EncodingCompressionCompatibilityTest {
         return (double) ((row / 256) % 4 - 1);
       case SPRINTZ:
         return Double.longBitsToDouble(SPRINTZ_DOUBLE_BITS[row % SPRINTZ_DOUBLE_BITS.length]);
+      case SPRINTZ_WIDE:
+        return SPRINTZ_WIDE_DOUBLE_VALUES[row % SPRINTZ_WIDE_DOUBLE_VALUES.length];
       default:
         return Double.longBitsToDouble(DOUBLE_BITS[row % DOUBLE_BITS.length]);
     }

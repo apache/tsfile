@@ -68,6 +68,22 @@ public abstract class SprintzEncoder extends Encoder {
     groupNum = 0;
   }
 
+  // The minimum signed residual uses the only unused code (all ones).
+  // Doubling it would wrap to zero and collide with a zero residual.
+  static int encodeResidual(int residual) {
+    if (residual == Integer.MIN_VALUE) {
+      return -1;
+    }
+    return residual <= 0 ? -2 * residual : 2 * residual - 1;
+  }
+
+  static long encodeResidual(long residual) {
+    if (residual == Long.MIN_VALUE) {
+      return -1L;
+    }
+    return residual <= 0 ? -2 * residual : 2 * residual - 1;
+  }
+
   protected void writeBigEndian(long value, int length) {
     for (int byteIndex = length - 1; byteIndex >= 0; byteIndex--) {
       serializedValueBytes[byteIndex] = (byte) value;

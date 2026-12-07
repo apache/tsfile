@@ -568,6 +568,52 @@ int32_t DateValue(const FixtureCase& fixture_case, int row) {
     return kDateValues[static_cast<size_t>(row) % count];
 }
 
+// Four complete blocks. Keep the block bases and following values in sync
+// with the Java fixture to test prediction after each reset.
+template <typename T>
+T SprintzWideFloatingValue(int row, T negative_nan, T payload_nan) {
+    const T values[] = {
+        -4.5,
+        -3.5,
+        -2.5,
+        -1.5,
+        0.5,
+        1.5,
+        2.5,
+        3.5,
+        4.5,
+        -1,
+        1,
+        -std::numeric_limits<T>::max(),
+        std::numeric_limits<T>::max(),
+        -std::numeric_limits<T>::denorm_min(),
+        std::numeric_limits<T>::denorm_min(),
+        -0.0,
+        0.0,
+        0.0,
+        negative_nan,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        payload_nan,
+        1,
+        -3,
+        2,
+        4,
+        -1,
+        1,
+        0,
+        2,
+    };
+    return values[static_cast<size_t>(row) %
+                  (sizeof(values) / sizeof(values[0]))];
+}
+
 float FloatValue(const FixtureCase& fixture_case, int row) {
     switch (fixture_case.profile) {
         case ValueProfile::RLE_OVERFLOW:
@@ -579,6 +625,9 @@ float FloatValue(const FixtureCase& fixture_case, int row) {
             return static_cast<float>((row / 256) % 4 - 1);
         case ValueProfile::SPRINTZ:
             return BitsToFloat(FloatBitsAt(kSprintzFloatBits, row));
+        case ValueProfile::SPRINTZ_WIDE:
+            return SprintzWideFloatingValue(row, BitsToFloat(0xffc00000U),
+                                            BitsToFloat(0x7fc00001U));
         default:
             return BitsToFloat(FloatBitsAt(kFloatBits, row));
     }
@@ -595,6 +644,10 @@ double DoubleValue(const FixtureCase& fixture_case, int row) {
             return static_cast<double>((row / 256) % 4 - 1);
         case ValueProfile::SPRINTZ:
             return BitsToDouble(DoubleBitsAt(kSprintzDoubleBits, row));
+        case ValueProfile::SPRINTZ_WIDE:
+            return SprintzWideFloatingValue(
+                row, BitsToDouble(UINT64_C(0xfff8000000000000)),
+                BitsToDouble(UINT64_C(0x7ff8000000000001)));
         default:
             return BitsToDouble(DoubleBitsAt(kDoubleBits, row));
     }
@@ -1582,6 +1635,20 @@ std::string StringOf(const common::String* value) {
     return std::string(value->buf_, value->len_);
 }
 
+template <typename T, typename Bits>
+void ExpectFloatingValue(const FixtureCase& fixture_case, T expected, T actual,
+                         Bits bits) {
+    if (fixture_case.profile == ValueProfile::SPRINTZ_WIDE &&
+        std::isnan(expected)) {
+        // Java preserves the NaN base in its header; C++ writes a canonical
+        // NaN.
+        EXPECT_TRUE(bits(actual) == bits(expected) ||
+                    bits(actual) == bits(std::numeric_limits<T>::quiet_NaN()));
+    } else {
+        EXPECT_EQ(bits(expected), bits(actual));
+    }
+}
+
 // Verifies one value cell of a TableResultSet against the fixture's expected
 // value.  Primitive types use the direct buffer accessors (get_*_at), which
 // read straight from the column vector without materializing a RowRecord/Field
@@ -1607,12 +1674,14 @@ void ExpectTableValue(const FixtureCase& fixture_case, int row,
                       result_set->get_int64_at(3));
             break;
         case FLOAT:
-            EXPECT_EQ(FloatBits(ExpectedFloatValue(fixture_case, row)),
-                      FloatBits(result_set->get_float_at(3)));
+            ExpectFloatingValue(fixture_case,
+                                ExpectedFloatValue(fixture_case, row),
+                                result_set->get_float_at(3), FloatBits);
             break;
         case DOUBLE:
-            EXPECT_EQ(DoubleBits(ExpectedDoubleValue(fixture_case, row)),
-                      DoubleBits(result_set->get_double_at(3)));
+            ExpectFloatingValue(fixture_case,
+                                ExpectedDoubleValue(fixture_case, row),
+                                result_set->get_double_at(3), DoubleBits);
             break;
         case TEXT:
         case STRING:
@@ -1649,12 +1718,14 @@ void ExpectFieldValue(const FixtureCase& fixture_case, int row, Field* field) {
                       field->get_value<int64_t>());
             break;
         case FLOAT:
-            EXPECT_EQ(FloatBits(ExpectedFloatValue(fixture_case, row)),
-                      FloatBits(field->get_value<float>()));
+            ExpectFloatingValue(fixture_case,
+                                ExpectedFloatValue(fixture_case, row),
+                                field->get_value<float>(), FloatBits);
             break;
         case DOUBLE:
-            EXPECT_EQ(DoubleBits(ExpectedDoubleValue(fixture_case, row)),
-                      DoubleBits(field->get_value<double>()));
+            ExpectFloatingValue(fixture_case,
+                                ExpectedDoubleValue(fixture_case, row),
+                                field->get_value<double>(), DoubleBits);
             break;
         case TEXT:
         case STRING:

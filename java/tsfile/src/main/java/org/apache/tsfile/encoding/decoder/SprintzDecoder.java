@@ -48,6 +48,15 @@ public abstract class SprintzDecoder extends Decoder {
     currentCount = 0;
   }
 
+  // The packed code is unsigned, including the all-ones code for MIN_VALUE.
+  static int decodeResidual(int code) {
+    return (code & 1) == 0 ? -(code >>> 1) : (code >>> 1) + 1;
+  }
+
+  static long decodeResidual(long code) {
+    return (code & 1) == 0 ? -(code >>> 1) : (code >>> 1) + 1;
+  }
+
   protected abstract void decodeBlock(ByteBuffer in) throws IOException;
 
   protected abstract void recalculate();
