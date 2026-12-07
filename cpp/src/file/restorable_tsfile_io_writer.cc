@@ -655,6 +655,9 @@ int RestorableTsFileIOWriter::adopt_recovered_file(
 
 int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
                                          CheckMode mode) {
+    // A reused instance must not carry the previous file's properties.
+    recovered_properties_.clear();
+
     SelfCheckReader reader;
     // Use a separate read-only handle for self-check: on Windows, sharing the
     // O_RDWR fd can cause stale/cached reads when detecting a complete file.

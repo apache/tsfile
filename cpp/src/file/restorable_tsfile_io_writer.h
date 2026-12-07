@@ -56,6 +56,13 @@ constexpr int64_t TSFILE_CHECK_INCOMPATIBLE = -2;
  *
  * Uses standard C++11 and avoids memory leaks via RAII and smart pointers.
  */
+/**
+ * Recover or open a TsFile for append.
+ *
+ * `close()` here only releases resources; it does not regenerate the metadata
+ * tail. After a successful append-open, callers must initialize and close a
+ * higher-level writer (TsFileWriter/TsFileTableWriter) so the footer is written.
+ */
 class RestorableTsFileIOWriter : public TsFileIOWriter {
    public:
     RestorableTsFileIOWriter();
