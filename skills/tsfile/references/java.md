@@ -43,8 +43,9 @@ source lines.
 ## Table-Model Read
 
 After a table query's `ResultSet.next()` returns `true`, the timestamp is
-available at column 1. Both `isNull(1)` and `isNull("Time")` return `false`
-for that row. The requested columns start at index 2.
+available at column 1, and `isNull(1)` returns `false` for that row.
+The requested columns start at index 2. Column names are case-insensitive:
+if the query includes a field named `time`, `isNull("Time")` checks that field.
 
 ## Tree-Model Read
 
