@@ -23,6 +23,23 @@ Use this reference only for Python binding work. The Python package depends on
 the C++ module in this source line; resolve the package version from
 `python/pyproject.toml`.
 
+## Python and Cython coverage
+
+After a normal `./mvnw clean verify -P with-python` with Python 3.11, run these
+commands from `python/` in a disposable checkout. The coverage build replaces
+the in-place extensions, so build the release wheel before tracing or start
+from a clean checkout for packaging.
+
+```bash
+venv/bin/python -m pip install coverage==7.10.7
+TSFILE_CYTHON_COVERAGE=1 venv/bin/python setup.py build_ext --inplace --force
+venv/bin/python -m coverage run -m pytest tests
+venv/bin/python -m coverage xml
+```
+
+The Python report covers `.py` and `.pyx` sources under `tsfile/`, including
+Cython code that releases the GIL. Native library coverage is collected separately.
+
 ## Table-Model Write
 
 ```python

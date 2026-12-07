@@ -15,6 +15,7 @@ on:
       - 'mvnw'
       - 'mvnw.cmd'
       - 'pom.xml'
+      - 'codecov.yml'
       - 'python/**'
       - 'cpp/**'
       - '!cpp/docs/**'
@@ -31,6 +32,7 @@ on:
       - 'mvnw'
       - 'mvnw.cmd'
       - 'pom.xml'
+      - 'codecov.yml'
       - 'python/**'
       - 'cpp/**'
       - '!cpp/docs/**'
@@ -142,6 +144,31 @@ jobs:
           name: tsfile-${{ runner.os }}-py${{ matrix.python-version }}-whl
           path: python/dist/tsfile-*.whl
           retention-days: 1
+
+      # Rebuild only after packaging so the published wheel never enables tracing.
+      - name: Measure Python and Cython coverage
+        if: >-
+          runner.os == 'Linux' && matrix.python-version == '3.11' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == 'apache/tsfile')
+        working-directory: python
+        run: |
+          venv/bin/python -m pip install coverage==7.10.7
+          TSFILE_CYTHON_COVERAGE=1 venv/bin/python setup.py build_ext --inplace --force
+          venv/bin/python -m coverage run -m pytest tests
+          venv/bin/python -m coverage xml
+          grep -q 'filename="[^"]*tsfile_reader.pyx"' coverage.xml
+
+      - name: Upload Python and Cython coverage to Codecov
+        if: >-
+          runner.os == 'Linux' && matrix.python-version == '3.11' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == 'apache/tsfile')
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: python
+          files: python/coverage.xml
+          disable_search: true
+          fail_ci_if_error: true
 
   # AddressSanitizer/LeakSanitizer coverage for the complete Python -> Cython
   # -> C wrapper -> C++ chain. The build instruments libtsfile and every
