@@ -81,7 +81,7 @@ class TagFilterTest : public ::testing::Test {
     TableSchema* schema_ = nullptr;
 };
 
-TEST_F(TagFilterTest, UnicodeRangesFollowJavaStringOrder) {
+TEST_F(TagFilterTest, UnicodeRangesFollowUtf16Order) {
     auto emoji = Literal::string("\U0001F600");
     auto full_width = Literal::string("\uFF21");
     std::string tag = "\U0001F601";

@@ -56,6 +56,7 @@
 #include "common/tablet.h"
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
+#include "encoding/encode_utils.h"
 #include "encoding/encoder_factory.h"
 #include "file/local_random_access_read_file.h"
 #include "file/write_file.h"
@@ -120,6 +121,8 @@ enum class ValueProfile {
     DEFAULT,
     TS2DIFF,
     TS2DIFF_MPN0,
+    TS2DIFF_MPN2,
+    TS2DIFF_MPN5,
     RLE_OVERFLOW,
     SPRINTZ,
     SPRINTZ_WIDE,
@@ -156,6 +159,10 @@ const char* ProfileName(ValueProfile profile) {
             return "TS2DIFF";
         case ValueProfile::TS2DIFF_MPN0:
             return "TS2DIFF_MPN0";
+        case ValueProfile::TS2DIFF_MPN2:
+            return "TS2DIFF_MPN2";
+        case ValueProfile::TS2DIFF_MPN5:
+            return "TS2DIFF_MPN5";
         case ValueProfile::RLE_OVERFLOW:
             return "RLE_OVERFLOW";
         case ValueProfile::SPRINTZ:
@@ -285,16 +292,17 @@ const uint64_t kDoubleBits[] = {
     UINT64_C(0x405edd2f1a9fbe77), UINT64_C(0xc05edd2f1a9fbe77),
 };
 
+// Include +/-1.234567 in the first page to distinguish precisions 0, 2 and 5.
 const uint32_t kTs2DiffFloatBits[] = {
-    0x00000000U, 0x3f800000U, 0xbf800000U, 0x461c4000U,
+    0x00000000U, 0x3f9e064bU, 0xbf9e064bU, 0x461c4000U,
     0xc61c4000U, 0x4eb2d05eU, 0x7f800000U, 0xff800000U,
     0x7fc00000U, 0x3f800000U, 0x00000000U, 0x4a742400U,
     0xca742400U, 0x4e6e6b28U, 0x3f800000U, 0x00000000U,
 };
 
 const uint64_t kTs2DiffDoubleBits[] = {
-    UINT64_C(0x0000000000000000), UINT64_C(0x3ff0000000000000),
-    UINT64_C(0xbff0000000000000), UINT64_C(0x40c3880000000000),
+    UINT64_C(0x0000000000000000), UINT64_C(0x3ff3c0c9539b8887),
+    UINT64_C(0xbff3c0c9539b8887), UINT64_C(0x40c3880000000000),
     UINT64_C(0xc0c3880000000000), UINT64_C(0x43abc16d674ec800),
     UINT64_C(0x7ff0000000000000), UINT64_C(0xfff0000000000000),
     UINT64_C(0x7ff8000000000000), UINT64_C(0x3ff0000000000000),
@@ -475,11 +483,6 @@ int32_t IntAt(const int32_t (&values)[N], int row) {
     return values[static_cast<size_t>(row) % N];
 }
 
-// Mirrors Java Math.round(x) == floor(x + 0.5).
-double JavaRound(double x) {
-    return static_cast<double>(java_round_to_long(x));
-}
-
 uint32_t FloatBits(float value) {
     uint32_t bits;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -521,8 +524,28 @@ bool IsFloatEncoderCase(const FixtureCase& fixture_case) {
             fixture_case.data_type == DOUBLE);
 }
 
+const char* ExplicitMaxPointNumber(ValueProfile profile) {
+    switch (profile) {
+        case ValueProfile::TS2DIFF_MPN0:
+            return "0";
+        case ValueProfile::TS2DIFF_MPN2:
+            return "2";
+        case ValueProfile::TS2DIFF_MPN5:
+            return "5";
+        default:
+            return nullptr;
+    }
+}
+
 double MaxPointValue(const FixtureCase& fixture_case) {
-    return fixture_case.profile == ValueProfile::TS2DIFF_MPN0 ? 1.0 : 100.0;
+    switch (fixture_case.profile) {
+        case ValueProfile::TS2DIFF_MPN0:
+            return 1.0;
+        case ValueProfile::TS2DIFF_MPN5:
+            return 100000.0;
+        default:
+            return 100.0;
+    }
 }
 
 bool BooleanValue(int row) {
@@ -620,6 +643,8 @@ float FloatValue(const FixtureCase& fixture_case, int row) {
             return kRleOverflowFloatValues[RleOverflowIndex(row)];
         case ValueProfile::TS2DIFF:
         case ValueProfile::TS2DIFF_MPN0:
+        case ValueProfile::TS2DIFF_MPN2:
+        case ValueProfile::TS2DIFF_MPN5:
             return BitsToFloat(FloatBitsAt(kTs2DiffFloatBits, row));
         case ValueProfile::RUNS:
             return static_cast<float>((row / 256) % 4 - 1);
@@ -639,6 +664,8 @@ double DoubleValue(const FixtureCase& fixture_case, int row) {
             return kRleOverflowDoubleValues[RleOverflowIndex(row)];
         case ValueProfile::TS2DIFF:
         case ValueProfile::TS2DIFF_MPN0:
+        case ValueProfile::TS2DIFF_MPN2:
+        case ValueProfile::TS2DIFF_MPN5:
             return BitsToDouble(DoubleBitsAt(kTs2DiffDoubleBits, row));
         case ValueProfile::RUNS:
             return static_cast<double>((row / 256) % 4 - 1);
@@ -687,9 +714,10 @@ float ExpectedFloatValue(const FixtureCase& fixture_case, int row) {
         if (value_overflows) {
             return value;
         }
-        return static_cast<float>(JavaRound(value)) / 1.0f;
+        return static_cast<float>(round_ties_up_to_int64(value));
     }
-    return static_cast<float>(JavaRound(scaled) / mpv);
+    return static_cast<float>(
+        static_cast<double>(round_ties_up_to_int64(scaled)) / mpv);
 }
 
 double ExpectedDoubleValue(const FixtureCase& fixture_case, int row) {
@@ -712,9 +740,9 @@ double ExpectedDoubleValue(const FixtureCase& fixture_case, int row) {
         if (value_overflows) {
             return value;
         }
-        return JavaRound(value) / 1.0;
+        return static_cast<double>(round_ties_up_to_int64(value));
     }
-    return JavaRound(scaled) / mpv;
+    return static_cast<double>(round_ties_up_to_int64(scaled)) / mpv;
 }
 
 // ---------------------------------------------------------------------------
@@ -790,7 +818,8 @@ bool ParseProfile(const std::string& value, ValueProfile& out) {
     std::string upper = Upper(value);
     static const ValueProfile kProfiles[] = {
         ValueProfile::DEFAULT,      ValueProfile::TS2DIFF,
-        ValueProfile::TS2DIFF_MPN0, ValueProfile::SPRINTZ,
+        ValueProfile::TS2DIFF_MPN0, ValueProfile::TS2DIFF_MPN2,
+        ValueProfile::TS2DIFF_MPN5, ValueProfile::SPRINTZ,
         ValueProfile::SPRINTZ_WIDE, ValueProfile::RLE_OVERFLOW,
         ValueProfile::RUNS,         ValueProfile::STRINGS,
         ValueProfile::DICT_HIGH,    ValueProfile::BLOB,
@@ -1331,15 +1360,24 @@ std::string TableTag(const FixtureCase& fixture_case, int device) {
     return DeviceId(1000 + device);
 }
 
+MeasurementSchema* CreateValueSchema(const FixtureCase& fixture_case) {
+    auto* schema =
+        new MeasurementSchema(kValueColumn, fixture_case.data_type,
+                              fixture_case.encoding, fixture_case.compression);
+    const char* precision = ExplicitMaxPointNumber(fixture_case.profile);
+    if (precision != nullptr) {
+        schema->props_["max_point_number"] = precision;
+    }
+    return schema;
+}
+
 TableSchema* CreateTableSchema(const FixtureCase& fixture_case) {
     std::vector<MeasurementSchema*> measurement_schemas;
     std::vector<ColumnCategory> column_categories;
     measurement_schemas.emplace_back(
         new MeasurementSchema(kTagColumn, STRING, PLAIN, UNCOMPRESSED));
     column_categories.emplace_back(ColumnCategory::TAG);
-    measurement_schemas.emplace_back(
-        new MeasurementSchema(kValueColumn, fixture_case.data_type,
-                              fixture_case.encoding, fixture_case.compression));
+    measurement_schemas.emplace_back(CreateValueSchema(fixture_case));
     column_categories.emplace_back(ColumnCategory::FIELD);
     if (fixture_case.null_pattern != NullPattern::NONE) {
         measurement_schemas.emplace_back(new MeasurementSchema(
@@ -1505,9 +1543,7 @@ void WriteTreeFixture(const std::string& directory,
     TsFileTreeWriter writer(&write_file);
     for (int device = 0; device < fixture_case.devices; device++) {
         std::string device_id = DeviceId(device);
-        MeasurementSchema* value_schema = new MeasurementSchema(
-            kValueColumn, fixture_case.data_type, fixture_case.encoding,
-            fixture_case.compression);
+        MeasurementSchema* value_schema = CreateValueSchema(fixture_case);
         ASSERT_EQ(E_OK, writer.register_timeseries(device_id, value_schema));
         delete value_schema;
         if (fixture_case.null_pattern != NullPattern::NONE) {
@@ -1770,6 +1806,21 @@ void ValidateTableRange(const std::string& directory,
     std::string path = JoinPath(directory, fixture_case.FileName());
     TsFileReader reader;
     ASSERT_EQ(E_OK, reader.open(path));
+    const char* precision = ExplicitMaxPointNumber(fixture_case.profile);
+    if (precision != nullptr || fixture_case.profile == ValueProfile::TS2DIFF) {
+        auto table = reader.get_table_schema(kTableName);
+        ASSERT_NE(nullptr, table);
+        int index = table->find_column_index(kValueColumn);
+        ASSERT_GE(index, 0);
+        const auto& props = table->get_measurement_schemas().at(index)->props_;
+        auto it = props.find("max_point_number");
+        if (precision == nullptr) {
+            EXPECT_EQ(props.end(), it);
+        } else {
+            ASSERT_NE(props.end(), it);
+            EXPECT_EQ(precision, it->second);
+        }
+    }
     std::vector<std::string> columns = {kTagColumn, kValueColumn};
     if (with_anchor) {
         columns.push_back(kAnchorColumn);
