@@ -568,6 +568,34 @@ int32_t DateValue(const FixtureCase& fixture_case, int row) {
     return kDateValues[static_cast<size_t>(row) % count];
 }
 
+// Two complete SPRINTZ blocks. The second starts with a minimum signed
+// residual after FIRE resets. Keep this sequence in sync with the Java fixture.
+template <typename T>
+T SprintzWideFloatingValue(int row) {
+    static const T values[] = {
+        -4.5,
+        -3.5,
+        -2.5,
+        -1.5,
+        0.5,
+        1.5,
+        2.5,
+        3.5,
+        4.5,
+        -1,
+        1,
+        -std::numeric_limits<T>::max(),
+        std::numeric_limits<T>::max(),
+        -std::numeric_limits<T>::denorm_min(),
+        std::numeric_limits<T>::denorm_min(),
+        -0.0,
+        0.0,
+        0.0,
+    };
+    return values[static_cast<size_t>(row) %
+                  (sizeof(values) / sizeof(values[0]))];
+}
+
 float FloatValue(const FixtureCase& fixture_case, int row) {
     switch (fixture_case.profile) {
         case ValueProfile::RLE_OVERFLOW:
@@ -579,6 +607,8 @@ float FloatValue(const FixtureCase& fixture_case, int row) {
             return static_cast<float>((row / 256) % 4 - 1);
         case ValueProfile::SPRINTZ:
             return BitsToFloat(FloatBitsAt(kSprintzFloatBits, row));
+        case ValueProfile::SPRINTZ_WIDE:
+            return SprintzWideFloatingValue<float>(row);
         default:
             return BitsToFloat(FloatBitsAt(kFloatBits, row));
     }
@@ -595,6 +625,8 @@ double DoubleValue(const FixtureCase& fixture_case, int row) {
             return static_cast<double>((row / 256) % 4 - 1);
         case ValueProfile::SPRINTZ:
             return BitsToDouble(DoubleBitsAt(kSprintzDoubleBits, row));
+        case ValueProfile::SPRINTZ_WIDE:
+            return SprintzWideFloatingValue<double>(row);
         default:
             return BitsToDouble(DoubleBitsAt(kDoubleBits, row));
     }

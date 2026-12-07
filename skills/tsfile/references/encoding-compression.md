@@ -43,6 +43,12 @@ decompressors with `IUnCompressor.getUnCompressor(CompressionType)`. The
 current Java factory set is `UNCOMPRESSED`, `SNAPPY`, `GZIP`, `LZ4`, `ZSTD`,
 and `LZMA2`.
 
+Java and C++ SPRINTZ pack one base value and eight prediction residuals per
+full block. For FLOAT and DOUBLE, both codecs reserve the all-ones code for
+the minimum signed residual and decode the packed codes as unsigned. Older
+readers can misread a full-width residual. Older writers could encode the
+minimum residual as zero, losing the distinction from a zero residual.
+
 ## C++
 
 Use `EncoderFactory::alloc_time_encoder`,

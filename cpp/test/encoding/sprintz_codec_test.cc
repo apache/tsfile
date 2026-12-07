@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -1974,6 +1975,66 @@ TEST_F(SprintzCodecTest, Int64FireIntMinResidual) {
         E_OK);
     for (size_t i = 0; i < values.size(); ++i) {
         ASSERT_EQ(values[i], out[i]) << "i=" << i;
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatSignChangeInPackedBlock) {
+    const float largest = std::numeric_limits<float>::max();
+    const float smallest = std::numeric_limits<float>::denorm_min();
+    // The first two values of the second packed block differ only in sign.
+    const std::vector<float> values = {
+        -4.5f, -3.5f, -2.5f,    -1.5f,   0.5f,      1.5f,     2.5f,  3.5f, 4.5f,
+        -1,    1,     -largest, largest, -smallest, smallest, -0.0f, 0.0f, 0.0f,
+    };
+    for (const char* method : {"fire", "delta"}) {
+        FloatSprintzEncoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(512, MOD_ENCODER_OBJ);
+        for (float v : values) {
+            ASSERT_EQ(encoder.encode(v, stream), E_OK);
+        }
+        ASSERT_EQ(encoder.flush(stream), E_OK);
+
+        FloatSprintzDecoder decoder;
+        decoder.set_predict_method(method);
+        std::vector<float> out(values.size());
+        ASSERT_EQ(ReadExact(decoder, out.data(),
+                            static_cast<int>(values.size()), stream),
+                  E_OK);
+        for (size_t i = 0; i < values.size(); ++i) {
+            ASSERT_EQ(float_to_int(values[i]), float_to_int(out[i]))
+                << method << " i=" << i;
+        }
+    }
+}
+
+TEST_F(SprintzCodecTest, DoubleSignChangeInPackedBlock) {
+    const double largest = std::numeric_limits<double>::max();
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    // The first two values of the second packed block differ only in sign.
+    const std::vector<double> values = {
+        -4.5, -3.5, -2.5,     -1.5,    0.5,       1.5,      2.5,  3.5, 4.5,
+        -1,   1,    -largest, largest, -smallest, smallest, -0.0, 0.0, 0.0,
+    };
+    for (const char* method : {"fire", "delta"}) {
+        DoubleSprintzEncoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(512, MOD_ENCODER_OBJ);
+        for (double v : values) {
+            ASSERT_EQ(encoder.encode(v, stream), E_OK);
+        }
+        ASSERT_EQ(encoder.flush(stream), E_OK);
+
+        DoubleSprintzDecoder decoder;
+        decoder.set_predict_method(method);
+        std::vector<double> out(values.size());
+        ASSERT_EQ(ReadExact(decoder, out.data(),
+                            static_cast<int>(values.size()), stream),
+                  E_OK);
+        for (size_t i = 0; i < values.size(); ++i) {
+            ASSERT_EQ(double_to_long(values[i]), double_to_long(out[i]))
+                << method << " i=" << i;
+        }
     }
 }
 

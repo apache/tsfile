@@ -630,6 +630,59 @@ public class SprintzDecoderTest {
   }
 
   @Test
+  public void testFloatMinimumResidualInPackedBlock() throws IOException {
+    float[] values = {
+      -1, 1, -Float.MAX_VALUE, Float.MAX_VALUE, -Float.MIN_VALUE, Float.MIN_VALUE, -0.0f, 0.0f, 0.0f
+    };
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new FloatSprintzEncoder();
+    for (float value : values) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+
+    ByteBuffer block = ByteBuffer.wrap(out.toByteArray());
+    assertEquals(Integer.SIZE, block.get(0));
+    // The first residual follows the header and the base value.
+    assertEquals(-1, block.getInt(1 + Float.BYTES));
+    Decoder decoder = new FloatSprintzDecoder();
+    for (float expected : values) {
+      assertEquals(Float.floatToIntBits(expected), Float.floatToIntBits(decoder.readFloat(block)));
+    }
+  }
+
+  @Test
+  public void testDoubleMinimumResidualInPackedBlock() throws IOException {
+    double[] values = {
+      -1,
+      1,
+      -Double.MAX_VALUE,
+      Double.MAX_VALUE,
+      -Double.MIN_VALUE,
+      Double.MIN_VALUE,
+      -0.0,
+      0.0,
+      0.0
+    };
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new DoubleSprintzEncoder();
+    for (double value : values) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+
+    ByteBuffer block = ByteBuffer.wrap(out.toByteArray());
+    assertEquals(Long.SIZE, block.get(0));
+    // The first residual follows the header and the base value.
+    assertEquals(-1L, block.getLong(1 + Double.BYTES));
+    Decoder decoder = new DoubleSprintzDecoder();
+    for (double expected : values) {
+      assertEquals(
+          Double.doubleToLongBits(expected), Double.doubleToLongBits(decoder.readDouble(block)));
+    }
+  }
+
+  @Test
   public void testIntIntMinResidual() throws IOException {
     // With the FIRE predictor reset at the start of a block, the first
     // prediction equals the previous value, so 0 -> Integer.MIN_VALUE is a
