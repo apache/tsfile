@@ -44,6 +44,17 @@ FORCE_INLINE int64_t int64_from_bits(uint64_t bits) {
            static_cast<int64_t>(bits - 0x8000000000000000ULL);
 }
 
+// TS_2DIFF stores differences modulo the width of the input type.
+FORCE_INLINE int32_t wrapping_sub(int32_t value, int32_t base) {
+    return int32_from_bits(static_cast<uint32_t>(value) -
+                           static_cast<uint32_t>(base));
+}
+
+FORCE_INLINE int64_t wrapping_sub(int64_t value, int64_t base) {
+    return int64_from_bits(static_cast<uint64_t>(value) -
+                           static_cast<uint64_t>(base));
+}
+
 FORCE_INLINE int32_t number_of_leading_zeros(int32_t i) {
     if (i == 0) {
         return 32;

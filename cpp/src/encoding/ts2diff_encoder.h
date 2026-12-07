@@ -31,6 +31,7 @@
 
 #include "common/allocator/alloc_base.h"
 #include "common/allocator/byte_stream.h"
+#include "encode_utils.h"
 #include "encoder.h"
 #include "ts2diff_wire_format.h"
 
@@ -57,13 +58,13 @@ struct SIMDOps<int32_t> {
                                   vec);
         }
         for (; i < size; ++i) {
-            arr[i] -= min_val;
+            arr[i] = wrapping_sub(arr[i], min_val);
         }
     }
 #else
     static void rebase(int32_t* arr, int32_t min_val, size_t size) {
         for (size_t i = 0; i < size; ++i) {
-            arr[i] -= min_val;
+            arr[i] = wrapping_sub(arr[i], min_val);
         }
     }
 #endif
@@ -83,13 +84,13 @@ struct SIMDOps<int64_t> {
                                      vec);
         }
         for (; i < size; ++i) {
-            arr[i] -= min_val;
+            arr[i] = wrapping_sub(arr[i], min_val);
         }
     }
 #else
     static void rebase(int64_t* arr, int64_t min_val, size_t size) {
         for (size_t i = 0; i < size; ++i) {
-            arr[i] -= min_val;
+            arr[i] = wrapping_sub(arr[i], min_val);
         }
     }
 #endif
@@ -126,16 +127,17 @@ class TS2DIFFEncoder : public Encoder {
     }
 
     void write_bits(int64_t value, int bits, common::ByteStream& out_stream) {
+        const uint64_t pattern = static_cast<uint64_t>(value);
         while (bits > 0) {
             int shift = bits - bits_left_;
             if (shift >= 0) {
                 buffer_ |=
-                    (uint8_t)((value >> shift) & ((1 << bits_left_) - 1));
+                    (uint8_t)((pattern >> shift) & ((1 << bits_left_) - 1));
                 bits -= bits_left_;
                 bits_left_ = 0;
             } else {
                 shift = bits_left_ - bits;
-                buffer_ |= (uint8_t)(value << shift);
+                buffer_ |= (uint8_t)(pattern << shift);
                 bits_left_ -= bits;
                 bits = 0;
             }
@@ -159,7 +161,9 @@ class TS2DIFFEncoder : public Encoder {
         }
     }
 
-    void rebase_arr(int i) { delta_arr_[i] = delta_arr_[i] - delta_arr_min_; }
+    void rebase_arr(int i) {
+        delta_arr_[i] = wrapping_sub(delta_arr_[i], delta_arr_min_);
+    }
 
     // Java-compatible bit width: the maximum width over the *rebased*
     // deltas, not the width of (max - min).  When the raw deltas wrap
@@ -275,7 +279,7 @@ int TS2DIFFEncoder<T>::do_encode(T value, common::ByteStream& out_stream) {
         return common::E_OK;
     }
     // Calculate the delta between the current value and the previous_value_
-    T delta = value - previous_value_;
+    T delta = wrapping_sub(value, previous_value_);
     previous_value_ = value;
     if (write_index_ == 0) {
         delta_arr_max_ = delta;
@@ -421,7 +425,8 @@ inline int TS2DIFFEncoder<int32_t>::encode_batch(
 
         // ── Adjacent difference: delta[i] = values[i] - values[i-1] ──
         // First delta uses previous_value_
-        delta_arr_[write_index_] = values[offset] - previous_value_;
+        delta_arr_[write_index_] =
+            wrapping_sub(values[offset], previous_value_);
 
         uint32_t i = 1;
 #ifdef ENABLE_SIMD
@@ -439,7 +444,7 @@ inline int TS2DIFFEncoder<int32_t>::encode_batch(
 #endif
         for (; i < batch; i++) {
             delta_arr_[write_index_ + i] =
-                values[offset + i] - values[offset + i - 1];
+                wrapping_sub(values[offset + i], values[offset + i - 1]);
         }
         previous_value_ = values[offset + batch - 1];
 
@@ -517,7 +522,8 @@ inline int TS2DIFFEncoder<int64_t>::encode_batch(
         uint32_t batch = std::min(count - offset, space);
 
         // Adjacent difference
-        delta_arr_[write_index_] = values[offset] - previous_value_;
+        delta_arr_[write_index_] =
+            wrapping_sub(values[offset], previous_value_);
 
         uint32_t i = 1;
 #ifdef ENABLE_SIMD
@@ -535,7 +541,7 @@ inline int TS2DIFFEncoder<int64_t>::encode_batch(
 #endif
         for (; i < batch; i++) {
             delta_arr_[write_index_ + i] =
-                values[offset + i] - values[offset + i - 1];
+                wrapping_sub(values[offset + i], values[offset + i - 1]);
         }
         previous_value_ = values[offset + batch - 1];
 
