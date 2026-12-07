@@ -60,6 +60,19 @@ Current time factories accept `PLAIN` or `TS_2DIFF`.
 | `GORILLA_V1`, `ALP` | `FLOAT`, `DOUBLE` |
 | `CAMEL` | `DOUBLE` |
 
+For C++ `FLOAT` and `DOUBLE` measurements using `TS_2DIFF`, set
+`schema.props_["max_point_number"] = "4";` on the `MeasurementSchema` before
+registration to keep up to four decimal places. The setting applies per
+measurement in aligned and non-aligned tree writes and per field in tables.
+For example, `1.23456` reads back as `1.2346` at precision 4, `1.23` at the
+default precision 2, and `1` at precision 0. Rounding can lose information.
+
+A missing key or a negative integer uses 2. As in a fresh Java TS_2DIFF
+builder, malformed text and integers outside the signed 32-bit range select 0.
+Each non-empty value page stores its precision, so readers need no separate
+configuration. This measurement property does not change file-level properties
+or other encodings.
+
 The C++ SPRINTZ decoders implement batched `skip_int32`, `skip_int64`,
 `skip_float`, and `skip_double`. These advance within decoded blocks without
 per-value read calls, retaining the scalar path's return codes, skipped counts,

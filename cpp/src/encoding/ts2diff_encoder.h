@@ -609,8 +609,7 @@ inline int64_t java_round_to_long(double x) {
         }
         return ((r >> shift) + 1) >> 1;
     }
-    // Zero, infinities, NaN, or |x| large enough that ulp(x) >= 1.0: Java
-    // returns the value unchanged (the double-to-long cast truncates).  Clamp
+    // For very small or already integral values, conversion suffices. Clamp
     // first because (double)INT64_MAX rounds up to 2^63, which is out of the
     // int64 range and would make a direct cast undefined behaviour.
     if (x >= 9223372036854775808.0) {  // 2^63
@@ -651,8 +650,8 @@ class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
         int32_t value_int = convert_float_to_int(value);
         return TS2DIFFEncoder<int32_t>::do_encode(value_int, out_stream);
     }
-    // The wire value is self-describing; tests use this to exercise
-    // maxPointNumber = 0 pages (Form 1 leading 0x00 byte).
+    // Set once when the writer creates the encoder. Each non-empty page
+    // carries its own precision, which survives reset().
     void set_max_point_number(int mpn) {
         max_point_number_ = mpn;
         max_point_value_ = mpn <= 0 ? 1.0 : std::pow(10.0, mpn);

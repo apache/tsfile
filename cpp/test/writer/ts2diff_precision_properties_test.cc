@@ -217,6 +217,57 @@ TEST_F(TS2DiffTablePrecision, ConfiguresTableValueChunk) {
     ASSERT_EQ(writer.close(), E_OK);
 }
 
+TEST_F(TS2DiffTablePrecision, RoundTripsIndependentColumnPrecisions) {
+    auto* whole = new MeasurementSchema("whole", FLOAT, TS_2DIFF, UNCOMPRESSED);
+    auto* fine = new MeasurementSchema("fine", FLOAT, TS_2DIFF, UNCOMPRESSED);
+    auto* standard =
+        new MeasurementSchema("standard", FLOAT, TS_2DIFF, UNCOMPRESSED);
+    whole->props_["max_point_number"] = "0";
+    fine->props_["max_point_number"] = "4";
+    auto schema = std::make_shared<TableSchema>(
+        "audit", std::vector<MeasurementSchema*>{whole, fine, standard},
+        std::vector<ColumnCategory>(3, ColumnCategory::FIELD));
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(path_), E_OK);
+        ASSERT_EQ(writer.register_table(schema), E_OK);
+        Tablet tablet("audit", schema->get_measurement_names(),
+                      schema->get_data_types(), schema->get_column_categories(),
+                      1);
+        ASSERT_EQ(tablet.add_timestamp(0, 1), E_OK);
+        for (const auto& name : schema->get_measurement_names()) {
+            ASSERT_EQ(tablet.add_value(0, name, 1.23456f), E_OK);
+        }
+        ASSERT_EQ(writer.write_table(tablet), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(path_), E_OK);
+    auto stored = reader.get_table_schema("audit");
+    ASSERT_NE(stored, nullptr);
+    auto columns = stored->get_measurement_schemas();
+    ASSERT_EQ(columns.size(), 3U);
+    EXPECT_EQ(columns[0]->props_, whole->props_);
+    EXPECT_EQ(columns[1]->props_, fine->props_);
+    EXPECT_TRUE(columns[2]->props_.empty());
+
+    ResultSet* result = nullptr;
+    ASSERT_EQ(
+        reader.query("audit", schema->get_measurement_names(), 0, 2, result),
+        E_OK);
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(result->get_value<float>(2), 1.0f);
+    EXPECT_EQ(result->get_value<float>(3), 1.2346f);
+    EXPECT_EQ(result->get_value<float>(4), 1.23f);
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.close(), E_OK);
+}
+
 INSTANTIATE_TEST_SUITE_P(WriterPaths, TS2DiffPrecisionProperties,
                          testing::Combine(testing::Bool(), testing::Bool(),
                                           testing::Bool(), testing::Bool(),
