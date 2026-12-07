@@ -18,6 +18,7 @@
 
 """Table expressions through both Python reader entry points."""
 
+from decimal import Decimal
 from fractions import Fraction
 
 import numpy as np
@@ -258,24 +259,54 @@ def test_lossy_literals_fail_at_binding(table, expr, batch_size):
             assert not reader.get_active_query_result()
 
 
-def test_exact_real_literals(table):
-    near_one = Fraction(1) + Fraction(1, 10**18)
-    with pytest.raises(ValueError, match="represented exactly"):
-        col("n") == near_one
-    with pytest.raises(ValueError, match="represented exactly"):
-        col("n").between(0, near_one)
-    with pytest.raises(ValueError, match="represented exactly"):
-        col("temp") == Fraction(1, 10)
+@pytest.mark.parametrize(
+    "value",
+    [
+        Fraction(1),
+        Fraction(1, 2),
+        Fraction(1) + Fraction(1, 10**18),
+        Decimal("1"),
+        np.datetime64(1, "ns"),
+        np.timedelta64(1, "ns"),
+        np.complex128(1),
+        np.array(1),
+    ],
+)
+def test_unsupported_literal_types(value):
+    with pytest.raises(TypeError):
+        col("n") == value
+    with pytest.raises(TypeError):
+        col("n").between(0, value)
 
-    with TsFileReader(table) as reader:
-        for query in (reader.query_table, reader.query_table_by_row):
-            exact = col("temp") > Fraction(7, 2)
-            assert times(query("readings", ["n"], field_filter=exact), 0) == [4, 9]
-            # An odd integer beyond DOUBLE precision must reach binding as INT64.
-            with pytest.raises(TypeMismatchError):
-                query(
-                    "readings", ["n"], field_filter=col("temp") == Fraction(2**53 + 1)
-                )
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (np.int64(-(2**63)), -(2**63)),
+        (np.uint64(2**63 - 1), 2**63 - 1),
+        (np.float16(0.5), 0.5),
+        (np.float32(1.25), 1.25),
+        (np.float64(1.5), 1.5),
+        (np.longdouble(1.5), 1.5),
+        (np.bool_(True), True),
+        (np.str_("north"), "north"),
+    ],
+)
+def test_numpy_scalar_literals(value, expected):
+    literal = (col("x") == value).value
+    assert type(literal) is type(expected)
+    assert literal == expected
+
+
+def test_numpy_numeric_literal_limits():
+    with pytest.raises(OverflowError):
+        col("n") == np.uint64(2**63)
+    value = np.nextafter(np.longdouble(1), np.longdouble(2))
+    if np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant:
+        with pytest.raises(ValueError, match="precision"):
+            col("temp") == value
+    else:
+        assert (col("temp") == value).value == float(value)
 
 
 def test_depth_limit_includes_leaf(table):

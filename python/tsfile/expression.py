@@ -19,35 +19,28 @@
 
 """Schema-independent expressions for table queries."""
 
-from math import isnan
-from numbers import Integral, Real
-
 import numpy as np
 
 _MAX_EXPRESSION_DEPTH = 512
 
 
 def _literal(value):
-    if isinstance(value, np.generic):
+    if isinstance(value, np.generic) and value.dtype.kind in ("b", "i", "u", "f", "U"):
         value = value.item()
-    if isinstance(value, (bool, str)):
+        # NumPy keeps longdouble as a scalar when item() cannot return a Python float.
+        if isinstance(value, np.floating):
+            real = float(value)
+            if value != real and not np.isnan(value):
+                raise ValueError(
+                    "NumPy floating-point literal loses precision as DOUBLE"
+                )
+            return real
+    if isinstance(value, (bool, str, float)):
         return value
-    if isinstance(value, Integral):
+    if isinstance(value, int):
         if not -(2**63) <= value < 2**63:
             raise OverflowError("Expression integer must fit in a signed 64-bit value")
         return int(value)
-    if isinstance(value, Real):
-        real = float(value)
-        if value == real or isnan(real):
-            return real
-        # An INT64 can preserve integer bits that a DOUBLE would round away.
-        if -(2**63) <= value < 2**63:
-            integer = int(value)
-            if value == integer:
-                return integer
-        raise ValueError(
-            "Expression literal cannot be represented exactly as INT64 or DOUBLE"
-        )
     if value is None:
         raise ValueError("Use is_null() or is_not_null() to test for NULL")
     raise TypeError("Expected a bool, int, float or str literal")

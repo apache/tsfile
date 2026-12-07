@@ -368,9 +368,10 @@ both ends of a range. Conversions involving integers must be exact. An INT32
 column accepts `1.0` but rejects `1.5`, NaN and out-of-range values with
 `TypeMismatchError`. FLOAT and DOUBLE allow ordinary rounding, so a FLOAT
 column accepts `0.1`. A finite value that would overflow to infinity fails.
-Python checks other real-number literals when constructing the expression.
-For example, `Fraction(1, 2)` is exact, while `Fraction(1, 10)` raises
-`ValueError` because neither INT64 nor DOUBLE can represent it exactly.
+Python accepts `int`, `float` and NumPy integer and floating-point scalars as
+numeric literals. Integers must fit in INT64. Extended-precision NumPy floats
+must be exactly representable as DOUBLE. Passing a `Fraction` or `Decimal`,
+even `Fraction(1, 2)`, raises `TypeError` when constructing the expression.
 
 ## Repeated point queries
 

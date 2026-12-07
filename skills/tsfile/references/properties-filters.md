@@ -89,10 +89,11 @@ values. Both conditions must hold. Pass the time range separately.
 
 ### Numeric FIELD literals in C++, C and Python
 
-Python checks real-number inputs such as `fractions.Fraction` before passing
-the literal to the reader. An exactly representable value such as `Fraction(1, 2)`
-is accepted. A value such as `Fraction(1, 10)` raises `ValueError` during
-expression construction because conversion would lose precision.
+Python accepts `int`, `float` and NumPy integer and floating-point scalars as
+numeric literals. Integers must fit in INT64. Extended-precision NumPy floats
+must be exactly representable as DOUBLE. A `Fraction` or `Decimal` raises
+`TypeError` during expression construction, even for an exact value like
+`Fraction(1, 2)`.
 
 The reader checks each comparison and both bounds of a range during binding,
 even with a zero row limit. Conversions involving an integer must preserve
