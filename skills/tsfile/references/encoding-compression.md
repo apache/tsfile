@@ -43,6 +43,22 @@ decompressors with `IUnCompressor.getUnCompressor(CompressionType)`. The
 current Java factory set is `UNCOMPRESSED`, `SNAPPY`, `GZIP`, `LZ4`, `ZSTD`,
 and `LZMA2`.
 
+Java and C++ SPRINTZ pack one base value and eight prediction residuals per
+full block. For FLOAT and DOUBLE, both codecs reserve the all-ones code for
+the minimum signed residual and decode the packed codes as unsigned. Older
+readers can misread full-width codes. Older Java and C++ readers can also
+overflow when evaluating `(code + 1) / 2` for `INT_MAX` (`0x7fffffff`, FLOAT) or
+`LONG_MAX` (`0x7fffffffffffffff`, DOUBLE). Updated readers halve the unsigned
+code before adding one and decode both codes correctly even in older files.
+Older writers could encode the minimum residual as zero, losing the
+distinction from a zero residual.
+
+When a packed block starts with NaN, both implementations use the canonical NaN
+bits for the first residual and FIRE training. The Java writer retains the
+original base bits in the header, while the C++ writer stores a canonical NaN.
+Older C++ writers could calculate residuals from a NaN sign or payload that
+the header discarded. Such blocks cannot be reliably recovered.
+
 ## C++
 
 Use `EncoderFactory::alloc_time_encoder`,

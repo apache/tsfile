@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -1974,6 +1975,145 @@ TEST_F(SprintzCodecTest, Int64FireIntMinResidual) {
         E_OK);
     for (size_t i = 0; i < values.size(); ++i) {
         ASSERT_EQ(values[i], out[i]) << "i=" << i;
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatSignChangeInPackedBlock) {
+    const float largest = std::numeric_limits<float>::max();
+    const float smallest = std::numeric_limits<float>::denorm_min();
+    // The first two values of the second packed block differ only in sign.
+    const std::vector<float> values = {
+        -4.5f, -3.5f, -2.5f,    -1.5f,   0.5f,      1.5f,     2.5f,  3.5f, 4.5f,
+        -1,    1,     -largest, largest, -smallest, smallest, -0.0f, 0.0f, 0.0f,
+    };
+    for (const char* method : {"fire", "delta"}) {
+        FloatSprintzEncoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(512, MOD_ENCODER_OBJ);
+        for (float v : values) {
+            ASSERT_EQ(encoder.encode(v, stream), E_OK);
+        }
+        ASSERT_EQ(encoder.flush(stream), E_OK);
+
+        FloatSprintzDecoder decoder;
+        decoder.set_predict_method(method);
+        std::vector<float> out(values.size());
+        ASSERT_EQ(ReadExact(decoder, out.data(),
+                            static_cast<int>(values.size()), stream),
+                  E_OK);
+        for (size_t i = 0; i < values.size(); ++i) {
+            ASSERT_EQ(float_to_int(values[i]), float_to_int(out[i]))
+                << method << " i=" << i;
+        }
+    }
+}
+
+TEST_F(SprintzCodecTest, DoubleSignChangeInPackedBlock) {
+    const double largest = std::numeric_limits<double>::max();
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    // The first two values of the second packed block differ only in sign.
+    const std::vector<double> values = {
+        -4.5, -3.5, -2.5,     -1.5,    0.5,       1.5,      2.5,  3.5, 4.5,
+        -1,   1,    -largest, largest, -smallest, smallest, -0.0, 0.0, 0.0,
+    };
+    for (const char* method : {"fire", "delta"}) {
+        DoubleSprintzEncoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(512, MOD_ENCODER_OBJ);
+        for (double v : values) {
+            ASSERT_EQ(encoder.encode(v, stream), E_OK);
+        }
+        ASSERT_EQ(encoder.flush(stream), E_OK);
+
+        DoubleSprintzDecoder decoder;
+        decoder.set_predict_method(method);
+        std::vector<double> out(values.size());
+        ASSERT_EQ(ReadExact(decoder, out.data(),
+                            static_cast<int>(values.size()), stream),
+                  E_OK);
+        for (size_t i = 0; i < values.size(); ++i) {
+            ASSERT_EQ(double_to_long(values[i]), double_to_long(out[i]))
+                << method << " i=" << i;
+        }
+    }
+}
+
+template <typename T>
+void CheckMaxSignedCode() {
+    const std::vector<T> values = {0, 2, 2, 2, 2, 2, 2, 2, 2};
+    ByteStream stream(128, MOD_ENCODER_OBJ);
+    ASSERT_NO_FATAL_FAILURE(EncodeAll(values, stream));
+    const auto bytes = CopyStreamBytes(stream);
+    const size_t width = sizeof(T) * 8 - 1;
+    ASSERT_EQ(1 + sizeof(T) + width, bytes.size());
+    ASSERT_EQ(width, bytes[0]);
+    // The first code consists of 31 or 63 one bits. The next code is zero.
+    for (size_t i = 0; i < sizeof(T) - 1; ++i) {
+        ASSERT_EQ(0xff, bytes[1 + sizeof(T) + i]);
+    }
+    ASSERT_EQ(0xfe, bytes[2 * sizeof(T)]);
+
+    typename SprintzTypes<T>::Decoder decoder;
+    T out[9];
+    ASSERT_EQ(E_OK, ReadExact(decoder, out, 9, stream));
+    for (size_t i = 0; i < values.size(); ++i) {
+        ExpectSameBits(values[i], out[i], "maximum signed code");
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatMaxSignedCode) { CheckMaxSignedCode<float>(); }
+
+TEST_F(SprintzCodecTest, DoubleMaxSignedCode) { CheckMaxSignedCode<double>(); }
+
+template <typename T, typename UInt>
+void CheckNaNBase(T base, UInt raw_bits) {
+    const std::vector<T> values = {base, 2, 1, -3, 4, 2, -1, 0, 2};
+    for (const char* method : {"fire", "delta"}) {
+        SCOPED_TRACE(method);
+        typename SprintzTypes<T>::Encoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(128, MOD_ENCODER_OBJ);
+        for (T value : values) {
+            ASSERT_EQ(E_OK, encoder.encode(value, stream));
+        }
+        ASSERT_EQ(E_OK, encoder.flush(stream));
+        auto bytes = CopyStreamBytes(stream);
+        ASSERT_GT(bytes.size(), 1 + sizeof(T));
+        // Check the C++ header, then substitute the raw base used by Java.
+        for (bool raw_header : {false, true}) {
+            if (raw_header) {
+                for (size_t i = 0; i < sizeof(T); ++i) {
+                    bytes[sizeof(T) - i] =
+                        static_cast<uint8_t>(raw_bits >> (8 * i));
+                }
+            }
+            ByteStream input;
+            input.wrap_from(reinterpret_cast<char*>(bytes.data()),
+                            bytes.size());
+            typename SprintzTypes<T>::Decoder decoder;
+            decoder.set_predict_method(method);
+            T out[9];
+            ASSERT_EQ(E_OK, ReadExact(decoder, out, 9, input));
+            ExpectSameBits(
+                raw_header ? base : std::numeric_limits<T>::quiet_NaN(), out[0],
+                "block base");
+            for (size_t i = 1; i < values.size(); ++i) {
+                ExpectSameBits(values[i], out[i], "value after NaN base");
+            }
+        }
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatNaNBase) {
+    for (uint32_t bits : {0xffc00000U, 0x7fc00001U}) {
+        CheckNaNBase(int_to_float(static_cast<int32_t>(bits)), bits);
+    }
+}
+
+TEST_F(SprintzCodecTest, DoubleNaNBase) {
+    for (uint64_t bits :
+         {UINT64_C(0xfff8000000000000), UINT64_C(0x7ff8000000000001)}) {
+        CheckNaNBase(long_to_double(static_cast<int64_t>(bits)), bits);
     }
 }
 

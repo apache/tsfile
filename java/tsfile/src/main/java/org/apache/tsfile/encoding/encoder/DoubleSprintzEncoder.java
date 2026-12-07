@@ -76,12 +76,7 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
       throw new TsFileEncodingException(
           Messages.get("error.encoding.sprintz_encoder_unsupported_predict_method"));
     }
-    if (pred <= 0) {
-      pred = -2 * pred;
-    } else {
-      pred = 2 * pred - 1; // TODO:overflow
-    }
-    return pred;
+    return encodeResidual(pred);
   }
 
   @Override
