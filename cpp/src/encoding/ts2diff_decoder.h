@@ -30,6 +30,7 @@
 #include "common/allocator/alloc_base.h"
 #include "common/allocator/byte_stream.h"
 #include "decoder.h"
+#include "encode_utils.h"
 #include "ts2diff_wire_format.h"
 #include "utils/util_define.h"
 
@@ -152,7 +153,7 @@ static inline int64_t simd_decode_4_i64(const uint8_t* in, int32_t bit_width,
     V64 = simde_mm256_add_epi64(V64, t);
     // cross-lane: add lane[1] to lane[2] and lane[3]
     // Extract high 128 bits, add broadcast of element[1] to both elements
-    int64_t tmp_buf[4];
+    uint64_t tmp_buf[4];
     simde_mm256_storeu_si256((simde__m256i*)tmp_buf, V64);
     tmp_buf[2] += tmp_buf[1];
     tmp_buf[3] += tmp_buf[1];
@@ -176,9 +177,9 @@ static inline int64_t simd_decode_4_i64(const uint8_t* in, int32_t bit_width,
 // @data:      pointer to packed bits (NOT advanced; caller handles position)
 // @bit_pos:   bit offset from start of data
 // @bit_width: bits per value
-static inline int64_t scalar_read_bits(const uint8_t* data, int32_t bit_pos,
-                                       int32_t bit_width) {
-    int64_t value = 0;
+static inline uint64_t scalar_read_bits(const uint8_t* data, int32_t bit_pos,
+                                        int32_t bit_width) {
+    uint64_t value = 0;
     int bits = bit_width;
     int byte_idx = bit_pos >> 3;
     int bit_offset = bit_pos & 7;
@@ -201,17 +202,17 @@ static inline int64_t scalar_read_bits(const uint8_t* data, int32_t bit_pos,
     return value;
 }
 
-// Reconstruct with modulo-2^64 arithmetic, as in the SIMD additions. A
-// residual plus the previous value can overflow INT64 before a negative
-// minimum delta brings the final value back into range.
-static inline int64_t ts2diff_restore_int64(int64_t residual, int64_t previous,
-                                            int64_t minimum_delta) {
-    const uint64_t bits = static_cast<uint64_t>(residual) +
-                          static_cast<uint64_t>(previous) +
-                          static_cast<uint64_t>(minimum_delta);
-    int64_t value;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
+// Add the residual, minimum delta and previous value at their on-disk width.
+inline int32_t ts2diff_restore(int32_t previous, int32_t minimum_delta,
+                               uint32_t residual) {
+    return int32_from_bits(static_cast<uint32_t>(previous) +
+                           static_cast<uint32_t>(minimum_delta) + residual);
+}
+
+inline int64_t ts2diff_restore(int64_t previous, int64_t minimum_delta,
+                               uint64_t residual = 0) {
+    return int64_from_bits(static_cast<uint64_t>(previous) +
+                           static_cast<uint64_t>(minimum_delta) + residual);
 }
 
 namespace ts2diff_java_detail {
@@ -395,7 +396,7 @@ class TS2DIFFDecoder : public Decoder {
     }
 
     int64_t read_long(int bits, common::ByteStream& in) {
-        int64_t value = 0;
+        uint64_t value = 0;
         while (bits > 0) {
             read_byte_if_empty(in);
             // The stream ended with bits still owed, so the page is
@@ -428,7 +429,7 @@ class TS2DIFFDecoder : public Decoder {
                 break;
             }
         }
-        return value;
+        return int64_from_bits(value);
     }
 
     T decode(common::ByteStream& in);
@@ -504,10 +505,9 @@ inline int32_t TS2DIFFDecoder<int32_t>::decode(common::ByteStream& in) {
         }
         return ret_value;
     }
-    // although it seems we are reading an int64, bit_width_ guarantees
-    // that it does not overflow int32
-    stored_value_ = read_long(bit_width_, in);
-    ret_value = stored_value_ + first_value_ + delta_min_;
+    stored_value_ =
+        int32_from_bits(static_cast<uint32_t>(read_long(bit_width_, in)));
+    ret_value = ts2diff_restore(first_value_, delta_min_, stored_value_);
     if (current_index_++ >= write_index_) {
         current_index_ = 0;
         bits_left_ = 0;
@@ -543,8 +543,8 @@ inline int64_t TS2DIFFDecoder<int64_t>::decode(common::ByteStream& in) {
         }
         return ret_value;
     }
-    stored_value_ = (int64_t)read_long(bit_width_, in);
-    ret_value = ts2diff_restore_int64(stored_value_, first_value_, delta_min_);
+    stored_value_ = read_long(bit_width_, in);
+    ret_value = ts2diff_restore(first_value_, delta_min_, stored_value_);
     first_value_ = ret_value;
     if (current_index_++ >= write_index_) {
         current_index_ = 0;
@@ -671,9 +671,10 @@ inline int TS2DIFFDecoder<int32_t>::read_batch_int32(int32_t* out, int capacity,
         // Scalar tail
         int32_t bit_pos = i * bit_width_;
         for (; i < remaining; ++i) {
-            int64_t delta = scalar_read_bits(blk_ptr, bit_pos, bit_width_);
+            uint64_t delta = scalar_read_bits(blk_ptr, bit_pos, bit_width_);
             bit_pos += bit_width_;
-            int32_t val = (int32_t)delta + prev + delta_min_;
+            int32_t val =
+                ts2diff_restore(prev, delta_min_, static_cast<uint32_t>(delta));
             prev = val;
             out[actual++] = val;
         }
@@ -779,10 +780,10 @@ inline int TS2DIFFDecoder<int64_t>::read_batch_int64(int64_t* out, int capacity,
         if (bit_width_ == 0) {
 #ifdef ENABLE_SIMD
             if (remaining >= 4) {
-                int64_t value1 = prev + delta_min_;
-                int64_t value2 = value1 + delta_min_;
-                int64_t value3 = value2 + delta_min_;
-                int64_t value4 = value3 + delta_min_;
+                int64_t value1 = ts2diff_restore(prev, delta_min_);
+                int64_t value2 = ts2diff_restore(value1, delta_min_);
+                int64_t value3 = ts2diff_restore(value2, delta_min_);
+                int64_t value4 = ts2diff_restore(value3, delta_min_);
                 simde__m256i values =
                     simde_mm256_set_epi64x(value4, value3, value2, value1);
 
@@ -801,7 +802,7 @@ inline int TS2DIFFDecoder<int64_t>::read_batch_int64(int64_t* out, int capacity,
 #endif
 
             for (; i < remaining; ++i) {
-                prev += delta_min_;
+                prev = ts2diff_restore(prev, delta_min_);
                 out[actual++] = prev;
             }
 
@@ -832,9 +833,9 @@ inline int TS2DIFFDecoder<int64_t>::read_batch_int64(int64_t* out, int capacity,
         // Scalar tail
         int32_t bit_pos = i * bit_width_;
         for (; i < remaining; ++i) {
-            int64_t delta = scalar_read_bits(blk_ptr, bit_pos, bit_width_);
+            uint64_t delta = scalar_read_bits(blk_ptr, bit_pos, bit_width_);
             bit_pos += bit_width_;
-            int64_t val = ts2diff_restore_int64(delta, prev, delta_min_);
+            int64_t val = ts2diff_restore(prev, delta_min_, delta);
             prev = val;
             out[actual++] = val;
         }
@@ -1044,14 +1045,20 @@ inline bool TS2DIFFDecoder<int64_t>::peek_next_block_range_int64(
             in.get_wrapped_buf() + in.read_pos() + packed_bytes + 16;
         block_max = (int64_t)common::SerializationUtil::read_ui64(next_fv_ptr);
     } else {
-        // Last block in page: fall back to conservative estimate.
-        if (write_index_ == 0 || bit_width_ == 0) {
-            block_max = first_value_ + (int64_t)write_index_ * delta_min_;
-        } else if (bit_width_ >= 63) {
-            block_max = INT64_MAX;
-        } else {
-            int64_t max_delta = delta_min_ + ((1LL << bit_width_) - 1);
-            block_max = first_value_ + (int64_t)write_index_ * max_delta;
+        // A timestamp upper bound must never wrap below a matching value.
+        block_max = INT64_MAX;
+        if (write_index_ == 0) {
+            block_max = first_value_;
+        } else if (delta_min_ >= 0 && bit_width_ < 63) {
+            const uint64_t max_delta = static_cast<uint64_t>(delta_min_) +
+                                       ((uint64_t{1} << bit_width_) - 1);
+            const uint64_t room = static_cast<uint64_t>(INT64_MAX) -
+                                  static_cast<uint64_t>(first_value_);
+            if (max_delta <= room / write_index_) {
+                block_max =
+                    int64_from_bits(static_cast<uint64_t>(first_value_) +
+                                    max_delta * write_index_);
+            }
         }
     }
 
