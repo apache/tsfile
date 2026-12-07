@@ -1278,15 +1278,23 @@ std::string TableTag(const FixtureCase& fixture_case, int device) {
     return DeviceId(1000 + device);
 }
 
+MeasurementSchema* CreateValueSchema(const FixtureCase& fixture_case) {
+    auto* schema =
+        new MeasurementSchema(kValueColumn, fixture_case.data_type,
+                              fixture_case.encoding, fixture_case.compression);
+    if (fixture_case.profile == ValueProfile::TS2DIFF_MPN0) {
+        schema->props_["max_point_number"] = "0";
+    }
+    return schema;
+}
+
 TableSchema* CreateTableSchema(const FixtureCase& fixture_case) {
     std::vector<MeasurementSchema*> measurement_schemas;
     std::vector<ColumnCategory> column_categories;
     measurement_schemas.emplace_back(
         new MeasurementSchema(kTagColumn, STRING, PLAIN, UNCOMPRESSED));
     column_categories.emplace_back(ColumnCategory::TAG);
-    measurement_schemas.emplace_back(
-        new MeasurementSchema(kValueColumn, fixture_case.data_type,
-                              fixture_case.encoding, fixture_case.compression));
+    measurement_schemas.emplace_back(CreateValueSchema(fixture_case));
     column_categories.emplace_back(ColumnCategory::FIELD);
     if (fixture_case.null_pattern != NullPattern::NONE) {
         measurement_schemas.emplace_back(new MeasurementSchema(
@@ -1452,9 +1460,7 @@ void WriteTreeFixture(const std::string& directory,
     TsFileTreeWriter writer(&write_file);
     for (int device = 0; device < fixture_case.devices; device++) {
         std::string device_id = DeviceId(device);
-        MeasurementSchema* value_schema = new MeasurementSchema(
-            kValueColumn, fixture_case.data_type, fixture_case.encoding,
-            fixture_case.compression);
+        MeasurementSchema* value_schema = CreateValueSchema(fixture_case);
         ASSERT_EQ(E_OK, writer.register_timeseries(device_id, value_schema));
         delete value_schema;
         if (fixture_case.null_pattern != NullPattern::NONE) {

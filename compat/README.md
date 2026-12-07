@@ -97,7 +97,7 @@ wrote it.
 | --- | --- |
 | `default` | Type-specific values including numeric extremes and repeated values. |
 | `ts2diff` | FLOAT/DOUBLE TS_2DIFF values covering scaled, scale-overflow and raw-bit forms (NaN, infinities) across the 129-value block boundary. |
-| `ts2diff_mpn0` | Same values written with an explicit `max_point_number=0` property (Java only; the C++ writer has no property path). |
+| `ts2diff_mpn0` | Same values written with an explicit `max_point_number=0` property in both Java and C++. |
 | `rle_overflow` | FLOAT/DOUBLE RLE with 8-value runs in 64-row pages: ordinary scaled values, scaled overflow only, mixed scaled/unscaled/raw IEEE values (NaN, infinities and finite extremes), then ordinary values again and a single-row final page. |
 | `sprintz` | Predictor-friendly values well inside the SPRINTZ FIRE predictor's ordinary range. |
 | `sprintz_wide` | Full-range INT32/INT64 values, including `0 -> INT_MIN`, whose residual is the single value the ZigZag mapping represents with its `0xFF..FF` sentinel, and residuals that need the full 32/64-bit width. |
