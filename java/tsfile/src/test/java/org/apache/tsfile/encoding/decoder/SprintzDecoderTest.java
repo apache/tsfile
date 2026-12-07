@@ -634,6 +634,18 @@ public class SprintzDecoderTest {
     float[] values = {
       -1, 1, -Float.MAX_VALUE, Float.MAX_VALUE, -Float.MIN_VALUE, Float.MIN_VALUE, -0.0f, 0.0f, 0.0f
     };
+    assertFloatPackedBlock(values, Integer.SIZE, -1);
+  }
+
+  @Test
+  public void testFloatMaxSignedCodeInPackedBlock() throws IOException {
+    // The first prediction is zero. The bit pattern of 2.0 maps to Integer.MAX_VALUE.
+    float[] values = {0, 2, 2, 2, 2, 2, 2, 2, 2};
+    assertFloatPackedBlock(values, Integer.SIZE - 1, Integer.MAX_VALUE);
+  }
+
+  private void assertFloatPackedBlock(float[] values, int bitWidth, int firstCode)
+      throws IOException {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     Encoder encoder = new FloatSprintzEncoder();
     for (float value : values) {
@@ -642,9 +654,9 @@ public class SprintzDecoderTest {
     encoder.flush(out);
 
     ByteBuffer block = ByteBuffer.wrap(out.toByteArray());
-    assertEquals(Integer.SIZE, block.get(0));
-    // The first residual follows the header and the base value.
-    assertEquals(-1, block.getInt(1 + Float.BYTES));
+    assertEquals(bitWidth, block.get(0));
+    // The first code occupies the high bitWidth bits after the header and base value.
+    assertEquals(firstCode, block.getInt(1 + Float.BYTES) >>> (Integer.SIZE - bitWidth));
     Decoder decoder = new FloatSprintzDecoder();
     for (float expected : values) {
       assertEquals(Float.floatToIntBits(expected), Float.floatToIntBits(decoder.readFloat(block)));
@@ -664,6 +676,18 @@ public class SprintzDecoderTest {
       0.0,
       0.0
     };
+    assertDoublePackedBlock(values, Long.SIZE, -1);
+  }
+
+  @Test
+  public void testDoubleMaxSignedCodeInPackedBlock() throws IOException {
+    // The first prediction is zero. The bit pattern of 2.0 maps to Long.MAX_VALUE.
+    double[] values = {0, 2, 2, 2, 2, 2, 2, 2, 2};
+    assertDoublePackedBlock(values, Long.SIZE - 1, Long.MAX_VALUE);
+  }
+
+  private void assertDoublePackedBlock(double[] values, int bitWidth, long firstCode)
+      throws IOException {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     Encoder encoder = new DoubleSprintzEncoder();
     for (double value : values) {
@@ -672,9 +696,9 @@ public class SprintzDecoderTest {
     encoder.flush(out);
 
     ByteBuffer block = ByteBuffer.wrap(out.toByteArray());
-    assertEquals(Long.SIZE, block.get(0));
-    // The first residual follows the header and the base value.
-    assertEquals(-1L, block.getLong(1 + Double.BYTES));
+    assertEquals(bitWidth, block.get(0));
+    // The first code occupies the high bitWidth bits after the header and base value.
+    assertEquals(firstCode, block.getLong(1 + Double.BYTES) >>> (Long.SIZE - bitWidth));
     Decoder decoder = new DoubleSprintzDecoder();
     for (double expected : values) {
       assertEquals(
