@@ -89,6 +89,10 @@ ndjson=one object per line; INT64/TIMESTAMP strings, NULL/NaN/Inf→null · csv=
 exit: 0 ok · 1 usage · 2 file open/corrupt · 3 query/runtime
 ```
 
+TAG regexps match the entire UTF-8 byte string. For example,
+`--tag-filter region regexp "."` matches `A`. To match `西` exactly, use
+`--tag-filter region regexp "西"`.
+
 ```sh
 B=cpp/build/Debug/bin/tsfile-cli
 $B meta data.tsfile; $B count -t table1 -f csv data.tsfile

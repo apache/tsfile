@@ -29,6 +29,7 @@ import pandas as pd
 from libc.stdlib cimport free, malloc
 from cpython.bytes cimport PyBytes_FromStringAndSize
 from cpython.ref cimport PyObject
+from cpython.unicode cimport PyUnicode_AsUTF8AndSize
 from libc.string cimport memset
 import pyarrow as pa
 from libc.stdint cimport INT64_MIN, INT64_MAX, uint32_t, uintptr_t
@@ -37,7 +38,8 @@ from tsfile.schema import TSDataType as TSDataTypePy
 from tsfile.schema import DeviceID, DeviceTimeseriesMetadataGroup
 from tsfile.exceptions import TsFileCorruptedError
 from tsfile.s3 import is_object_uri
-from tsfile.tag_filter import ComparisonTagFilter, BetweenTagFilter, AndTagFilter, OrTagFilter, NotTagFilter, cache_key
+from tsfile.expression import Comparison, Between, And, Or, Not, _MAX_EXPRESSION_DEPTH
+from tsfile.tag_filter import cache_key
 from .date_utils import parse_int_to_date
 from .tsfile_cpp cimport *
 from .tsfile_py_cpp cimport *
@@ -114,6 +116,76 @@ def _result_operation(method):
     return locked
 
 
+cdef void _set_literal(ExpressionLiteral* literal, object value) except *:
+    cdef Py_ssize_t size
+    if isinstance(value, bool):
+        literal.type = TS_DATATYPE_BOOLEAN
+        literal.value.boolean = value
+    elif isinstance(value, int):
+        literal.type = TS_DATATYPE_INT64
+        literal.value.integer = value
+    elif isinstance(value, float):
+        literal.type = TS_DATATYPE_DOUBLE
+        literal.value.real = value
+    elif isinstance(value, str):
+        literal.type = TS_DATATYPE_STRING
+        literal.value.string = PyUnicode_AsUTF8AndSize(value, &size)
+        literal.string_length = size
+    else:
+        raise TypeError("Unsupported expression literal")
+
+
+cdef ExpressionHandle _build_expression(object expr, int depth) except NULL:
+    cdef ExpressionHandle handle = NULL
+    cdef ExpressionHandle left = NULL
+    cdef ExpressionHandle right = NULL
+    cdef ExpressionLiteral lower, upper
+    cdef bytes column
+    cdef ExpressionOp op
+    if depth >= _MAX_EXPRESSION_DEPTH:
+        raise ValueError(f"Expression exceeds the maximum depth of {_MAX_EXPRESSION_DEPTH}")
+    if isinstance(expr, (Comparison, Between)):
+        column = expr.column_name.lower().encode('utf-8')
+        if b'\x00' in column:
+            raise ValueError("Column name contains NUL")
+        if isinstance(expr, Between):
+            # Keep the UTF-8 buffers alive until the C API copies both literals.
+            lo, hi = expr.lower, expr.upper
+            _set_literal(&lower, lo)
+            _set_literal(&upper, hi)
+            check_error(tsfile_expression_between(
+                column, &lower, &upper, expr.is_not, &handle))
+        else:
+            op = <ExpressionOp>expr.op
+            if op == TS_OPERATOR_IS_NULL or op == TS_OPERATOR_IS_NOT_NULL:
+                check_error(tsfile_expression_create(column, op, NULL, &handle))
+            else:
+                value = expr.value
+                _set_literal(&lower, value)
+                check_error(tsfile_expression_create(column, op, &lower, &handle))
+        return handle
+    try:
+        if isinstance(expr, Not):
+            left = _build_expression(expr.filter, depth + 1)
+            handle = tsfile_expression_not(left)
+        elif isinstance(expr, (And, Or)):
+            left = _build_expression(expr.left, depth + 1)
+            right = _build_expression(expr.right, depth + 1)
+            if isinstance(expr, And):
+                handle = tsfile_expression_and(left, right)
+            else:
+                handle = tsfile_expression_or(left, right)
+        else:
+            raise TypeError(f"Expected a table expression, got {type(expr)}")
+        if handle == NULL:
+            raise MemoryError("Failed to combine table expressions")
+        return handle
+    finally:
+        if handle == NULL:
+            tsfile_expression_free(left)
+            tsfile_expression_free(right)
+
+
 cdef class ResultSetPy:
     """
     Get data from a query result. When reader run a query, a query handler will return.
@@ -126,9 +198,6 @@ cdef class ResultSetPy:
     # ResultSet from C interface.
     cdef ResultSet result
     cdef object metadata
-
-    # Tag filter handle owned by this result set (freed on close).
-    cdef TagFilterHandle _tag_filter_handle
 
     # ResultSet is valid or not, if the reader is closed, valid will be False.
     cdef object valid
@@ -146,7 +215,6 @@ cdef class ResultSetPy:
         self.valid = True
         self.tsfile_reader = weakref.ref(tsfile_reader)
         self.is_tree = is_tree
-        self._tag_filter_handle = NULL
 
     cdef init_c(self, ResultSet result, object device_name):
         """
@@ -386,10 +454,6 @@ cdef class ResultSetPy:
         if self.result != NULL:
             free_tsfile_result_set(&self.result)
 
-        if self._tag_filter_handle != NULL:
-            tsfile_tag_filter_free(self._tag_filter_handle)
-            self._tag_filter_handle = NULL
-
         if self.tsfile_reader is not None:
             reader = self.tsfile_reader()
             if reader is not None:
@@ -551,13 +615,13 @@ cdef class TsFileReaderPy:
             raise get_exception(error_code, message or None)
 
     @_reader_operation
-    def query_table(self, table_name : str, column_names : List[str],
+    def query_table(self, table_name : str, column_names,
                     start_time : int = INT64_MIN, end_time : int = INT64_MAX,
-                    tag_filter = None, batch_size : int = 0) -> ResultSetPy:
+                    tag_filter = None, batch_size : int = 0, field_filter = None) -> ResultSetPy:
         """
         Execute a time range query on specified table and columns.
 
-        Batch queries whose tag filter selects exactly one device reuse cached
+        Batch queries without a FIELD condition whose TAG selects one device reuse cached
         prepared series, so repeated point queries skip the device and
         timeseries-index lookup. Any number of field columns is supported, but
         projections of 16 or more columns keep the regular path (the cache
@@ -566,16 +630,17 @@ cdef class TsFileReaderPy:
         devices, keeps the regular path. The cache size is set by
         ``TSFILE_QUERY_CACHE_SIZE`` (default 1024, 0 disables it).
 
-        :param tag_filter: Optional TagFilter to filter by TAG column values.
+        :param tag_filter: Optional expression over TAG columns.
+        :param field_filter: Optional expression over FIELD columns.
         :param batch_size: <= 0 for row-by-row mode; > 0 for batch (TsBlock) mode.
         :return: query result handler.
         """
-        cdef ResultSet result
-        cdef TagFilterHandle c_tag_filter = NULL
         cdef ResultSetPy pyresult
+        # A cache miss can revisit the projection. Consume iterators only once.
         if (self._prepared_query_cache_size > 0 and batch_size > 0
-                and 0 < len(column_names) < _PREPARED_CACHE_MAX_COLUMNS
-                and tag_filter is not None):
+                and tag_filter is not None and field_filter is None
+                and isinstance(column_names, (list, tuple))
+                and 0 < len(column_names) < _PREPARED_CACHE_MAX_COLUMNS):
             key = self._prepared_query_key(table_name, column_names, tag_filter)
             if key is not None:
                 prepared = self._prepared_query_for(key, tag_filter)
@@ -600,20 +665,27 @@ cdef class TsFileReaderPy:
                         # lookup; a table query must resolve bare column names.
                         pyresult.is_tree = False
                         return pyresult
-        pyresult = ResultSetPy(self)
-        if tag_filter is not None:
-            c_tag_filter = self._build_c_tag_filter(table_name.lower(), tag_filter)
-        pyresult._tag_filter_handle = c_tag_filter
-        if batch_size <= 0:
-            result = tsfile_reader_query_table_with_tag_filter_c(
-                self.reader, table_name.lower(),
-                [column_name.lower() for column_name in column_names],
-                start_time, end_time, c_tag_filter, batch_size)
-        else:
-            result = tsfile_reader_query_table_batch_c(
-                self.reader, table_name.lower(),
-                [column_name.lower() for column_name in column_names],
-                start_time, end_time, c_tag_filter, batch_size)
+        return self._query_table(table_name, column_names, False, start_time,
+                                 end_time, 0, -1, tag_filter, field_filter, batch_size)
+
+    cdef object _query_table(self, str table_name, object column_names, bint by_row,
+                             int64_t start_time, int64_t end_time, int offset, int limit,
+                             object tag_filter, object field_filter, int batch_size):
+        cdef ExpressionHandle tag = NULL
+        cdef ExpressionHandle field = NULL
+        cdef ResultSet result
+        cdef ResultSetPy pyresult = ResultSetPy(self)
+        try:
+            if tag_filter is not None:
+                tag = _build_expression(tag_filter, 0)
+            if field_filter is not None:
+                field = _build_expression(field_filter, 0)
+            result = query_table_with_filters_c(
+                self.reader, table_name.lower(), [name.lower() for name in column_names],
+                by_row, start_time, end_time, offset, limit, tag, field, batch_size)
+        finally:
+            tsfile_expression_free(tag)
+            tsfile_expression_free(field)
         pyresult.init_c(result, table_name)
         self.activate_result_set_list.add(pyresult)
         return pyresult
@@ -638,13 +710,13 @@ cdef class TsFileReaderPy:
         table = table_name.lower()
         column = column_name.lower()
         if tag_filter is not None:
-            c_tag_filter = self._build_c_tag_filter(table, tag_filter)
+            c_tag_filter = _build_expression(tag_filter, 0)
         try:
             py_prepared._handle.value = tsfile_reader_prepare_table_series_c(
                 self.reader, table, column, c_tag_filter)
         finally:
             if c_tag_filter != NULL:
-                tsfile_tag_filter_free(c_tag_filter)
+                tsfile_expression_free(c_tag_filter)
         return py_prepared
 
     def prepared_query_cache_size(self):
@@ -714,80 +786,6 @@ cdef class TsFileReaderPy:
             return prepared[0]
         return tuple(prepared)
 
-    cdef TagFilterHandle _build_c_tag_filter(self, str table_name, object tag_filter):
-        """Recursively build C TagFilterHandle from Python TagFilter tree."""
-        cdef ErrorCode code = 0
-        cdef TagFilterHandle handle = NULL
-        cdef TagFilterHandle left = NULL
-        cdef TagFilterHandle right = NULL
-        cdef TagFilterHandle inner = NULL
-        cdef bytes table_bytes
-        cdef bytes col_bytes
-        cdef bytes val_bytes
-        cdef bytes lower_bytes
-        cdef bytes upper_bytes
-
-        if isinstance(tag_filter, ComparisonTagFilter):
-            table_bytes = table_name.encode('utf-8')
-            col_bytes = tag_filter.column_name.encode('utf-8')
-            val_bytes = tag_filter.value.encode('utf-8')
-            handle = tsfile_tag_filter_create(
-                self.reader, <const char*>table_bytes,
-                <const char*>col_bytes, <const char*>val_bytes,
-                <TagFilterOp>tag_filter.op, &code)
-            check_error(code)
-            return handle
-        elif isinstance(tag_filter, BetweenTagFilter):
-            table_bytes = table_name.encode('utf-8')
-            col_bytes = tag_filter.column_name.encode('utf-8')
-            lower_bytes = tag_filter.lower.encode('utf-8')
-            upper_bytes = tag_filter.upper.encode('utf-8')
-            handle = tsfile_tag_filter_between(
-                self.reader, <const char*>table_bytes,
-                <const char*>col_bytes, <const char*>lower_bytes,
-                <const char*>upper_bytes, tag_filter.is_not, &code)
-            check_error(code)
-            return handle
-        elif isinstance(tag_filter, AndTagFilter):
-            try:
-                left = self._build_c_tag_filter(table_name, tag_filter.left)
-                right = self._build_c_tag_filter(table_name, tag_filter.right)
-                handle = tsfile_tag_filter_and(left, right)
-                if handle == NULL:
-                    raise MemoryError("Unable to allocate compound tag filter")
-                # The compound filter now owns both children.
-                left = NULL
-                right = NULL
-                return handle
-            finally:
-                tsfile_tag_filter_free(left)
-                tsfile_tag_filter_free(right)
-        elif isinstance(tag_filter, OrTagFilter):
-            try:
-                left = self._build_c_tag_filter(table_name, tag_filter.left)
-                right = self._build_c_tag_filter(table_name, tag_filter.right)
-                handle = tsfile_tag_filter_or(left, right)
-                if handle == NULL:
-                    raise MemoryError("Unable to allocate compound tag filter")
-                # The compound filter now owns both children.
-                left = NULL
-                right = NULL
-                return handle
-            finally:
-                tsfile_tag_filter_free(left)
-                tsfile_tag_filter_free(right)
-        elif isinstance(tag_filter, NotTagFilter):
-            try:
-                inner = self._build_c_tag_filter(table_name, tag_filter.filter)
-                handle = tsfile_tag_filter_not(inner)
-                if handle == NULL:
-                    raise MemoryError("Unable to allocate compound tag filter")
-                inner = NULL
-                return handle
-            finally:
-                tsfile_tag_filter_free(inner)
-        else:
-            raise TypeError(f"Unknown tag filter type: {type(tag_filter)}")
     @_reader_operation
     def query_table_on_tree(self, column_names : List[str],
                             start_time : int = INT64_MIN, end_time : int = INT64_MAX) -> ResultSetPy:
@@ -823,25 +821,13 @@ cdef class TsFileReaderPy:
         return pyresult
 
     @_reader_operation
-    def query_table_by_row(self, table_name : str, column_names : List[str],
+    def query_table_by_row(self, table_name : str, column_names,
                              offset : int = 0, limit : int = -1,
-                             tag_filter = None, batch_size : int = 0
-                             ) -> ResultSetPy:
-        """
-        Execute table-model query by row with offset/limit.
-        """
-        cdef ResultSet result
-        cdef TagFilterHandle c_tag_filter = NULL
-        pyresult = ResultSetPy(self)
-        if tag_filter is not None:
-            c_tag_filter = self._build_c_tag_filter(table_name.lower(), tag_filter)
-        pyresult._tag_filter_handle = c_tag_filter
-        result = tsfile_reader_query_table_by_row_c(self.reader, table_name.lower(),
-                                                      [column_name.lower() for column_name in column_names],
-                                                      offset, limit, c_tag_filter, batch_size)
-        pyresult.init_c(result, table_name)
-        self.activate_result_set_list.add(pyresult)
-        return pyresult
+                             tag_filter = None, batch_size : int = 0,
+                             field_filter = None) -> ResultSetPy:
+        """Apply TAG and FIELD expressions before counting offset and limit."""
+        return self._query_table(table_name, column_names, True, 0, 0, offset,
+                                 limit, tag_filter, field_filter, batch_size)
 
     @_reader_operation
     def query_timeseries(self, device_name : str, sensor_list : List[str], start_time : int = 0,

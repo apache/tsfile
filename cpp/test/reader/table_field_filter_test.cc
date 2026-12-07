@@ -211,7 +211,7 @@ TEST_P(TableFieldFilterTest, ResultOwnsTagAndFieldBindings) {
     TsFileReader reader;
     ASSERT_EQ(E_OK, reader.open(filename_));
     auto field = Expression::compare("v", Expression::CompareOp::EQ,
-                                     Expression::Literal::float64(5.9));
+                                     Expression::Literal::float64(5.0));
     auto tag = Expression::compare("id", Expression::CompareOp::EQ,
                                    Expression::Literal::string("d0"));
     ResultSet* table = nullptr;

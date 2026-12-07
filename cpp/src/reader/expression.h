@@ -97,6 +97,8 @@ struct Expression {
     static Ptr not_filter(Ptr child);
     static Ptr between(std::string reference, Literal lower, Literal upper,
                        bool negated = false);
+    // Malformed patterns produce INVALID_EXPR and fail binding with
+    // E_INVALID_ARG.
     static Ptr regexp(std::string reference, std::string pattern,
                       bool negated = false);
 

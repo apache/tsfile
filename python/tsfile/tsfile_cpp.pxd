@@ -239,7 +239,8 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
     ErrorCode tsfile_set_thread_count(int32_t count)
     int32_t tsfile_get_thread_count()
 
-    ctypedef void * TagFilterHandle
+    ctypedef void * ExpressionHandle
+    ctypedef ExpressionHandle TagFilterHandle
 
     # reader：new and close
     TsFileReader tsfile_reader_new(const char * pathname, ErrorCode * err_code);
@@ -419,20 +420,60 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
     void tsfile_free_tsfile_properties(TsFileProperty * properties,
                                        uint32_t length);
 
-    # Tag filter types and functions
+    ctypedef enum ExpressionOp:
+        TS_OPERATOR_EQ
+        TS_OPERATOR_NEQ
+        TS_OPERATOR_LT
+        TS_OPERATOR_LTEQ
+        TS_OPERATOR_GT
+        TS_OPERATOR_GTEQ
+        TS_OPERATOR_REGEXP
+        TS_OPERATOR_NOT_REGEXP
+        TS_OPERATOR_IS_NULL
+        TS_OPERATOR_IS_NOT_NULL
 
+    ctypedef union ExpressionValue:
+        cppbool boolean
+        int64_t integer
+        double real
+        const char* string
 
-    ctypedef enum TagFilterOp:
-        TAG_FILTER_EQ = 0,
-        TAG_FILTER_NEQ = 1,
-        TAG_FILTER_LT = 2,
-        TAG_FILTER_LTEQ = 3,
-        TAG_FILTER_GT = 4,
-        TAG_FILTER_GTEQ = 5,
-        TAG_FILTER_REGEXP = 6,
-        TAG_FILTER_NOT_REGEXP = 7,
-        TAG_FILTER_IS_NULL = 8,
-        TAG_FILTER_IS_NOT_NULL = 9,
+    ctypedef struct ExpressionLiteral:
+        TSDataType type
+        ExpressionValue value
+        size_t string_length
+
+    ErrorCode tsfile_expression_create(const char* column, ExpressionOp op,
+                                       const ExpressionLiteral* value, ExpressionHandle* out)
+    ErrorCode tsfile_expression_between(const char* column, const ExpressionLiteral* lower,
+                                        const ExpressionLiteral* upper, cppbool is_not,
+                                        ExpressionHandle* out)
+    ExpressionHandle tsfile_expression_and(ExpressionHandle left, ExpressionHandle right)
+    ExpressionHandle tsfile_expression_or(ExpressionHandle left, ExpressionHandle right)
+    ExpressionHandle tsfile_expression_not(ExpressionHandle child)
+    void tsfile_expression_free(ExpressionHandle expression)
+
+    ResultSet tsfile_query_table_with_filters(
+        TsFileReader reader, const char* table_name, char** columns, uint32_t column_num,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        ExpressionHandle tag_filter, ExpressionHandle field_filter, int batch_size, ErrorCode* err_code)
+    ResultSet tsfile_query_table_by_row_with_filters(
+        TsFileReader reader, const char* table_name, char** columns, uint32_t column_num,
+        int offset, int limit, ExpressionHandle tag_filter, ExpressionHandle field_filter,
+        int batch_size, ErrorCode* err_code)
+
+    # Legacy TAG names from the C header.
+    ctypedef ExpressionOp TagFilterOp
+    const TagFilterOp TAG_FILTER_EQ
+    const TagFilterOp TAG_FILTER_NEQ
+    const TagFilterOp TAG_FILTER_LT
+    const TagFilterOp TAG_FILTER_LTEQ
+    const TagFilterOp TAG_FILTER_GT
+    const TagFilterOp TAG_FILTER_GTEQ
+    const TagFilterOp TAG_FILTER_REGEXP
+    const TagFilterOp TAG_FILTER_NOT_REGEXP
+    const TagFilterOp TAG_FILTER_IS_NULL
+    const TagFilterOp TAG_FILTER_IS_NOT_NULL
 
     TagFilterHandle tsfile_tag_filter_create(TsFileReader reader,
                                              const char* table_name,

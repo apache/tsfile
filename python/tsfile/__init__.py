@@ -75,6 +75,7 @@ from .tsfile_reader import (
     ResultSetPy as ResultSet,
     s3_available,
 )
+from .expression import Expression, col
 from .tag_filter import (
     TagFilter,
     tag_eq,

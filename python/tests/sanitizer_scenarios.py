@@ -48,7 +48,10 @@ from tsfile import (
     TsFileReader,
     TsFileTableWriter,
     TsFileWriter,
+    col,
+    tag_eq,
 )
+from tsfile.exceptions import TypeMismatchError
 
 ROWS = 1024
 BATCH_SIZE = 64
@@ -280,6 +283,34 @@ def table_full(base):
     path = _fixture(base, "table_all.tsfile")
     columns = ["device", "i32", "i64", "d", "b", "s", "blob"]
     with TsFileReader(path) as reader:
+        tag = tag_eq("device", "d1")
+        expr = col("i32").between(2, 10) & ~(col("s") == "str_3")
+        for _ in range(3):
+            with reader.query_table(
+                "measures", ["i64"], tag_filter=tag, field_filter=expr
+            ) as rows:
+                assert rows.next()
+                assert rows.get_value_by_index(1) == 2
+            try:
+                reader.query_table_by_row(
+                    "measures", columns, tag_filter=tag, field_filter=expr | object()
+                )
+            except TypeError:
+                pass
+            else:
+                raise AssertionError("Invalid expression unexpectedly succeeded")
+            try:
+                reader.query_table(
+                    "measures",
+                    columns,
+                    tag_filter=tag,
+                    field_filter=expr & (col("i32") == 1.5),
+                )
+            except TypeMismatchError:
+                pass
+            else:
+                raise AssertionError("Lossy expression unexpectedly bound")
+
         result = reader.query_table("measures", columns, 0, ROWS + 1)
         try:
             row = 0
