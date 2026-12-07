@@ -454,6 +454,29 @@ TEST_F(RestorableTsFileAppendTest, AppendRefusesBadMetadataLength) {
     EXPECT_EQ(ReadWholeFile(file_name_), bytes_before);
 }
 
+// A corrupt chunk in a file whose footer is intact must not be replaced by a
+// footer built from a partial scan: opening for append is refused and the
+// caller's bytes are left exactly as they were.
+TEST_F(RestorableTsFileAppendTest, AppendRefusesCorruptChunkWithIntactFooter) {
+    WriteCompleteTreeFile(4);
+
+    // The chunk region starts right after the 6-byte magic and version byte.
+    // Corrupt the first chunk header so the region cannot be scanned up to the
+    // footer's metadata offset.
+    std::vector<char> garbage(1, static_cast<char>(0xff));
+    PokeFile(file_name_, MAGIC_STRING_TSFILE_LEN + 1, garbage);
+
+    const std::string bytes_before = ReadWholeFile(file_name_);
+
+    RestorableTsFileIOWriter writer;
+    EXPECT_NE(writer.open_for_append(file_name_), E_OK);
+    EXPECT_FALSE(writer.can_write());
+    EXPECT_FALSE(writer.is_append_on_complete());
+    writer.close();
+
+    EXPECT_EQ(ReadWholeFile(file_name_), bytes_before);
+}
+
 TEST_F(RestorableTsFileAppendTest, AppendRefusesBytesThatAreNotATsFile) {
     {
         std::ofstream f(file_name_);
