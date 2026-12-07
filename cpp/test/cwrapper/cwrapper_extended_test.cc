@@ -467,6 +467,246 @@ TEST(CWrapperExtendedTest, ReaderQueryTableHandlesOffsetLimitAndRange) {
     std::remove(path.c_str());
 }
 
+class CWrapperExpressionTest : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        ASSERT_NO_FATAL_FAILURE(write_table_file(path_));
+        reader_ = tsfile_reader_new(path_.c_str(), &err_);
+        ASSERT_EQ(RET_OK, err_);
+        ASSERT_NE(nullptr, reader_);
+    }
+
+    void TearDown() override {
+        if (reader_) tsfile_reader_close(reader_);
+        std::remove(path_.c_str());
+    }
+
+    const std::string path_ = unique_path("cwrapper_expression");
+    TsFileReader reader_ = nullptr;
+    ERRNO err_ = RET_OK;
+};
+
+TEST_F(CWrapperExpressionTest, ComparisonOperatorsFilterUnprojectedColumn) {
+    TagFilterHandle tag = tsfile_tag_filter_between(
+        reader_, kTableName, "TAG", "devA", "devA", false, &err_);
+    ASSERT_EQ(RET_OK, err_);
+    ASSERT_NE(nullptr, tag);
+    ExpressionLiteral two{};
+    two.type = TS_DATATYPE_INT64;
+    two.value.integer = 2;
+    struct Case {
+        ExpressionOp op;
+        std::vector<Timestamp> times;
+    };
+    const Case cases[] = {{TS_EXPR_EQ, {2}},    {TS_EXPR_NEQ, {0, 1, 3, 4}},
+                          {TS_EXPR_LT, {0, 1}}, {TS_EXPR_LTEQ, {0, 1, 2}},
+                          {TS_EXPR_GT, {3, 4}}, {TS_EXPR_GTEQ, {2, 3, 4}}};
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.op);
+        ExpressionHandle field = nullptr;
+        ASSERT_EQ(RET_OK,
+                  tsfile_expression_create("INT32", item.op, &two, &field));
+        ResultSet result = tsfile_query_table_with_filters(
+            reader_, kTableName, nullptr, 0, 0, 4, 0, -1, tag, field, 0, &err_);
+        tsfile_expression_free(field);
+        ASSERT_EQ(RET_OK, err_);
+        ASSERT_NE(nullptr, result);
+        std::vector<Timestamp> actual;
+        while (tsfile_result_set_next(result, &err_)) {
+            actual.push_back(
+                tsfile_result_set_get_value_by_index_int64_t(result, 1));
+        }
+        EXPECT_EQ(RET_OK, err_);
+        EXPECT_EQ(item.times, actual);
+        free_tsfile_result_set(&result);
+    }
+    tsfile_tag_filter_free(tag);
+}
+
+TEST_F(CWrapperExpressionTest, RegexAndBooleanFiltersUseCopiedLiterals) {
+    for (bool negate : {false, true}) {
+        SCOPED_TRACE(negate);
+        // The pattern ends before the trailing bytes in the caller's buffer.
+        char pattern[] = "^devA$unused";
+        ExpressionLiteral regex{};
+        regex.type = TS_DATATYPE_STRING;
+        regex.value.string = pattern;
+        regex.string_length = 6;
+        ExpressionHandle tag = nullptr;
+        ASSERT_EQ(RET_OK,
+                  tsfile_expression_create(
+                      "TAG", negate ? TS_EXPR_NOT_REGEXP : TS_EXPR_REGEXP,
+                      &regex, &tag));
+        pattern[4] = 'B';
+        ExpressionLiteral flag{};
+        flag.type = TS_DATATYPE_BOOLEAN;
+        flag.value.boolean = !negate;
+        ExpressionHandle field = nullptr;
+        ASSERT_EQ(RET_OK, tsfile_expression_create("BOOLEAN", TS_EXPR_EQ, &flag,
+                                                   &field));
+        CStrArray columns({"TAG"});
+        ResultSet result = tsfile_query_table_by_row_with_filters(
+            reader_, kTableName, columns.data(), columns.size(), 0, -1, tag,
+            field, 0, &err_);
+        tsfile_expression_free(tag);
+        tsfile_expression_free(field);
+        ASSERT_EQ(RET_OK, err_);
+        ASSERT_NE(nullptr, result);
+        std::vector<Timestamp> times;
+        while (tsfile_result_set_next(result, &err_)) {
+            uint8_t* value = nullptr;
+            uint32_t size = 0;
+            ASSERT_EQ(RET_OK, tsfile_result_set_get_value_by_index_binary(
+                                  result, 2, &value, &size));
+            EXPECT_EQ(negate ? "devB" : "devA",
+                      std::string(reinterpret_cast<char*>(value), size));
+            tsfile_free_buffer(value);
+            times.push_back(
+                tsfile_result_set_get_value_by_index_int64_t(result, 1));
+        }
+        EXPECT_EQ(RET_OK, err_);
+        EXPECT_EQ(negate ? std::vector<Timestamp>({1, 3})
+                         : std::vector<Timestamp>({0, 2, 4}),
+                  times);
+        free_tsfile_result_set(&result);
+    }
+}
+
+TEST(CWrapperExtendedTest, InvalidLiteralsAndBoundsClearOutput) {
+    ExpressionLiteral number{};
+    number.type = TS_DATATYPE_INT64;
+    number.value.integer = 1;
+    ExpressionLiteral invalid{};
+    invalid.type = TS_DATATYPE_INT32;
+    ExpressionLiteral missing_string{};
+    missing_string.type = TS_DATATYPE_STRING;
+    missing_string.value.string = nullptr;
+    EXPECT_EQ(RET_INVALID_ARG,
+              tsfile_expression_create("v", TS_EXPR_EQ, &number, nullptr));
+    EXPECT_EQ(RET_INVALID_ARG,
+              tsfile_expression_between("v", &number, &number, false, nullptr));
+    for (const char* column : {static_cast<const char*>(nullptr), ""}) {
+        ExpressionHandle out = &number;
+        EXPECT_EQ(RET_INVALID_ARG,
+                  tsfile_expression_create(column, TS_EXPR_EQ, &number, &out));
+        EXPECT_EQ(nullptr, out);
+        out = &number;
+        EXPECT_EQ(RET_INVALID_ARG, tsfile_expression_between(
+                                       column, &number, &number, false, &out));
+        EXPECT_EQ(nullptr, out);
+    }
+    for (const auto* bad : {&invalid, &missing_string}) {
+        ExpressionHandle out = &number;
+        EXPECT_EQ(RET_INVALID_ARG,
+                  tsfile_expression_create("v", TS_EXPR_EQ, bad, &out));
+        EXPECT_EQ(nullptr, out);
+        out = &number;
+        EXPECT_EQ(RET_INVALID_ARG,
+                  tsfile_expression_between("v", bad, &number, false, &out));
+        EXPECT_EQ(nullptr, out);
+        out = &number;
+        EXPECT_EQ(RET_INVALID_ARG,
+                  tsfile_expression_between("v", &number, bad, false, &out));
+        EXPECT_EQ(nullptr, out);
+    }
+    for (auto op : {TS_EXPR_REGEXP, TS_EXPR_NOT_REGEXP}) {
+        ExpressionHandle out = &number;
+        EXPECT_EQ(RET_INVALID_ARG,
+                  tsfile_expression_create("TAG", op, &number, &out));
+        EXPECT_EQ(nullptr, out);
+    }
+}
+
+TEST_F(CWrapperExpressionTest, LegacyTagFactoriesValidateSchemaAndBounds) {
+    TagFilterHandle out = reader_;
+    EXPECT_EQ(RET_COLUMN_NOT_EXIST,
+              tsfile_tag_filter_create_checked(reader_, kTableName, "INT32",
+                                               "1", TAG_FILTER_EQ, &out));
+    EXPECT_EQ(nullptr, out);
+    out = reader_;
+    EXPECT_EQ(RET_COLUMN_NOT_EXIST,
+              tsfile_tag_filter_between_checked(reader_, kTableName, "missing",
+                                                "a", "z", false, &out));
+    EXPECT_EQ(nullptr, out);
+    EXPECT_EQ(RET_INVALID_ARG,
+              tsfile_tag_filter_create_checked(reader_, kTableName, "TAG",
+                                               "devA", TAG_FILTER_EQ, nullptr));
+    EXPECT_EQ(RET_INVALID_ARG,
+              tsfile_tag_filter_between_checked(reader_, kTableName, "TAG", "a",
+                                                "z", false, nullptr));
+    EXPECT_EQ(nullptr, tsfile_tag_filter_between(reader_, kTableName, "TAG",
+                                                 "a", "z", false, nullptr));
+    struct InvalidRange {
+        TsFileReader reader;
+        const char *table, *column, *lower, *upper;
+    };
+    const InvalidRange cases[] = {{nullptr, kTableName, "TAG", "a", "z"},
+                                  {reader_, nullptr, "TAG", "a", "z"},
+                                  {reader_, kTableName, nullptr, "a", "z"},
+                                  {reader_, kTableName, "TAG", nullptr, "z"},
+                                  {reader_, kTableName, "TAG", "a", nullptr}};
+    for (const auto& c : cases) {
+        err_ = RET_OK;
+        EXPECT_EQ(nullptr,
+                  tsfile_tag_filter_between(c.reader, c.table, c.column,
+                                            c.lower, c.upper, false, &err_));
+        EXPECT_EQ(RET_INVALID_ARG, err_);
+    }
+}
+
+TEST_F(CWrapperExpressionTest, QueryArgumentsFailBeforeReading) {
+    CStrArray columns(kTableColumns);
+    auto expect_invalid = [&](ResultSet result) {
+        EXPECT_EQ(nullptr, result);
+        EXPECT_EQ(RET_INVALID_ARG, err_);
+        if (result) free_tsfile_result_set(&result);
+        err_ = RET_OK;
+    };
+    expect_invalid(tsfile_reader_query_table(reader_, kTableName, nullptr, 0, 0,
+                                             4, 0, -1, nullptr, 0, &err_));
+    expect_invalid(tsfile_reader_query_table(reader_, kTableName,
+                                             columns.data(), columns.size(), 0,
+                                             4, 0, -1, nullptr, -1, &err_));
+    EXPECT_EQ(nullptr,
+              tsfile_reader_query_table(reader_, kTableName, nullptr, 0, 0, 4,
+                                        0, -1, nullptr, 0, nullptr));
+
+    expect_invalid(tsfile_query_table_with_filters(nullptr, kTableName, nullptr,
+                                                   0, 0, 4, 0, -1, nullptr,
+                                                   nullptr, 0, &err_));
+    expect_invalid(tsfile_query_table_by_row_with_filters(
+        nullptr, kTableName, nullptr, 0, 0, -1, nullptr, nullptr, 0, &err_));
+    expect_invalid(tsfile_query_table_with_filters(reader_, kTableName, nullptr,
+                                                   1, 0, 4, 0, -1, nullptr,
+                                                   nullptr, 0, &err_));
+    expect_invalid(tsfile_query_table_by_row_with_filters(
+        reader_, kTableName, nullptr, 1, 0, -1, nullptr, nullptr, 0, &err_));
+    expect_invalid(tsfile_query_table_with_filters(reader_, kTableName, nullptr,
+                                                   0, 0, 4, -1, -1, nullptr,
+                                                   nullptr, 0, &err_));
+    expect_invalid(tsfile_query_table_with_filters(
+        reader_, nullptr, nullptr, 0, 0, 4, 0, -1, nullptr, nullptr, 0, &err_));
+    char* missing[] = {nullptr};
+    expect_invalid(tsfile_query_table_with_filters(reader_, kTableName, missing,
+                                                   1, 0, 4, 0, -1, nullptr,
+                                                   nullptr, 0, &err_));
+}
+
+TEST_F(CWrapperExpressionTest, RowWindowAllowsTimeOnlyProjection) {
+    ResultSet result = tsfile_reader_query_table_by_row(
+        reader_, kTableName, nullptr, 0, 1, 2, nullptr, 0, &err_);
+    ASSERT_EQ(RET_OK, err_);
+    ASSERT_NE(nullptr, result);
+    for (Timestamp expected : {1, 2}) {
+        ASSERT_TRUE(tsfile_result_set_next(result, &err_));
+        EXPECT_EQ(expected,
+                  tsfile_result_set_get_value_by_index_int64_t(result, 1));
+    }
+    EXPECT_FALSE(tsfile_result_set_next(result, &err_));
+    EXPECT_EQ(RET_OK, err_);
+    free_tsfile_result_set(&result);
+}
+
 TEST(CWrapperExtendedTest, TableQueriesBorrowNamedExpressions) {
     ExpressionLiteral device{};
     device.type = TS_DATATYPE_STRING;
