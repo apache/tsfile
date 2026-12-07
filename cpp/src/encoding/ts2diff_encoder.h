@@ -829,9 +829,10 @@ FORCE_INLINE int DoubleTS2DIFFEncoder::encode(double value,
 }
 
 // FLOAT/DOUBLE page layout:
-//   no overflow:   [maxPointNumber varint][block 1][block 2]...
-//   overflow:      [overflow marker varint][pageValueCount varint]
-//                  [page-wide bitmap(s)][maxPointNumber varint][blocks...]
+// All-scaled pages normally start with [maxPointNumber varint][blocks...].
+// Overflow or a reserved precision uses [marker][pageValueCount][bitmap(s)]
+// [maxPointNumber][blocks...]. An all-scaled page at either reserved precision
+// uses the scaled-overflow marker and marks every value in the scaled bitmap.
 // The integer encoder triggers flush() whenever a 129-value block fills
 // (write_index_ == block_size_, reachable only from do_encode); those
 // blocks are buffered in page_blocks_ without any float metadata.  When

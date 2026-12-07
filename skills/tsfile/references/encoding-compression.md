@@ -74,6 +74,11 @@ Each non-empty value page stores its precision, so readers need no separate
 configuration. This measurement property does not change file-level properties
 or other encodings.
 
+After crash recovery, a C++ writer appending to a recovered measurement
+uses precision 2. Recovery rebuilds the measurement schema from chunk headers,
+which omit the original precision property. Earlier value pages still decode
+with the precision they store.
+
 The C++ SPRINTZ decoders implement batched `skip_int32`, `skip_int64`,
 `skip_float`, and `skip_double`. These advance within decoded blocks without
 per-value read calls, retaining the scalar path's return codes, skipped counts,
