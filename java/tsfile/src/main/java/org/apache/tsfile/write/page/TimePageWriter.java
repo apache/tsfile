@@ -55,6 +55,8 @@ public class TimePageWriter {
    */
   private TimeStatistics statistics;
 
+  private int lastPageDataSize;
+
   public TimePageWriter(Encoder timeEncoder, ICompressor compressor) {
     this.timeOut = new PublicBAOS();
     this.timeEncoder = timeEncoder;
@@ -116,6 +118,7 @@ public class TimePageWriter {
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first, int pageIndex)
       throws IOException {
+    lastPageDataSize = 0;
     if (statistics.getCount() == 0) {
       return 0;
     }
@@ -126,6 +129,7 @@ public class TimePageWriter {
         PageBodyEncoder.encode(
             pageData, uncompressedSize, compressor, encryptParam, pageIndex, chunkOrdinal);
     int pageBodySize = pageBody.remaining();
+    lastPageDataSize = pageBodySize;
 
     // write the page header to IOWriter
     int sizeWithoutStatistic = 0;
@@ -147,6 +151,10 @@ public class TimePageWriter {
     logger.trace(
         "finish flushing a time page data into buffer, buffer position {} ", pageBuffer.size());
     return sizeWithoutStatistic;
+  }
+
+  public int getLastPageDataSize() {
+    return lastPageDataSize;
   }
 
   /**
