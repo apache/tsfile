@@ -20,6 +20,7 @@ name: Go unit tests
 on:
   pull_request:
     paths:
+      - "codecov.yml"
       - "go/**"
       - "cpp/src/cwrapper/**"
       - ".github/workflows/unit-test-go.yml"
@@ -27,8 +28,10 @@ on:
   push:
     branches: [develop]
     paths:
+      - "codecov.yml"
       - "go/**"
       - "cpp/src/cwrapper/**"
+      - ".github/workflows/unit-test-go.yml"
       - "!**.md"
 
 jobs:
@@ -102,11 +105,33 @@ jobs:
           Write-Host "Added native library paths: $nativeLib and C:\mingw64\bin"
       - name: Test Go API
         if: matrix.toolchain != 'msvc'
+        shell: bash
         working-directory: go
         run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            # Load the runtime used to build libtsfile before Git Bash's bundled DLLs.
+            export PATH="/c/mingw64/bin:$PATH"
+          fi
           go vet ./...
-          go test ./...
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            go test -coverpkg=./tsfile -covermode=atomic -coverprofile=coverage.out ./...
+          else
+            go test ./...
+          fi
           go test -race ./...
+
+      - name: Upload Go coverage to Codecov
+        if: >-
+          runner.os == 'Linux' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == 'apache/tsfile')
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: go
+          files: go/coverage.out
+          disable_search: true
+          fail_ci_if_error: true
+
       - name: Verify MSVC native build
         if: matrix.toolchain == 'msvc'
         shell: pwsh

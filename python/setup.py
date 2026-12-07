@@ -374,7 +374,10 @@ if SANITIZER:
         f"checks={SANITIZER} (extensions use -O1, -g, -fno-omit-frame-pointer)"
     )
 
+# Line tracing is expensive. Only enable it in the coverage build.
+coverage_enabled = os.environ.get("TSFILE_CYTHON_COVERAGE") == "1"
 common = dict(
+    define_macros=[("CYTHON_TRACE_NOGIL", "1")] if coverage_enabled else [],
     language="c++",
     include_dirs=include_dirs,
     library_dirs=library_dirs,
@@ -430,6 +433,10 @@ setup(
     packages=["tsfile", "tsfile.dataset"],
     package_dir={"": "."},
     include_package_data=False,
-    ext_modules=cythonize(exts, compiler_directives={"language_level": 3}),
+    ext_modules=cythonize(
+        exts,
+        compiler_directives={"language_level": 3, "linetrace": coverage_enabled},
+        force=coverage_enabled,
+    ),
     cmdclass={"build_ext": BuildExt, "build_py": BuildPy},
 )
