@@ -46,8 +46,12 @@ and `LZMA2`.
 Java and C++ SPRINTZ pack one base value and eight prediction residuals per
 full block. For FLOAT and DOUBLE, both codecs reserve the all-ones code for
 the minimum signed residual and decode the packed codes as unsigned. Older
-readers can misread a full-width residual. Older writers could encode the
-minimum residual as zero, losing the distinction from a zero residual.
+readers can misread full-width codes. Older Java readers also overflow when
+evaluating `(code + 1) / 2` for `INT_MAX` (`0x7fffffff`, FLOAT) or
+`LONG_MAX` (`0x7fffffffffffffff`, DOUBLE). Updated readers halve the unsigned
+code before adding one and decode both codes correctly even in older files.
+Older writers could encode the minimum residual as zero, losing the
+distinction from a zero residual.
 
 ## C++
 
