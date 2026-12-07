@@ -397,36 +397,6 @@ TEST_F(TagFilterTest, TagRegExpComplexLogic) {
     cleanupSegments(segments);
 }
 
-TEST_F(TagFilterTest, RegexpDotMatchesOneUtf8CodePoint) {
-    const auto dot = bind(E::regexp("name", "^.$"));
-    const auto not_dot = bind(E::regexp("name", "^.$", true));
-    ASSERT_NE(dot, nullptr);
-    ASSERT_NE(not_dot, nullptr);
-    std::string tag;
-    const std::vector<std::string*> segments{nullptr, &tag};
-    for (const char* single : {"A", u8"\u00e9", u8"\u897f", u8"\U0001f600"}) {
-        tag = single;
-        EXPECT_TRUE(dot->matches(segments));
-        EXPECT_FALSE(not_dot->matches(segments));
-    }
-    for (const char* other :
-         {"", u8"e\u0301", "\r", "\n", u8"\u0085", u8"\u2028", u8"\u2029"}) {
-        tag = other;
-        EXPECT_FALSE(dot->matches(segments));
-        EXPECT_TRUE(not_dot->matches(segments));
-    }
-
-    tag = u8"\u897f\U0001f600\u897f";
-    EXPECT_TRUE(bind(E::regexp("name", R"(^(.).\1$)"))->matches(segments));
-    EXPECT_FALSE(bind(E::regexp("name", "^.{2}$"))->matches(segments));
-    tag = ".";
-    EXPECT_TRUE(bind(E::regexp("name", R"(^\.$)"))->matches(segments));
-    EXPECT_TRUE(bind(E::regexp("name", "^[[:digit:].]$"))->matches(segments));
-    tag = "x";
-    EXPECT_FALSE(bind(E::regexp("name", R"(^\.$)"))->matches(segments));
-    EXPECT_FALSE(bind(E::regexp("name", "^[.]$"))->matches(segments));
-}
-
 // Edge cases: invalid regex and boundary values
 TEST_F(TagFilterTest, TagRegExpEdgeCases) {
     for (bool negated : {false, true}) {

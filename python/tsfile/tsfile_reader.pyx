@@ -145,7 +145,7 @@ cdef ExpressionHandle _build_expression(object expr, int depth) except NULL:
     if depth >= _MAX_EXPRESSION_DEPTH:
         raise ValueError(f"Expression exceeds the maximum depth of {_MAX_EXPRESSION_DEPTH}")
     if isinstance(expr, (Comparison, Between)):
-        column = expr.column_name.encode('utf-8')
+        column = expr.column_name.lower().encode('utf-8')
         if b'\x00' in column:
             raise ValueError("Column name contains NUL")
         if isinstance(expr, Between):

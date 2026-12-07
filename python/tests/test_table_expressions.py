@@ -83,6 +83,36 @@ def times(result, batch_size):
         return values
 
 
+def test_unicode_expression_column_names(tmp_path):
+    # The Kelvin sign lowercases to ASCII k, independent of the native locale.
+    path = str(tmp_path / "names.tsfile")
+    columns = [
+        ColumnSchema("Key", TSDataType.STRING, ColumnCategory.TAG),
+        ColumnSchema("KW", TSDataType.INT32, ColumnCategory.FIELD),
+    ]
+    with TsFileTableWriter(path, TableSchema("t", columns)) as writer:
+        tablet = Tablet(["Key", "KW"], [TSDataType.STRING, TSDataType.INT32], 1)
+        tablet.add_timestamp(0, 17)
+        tablet.add_value_by_name("Key", 0, "A")
+        tablet.add_value_by_name("KW", 0, 5)
+        writer.write_table(tablet)
+    with TsFileReader(path) as reader:
+        for query in (reader.query_table, reader.query_table_by_row):
+            result = query(
+                "t",
+                ["KW"],
+                tag_filter=col("Key") == "A",
+                field_filter=col("KW").between(4, 6),
+            )
+            assert times(result, 0) == [17]
+        assert times(
+            reader.query_table(
+                "t", ["KW"], tag_filter=tag_eq("Key", "A"), batch_size=2
+            ),
+            2,
+        ) == [17]
+
+
 @pytest.mark.parametrize("batch_size", [-1, 0, 2])
 @pytest.mark.parametrize("by_row", [False, True])
 @pytest.mark.parametrize(

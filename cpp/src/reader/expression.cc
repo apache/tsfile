@@ -25,48 +25,6 @@
 #include "reader/filter/or_filter.h"
 
 namespace storage {
-namespace {
-
-// std::regex runs on bytes. Keep the wildcard a single non-capturing atom
-// so quantifiers and captures count UTF-8 code points. Exclude CR, LF, NEL,
-// LINE SEPARATOR and PARAGRAPH SEPARATOR.
-const char UTF8_REGEXP_DOT[] =
-    R"((?:[^\x80-\xff\r\n]|(?!\xc2\x85)[\xc2-\xdf][\x80-\xbf]|)"
-    R"((?!\xe2\x80[\xa8\xa9])[\xe0-\xef][\x80-\xbf]{2}|)"
-    R"([\xf0-\xf4][\x80-\xbf]{3}))";
-
-std::string expand_regexp_dots(const std::string& pattern) {
-    if (pattern.find('.') == std::string::npos) return pattern;
-    std::string result;
-    bool in_class = false;
-    for (size_t i = 0; i < pattern.size(); ++i) {
-        const char ch = pattern[i];
-        if (ch == '.' && !in_class) {
-            result += UTF8_REGEXP_DOT;
-            continue;
-        }
-        result += ch;
-        if (ch == '\\' && i + 1 < pattern.size()) {
-            result += pattern[++i];
-        } else if (ch == '[' && !in_class) {
-            in_class = true;
-        } else if (ch == '[' && i + 1 < pattern.size() &&
-                   (pattern[i + 1] == ':' || pattern[i + 1] == '.' ||
-                    pattern[i + 1] == '=')) {
-            // A POSIX bracket element such as [:digit:] has its own closing ].
-            const std::string end = std::string(1, pattern[i + 1]) + ']';
-            const size_t pos = pattern.find(end, i + 2);
-            if (pos == std::string::npos) return pattern;
-            result.append(pattern, i + 1, pos + 1 - i);
-            i = pos + 1;
-        } else if (ch == ']') {
-            in_class = false;
-        }
-    }
-    return result;
-}
-
-}  // namespace
 
 Expression::Literal Expression::Literal::boolean(bool value) {
     Literal literal;
@@ -159,8 +117,7 @@ Expression::Ptr Expression::between(std::string reference, Literal lower,
 Expression::Ptr Expression::regexp(std::string reference, std::string pattern,
                                    bool negated) {
     try {
-        auto compiled =
-            std::make_shared<const std::regex>(expand_regexp_dots(pattern));
+        auto compiled = std::make_shared<const std::regex>(pattern);
         auto expr = named(negated ? NOT_REGEXP : REGEXP, std::move(reference));
         expr->operand_->pattern = std::move(compiled);
         return expr;

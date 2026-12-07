@@ -79,7 +79,9 @@ values. Both conditions must hold. Pass the time range separately.
   `TSFILE_MAX_EXPRESSION_DEPTH` (512 levels), they return `NULL` and the caller
   retains the operands. Pass the roots to
   `tsfile_query_table_with_filters` or `tsfile_query_table_by_row_with_filters`,
-  using `NULL` for an omitted condition. Queries borrow the roots until return.
+  using `NULL` for an omitted condition. Both queries return `RET_INVALID_ARG`
+  for a null table name or a null entry in the projection. An empty projection
+  may use a null column array. Queries borrow the roots until return.
   Free each root with `tsfile_expression_free`. Existing `tsfile_tag_filter_*`
   functions and `TagFilterHandle` remain available.
 - C++ table queries accept a named `storage::Expression` in each of the
@@ -116,9 +118,8 @@ int ret = reader.queryByRow("weather", {"temperature"}, 0, 100, rows,
 
 TAG expressions match device ID segments for TAG columns declared as STRING or
 TEXT. A missing trailing TAG satisfies `is_null` and `NOT(tag = x)`. A TAG
-regular expression compiles once and can be reused across queries. An unescaped
-`.` outside a character class matches one UTF-8 code point except a line
-terminator. For example, `^.$` matches `西` and `😀`, while `^..$` matches `西😀`.
+regular expression compiles once and can be reused across queries. Matching operates
+on UTF-8 bytes. For example, `^.$` matches `A`, and `^西$` matches `西`.
 Malformed patterns such as `[` return `RET_INVALID_ARG` from C expression
 construction and raise `InvalidArgumentError` when Python starts the query.
 

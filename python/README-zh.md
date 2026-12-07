@@ -205,7 +205,8 @@ with TsFileReader("data.tsfile") as reader:
 ```
 
 用括号包住比较条件，再用 `&`、`|` 和 `~` 组合。判断空值用 `is_null()` 或
-`is_not_null()`。`between()` 包含两个端点。`regexp()` 和 `not_regexp()` 仅适用于 TAG。
+`is_not_null()`。`between()` 包含两个端点。`regexp()` 和 `not_regexp()` 仅适用于 TAG，按 UTF-8 字节匹配。
+例如，`^.$` 可以匹配 `A`。要匹配单个 `西`，可以用 `^西$`。
 原来的 `tag_eq` 等 `tag_*` 函数也返回表达式，可以与新写法组合。
 `tag_filter, batch_size` 的位置保持不变，建议用关键字传入 `field_filter`。
 

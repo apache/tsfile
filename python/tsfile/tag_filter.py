@@ -44,11 +44,11 @@ def cache_key(tag_filter, depth=0):
     if tag_filter is None:
         return None
     if isinstance(tag_filter, ComparisonTagFilter):
-        return ("cmp", tag_filter.column_name, tag_filter.op, tag_filter.value)
+        return ("cmp", tag_filter.column_name.lower(), tag_filter.op, tag_filter.value)
     if isinstance(tag_filter, BetweenTagFilter):
         return (
             "between",
-            tag_filter.column_name,
+            tag_filter.column_name.lower(),
             tag_filter.lower,
             tag_filter.upper,
             tag_filter.is_not,

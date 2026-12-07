@@ -705,6 +705,10 @@ TEST_F(CWrapperExpressionTest, QueryArgumentsFailBeforeReading) {
     expect_invalid(tsfile_query_table_with_filters(reader_, kTableName, missing,
                                                    1, 0, 4, 0, -1, nullptr,
                                                    nullptr, 0, &err_));
+    expect_invalid(tsfile_query_table_by_row_with_filters(
+        reader_, nullptr, nullptr, 0, 0, -1, nullptr, nullptr, 0, &err_));
+    expect_invalid(tsfile_query_table_by_row_with_filters(
+        reader_, kTableName, missing, 1, 0, -1, nullptr, nullptr, 0, &err_));
 }
 
 TEST_F(CWrapperExpressionTest, RowWindowAllowsTimeOnlyProjection) {

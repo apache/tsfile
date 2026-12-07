@@ -111,11 +111,22 @@ ERRNO validate_table_schema(const TableSchema* schema) {
 // Translate failures from column preparation, expression binding and query
 // setup at the C boundary.
 template <typename Query>
-ResultSet run_table_query(ERRNO* err_code, Query query) {
+ResultSet run_table_query(TsFileReader reader, const char* table_name,
+                          char** columns, uint32_t column_num, int offset,
+                          ERRNO* err_code, Query query) {
     if (!err_code) return nullptr;
     try {
         storage::ResultSet* result = nullptr;
-        *err_code = query(result);
+        *err_code = common::E_INVALID_ARG;
+        if (!reader || !table_name || (column_num && !columns) || offset < 0)
+            return nullptr;
+        std::vector<std::string> names;
+        names.reserve(column_num);
+        for (uint32_t i = 0; i < column_num; ++i) {
+            if (!columns[i]) return nullptr;
+            names.emplace_back(columns[i]);
+        }
+        *err_code = query(names, result);
         return result;
     } catch (const std::bad_alloc&) {
         *err_code = common::E_OOM;
@@ -959,17 +970,16 @@ ResultSet tsfile_query_table_by_row_with_filters(
     TsFileReader reader, const char* table_name, char** columns,
     uint32_t column_num, int offset, int limit, ExpressionHandle tag_filter,
     ExpressionHandle field_filter, int batch_size, ERRNO* err_code) {
-    return run_table_query(err_code, [&](storage::ResultSet*& result) -> int {
-        if (!reader || (column_num && !columns)) return common::E_INVALID_ARG;
-        std::vector<std::string> names;
-        names.reserve(column_num);
-        for (uint32_t i = 0; i < column_num; ++i)
-            names.emplace_back(columns[i] ? columns[i] : "");
-        return static_cast<storage::TsFileReader*>(reader)->queryByRow(
-            table_name ? table_name : "", names, offset, limit, result,
-            static_cast<const storage::Expression*>(tag_filter),
-            static_cast<const storage::Expression*>(field_filter), batch_size);
-    });
+    return run_table_query(
+        reader, table_name, columns, column_num, offset, err_code,
+        [&](const std::vector<std::string>& names,
+            storage::ResultSet*& result) -> int {
+            return static_cast<storage::TsFileReader*>(reader)->queryByRow(
+                table_name, names, offset, limit, result,
+                static_cast<const storage::Expression*>(tag_filter),
+                static_cast<const storage::Expression*>(field_filter),
+                batch_size);
+        });
 }
 
 ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
@@ -1003,21 +1013,17 @@ ResultSet tsfile_query_table_with_filters(
     uint32_t column_num, Timestamp start_time, Timestamp end_time, int offset,
     int limit, ExpressionHandle tag_filter, ExpressionHandle field_filter,
     int batch_size, ERRNO* err_code) {
-    return run_table_query(err_code, [&](storage::ResultSet*& result) -> int {
-        if (!reader || !table_name || (column_num && !columns) || offset < 0)
-            return common::E_INVALID_ARG;
-        std::vector<std::string> names;
-        names.reserve(column_num);
-        for (uint32_t i = 0; i < column_num; ++i) {
-            if (!columns[i]) return common::E_INVALID_ARG;
-            names.emplace_back(columns[i]);
-        }
-        return static_cast<storage::TsFileReader*>(reader)->query(
-            table_name, names, start_time, end_time, offset,
-            limit < 0 ? -1 : limit, result,
-            static_cast<const storage::Expression*>(tag_filter),
-            static_cast<const storage::Expression*>(field_filter), batch_size);
-    });
+    return run_table_query(
+        reader, table_name, columns, column_num, offset, err_code,
+        [&](const std::vector<std::string>& names,
+            storage::ResultSet*& result) -> int {
+            return static_cast<storage::TsFileReader*>(reader)->query(
+                table_name, names, start_time, end_time, offset,
+                limit < 0 ? -1 : limit, result,
+                static_cast<const storage::Expression*>(tag_filter),
+                static_cast<const storage::Expression*>(field_filter),
+                batch_size);
+        });
 }
 
 bool tsfile_result_set_next(ResultSet result_set, ERRNO* err_code) {

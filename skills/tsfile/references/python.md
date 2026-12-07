@@ -121,9 +121,10 @@ with TsFileReader("data.tsfile") as reader:
   version.
 - Build `Expression` objects with `from tsfile import col`. Both table methods
   accept `tag_filter=col("site") == "east"` and `field_filter=col("temp") > 30`.
-  Existing `tag_eq("site", "east")` is equivalent. The optional positional
-  arguments end with `tag_filter, batch_size, field_filter`. Compare boolean
-  columns explicitly before combining conditions. Lossy integer conversions
+  Existing `tag_eq("site", "east")` is equivalent. Both forms lowercase column
+  names like projections do. String literals retain their spelling.
+  The optional positional arguments end with `tag_filter, batch_size, field_filter`.
+  Compare boolean columns explicitly before combining conditions. Lossy integer conversions
   raise `TypeMismatchError` during binding. See `properties-filters.md` for
   floating-point rounding and expression depth limits.
 - Repeated batch `query_table` calls without a FIELD condition whose TAG filter
