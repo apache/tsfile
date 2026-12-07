@@ -19,6 +19,7 @@
 
 """Schema-independent expressions for table queries."""
 
+from math import isnan
 from numbers import Integral, Real
 
 import numpy as np
@@ -36,7 +37,17 @@ def _literal(value):
             raise OverflowError("Expression integer must fit in a signed 64-bit value")
         return int(value)
     if isinstance(value, Real):
-        return float(value)
+        real = float(value)
+        if value == real or isnan(real):
+            return real
+        # An INT64 can preserve integer bits that a DOUBLE would round away.
+        if -(2**63) <= value < 2**63:
+            integer = int(value)
+            if value == integer:
+                return integer
+        raise ValueError(
+            "Expression literal cannot be represented exactly as INT64 or DOUBLE"
+        )
     if value is None:
         raise ValueError("Use is_null() or is_not_null() to test for NULL")
     raise TypeError("Expected a bool, int, float or str literal")

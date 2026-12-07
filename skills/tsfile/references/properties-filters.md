@@ -89,6 +89,11 @@ values. Both conditions must hold. Pass the time range separately.
 
 ### Numeric FIELD literals in C++, C and Python
 
+Python checks real-number inputs such as `fractions.Fraction` before passing
+the literal to the reader. An exactly representable value such as `Fraction(1, 2)`
+is accepted. A value such as `Fraction(1, 10)` raises `ValueError` during
+expression construction because conversion would lose precision.
+
 The reader checks each comparison and both bounds of a range during binding,
 even with a zero row limit. Conversions involving an integer must preserve
 the value exactly. DATE and TIMESTAMP use INT32 and INT64 respectively. An

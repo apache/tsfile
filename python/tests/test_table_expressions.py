@@ -18,6 +18,8 @@
 
 """Table expressions through both Python reader entry points."""
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
@@ -254,6 +256,26 @@ def test_lossy_literals_fail_at_binding(table, expr, batch_size):
             with pytest.raises(TypeMismatchError):
                 query("readings", ["name"], field_filter=expr, batch_size=batch_size)
             assert not reader.get_active_query_result()
+
+
+def test_exact_real_literals(table):
+    near_one = Fraction(1) + Fraction(1, 10**18)
+    with pytest.raises(ValueError, match="represented exactly"):
+        col("n") == near_one
+    with pytest.raises(ValueError, match="represented exactly"):
+        col("n").between(0, near_one)
+    with pytest.raises(ValueError, match="represented exactly"):
+        col("temp") == Fraction(1, 10)
+
+    with TsFileReader(table) as reader:
+        for query in (reader.query_table, reader.query_table_by_row):
+            exact = col("temp") > Fraction(7, 2)
+            assert times(query("readings", ["n"], field_filter=exact), 0) == [4, 9]
+            # An odd integer beyond DOUBLE precision must reach binding as INT64.
+            with pytest.raises(TypeMismatchError):
+                query(
+                    "readings", ["n"], field_filter=col("temp") == Fraction(2**53 + 1)
+                )
 
 
 def test_depth_limit_includes_leaf(table):

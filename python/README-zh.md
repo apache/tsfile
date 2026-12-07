@@ -218,6 +218,8 @@ with TsFileReader("data.tsfile") as reader:
 涉及整数的转换必须精确。INT32 列接受 `1.0`，遇到 `1.5`、NaN 或越界值时
 会抛出 `TypeMismatchError`。FLOAT 和 DOUBLE 之间允许正常舍入，因此 FLOAT
 列可以与 `0.1` 比较。有限值溢出为无穷大时会报错。
+Python 构造表达式时也会检查其他实数输入。例如，`Fraction(1, 2)` 能精确表示，
+而 `Fraction(1, 10)` 超出了 INT64 和 DOUBLE 能精确表示的范围，会报 `ValueError`。
 
 ## 重复点查
 
