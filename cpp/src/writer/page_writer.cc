@@ -21,6 +21,7 @@
 
 #include "common/config/config.h"
 #include "common/logger/elog.h"
+#include "common/schema.h"
 #include "compress/compressor_factory.h"
 #include "encoding/encoder_factory.h"
 
@@ -76,25 +77,22 @@ int PageData::init(ByteStream& time_bs, ByteStream& value_bs,
 /* ================ PageWriter ================ */
 int PageWriter::init(TSDataType data_type, TSEncoding encoding,
                      CompressionType compression) {
-    return init(data_type, encoding, compression,
-                std::map<std::string, std::string>());
+    return init(MeasurementSchema("", data_type, encoding, compression));
 }
 
-int PageWriter::init(TSDataType data_type, TSEncoding encoding,
-                     CompressionType compression,
-                     const std::map<std::string, std::string>& props) {
+int PageWriter::init(const MeasurementSchema& schema) {
     int ret = E_OK;
-    data_type_ = data_type;
+    data_type_ = schema.data_type_;
     if (nullptr == (time_encoder_ = EncoderFactory::alloc_time_encoder())) {
         ret = E_OOM;
     } else if (nullptr == (value_encoder_ = EncoderFactory::alloc_value_encoder(
-                               encoding, data_type, props))) {
+                               schema.encoding_, data_type_, schema.props_))) {
         ret = E_OOM;
     } else if (nullptr ==
-               (statistic_ = StatisticFactory::alloc_statistic(data_type))) {
+               (statistic_ = StatisticFactory::alloc_statistic(data_type_))) {
         ret = E_OOM;
     } else if (nullptr == (compressor_ = CompressorFactory::alloc_compressor(
-                               compression))) {
+                               schema.compression_type_))) {
         ret = E_OOM;
     }
     if (ret != E_OK) {

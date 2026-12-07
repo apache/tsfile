@@ -29,6 +29,7 @@
 #include "common/allocator/byte_stream.h"
 #include "common/db_common.h"
 #include "decoder.h"
+#include "encode_utils.h"
 #include "utils/errno_define.h"
 #include "utils/util_define.h"
 
@@ -84,12 +85,12 @@ class CamelDecoder : public Decoder {
                 return ret;
             }
             ret_value = camel_detail::long_bits_to_double(bits);
-            stored_val_ = camel_detail::java_double_to_long(ret_value);
+            stored_val_ = saturating_trunc_to_int64(ret_value);
             is_first_ = false;
         } else if (RET_FAIL(read_next_value(ret_value, in))) {
             return ret;
         }
-        previous_value_ = camel_detail::java_double_to_long_bits(ret_value);
+        previous_value_ = camel_detail::double_to_canonical_bits(ret_value);
         if (bits_remaining_ == 0) {
             bit_reader_.reset();
         }
@@ -191,7 +192,7 @@ class CamelDecoder : public Decoder {
             return ret;
         }
         stored_val_ = static_cast<int64_t>(
-            camel_detail::add_as_java_long(stored_val_, diff));
+            camel_detail::wrapping_add64(stored_val_, diff));
         value = stored_val_;
         return common::E_OK;
     }
@@ -232,15 +233,14 @@ class CamelDecoder : public Decoder {
             double base =
                 static_cast<double>(m_value) / static_cast<double>(pow) + 1;
             uint64_t merged =
-                xor_value ^ camel_detail::java_double_to_long_bits(base);
+                xor_value ^ camel_detail::double_to_canonical_bits(base);
             frac = camel_detail::long_bits_to_double(merged) - 1;
         } else {
             frac = static_cast<double>(m_value) / static_cast<double>(pow);
         }
 
         scale_ = static_cast<double>(pow);
-        value =
-            static_cast<double>(camel_detail::java_math_round(frac * scale_));
+        value = static_cast<double>(round_ties_up_to_int64(frac * scale_));
         return common::E_OK;
     }
 

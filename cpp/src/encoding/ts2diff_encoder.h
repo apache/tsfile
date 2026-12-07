@@ -31,6 +31,7 @@
 
 #include "common/allocator/alloc_base.h"
 #include "common/allocator/byte_stream.h"
+#include "encode_utils.h"
 #include "encoder.h"
 #include "ts2diff_wire_format.h"
 
@@ -161,13 +162,8 @@ class TS2DIFFEncoder : public Encoder {
 
     void rebase_arr(int i) { delta_arr_[i] = delta_arr_[i] - delta_arr_min_; }
 
-    // Java-compatible bit width: the maximum width over the *rebased*
-    // deltas, not the width of (max - min).  When the raw deltas wrap
-    // (e.g. two adjacent raw IEEE bit patterns whose difference
-    // overflows the integer type), (max - min) itself wraps negative and
-    // its width would be 0, silently discarding every delta in the
-    // block.  Mirrors Java calculateBitWidthsForDeltaBlockBuffer, which
-    // widens each rebased delta individually.
+    // Compute the maximum width over the unsigned rebased deltas. A
+    // signed (max - min) can overflow and yield a zero-width block.
     int cal_bit_width_rebased() {
         typedef typename std::make_unsigned<T>::type UT;
         UT max_rebased = 0;
@@ -578,72 +574,10 @@ int TS2DIFFEncoder<T>::encode_batch(const int64_t* values, uint32_t count,
     return Encoder::encode_batch(values, count, out);
 }
 
-// Exact translation of Java's Math.round(double), which rounds half up
-// (ties towards +infinity).  A literal floor(x + 0.5) is not equivalent for
-// large doubles: once |x| >= 2^52, x + 0.5 rounds back to x, so a value just
-// below a half-integer boundary (e.g. 45035996273704.97 at maxPointNumber 2)
-// would round the wrong way.  Java computes the result from the IEEE bits
-// instead, so mirror that here.  Math.round saturates at the integer limits;
-// a plain static_cast of the boundary value (e.g. INT64_MAX rounding up from
-// below, or 2^63 passing the <= (double)INT64_MAX gate) would be undefined
-// behaviour, so the conversion clamps first.  The 64-bit upper bound is
-// compared against 2^63 rather than (double)INT64_MAX, which rounds up to
-// 2^63 and would let exactly 2^63 through; the lower limits are exactly
-// representable.
-inline int64_t java_round_to_long(double x) {
-    uint64_t bits = 0;
-    std::memcpy(&bits, &x, sizeof(bits));
-    const uint64_t kExpMask = UINT64_C(0x7FF0000000000000);
-    const uint64_t kSignifMask = UINT64_C(0x000FFFFFFFFFFFFF);
-    const uint64_t kSignBit = UINT64_C(0x8000000000000000);
-    const int kSignificandWidth = 53;
-    const int kExpBias = 1023;
-    const int64_t biased_exp =
-        static_cast<int64_t>((bits & kExpMask) >> (kSignificandWidth - 1));
-    const int64_t shift = (kSignificandWidth - 2 + kExpBias) - biased_exp;
-    if ((shift & -64) == 0) {  // 0 <= shift < 64
-        int64_t r =
-            static_cast<int64_t>((bits & kSignifMask) | (kSignifMask + 1));
-        if ((bits & kSignBit) != 0) {
-            r = -r;
-        }
-        return ((r >> shift) + 1) >> 1;
-    }
-    // For very small or already integral values, conversion suffices. Clamp
-    // first because (double)INT64_MAX rounds up to 2^63, which is out of the
-    // int64 range and would make a direct cast undefined behaviour.
-    if (x >= 9223372036854775808.0) {  // 2^63
-        return std::numeric_limits<int64_t>::max();
-    }
-    if (x <= -9223372036854775808.0) {  // -2^63
-        return std::numeric_limits<int64_t>::min();
-    }
-    // Zero scaled by an infinite power of ten is NaN. Math.round returns
-    // zero for NaN, while converting it directly to an integer is undefined.
-    if (std::isnan(x)) return 0;
-    return static_cast<int64_t>(x);
-}
-
-template <typename Int>
-inline Int java_round(double x) {
-    const int64_t r = java_round_to_long(x);
-    if (sizeof(Int) < 8) {
-        if (r > static_cast<int64_t>(std::numeric_limits<Int>::max())) {
-            return std::numeric_limits<Int>::max();
-        }
-    }
-    if (r < static_cast<int64_t>(std::numeric_limits<Int>::min())) {
-        return std::numeric_limits<Int>::min();
-    }
-    return static_cast<Int>(r);
-}
-
 class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
    public:
     FloatTS2DIFFEncoder()
-        : max_point_number_(2),  // Java Ts2Diff builder default via
-                                 // initFromProps -> TSFileConfig
-                                 // floatPrecision
+        : max_point_number_(2),
           max_point_value_(100.0),
           page_blocks_(1024, common::MOD_TS2DIFF_OBJ, false) {}
     int do_encode(float value, common::ByteStream& out_stream) {
@@ -686,14 +620,14 @@ class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
                 return common::float_to_int(value);
             }
             underflow_flags_.push_back(0);
-            return java_round<int32_t>(value);
+            return round_ties_up<int32_t>(value);
         }
         if (std::isnan(value)) {
             underflow_flags_.push_back(-1);
             return common::float_to_int(value);
         }
         underflow_flags_.push_back(1);
-        return java_round<int32_t>(scaled);
+        return round_ties_up<int32_t>(scaled);
     }
     bool has_overflow() const {
         for (int8_t f : underflow_flags_) {
@@ -708,8 +642,8 @@ class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
     int max_point_number_;
     double max_point_value_;
     std::vector<int8_t> underflow_flags_;
-    // Java FloatEncoder emits the page metadata (maxPointNumber and, when
-    // needed, the page-wide overflow bitmaps) once per page, followed by a
+    // Each page stores its precision (maxPointNumber) and, when
+    // needed, the overflow bitmaps. These are followed by a
     // continuous sequence of integer TS_2DIFF blocks.  The integer encoder
     // flushes a complete 129-value block on its own whenever it fills, so
     // those blocks are buffered here and emitted, metadata first, when the
@@ -720,9 +654,7 @@ class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
 class DoubleTS2DIFFEncoder : public TS2DIFFEncoder<int64_t> {
    public:
     DoubleTS2DIFFEncoder()
-        : max_point_number_(2),  // Java Ts2Diff builder default via
-                                 // initFromProps -> TSFileConfig
-                                 // floatPrecision
+        : max_point_number_(2),
           max_point_value_(100.0),
           page_blocks_(1024, common::MOD_TS2DIFF_OBJ, false) {}
     int do_encode(double value, common::ByteStream& out_stream) {
@@ -762,14 +694,14 @@ class DoubleTS2DIFFEncoder : public TS2DIFFEncoder<int64_t> {
                 return common::double_to_long(value);
             }
             underflow_flags_.push_back(0);
-            return java_round<int64_t>(value);
+            return round_ties_up<int64_t>(value);
         }
         if (std::isnan(value)) {
             underflow_flags_.push_back(-1);
             return common::double_to_long(value);
         }
         underflow_flags_.push_back(1);
-        return java_round<int64_t>(scaled);
+        return round_ties_up<int64_t>(scaled);
     }
     bool has_overflow() const {
         for (int8_t f : underflow_flags_) {
@@ -896,7 +828,7 @@ FORCE_INLINE int DoubleTS2DIFFEncoder::encode(double value,
     return do_encode(value, out);
 }
 
-// Java FloatEncoder page layout:
+// FLOAT/DOUBLE page layout:
 //   no overflow:   [maxPointNumber varint][block 1][block 2]...
 //   overflow:      [overflow marker varint][pageValueCount varint]
 //                  [page-wide bitmap(s)][maxPointNumber varint][blocks...]
@@ -926,12 +858,11 @@ FORCE_INLINE int FloatTS2DIFFEncoder::flush(common::ByteStream& out_stream) {
     }
     const int num_values = static_cast<int>(underflow_flags_.size());
     // The two largest precisions collide with the leading overflow tags.
-    // Always wrap them, even for all-scaled zeroes, so the actual precision
-    // appears after the bitmap where both Java and C++ read it as a value.
+    // Write these precisions after the bitmap, even for all-zero pages,
+    // so readers can distinguish them from the tags.
     if (has_overflow() ||
         max_point_number_ >=
-            static_cast<int>(
-                ts2diff_java_detail::FLAG_ORIGINAL_VALUE_OVERFLOW)) {
+            static_cast<int>(float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW)) {
         std::vector<uint8_t> scaled_bitmap(
             static_cast<size_t>(num_values / 8 + 1), 0);
         std::vector<uint8_t> raw_bits_bitmap(
@@ -949,8 +880,8 @@ FORCE_INLINE int FloatTS2DIFFEncoder::flush(common::ByteStream& out_stream) {
             }
         }
         if (RET_FAIL(common::SerializationUtil::write_var_uint(
-                has_raw_bits ? ts2diff_java_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
-                             : ts2diff_java_detail::FLAG_SCALED_VALUE_OVERFLOW,
+                has_raw_bits ? float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
+                             : float_page_detail::FLAG_SCALED_VALUE_OVERFLOW,
                 out_stream))) {
             return ret;
         }
@@ -1003,8 +934,7 @@ FORCE_INLINE int DoubleTS2DIFFEncoder::flush(common::ByteStream& out_stream) {
     const int num_values = static_cast<int>(underflow_flags_.size());
     if (has_overflow() ||
         max_point_number_ >=
-            static_cast<int>(
-                ts2diff_java_detail::FLAG_ORIGINAL_VALUE_OVERFLOW)) {
+            static_cast<int>(float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW)) {
         std::vector<uint8_t> scaled_bitmap(
             static_cast<size_t>(num_values / 8 + 1), 0);
         std::vector<uint8_t> raw_bits_bitmap(
@@ -1022,8 +952,8 @@ FORCE_INLINE int DoubleTS2DIFFEncoder::flush(common::ByteStream& out_stream) {
             }
         }
         if (RET_FAIL(common::SerializationUtil::write_var_uint(
-                has_raw_bits ? ts2diff_java_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
-                             : ts2diff_java_detail::FLAG_SCALED_VALUE_OVERFLOW,
+                has_raw_bits ? float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
+                             : float_page_detail::FLAG_SCALED_VALUE_OVERFLOW,
                 out_stream))) {
             return ret;
         }

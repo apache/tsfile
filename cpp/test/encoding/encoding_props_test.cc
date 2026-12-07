@@ -19,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include "encoding/encode_utils.h"
 #include "encoding/encoder_factory.h"
 #include "encoding/ts2diff_decoder.h"
 
@@ -26,58 +27,31 @@ namespace {
 using namespace common;
 using namespace storage;
 
-TEST(EncodingProps, MatchesJavaIntegerParsingAndFallbacks) {
-    const std::vector<std::pair<std::string, int>> cases{
-        {"0", 0},
-        {"2", 2},
-        {"4", 4},
-        {"+4", 4},
-        {"0004", 4},
-        {"-0", 0},
-        {"-4", 2},
-        {"-2147483648", 2},
-        {"2147483647", 2147483647},
-        {"2147483648", 0},
-        {"-2147483649", 0},
-        {"", 0},
-        {"+", 0},
-        {"-", 0},
-        {" 4", 0},
-        {"4 ", 0},
-        {"4x", 0},
-        {"4.0", 0},
-        {"++4", 0},
-        {std::string("4\0", 2), 0},
-        {"\xD9\xA4", 4},
-        {"\xEF\xBC\x94", 4},
-        {"+\xD9\xA4", 4},
-        {"-\xD9\xA4", 2},
-        {"\xE0\xA5\xAA", 4},
-        {"\xE1\x81\x84", 4},
-        {"\xD9", 0},
-        {"\xE0\xA5", 0},
-        {"\xE0\x41\x80", 0},
-        {"\xE0\x80\xB4", 0},
-        {"\xED\xA0\x80", 0},
-        {"\xC0\xB4", 0},
-        {"\xF0\x9D\x9F\x9C", 0},
-        {"\xC2\xA0", 0},
-        {"\xE2\x82\xAC", 0}};
-    for (const auto& item : cases) {
-        SCOPED_TRACE(item.first);
-        EXPECT_EQ(detail::max_point_number({{"max_point_number", item.first}}),
-                  item.second);
-    }
-    EXPECT_EQ(detail::max_point_number({}), 2);
-    EXPECT_EQ(detail::max_point_number({{"unit", "celsius"}}), 2);
-}
-
 TEST(EncodingProps, FactorySetsPagePrecisionAndPreservesItOnReset) {
+    struct PrecisionCase {
+        std::map<std::string, std::string> props;
+        uint32_t expected;
+    };
+    const PrecisionCase cases[] = {
+        {{}, 2},
+        {{{"unit", "celsius"}}, 2},
+        {{{"max_point_number", "0"}}, 0},
+        {{{"max_point_number", "2"}}, 2},
+        {{{"max_point_number", "4"}}, 4},
+        {{{"max_point_number", "\xEF\xBC\x94"}}, 4},
+        {{{"max_point_number", "-0"}}, 0},
+        {{{"max_point_number", "-4"}}, 2},
+        {{{"max_point_number", "-2147483648"}}, 2},
+        {{{"max_point_number", "2147483648"}}, 0},
+        {{{"max_point_number", "-2147483649"}}, 0},
+        {{{"max_point_number", ""}}, 0},
+        {{{"max_point_number", "4x"}}, 0},
+    };
     for (auto type : {FLOAT, DOUBLE}) {
-        for (int precision : {0, 2, 4}) {
-            auto* encoder = EncoderFactory::alloc_value_encoder(
-                TS_2DIFF, type,
-                {{"max_point_number", std::to_string(precision)}});
+        for (const auto& item : cases) {
+            SCOPED_TRACE(testing::PrintToString(item.props));
+            auto* encoder =
+                EncoderFactory::alloc_value_encoder(TS_2DIFF, type, item.props);
             ASSERT_NE(encoder, nullptr);
             for (int page = 0; page < 2; ++page) {
                 ByteStream bytes(64, MOD_DEFAULT);
@@ -89,7 +63,7 @@ TEST(EncodingProps, FactorySetsPagePrecisionAndPreservesItOnReset) {
                 ASSERT_EQ(
                     SerializationUtil::read_var_uint(actual_precision, bytes),
                     E_OK);
-                EXPECT_EQ(actual_precision, static_cast<uint32_t>(precision));
+                EXPECT_EQ(actual_precision, item.expected);
                 encoder->reset();
             }
             EncoderFactory::free(encoder);
@@ -119,7 +93,7 @@ TEST(EncodingProps, IgnoresPropertiesForOtherCodecsAndTypes) {
     }
 }
 
-TEST(EncodingProps, InfiniteScaleRoundsZeroLikeJava) {
+TEST(EncodingProps, InfiniteScalePreservesZero) {
     for (auto type : {FLOAT, DOUBLE}) {
         auto* encoder = EncoderFactory::alloc_value_encoder(
             TS_2DIFF, type, {{"max_point_number", "1000"}});
@@ -238,26 +212,26 @@ TEST(EncodingProps, ZeroOnlyPagesEscapeReservedPrecisionMarkers) {
     }
 }
 
-TEST(EncodingProps, JavaRoundingKeepsSaturationAndNaNBehavior) {
+TEST(EncodingProps, RoundingSaturatesInfinitiesAndMapsNaNToZero) {
     const double infinity = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    EXPECT_EQ(java_round<int32_t>(nan), 0);
-    EXPECT_EQ(java_round<int64_t>(nan), 0);
-    EXPECT_EQ(java_round<int32_t>(infinity),
+    EXPECT_EQ(round_ties_up<int32_t>(nan), 0);
+    EXPECT_EQ(round_ties_up<int64_t>(nan), 0);
+    EXPECT_EQ(round_ties_up<int32_t>(infinity),
               std::numeric_limits<int32_t>::max());
-    EXPECT_EQ(java_round<int64_t>(infinity),
+    EXPECT_EQ(round_ties_up<int64_t>(infinity),
               std::numeric_limits<int64_t>::max());
-    EXPECT_EQ(java_round<int32_t>(-infinity),
+    EXPECT_EQ(round_ties_up<int32_t>(-infinity),
               std::numeric_limits<int32_t>::min());
-    EXPECT_EQ(java_round<int64_t>(-infinity),
+    EXPECT_EQ(round_ties_up<int64_t>(-infinity),
               std::numeric_limits<int64_t>::min());
-    EXPECT_EQ(java_round<int32_t>(1.5), 2);
-    EXPECT_EQ(java_round<int64_t>(1.5), 2);
-    EXPECT_EQ(java_round<int32_t>(-1.5), -1);
-    EXPECT_EQ(java_round<int64_t>(-1.5), -1);
+    EXPECT_EQ(round_ties_up<int32_t>(1.5), 2);
+    EXPECT_EQ(round_ties_up<int64_t>(1.5), 2);
+    EXPECT_EQ(round_ties_up<int32_t>(-1.5), -1);
+    EXPECT_EQ(round_ties_up<int64_t>(-1.5), -1);
 }
 
-TEST(EncodingProps, JavaRoundingPreservesHalfNeighborsAndLargeIntegers) {
+TEST(EncodingProps, RoundingPreservesHalfNeighborsAndLargeIntegers) {
     const std::vector<std::pair<double, int64_t>> cases{
         {std::nextafter(0.5, 0.0), 0},
         {0.5, 1},
@@ -280,12 +254,12 @@ TEST(EncodingProps, JavaRoundingPreservesHalfNeighborsAndLargeIntegers) {
         {std::nextafter(-9223372036854775808.0, 0.0), -9223372036854774784LL}};
     for (const auto& item : cases) {
         SCOPED_TRACE(item.first);
-        EXPECT_EQ(java_round<int64_t>(item.first), item.second);
+        EXPECT_EQ(round_ties_up<int64_t>(item.first), item.second);
         const int64_t expected = std::max<int64_t>(
             std::numeric_limits<int32_t>::min(),
             std::min<int64_t>(std::numeric_limits<int32_t>::max(),
                               item.second));
-        EXPECT_EQ(java_round<int32_t>(item.first), expected);
+        EXPECT_EQ(round_ties_up<int32_t>(item.first), expected);
     }
 }
 

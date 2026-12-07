@@ -173,6 +173,8 @@ public class EncodingCompressionCompatibilityTest {
     DEFAULT,
     TS2DIFF,
     TS2DIFF_MPN0,
+    TS2DIFF_MPN2,
+    TS2DIFF_MPN5,
     RLE_OVERFLOW,
     SPRINTZ,
     SPRINTZ_WIDE,
@@ -902,14 +904,15 @@ public class EncodingCompressionCompatibilityTest {
     0xc05edd2f1a9fbe77L
   };
 
+  // Include +/-1.234567 in the first page to distinguish precisions 0, 2 and 5.
   private static final int[] TS_2DIFF_FLOAT_BITS = {
-    0x00000000, 0x3f800000, 0xbf800000, 0x461c4000, 0xc61c4000, 0x4eb2d05e,
+    0x00000000, 0x3f9e064b, 0xbf9e064b, 0x461c4000, 0xc61c4000, 0x4eb2d05e,
     0x7f800000, 0xff800000, 0x7fc00000, 0x3f800000, 0x00000000, 0x4a742400,
     0xca742400, 0x4e6e6b28, 0x3f800000, 0x00000000
   };
 
   private static final long[] TS_2DIFF_DOUBLE_BITS = {
-    0x0000000000000000L, 0x3ff0000000000000L, 0xbff0000000000000L,
+    0x0000000000000000L, 0x3ff3c0c9539b8887L, 0xbff3c0c9539b8887L,
     0x40c3880000000000L, 0xc0c3880000000000L, 0x43abc16d674ec800L,
     0x7ff0000000000000L, 0xfff0000000000000L, 0x7ff8000000000000L,
     0x3ff0000000000000L, 0x0000000000000000L, 0x41f0000000000000L,
@@ -1095,7 +1098,6 @@ public class EncodingCompressionCompatibilityTest {
 
   // The TS_2DIFF builder and the RLE float/double builder both default
   // maxPointNumber to TSFileConfig.floatPrecision, currently 2.
-  private static final int DEFAULT_MAX_POINT_NUMBER = 2;
   private static final double DEFAULT_MAX_POINT_VALUE = 100.0;
 
   private static String repeat(char c, int count) {
@@ -1161,8 +1163,28 @@ public class EncodingCompressionCompatibilityTest {
         && (fixtureCase.dataType == TSDataType.FLOAT || fixtureCase.dataType == TSDataType.DOUBLE);
   }
 
+  private static String explicitMaxPointNumber(ValueProfile profile) {
+    switch (profile) {
+      case TS2DIFF_MPN0:
+        return "0";
+      case TS2DIFF_MPN2:
+        return "2";
+      case TS2DIFF_MPN5:
+        return "5";
+      default:
+        return null;
+    }
+  }
+
   private static double maxPointValue(FixtureCase fixtureCase) {
-    return fixtureCase.profile == ValueProfile.TS2DIFF_MPN0 ? 1.0 : DEFAULT_MAX_POINT_VALUE;
+    switch (fixtureCase.profile) {
+      case TS2DIFF_MPN0:
+        return 1.0;
+      case TS2DIFF_MPN5:
+        return 100000.0;
+      default:
+        return DEFAULT_MAX_POINT_VALUE;
+    }
   }
 
   private static boolean booleanValue(int row) {
@@ -1208,6 +1230,8 @@ public class EncodingCompressionCompatibilityTest {
         return RLE_OVERFLOW_FLOAT_VALUES[rleOverflowIndex(row)];
       case TS2DIFF:
       case TS2DIFF_MPN0:
+      case TS2DIFF_MPN2:
+      case TS2DIFF_MPN5:
         return Float.intBitsToFloat(TS_2DIFF_FLOAT_BITS[row % TS_2DIFF_FLOAT_BITS.length]);
       case RUNS:
         return (float) ((row / 256) % 4 - 1);
@@ -1224,6 +1248,8 @@ public class EncodingCompressionCompatibilityTest {
         return RLE_OVERFLOW_DOUBLE_VALUES[rleOverflowIndex(row)];
       case TS2DIFF:
       case TS2DIFF_MPN0:
+      case TS2DIFF_MPN2:
+      case TS2DIFF_MPN5:
         return Double.longBitsToDouble(TS_2DIFF_DOUBLE_BITS[row % TS_2DIFF_DOUBLE_BITS.length]);
       case RUNS:
         return (double) ((row / 256) % 4 - 1);
@@ -1444,10 +1470,9 @@ public class EncodingCompressionCompatibilityTest {
   }
 
   private static MeasurementSchema valueSchema(FixtureCase fixtureCase) {
+    String precision = explicitMaxPointNumber(fixtureCase.profile);
     Map<String, String> props =
-        fixtureCase.profile == ValueProfile.TS2DIFF_MPN0
-            ? Collections.singletonMap(Encoder.MAX_POINT_NUMBER, "0")
-            : null;
+        precision == null ? null : Collections.singletonMap(Encoder.MAX_POINT_NUMBER, precision);
     return new MeasurementSchema(
         VALUE_COLUMN, fixtureCase.dataType, fixtureCase.encoding, fixtureCase.compression, props);
   }
@@ -1613,6 +1638,18 @@ public class EncodingCompressionCompatibilityTest {
   }
 
   private static void validateTableFixture(File file, FixtureCase fixtureCase) throws Exception {
+    String precision = explicitMaxPointNumber(fixtureCase.profile);
+    if (precision != null || fixtureCase.profile == ValueProfile.TS2DIFF) {
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        TableSchema table = reader.getTableSchemaMap().get(TABLE_NAME);
+        assertNotNull(fixtureCase.id, table);
+        IMeasurementSchema column = table.findColumnSchema(VALUE_COLUMN);
+        assertNotNull(fixtureCase.id, column);
+        Map<String, String> props = column.getProps();
+        assertEquals(
+            fixtureCase.id, precision, props == null ? null : props.get(Encoder.MAX_POINT_NUMBER));
+      }
+    }
     if (fixtureCase.profile == ValueProfile.UNICODE_TAGS) {
       // Table scans can succeed even if a point lookup follows the wrong subtree.
       try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {

@@ -223,7 +223,8 @@ TEST_F(TS2DiffTablePrecision, RoundTripsIndependentColumnPrecisions) {
     auto* standard =
         new MeasurementSchema("standard", FLOAT, TS_2DIFF, UNCOMPRESSED);
     whole->props_["max_point_number"] = "0";
-    fine->props_["max_point_number"] = "4";
+    // Preserve the original fullwidth digit in the schema and encode at 4.
+    fine->props_["max_point_number"] = "\xEF\xBC\x94";
     auto schema = std::make_shared<TableSchema>(
         "audit", std::vector<MeasurementSchema*>{whole, fine, standard},
         std::vector<ColumnCategory>(3, ColumnCategory::FIELD));

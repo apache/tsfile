@@ -20,24 +20,15 @@
 #ifndef COMMON_TAG_ORDER_H
 #define COMMON_TAG_ORDER_H
 
-#include <algorithm>
 #include <string>
+
+#include "utils/unicode.h"
 
 namespace storage {
 
-// Compare UTF-8 TAG strings in Java String.compareTo (UTF-16) order.
+// Device indexes and TAG filters must use the same UTF-16 code unit order.
 inline int compare_tag_values(const std::string& lhs, const std::string& rhs) {
-    // At the first different byte, UTF-8 order agrees with UTF-16 except
-    // that surrogate pairs precede U+E000..U+FFFF (lead bytes EE and EF).
-    // Rank those two bytes last without allocating or transcoding the strings.
-    auto rank = [](unsigned char c) {
-        return c == 0xee || c == 0xef ? 256 + c : static_cast<int>(c);
-    };
-    const size_t n = std::min(lhs.size(), rhs.size());
-    for (size_t i = 0; i < n; ++i) {
-        if (lhs[i] != rhs[i]) return rank(lhs[i]) - rank(rhs[i]);
-    }
-    return (lhs.size() > rhs.size()) - (lhs.size() < rhs.size());
+    return common::compare_utf8_as_utf16(lhs, rhs);
 }
 
 }  // namespace storage

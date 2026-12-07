@@ -28,6 +28,8 @@
 
 namespace storage {
 
+struct MeasurementSchema;
+
 #define VCW_DO_WRITE_FOR_TYPE(ISNULL)                                       \
     {                                                                       \
         int ret = common::E_OK;                                             \
@@ -59,10 +61,7 @@ class ValueChunkWriter {
     int init(const std::string& measurement_name, common::TSDataType data_type,
              common::TSEncoding encoding,
              common::CompressionType compression_type);
-    int init(const std::string& measurement_name, common::TSDataType data_type,
-             common::TSEncoding encoding,
-             common::CompressionType compression_type,
-             const std::map<std::string, std::string>& props);
+    int init(const MeasurementSchema& schema);
     void reset();
     void destroy();
 

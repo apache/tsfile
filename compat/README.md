@@ -97,7 +97,7 @@ wrote it.
 | --- | --- |
 | `default` | Type-specific values including numeric extremes and repeated values. |
 | `ts2diff` | FLOAT/DOUBLE TS_2DIFF values covering scaled, scale-overflow and raw-bit forms (NaN, infinities) across the 129-value block boundary. |
-| `ts2diff_mpn0` | Same values written with an explicit `max_point_number=0` property in both Java and C++. |
+| `ts2diff_mpn0`, `ts2diff_mpn2`, `ts2diff_mpn5` | The same values with explicit `max_point_number` settings of 0, 2 and 5 in both Java and C++. |
 | `rle_overflow` | FLOAT/DOUBLE RLE with 8-value runs in 64-row pages: ordinary scaled values, scaled overflow only, mixed scaled/unscaled/raw IEEE values (NaN, infinities and finite extremes), then ordinary values again and a single-row final page. |
 | `sprintz` | Predictor-friendly values well inside the SPRINTZ FIRE predictor's ordinary range. |
 | `sprintz_wide` | Full-range INT32/INT64 values, including `0 -> INT_MIN`, whose residual is the single value the ZigZag mapping represents with its `0xFF..FF` sentinel, and residuals that need the full 32/64-bit width. |
@@ -106,6 +106,11 @@ wrote it.
 | `dict_high` | One distinct string per row to stress dictionary growth. |
 | `blob` | Empty, all-zero, binary and text-like byte arrays. |
 | `unicode_tags` | The last two device keys are `😀` and `Ａ` in Java string order. With the default index degree of 256, three devices exercise a leaf index and 257 place the keys on opposite sides of a leaf boundary. Both readers verify point lookups and full scans. |
+
+Both readers check the stored measurement property as well as the decoded
+values. The `ts2diff` profile omits the property, while `ts2diff_mpn2` explicitly
+stores the default precision. The first page includes ±1.234567, which rounds
+to ±1, ±1.23 or ±1.23457 at precisions 0, 2 or 5 respectively.
 
 The `rle_overflow` fixtures cover both models and all six compressions in both
 directions. The normal unit suites also verify their three page-header forms

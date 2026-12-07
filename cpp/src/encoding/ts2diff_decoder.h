@@ -214,7 +214,7 @@ static inline int64_t ts2diff_restore_int64(int64_t residual, int64_t previous,
     return value;
 }
 
-namespace ts2diff_java_detail {
+namespace float_page_detail {
 
 inline bool bitmap_marked(const std::vector<uint8_t>& bm, int idx) {
     if (bm.empty()) {
@@ -227,17 +227,14 @@ inline bool bitmap_marked(const std::vector<uint8_t>& bm, int idx) {
     return (bm[byte_idx] & static_cast<uint8_t>(1u << (idx % 8))) != 0;
 }
 
-// Page-level FLOAT/DOUBLE metadata, parsed exactly once per page.
+// FLOAT/DOUBLE page metadata shared by TS_2DIFF and RLE.
 // Layout (see cpp/docs/ts2diff-float-double-wire-format.md):
 //   form 1: [maxPointNumber varint]
-//   form 2: [Integer.MAX_VALUE][count][scaled bitmap][maxPointNumber]
-//   form 3: [Integer.MAX_VALUE-1][count][scaled bitmap][raw bitmap]
-//           [maxPointNumber]
-// A leading 0x00 byte is the normal encoding of maxPointNumber = 0 (the
-// Java Ts2Diff builder default), not a legacy marker.  maxPointNumber is
-// whatever the varint carries: Java applies no upper bound, and a value so
-// large that Math.pow overflows simply yields maxPointValue = +inf, which
-// decodes every value through the raw-bits form.
+//   form 2: [INT32_MAX][count][scaled bitmap][maxPointNumber]
+//   form 3: [INT32_MAX-1][count][scaled bitmap][raw bitmap][maxPointNumber]
+// A leading zero means zero decimal places. The two reserved markers
+// introduce bitmaps followed by the actual precision, which may itself
+// equal either marker.
 //
 // Inputs that do not match this grammar are a format error (E_DECODE_ERR);
 // a stream that ends mid-field propagates the underlying read error.
@@ -310,7 +307,7 @@ inline int read_page_meta(common::ByteStream& in, PageMeta& meta) {
     return common::E_OK;
 }
 
-}  // namespace ts2diff_java_detail
+}  // namespace float_page_detail
 
 // ============================================================================
 // TS2DIFFDecoder template
@@ -1163,8 +1160,8 @@ class FloatTS2DIFFDecoder : public TS2DIFFDecoder<int32_t> {
         if (page_meta_parsed_) {
             return common::E_OK;
         }
-        ts2diff_java_detail::PageMeta meta;
-        int ret = ts2diff_java_detail::read_page_meta(in, meta);
+        float_page_detail::PageMeta meta;
+        int ret = float_page_detail::read_page_meta(in, meta);
         if (RET_FAIL(ret)) {
             return ret;
         }
@@ -1185,12 +1182,12 @@ class FloatTS2DIFFDecoder : public TS2DIFFDecoder<int32_t> {
 
     float value_at(int32_t value_int) const {
         if (!raw_bm_.empty() &&
-            ts2diff_java_detail::bitmap_marked(raw_bm_, page_pos_)) {
+            float_page_detail::bitmap_marked(raw_bm_, page_pos_)) {
             return common::int_to_float(value_int);
         }
         const bool use_scaled =
             scaled_bm_.empty() ||
-            ts2diff_java_detail::bitmap_marked(scaled_bm_, page_pos_);
+            float_page_detail::bitmap_marked(scaled_bm_, page_pos_);
         const double divisor = use_scaled ? max_point_value_ : 1.0;
         return static_cast<float>(static_cast<double>(value_int) / divisor);
     }
@@ -1236,8 +1233,8 @@ class DoubleTS2DIFFDecoder : public TS2DIFFDecoder<int64_t> {
         if (page_meta_parsed_) {
             return common::E_OK;
         }
-        ts2diff_java_detail::PageMeta meta;
-        int ret = ts2diff_java_detail::read_page_meta(in, meta);
+        float_page_detail::PageMeta meta;
+        int ret = float_page_detail::read_page_meta(in, meta);
         if (RET_FAIL(ret)) {
             return ret;
         }
@@ -1258,12 +1255,12 @@ class DoubleTS2DIFFDecoder : public TS2DIFFDecoder<int64_t> {
 
     double value_at(int64_t value_long) const {
         if (!raw_bm_.empty() &&
-            ts2diff_java_detail::bitmap_marked(raw_bm_, page_pos_)) {
+            float_page_detail::bitmap_marked(raw_bm_, page_pos_)) {
             return common::long_to_double(value_long);
         }
         const bool use_scaled =
             scaled_bm_.empty() ||
-            ts2diff_java_detail::bitmap_marked(scaled_bm_, page_pos_);
+            float_page_detail::bitmap_marked(scaled_bm_, page_pos_);
         const double divisor = use_scaled ? max_point_value_ : 1.0;
         return static_cast<double>(value_long) / divisor;
     }

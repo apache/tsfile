@@ -67,8 +67,9 @@ measurement in aligned and non-aligned tree writes and per field in tables.
 For example, `1.23456` reads back as `1.2346` at precision 4, `1.23` at the
 default precision 2, and `1` at precision 0. Rounding can lose information.
 
-A missing key or a negative integer uses 2. As in a fresh Java TS_2DIFF
-builder, malformed text and integers outside the signed 32-bit range select 0.
+A missing key or a negative 32-bit integer uses 2. Decimal digits in the
+Unicode Basic Multilingual Plane, including fullwidth digits, are accepted.
+Malformed text and integers outside the signed 32-bit range select 0.
 Each non-empty value page stores its precision, so readers need no separate
 configuration. This measurement property does not change file-level properties
 or other encodings.

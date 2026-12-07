@@ -19,8 +19,6 @@
 #ifndef WRITER_PAGE_VALUE_WRITER_H
 #define WRITER_PAGE_VALUE_WRITER_H
 
-#include <map>
-#include <string>
 #include <vector>
 
 #include "common/allocator/byte_stream.h"
@@ -31,6 +29,8 @@
 #include "utils/db_utils.h"
 
 namespace storage {
+
+struct MeasurementSchema;
 
 struct ValuePageData {
     uint32_t col_notnull_bitmap_buf_size_;
@@ -102,9 +102,7 @@ class ValuePageWriter {
     ~ValuePageWriter() { destroy(); }
     int init(common::TSDataType data_type, common::TSEncoding encoding,
              common::CompressionType compression);
-    int init(common::TSDataType data_type, common::TSEncoding encoding,
-             common::CompressionType compression,
-             const std::map<std::string, std::string>& props);
+    int init(const MeasurementSchema& schema);
     void reset();
     void destroy();
 
