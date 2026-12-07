@@ -108,6 +108,10 @@ jobs:
         shell: bash
         working-directory: go
         run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            # Load the runtime used to build libtsfile before Git Bash's bundled DLLs.
+            export PATH="/c/mingw64/bin:$PATH"
+          fi
           go vet ./...
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             go test -coverpkg=./tsfile -covermode=atomic -coverprofile=coverage.out ./...
