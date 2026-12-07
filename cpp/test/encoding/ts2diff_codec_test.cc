@@ -1075,7 +1075,7 @@ TEST_F(FloatDoubleTS2DIFFCodecTest,
     size_t pos = 0;
     uint32_t tag = 0;
     ASSERT_TRUE(parse_var_uint(b, pos, tag));
-    EXPECT_EQ(tag, ts2diff_java_detail::FLAG_SCALED_VALUE_OVERFLOW);
+    EXPECT_EQ(tag, float_page_detail::FLAG_SCALED_VALUE_OVERFLOW);
     uint32_t n = 0;
     ASSERT_TRUE(parse_var_uint(b, pos, n));
     EXPECT_EQ(n, 140u);  // page-wide bitmap covers every value in the page
@@ -1379,11 +1379,11 @@ TEST_F(TS2DIFFCodecTest, SkipRejectsTruncatedBlockHeader) {
     EXPECT_EQ(rc, common::E_PARTIAL_READ);
 }
 
-// Java Math.round semantics: floor(x + 0.5), ties towards +infinity.
+// Ties round towards positive infinity.
 // -0.125 * 100 = -12.5 exactly (0.125 is a binary fraction), and the tie
 // must store as -12 (std::lround would give -13), so the round trip
 // returns -0.12 rather than -0.13.
-TEST_F(FloatDoubleTS2DIFFCodecTest, JavaRoundNegativeHalfTiesFloat) {
+TEST_F(FloatDoubleTS2DIFFCodecTest, RoundsNegativeHalfTiesUpFloat) {
     common::ByteStream out_stream(1024, common::MOD_TS2DIFF_OBJ, false);
     const float data[] = {-0.125f, -0.375f, 0.125f, 0.375f};
     const float expect[] = {-0.12f, -0.37f, 0.13f, 0.38f};
@@ -1399,7 +1399,7 @@ TEST_F(FloatDoubleTS2DIFFCodecTest, JavaRoundNegativeHalfTiesFloat) {
     }
 }
 
-TEST_F(FloatDoubleTS2DIFFCodecTest, JavaRoundNegativeHalfTiesDouble) {
+TEST_F(FloatDoubleTS2DIFFCodecTest, RoundsNegativeHalfTiesUpDouble) {
     common::ByteStream out_stream(1024, common::MOD_TS2DIFF_OBJ, false);
     const double data[] = {-2.5, -7.5, 2.5, 7.5};  // mpn=0: scaled == value
     const double expect[] = {-2.0, -7.0, 3.0, 8.0};

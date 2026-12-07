@@ -28,6 +28,8 @@
 
 namespace storage {
 
+struct MeasurementSchema;
+
 #define CW_DO_WRITE_FOR_TYPE()                                \
     {                                                         \
         int ret = common::E_OK;                               \
@@ -61,6 +63,7 @@ class ChunkWriter {
     int init(const std::string& measurement_name, common::TSDataType data_type,
              common::TSEncoding encoding,
              common::CompressionType compression_type);
+    int init(const MeasurementSchema& schema);
     void reset();
     void destroy();
 

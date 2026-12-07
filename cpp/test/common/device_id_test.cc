@@ -25,7 +25,7 @@
 
 namespace storage {
 using namespace ::common;
-TEST(DeviceIdTest, UnicodeSegmentsFollowJavaStringOrder) {
+TEST(DeviceIdTest, UnicodeSegmentsFollowUtf16Order) {
     // Include both sides of the surrogate range, shared prefixes and a
     // supplementary pair with the same UTF-8 lead byte.
     const std::vector<std::string> tags = {
