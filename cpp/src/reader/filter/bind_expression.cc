@@ -20,7 +20,6 @@
 #include "reader/filter/bind_expression.h"
 
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -31,115 +30,104 @@
 namespace storage {
 namespace {
 
-bool is_numeric_type(common::TSDataType type) {
-    return type == common::INT32 || type == common::INT64 ||
-           type == common::FLOAT || type == common::DOUBLE ||
-           type == common::DATE || type == common::TIMESTAMP;
-}
+using Literal = Expression::Literal;
 
-template <typename T, typename S>
-T numeric_cast(S value) {
-    return static_cast<T>(value);
-}
-
-// Narrowing a signed integer keeps its low 32 bits.
-template <>
-int32_t numeric_cast<int32_t, int64_t>(int64_t value) {
-    const uint32_t bits = static_cast<uint32_t>(value);
-    int32_t result;
-    std::memcpy(&result, &bits, sizeof(result));
-    return result;
-}
-
-template <typename T, typename S>
-T floating_to_integer(S value) {
-    // Truncate in range, clamp at the endpoints and map NaN to zero.
-    if (std::isnan(value)) return 0;
-    if (value >= static_cast<S>(std::numeric_limits<T>::max()))
-        return std::numeric_limits<T>::max();
-    if (value <= static_cast<S>(std::numeric_limits<T>::min()))
-        return std::numeric_limits<T>::min();
-    return static_cast<T>(value);
-}
-
-template <>
-int32_t numeric_cast<int32_t, float>(float value) {
-    return floating_to_integer<int32_t>(value);
-}
-template <>
-int32_t numeric_cast<int32_t, double>(double value) {
-    return floating_to_integer<int32_t>(value);
-}
-template <>
-int64_t numeric_cast<int64_t, float>(float value) {
-    return floating_to_integer<int64_t>(value);
-}
-template <>
-int64_t numeric_cast<int64_t, double>(double value) {
-    return floating_to_integer<int64_t>(value);
-}
-
-template <>
-float numeric_cast<float, double>(double value) {
-    const double maximum = std::numeric_limits<float>::max();
-    // Above the largest finite float, round to infinity at the halfway
-    // point to the next exponent.
-    const double overflow =
-        maximum + std::ldexp(1.0, std::numeric_limits<float>::max_exponent -
-                                      std::numeric_limits<float>::digits - 1);
-    if (value > maximum)
-        return value >= overflow ? std::numeric_limits<float>::infinity()
-                                 : std::numeric_limits<float>::max();
-    if (value < -maximum)
-        return value <= -overflow ? -std::numeric_limits<float>::infinity()
-                                  : -std::numeric_limits<float>::max();
-    return static_cast<float>(value);
-}
-
+// Use an exclusive upper bound. INT64_MAX rounds up to 2^63 as a double.
 template <typename T>
-T numeric_value(const Expression::Literal& literal) {
-    switch (literal.type) {
+bool fits_integer(double value) {
+    const double limit = std::ldexp(1.0, std::numeric_limits<T>::digits);
+    return value >= -limit && value < limit && std::trunc(value) == value;
+}
+
+bool represents_integer(double converted, int64_t value) {
+    return fits_integer<int64_t>(converted) &&
+           static_cast<int64_t>(converted) == value;
+}
+
+int bind_integer(Literal& literal, int64_t value, common::TSDataType target) {
+    switch (target) {
         case common::DATE:
         case common::INT32:
-            return numeric_cast<T>(literal.int32_value);
+            if (value < INT32_MIN || value > INT32_MAX)
+                return common::E_TYPE_NOT_MATCH;
+            literal = Literal::int32(static_cast<int32_t>(value));
+            break;
         case common::TIMESTAMP:
         case common::INT64:
-            return numeric_cast<T>(literal.int64_value);
-        case common::FLOAT:
-            return numeric_cast<T>(literal.float_value);
-        case common::DOUBLE:
-            return numeric_cast<T>(literal.double_value);
+            literal = Literal::int64(value);
+            break;
+        case common::FLOAT: {
+            const float converted = static_cast<float>(value);
+            if (!represents_integer(converted, value))
+                return common::E_TYPE_NOT_MATCH;
+            literal = Literal::float32(converted);
+            break;
+        }
+        case common::DOUBLE: {
+            const double converted = static_cast<double>(value);
+            if (!represents_integer(converted, value))
+                return common::E_TYPE_NOT_MATCH;
+            literal = Literal::float64(converted);
+            break;
+        }
         default:
-            ASSERT(false);
-            return T();
+            return common::E_NOT_SUPPORT;
     }
+    return common::E_OK;
+}
+
+int bind_floating(Literal& literal, double value, common::TSDataType target) {
+    switch (target) {
+        case common::DATE:
+        case common::INT32:
+            if (!fits_integer<int32_t>(value)) return common::E_TYPE_NOT_MATCH;
+            literal = Literal::int32(static_cast<int32_t>(value));
+            break;
+        case common::TIMESTAMP:
+        case common::INT64:
+            if (!fits_integer<int64_t>(value)) return common::E_TYPE_NOT_MATCH;
+            literal = Literal::int64(static_cast<int64_t>(value));
+            break;
+        case common::FLOAT: {
+            // Finite values just past FLT_MAX can still round to FLT_MAX.
+            const double maximum = std::numeric_limits<float>::max();
+            if (std::isfinite(value) && std::abs(value) > maximum) {
+                const double half_ulp =
+                    std::ldexp(1.0, std::numeric_limits<float>::max_exponent -
+                                        std::numeric_limits<float>::digits - 1);
+                if (std::abs(value) >= maximum + half_ulp)
+                    return common::E_TYPE_NOT_MATCH;
+                value = std::copysign(maximum, value);
+            }
+            literal = Literal::float32(static_cast<float>(value));
+            break;
+        }
+        case common::DOUBLE:
+            literal = Literal::float64(value);
+            break;
+        default:
+            return common::E_NOT_SUPPORT;
+    }
+    return common::E_OK;
 }
 
 }  // namespace
 
 int detail::bind_literal(Expression::Literal& literal,
                          common::TSDataType column_type) {
-    using Literal = Expression::Literal;
-    if (is_numeric_type(column_type) && is_numeric_type(literal.type)) {
-        switch (column_type) {
-            case common::DATE:
-            case common::INT32:
-                literal = Literal::int32(numeric_value<int32_t>(literal));
-                break;
-            case common::TIMESTAMP:
-            case common::INT64:
-                literal = Literal::int64(numeric_value<int64_t>(literal));
-                break;
-            case common::FLOAT:
-                literal = Literal::float32(numeric_value<float>(literal));
-                break;
-            case common::DOUBLE:
-                literal = Literal::float64(numeric_value<double>(literal));
-                break;
-            default:
-                return common::E_NOT_SUPPORT;
-        }
-        return common::E_OK;
+    switch (literal.type) {
+        case common::INT32:
+        case common::DATE:
+            return bind_integer(literal, literal.int32_value, column_type);
+        case common::INT64:
+        case common::TIMESTAMP:
+            return bind_integer(literal, literal.int64_value, column_type);
+        case common::FLOAT:
+            return bind_floating(literal, literal.float_value, column_type);
+        case common::DOUBLE:
+            return bind_floating(literal, literal.double_value, column_type);
+        default:
+            break;
     }
     if ((column_type == common::BOOLEAN && literal.type == common::BOOLEAN) ||
         (common::is_string_type(column_type) &&

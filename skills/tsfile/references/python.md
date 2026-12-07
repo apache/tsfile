@@ -136,7 +136,16 @@ with TsFileReader("data.tsfile") as reader:
 - Current bindings expose `query_table` and `query_table_by_row`; do not reuse
   older `get_table_names` or `read_table` examples without checking the target
   version.
-- Repeated batch `query_table` calls whose tag filter selects exactly one device
+- Build `Expression` objects with `from tsfile import col`. Both table methods
+  accept `tag_filter=col("site") == "east"` and `field_filter=col("temp") > 30`.
+  Existing `tag_eq("site", "east")` is equivalent. Both forms lowercase column
+  names like projections do. String literals retain their spelling.
+  The optional positional arguments end with `tag_filter, batch_size, field_filter`.
+  Compare boolean columns explicitly before combining conditions. Lossy integer conversions
+  raise `TypeMismatchError` during binding. See `properties-filters.md` for
+  floating-point rounding and expression depth limits.
+- Repeated batch `query_table` calls without a FIELD condition whose TAG filter
+  selects exactly one device
   reuse prepared series through a per-reader LRU
   (`TSFILE_QUERY_CACHE_SIZE`, default `1024`, `0` disables). TAG-column
   selections, row-by-row mode (`batch_size <= 0`) and filters matching zero or

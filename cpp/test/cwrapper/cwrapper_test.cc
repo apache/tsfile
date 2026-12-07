@@ -722,6 +722,19 @@ TEST(TagFilterCApiTest, RejectsNullInputs) {
               nullptr);
 }
 
+TEST(CApiCompatibilityTest, LegacyTagOperatorsKeepTheirNumericValues) {
+    const TagFilterOp legacy[] = {TAG_FILTER_EQ,      TAG_FILTER_NEQ,
+                                  TAG_FILTER_LT,      TAG_FILTER_LTEQ,
+                                  TAG_FILTER_GT,      TAG_FILTER_GTEQ,
+                                  TAG_FILTER_REGEXP,  TAG_FILTER_NOT_REGEXP,
+                                  TAG_FILTER_IS_NULL, TAG_FILTER_IS_NOT_NULL};
+    int expected = 0;
+    for (ExpressionOp op : legacy) {
+        EXPECT_EQ(expected, static_cast<int>(op));
+        ++expected;
+    }
+}
+
 TEST(CApiCompatibilityTest, KeepsLegacySchemaAndTagFilterEntryPoints) {
     TableSchema legacy_schema =
         tsfile_reader_get_table_schema(nullptr, "missing");

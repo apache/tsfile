@@ -399,17 +399,21 @@ TEST_F(TagFilterTest, TagRegExpComplexLogic) {
 
 // Edge cases: invalid regex and boundary values
 TEST_F(TagFilterTest, TagRegExpEdgeCases) {
-    // Invalid regex should not crash
-    auto invalid_filter = bind(E::regexp("name", "[invalid[pattern"));
-    ASSERT_NE(invalid_filter, nullptr);
+    for (bool negated : {false, true}) {
+        auto invalid = E::regexp("name", "[", negated);
+        ASSERT_NE(invalid, nullptr);
+        TagFilter::Ptr filter;
+        EXPECT_EQ(common::E_INVALID_ARG,
+                  TagFilter::bind(*invalid, *schema_, filter));
+        EXPECT_EQ(filter, nullptr);
+        auto either = E::or_filter(E::is_null("name"), std::move(invalid));
+        EXPECT_EQ(common::E_INVALID_ARG,
+                  TagFilter::bind(*either, *schema_, filter));
+        EXPECT_EQ(filter, nullptr);
+    }
 
-    auto segments = createSegments("test", "25", "engineering", "active", "95");
-    EXPECT_FALSE(invalid_filter->matches(segments));  // handles gracefully
-    cleanupSegments(segments);
-
-    // Empty pattern matches everything
     auto empty_filter = bind(E::regexp("name", ""));
-    segments = createSegments("any", "25", "engineering", "active", "95");
+    auto segments = createSegments("any", "25", "engineering", "active", "95");
     EXPECT_TRUE(empty_filter->matches(segments));
     cleanupSegments(segments);
 }
