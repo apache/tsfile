@@ -63,7 +63,8 @@ ERRNO make_expression(const char* column, ExpressionHandle* out, Build build) {
     if (!column || !*column) return common::E_INVALID_ARG;
     try {
         auto expr = build();
-        if (!expr) return common::E_INVALID_ARG;
+        if (!expr || expr->type_ == storage::INVALID_EXPR)
+            return common::E_INVALID_ARG;
         *out = expr.release();
         return common::E_OK;
     } catch (const std::bad_alloc&) {

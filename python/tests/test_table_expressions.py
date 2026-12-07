@@ -184,6 +184,11 @@ def test_bind_errors_and_recovery(table):
                     field_filter=expr,
                 )
             assert not reader.get_active_query_result()
+        for query in (reader.query_table, reader.query_table_by_row):
+            for bad in (col("site").regexp("["), col("site").not_regexp("[")):
+                with pytest.raises(InvalidArgumentError):
+                    query("readings", ["n"], tag_filter=tag_eq("site", "east") | bad)
+                assert not reader.get_active_query_result()
         deep = col("n") > 0
         for _ in range(512):
             deep = ~deep

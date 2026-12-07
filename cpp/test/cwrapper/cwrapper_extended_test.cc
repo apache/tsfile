@@ -611,8 +611,16 @@ TEST(CWrapperExtendedTest, InvalidLiteralsAndBoundsClearOutput) {
                   tsfile_expression_between("v", &number, bad, false, &out));
         EXPECT_EQ(nullptr, out);
     }
+    ExpressionLiteral bad_pattern{};
+    bad_pattern.type = TS_DATATYPE_STRING;
+    bad_pattern.value.string = "[";
+    bad_pattern.string_length = 1;
     for (auto op : {TS_OPERATOR_REGEXP, TS_OPERATOR_NOT_REGEXP}) {
         ExpressionHandle out = &number;
+        EXPECT_EQ(RET_INVALID_ARG,
+                  tsfile_expression_create("TAG", op, &bad_pattern, &out));
+        EXPECT_EQ(nullptr, out);
+        out = &number;
         EXPECT_EQ(RET_INVALID_ARG,
                   tsfile_expression_create("TAG", op, &number, &out));
         EXPECT_EQ(nullptr, out);
@@ -621,6 +629,11 @@ TEST(CWrapperExtendedTest, InvalidLiteralsAndBoundsClearOutput) {
 
 TEST_F(CWrapperExpressionTest, LegacyTagFactoriesValidateSchemaAndBounds) {
     TagFilterHandle out = reader_;
+    EXPECT_EQ(RET_INVALID_ARG,
+              tsfile_tag_filter_create_checked(reader_, kTableName, "TAG", "[",
+                                               TAG_FILTER_NOT_REGEXP, &out));
+    EXPECT_EQ(nullptr, out);
+    out = reader_;
     EXPECT_EQ(RET_COLUMN_NOT_EXIST,
               tsfile_tag_filter_create_checked(reader_, kTableName, "INT32",
                                                "1", TAG_FILTER_EQ, &out));

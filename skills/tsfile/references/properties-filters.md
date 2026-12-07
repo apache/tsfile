@@ -116,7 +116,11 @@ int ret = reader.queryByRow("weather", {"temperature"}, 0, 100, rows,
 
 TAG expressions match device ID segments for TAG columns declared as STRING or
 TEXT. A missing trailing TAG satisfies `is_null` and `NOT(tag = x)`. A TAG
-regular expression compiles once and can be reused across queries.
+regular expression compiles once and can be reused across queries. An unescaped
+`.` outside a character class matches one UTF-8 code point except a line
+terminator. For example, `^.$` matches `西` and `😀`, while `^..$` matches `西😀`.
+Malformed patterns such as `[` return `RET_INVALID_ARG` from C expression
+construction and raise `InvalidArgumentError` when Python starts the query.
 
 For Unicode TAG values, C++ device indexes and range predicates follow
 Java `String.compareTo` order (UTF-16 code units). For example, `😀` sorts
