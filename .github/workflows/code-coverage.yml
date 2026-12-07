@@ -59,13 +59,30 @@ jobs:
           ./mvnw -B -P with-java,with-cpp,with-code-coverage clean verify \
             -Denable.lzma2=ON \
             -Dspotless.skip=true
-          lcov --capture --directory cpp/target/build/test --output-file cpp/target/build/test/coverage.info
-          lcov --remove cpp/target/build/test/coverage.info '*/tsfile/cpp/test/*' --output-file cpp/target/build/test/coverage_filtered.info
-          genhtml cpp/target/build/test/coverage_filtered.info --output-directory cpp/target/build/test/coverage_report
-          rm -rf cpp/target/build/test/CMakeFiles/TsFile_Test.dir
-          rm -rf cpp/target/build/test/coverage.info
-      - name: Upload coverage reports to codecov
+          # Library objects and inline functions exercised by the test binary both contribute.
+          lcov --capture --directory cpp/target/build/src --directory cpp/target/build/test \
+            --output-file cpp/target/coverage.info
+          # Tests include copies of SDK headers. Merge their hits into the original files.
+          sed '/^SF:/s|/cpp/target/build/include/|/cpp/src/|' cpp/target/coverage.info > cpp/target/sources.info
+          lcov --extract cpp/target/sources.info "$GITHUB_WORKSPACE/cpp/src/*" \
+            --output-file cpp/target/coverage_filtered.info
+
+      - name: Upload Java coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: java/tsfile/target/jacoco-merged-reports/jacoco.xml,cpp/target/build/test/coverage_report/index.html
+          flags: java
+          files: java/common/target/jacoco-merged-reports/jacoco.xml,java/tsfile/target/jacoco-merged-reports/jacoco.xml,java/tools/target/jacoco-merged-reports/jacoco.xml
+          disable_search: true
+          plugins: noop
+          fail_ci_if_error: true
+
+      - name: Upload C++ coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: cpp
+          files: cpp/target/coverage_filtered.info
+          disable_search: true
+          plugins: noop
+          fail_ci_if_error: true
