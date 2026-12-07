@@ -498,9 +498,10 @@ TEST_F(CWrapperExpressionTest, ComparisonOperatorsFilterUnprojectedColumn) {
         ExpressionOp op;
         std::vector<Timestamp> times;
     };
-    const Case cases[] = {{TS_EXPR_EQ, {2}},    {TS_EXPR_NEQ, {0, 1, 3, 4}},
-                          {TS_EXPR_LT, {0, 1}}, {TS_EXPR_LTEQ, {0, 1, 2}},
-                          {TS_EXPR_GT, {3, 4}}, {TS_EXPR_GTEQ, {2, 3, 4}}};
+    const Case cases[] = {
+        {TS_OPERATOR_EQ, {2}},    {TS_OPERATOR_NEQ, {0, 1, 3, 4}},
+        {TS_OPERATOR_LT, {0, 1}}, {TS_OPERATOR_LTEQ, {0, 1, 2}},
+        {TS_OPERATOR_GT, {3, 4}}, {TS_OPERATOR_GTEQ, {2, 3, 4}}};
     for (const auto& item : cases) {
         SCOPED_TRACE(item.op);
         ExpressionHandle field = nullptr;
@@ -533,17 +534,18 @@ TEST_F(CWrapperExpressionTest, RegexAndBooleanFiltersUseCopiedLiterals) {
         regex.value.string = pattern;
         regex.string_length = 6;
         ExpressionHandle tag = nullptr;
-        ASSERT_EQ(RET_OK,
-                  tsfile_expression_create(
-                      "TAG", negate ? TS_EXPR_NOT_REGEXP : TS_EXPR_REGEXP,
-                      &regex, &tag));
+        ASSERT_EQ(
+            RET_OK,
+            tsfile_expression_create(
+                "TAG", negate ? TS_OPERATOR_NOT_REGEXP : TS_OPERATOR_REGEXP,
+                &regex, &tag));
         pattern[4] = 'B';
         ExpressionLiteral flag{};
         flag.type = TS_DATATYPE_BOOLEAN;
         flag.value.boolean = !negate;
         ExpressionHandle field = nullptr;
-        ASSERT_EQ(RET_OK, tsfile_expression_create("BOOLEAN", TS_EXPR_EQ, &flag,
-                                                   &field));
+        ASSERT_EQ(RET_OK, tsfile_expression_create("BOOLEAN", TS_OPERATOR_EQ,
+                                                   &flag, &field));
         CStrArray columns({"TAG"});
         ResultSet result = tsfile_query_table_by_row_with_filters(
             reader_, kTableName, columns.data(), columns.size(), 0, -1, tag,
@@ -582,13 +584,13 @@ TEST(CWrapperExtendedTest, InvalidLiteralsAndBoundsClearOutput) {
     missing_string.type = TS_DATATYPE_STRING;
     missing_string.value.string = nullptr;
     EXPECT_EQ(RET_INVALID_ARG,
-              tsfile_expression_create("v", TS_EXPR_EQ, &number, nullptr));
+              tsfile_expression_create("v", TS_OPERATOR_EQ, &number, nullptr));
     EXPECT_EQ(RET_INVALID_ARG,
               tsfile_expression_between("v", &number, &number, false, nullptr));
     for (const char* column : {static_cast<const char*>(nullptr), ""}) {
         ExpressionHandle out = &number;
-        EXPECT_EQ(RET_INVALID_ARG,
-                  tsfile_expression_create(column, TS_EXPR_EQ, &number, &out));
+        EXPECT_EQ(RET_INVALID_ARG, tsfile_expression_create(
+                                       column, TS_OPERATOR_EQ, &number, &out));
         EXPECT_EQ(nullptr, out);
         out = &number;
         EXPECT_EQ(RET_INVALID_ARG, tsfile_expression_between(
@@ -598,7 +600,7 @@ TEST(CWrapperExtendedTest, InvalidLiteralsAndBoundsClearOutput) {
     for (const auto* bad : {&invalid, &missing_string}) {
         ExpressionHandle out = &number;
         EXPECT_EQ(RET_INVALID_ARG,
-                  tsfile_expression_create("v", TS_EXPR_EQ, bad, &out));
+                  tsfile_expression_create("v", TS_OPERATOR_EQ, bad, &out));
         EXPECT_EQ(nullptr, out);
         out = &number;
         EXPECT_EQ(RET_INVALID_ARG,
@@ -609,7 +611,7 @@ TEST(CWrapperExtendedTest, InvalidLiteralsAndBoundsClearOutput) {
                   tsfile_expression_between("v", &number, bad, false, &out));
         EXPECT_EQ(nullptr, out);
     }
-    for (auto op : {TS_EXPR_REGEXP, TS_EXPR_NOT_REGEXP}) {
+    for (auto op : {TS_OPERATOR_REGEXP, TS_OPERATOR_NOT_REGEXP}) {
         ExpressionHandle out = &number;
         EXPECT_EQ(RET_INVALID_ARG,
                   tsfile_expression_create("TAG", op, &number, &out));
@@ -714,7 +716,7 @@ TEST(CWrapperExtendedTest, TableQueriesBorrowNamedExpressions) {
     device.string_length = 4;
     ExpressionHandle tag = nullptr;
     ASSERT_EQ(RET_OK,
-              tsfile_expression_create("TAG", TS_EXPR_EQ, &device, &tag));
+              tsfile_expression_create("TAG", TS_OPERATOR_EQ, &device, &tag));
     ExpressionLiteral lower{}, upper{};
     lower.type = TS_DATATYPE_INT64;
     lower.value.integer = 1;
@@ -723,7 +725,7 @@ TEST(CWrapperExtendedTest, TableQueriesBorrowNamedExpressions) {
     ExpressionHandle range = nullptr, missing = nullptr;
     ASSERT_EQ(RET_OK, tsfile_expression_between("INT32", &lower, &upper, false,
                                                 &range));
-    ASSERT_EQ(RET_OK, tsfile_expression_create("DOUBLE", TS_EXPR_IS_NULL,
+    ASSERT_EQ(RET_OK, tsfile_expression_create("DOUBLE", TS_OPERATOR_IS_NULL,
                                                nullptr, &missing));
     ASSERT_EQ(nullptr, tsfile_expression_or(range, range));
     ExpressionHandle field = tsfile_expression_or(range, missing);
@@ -761,14 +763,14 @@ TEST(CWrapperExtendedTest, TableQueriesBorrowNamedExpressions) {
 
 TEST(CWrapperExtendedTest, DepthLimitPreservesBothOperandsOnFailure) {
     ExpressionHandle deep = nullptr, leaf = nullptr;
-    ASSERT_EQ(RET_OK,
-              tsfile_expression_create("v", TS_EXPR_IS_NULL, nullptr, &deep));
+    ASSERT_EQ(RET_OK, tsfile_expression_create("v", TS_OPERATOR_IS_NULL,
+                                               nullptr, &deep));
     for (int i = 1; i < TSFILE_MAX_EXPRESSION_DEPTH; ++i) {
         ExpressionHandle parent = tsfile_expression_not(deep);
         ASSERT_NE(nullptr, parent);
         deep = parent;
     }
-    ASSERT_EQ(RET_OK, tsfile_expression_create("v", TS_EXPR_IS_NOT_NULL,
+    ASSERT_EQ(RET_OK, tsfile_expression_create("v", TS_OPERATOR_IS_NOT_NULL,
                                                nullptr, &leaf));
     EXPECT_EQ(nullptr, tsfile_expression_not(deep));
     EXPECT_EQ(nullptr, tsfile_expression_and(deep, leaf));
@@ -788,8 +790,8 @@ TEST(CWrapperExtendedTest, LossyFieldLiteralFailsAtQueryBinding) {
     literal.type = TS_DATATYPE_DOUBLE;
     literal.value.real = 1.5;
     ExpressionHandle field = nullptr;
-    ASSERT_EQ(RET_OK,
-              tsfile_expression_create("INT32", TS_EXPR_EQ, &literal, &field));
+    ASSERT_EQ(RET_OK, tsfile_expression_create("INT32", TS_OPERATOR_EQ,
+                                               &literal, &field));
     EXPECT_EQ(nullptr, tsfile_query_table_by_row_with_filters(
                            reader, kTableName, columns.data(), columns.size(),
                            0, 0, nullptr, field, 0, &err));
@@ -805,10 +807,11 @@ TEST(CWrapperExtendedTest, LossyFieldLiteralFailsAtQueryBinding) {
 
 TEST(CWrapperExtendedTest, InvalidExpressionArgumentsClearOutput) {
     ExpressionHandle out = nullptr;
-    ASSERT_EQ(RET_OK, tsfile_expression_create("v", TS_EXPR_IS_NOT_NULL,
+    ASSERT_EQ(RET_OK, tsfile_expression_create("v", TS_OPERATOR_IS_NOT_NULL,
                                                nullptr, &out));
     ExpressionHandle saved = out;
-    EXPECT_NE(RET_OK, tsfile_expression_create("v", TS_EXPR_EQ, nullptr, &out));
+    EXPECT_NE(RET_OK,
+              tsfile_expression_create("v", TS_OPERATOR_EQ, nullptr, &out));
     EXPECT_EQ(nullptr, out);
     EXPECT_EQ(nullptr, tsfile_expression_and(saved, nullptr));
     tsfile_expression_free(saved);

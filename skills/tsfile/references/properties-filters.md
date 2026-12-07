@@ -67,7 +67,10 @@ values. Both conditions must hold. Pass the time range separately.
   expression for truth raises `TypeError`. Depth above 512 raises `ValueError`
   at query time, counting the leaf as level one.
 - C uses `tsfile_expression_create` and `tsfile_expression_between` to build
-  an `ExpressionHandle` without a reader. Set `ExpressionLiteral.type` to
+  an `ExpressionHandle` without a reader. For comparisons, use an
+  `ExpressionOp` such as `TS_OPERATOR_EQ` or `TS_OPERATOR_GTEQ`. The legacy
+  `TagFilterOp` type and `TAG_FILTER_*` constants alias the same operators.
+  Set `ExpressionLiteral.type` to
   `TS_DATATYPE_BOOLEAN`, `TS_DATATYPE_INT64`, `TS_DATATYPE_DOUBLE` or
   `TS_DATATYPE_STRING` and provide the corresponding union member. Strings
   require a byte length. The constructors copy the input. On success,

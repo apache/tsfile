@@ -421,16 +421,16 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
                                        uint32_t length);
 
     ctypedef enum ExpressionOp:
-        TS_EXPR_EQ
-        TS_EXPR_NEQ
-        TS_EXPR_LT
-        TS_EXPR_LTEQ
-        TS_EXPR_GT
-        TS_EXPR_GTEQ
-        TS_EXPR_REGEXP
-        TS_EXPR_NOT_REGEXP
-        TS_EXPR_IS_NULL
-        TS_EXPR_IS_NOT_NULL
+        TS_OPERATOR_EQ
+        TS_OPERATOR_NEQ
+        TS_OPERATOR_LT
+        TS_OPERATOR_LTEQ
+        TS_OPERATOR_GT
+        TS_OPERATOR_GTEQ
+        TS_OPERATOR_REGEXP
+        TS_OPERATOR_NOT_REGEXP
+        TS_OPERATOR_IS_NULL
+        TS_OPERATOR_IS_NOT_NULL
 
     ctypedef union ExpressionValue:
         cppbool boolean
@@ -462,20 +462,18 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
         int offset, int limit, ExpressionHandle tag_filter, ExpressionHandle field_filter,
         int batch_size, ErrorCode* err_code)
 
-    # Tag filter types and functions
-
-
-    ctypedef enum TagFilterOp:
-        TAG_FILTER_EQ = 0,
-        TAG_FILTER_NEQ = 1,
-        TAG_FILTER_LT = 2,
-        TAG_FILTER_LTEQ = 3,
-        TAG_FILTER_GT = 4,
-        TAG_FILTER_GTEQ = 5,
-        TAG_FILTER_REGEXP = 6,
-        TAG_FILTER_NOT_REGEXP = 7,
-        TAG_FILTER_IS_NULL = 8,
-        TAG_FILTER_IS_NOT_NULL = 9,
+    # Legacy TAG names from the C header.
+    ctypedef ExpressionOp TagFilterOp
+    const TagFilterOp TAG_FILTER_EQ
+    const TagFilterOp TAG_FILTER_NEQ
+    const TagFilterOp TAG_FILTER_LT
+    const TagFilterOp TAG_FILTER_LTEQ
+    const TagFilterOp TAG_FILTER_GT
+    const TagFilterOp TAG_FILTER_GTEQ
+    const TagFilterOp TAG_FILTER_REGEXP
+    const TagFilterOp TAG_FILTER_NOT_REGEXP
+    const TagFilterOp TAG_FILTER_IS_NULL
+    const TagFilterOp TAG_FILTER_IS_NOT_NULL
 
     TagFilterHandle tsfile_tag_filter_create(TsFileReader reader,
                                              const char* table_name,

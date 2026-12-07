@@ -1234,29 +1234,17 @@ ERRNO tsfile_reader_get_all_timeseries_schemas_checked(
 #define TSFILE_MAX_EXPRESSION_DEPTH 512
 
 typedef enum {
-    TS_EXPR_EQ = 0,
-    TS_EXPR_NEQ = 1,
-    TS_EXPR_LT = 2,
-    TS_EXPR_LTEQ = 3,
-    TS_EXPR_GT = 4,
-    TS_EXPR_GTEQ = 5,
-    TS_EXPR_REGEXP = 6,
-    TS_EXPR_NOT_REGEXP = 7,
-    TS_EXPR_IS_NULL = 8,
-    TS_EXPR_IS_NOT_NULL = 9,
-    // Original TAG operator names and values.
-    TAG_FILTER_EQ = TS_EXPR_EQ,
-    TAG_FILTER_NEQ = TS_EXPR_NEQ,
-    TAG_FILTER_LT = TS_EXPR_LT,
-    TAG_FILTER_LTEQ = TS_EXPR_LTEQ,
-    TAG_FILTER_GT = TS_EXPR_GT,
-    TAG_FILTER_GTEQ = TS_EXPR_GTEQ,
-    TAG_FILTER_REGEXP = TS_EXPR_REGEXP,
-    TAG_FILTER_NOT_REGEXP = TS_EXPR_NOT_REGEXP,
-    TAG_FILTER_IS_NULL = TS_EXPR_IS_NULL,
-    TAG_FILTER_IS_NOT_NULL = TS_EXPR_IS_NOT_NULL,
+    TS_OPERATOR_EQ = 0,
+    TS_OPERATOR_NEQ = 1,
+    TS_OPERATOR_LT = 2,
+    TS_OPERATOR_LTEQ = 3,
+    TS_OPERATOR_GT = 4,
+    TS_OPERATOR_GTEQ = 5,
+    TS_OPERATOR_REGEXP = 6,
+    TS_OPERATOR_NOT_REGEXP = 7,
+    TS_OPERATOR_IS_NULL = 8,
+    TS_OPERATOR_IS_NOT_NULL = 9,
 } ExpressionOp;
-typedef ExpressionOp TagFilterOp;
 
 typedef union {
     bool boolean;
@@ -1316,6 +1304,19 @@ ResultSet tsfile_query_table_by_row_with_filters(
     ExpressionHandle field_filter, int batch_size, ERRNO* err_code);
 
 // ---------- Tag Filter API ----------
+
+// Compatibility with the original TAG operators.
+typedef ExpressionOp TagFilterOp;
+#define TAG_FILTER_EQ TS_OPERATOR_EQ
+#define TAG_FILTER_NEQ TS_OPERATOR_NEQ
+#define TAG_FILTER_LT TS_OPERATOR_LT
+#define TAG_FILTER_LTEQ TS_OPERATOR_LTEQ
+#define TAG_FILTER_GT TS_OPERATOR_GT
+#define TAG_FILTER_GTEQ TS_OPERATOR_GTEQ
+#define TAG_FILTER_REGEXP TS_OPERATOR_REGEXP
+#define TAG_FILTER_NOT_REGEXP TS_OPERATOR_NOT_REGEXP
+#define TAG_FILTER_IS_NULL TS_OPERATOR_IS_NULL
+#define TAG_FILTER_IS_NOT_NULL TS_OPERATOR_IS_NOT_NULL
 
 /**
  * @brief Create a tag filter with a comparison operator.

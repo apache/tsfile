@@ -100,33 +100,33 @@ ERRNO tsfile_expression_create(const char* column, ExpressionOp op,
                                const ExpressionLiteral* value,
                                ExpressionHandle* out) {
     return make_expression(column, out, [&]() -> E::Ptr {
-        if (op == TS_EXPR_IS_NULL) return E::is_null(column);
-        if (op == TS_EXPR_IS_NOT_NULL) return E::is_not_null(column);
+        if (op == TS_OPERATOR_IS_NULL) return E::is_null(column);
+        if (op == TS_OPERATOR_IS_NOT_NULL) return E::is_not_null(column);
         E::Literal literal;
         if (!to_literal(value, literal)) return nullptr;
-        if (op == TS_EXPR_REGEXP || op == TS_EXPR_NOT_REGEXP) {
+        if (op == TS_OPERATOR_REGEXP || op == TS_OPERATOR_NOT_REGEXP) {
             if (literal.type != common::STRING) return nullptr;
             return E::regexp(column, std::move(literal.string_value),
-                             op == TS_EXPR_NOT_REGEXP);
+                             op == TS_OPERATOR_NOT_REGEXP);
         }
         E::CompareOp comparison;
         switch (op) {
-            case TS_EXPR_EQ:
+            case TS_OPERATOR_EQ:
                 comparison = E::CompareOp::EQ;
                 break;
-            case TS_EXPR_NEQ:
+            case TS_OPERATOR_NEQ:
                 comparison = E::CompareOp::NE;
                 break;
-            case TS_EXPR_LT:
+            case TS_OPERATOR_LT:
                 comparison = E::CompareOp::LT;
                 break;
-            case TS_EXPR_LTEQ:
+            case TS_OPERATOR_LTEQ:
                 comparison = E::CompareOp::LE;
                 break;
-            case TS_EXPR_GT:
+            case TS_OPERATOR_GT:
                 comparison = E::CompareOp::GT;
                 break;
-            case TS_EXPR_GTEQ:
+            case TS_OPERATOR_GTEQ:
                 comparison = E::CompareOp::GE;
                 break;
             default:
@@ -165,13 +165,13 @@ void tsfile_expression_free(ExpressionHandle expression) {
     delete static_cast<E*>(expression);
 }
 
-#define DEFINE_TAG_FILTER_FACTORY(name, op)                                   \
-    TagFilterHandle tsfile_tag_filter_##name(                                 \
-        TsFileReader reader, const char* table_name, const char* column_name, \
-        const char* value) {                                                  \
-        ERRNO error_code = common::E_OK;                                      \
-        return tsfile_tag_filter_create(reader, table_name, column_name,      \
-                                        value, TAG_FILTER_##op, &error_code); \
+#define DEFINE_TAG_FILTER_FACTORY(name, op)                                    \
+    TagFilterHandle tsfile_tag_filter_##name(                                  \
+        TsFileReader reader, const char* table_name, const char* column_name,  \
+        const char* value) {                                                   \
+        ERRNO error_code = common::E_OK;                                       \
+        return tsfile_tag_filter_create(reader, table_name, column_name,       \
+                                        value, TS_OPERATOR_##op, &error_code); \
     }
 
 DEFINE_TAG_FILTER_FACTORY(eq, EQ)
@@ -193,8 +193,8 @@ ERRNO tsfile_tag_filter_create_checked(TsFileReader reader,
     }
     if (reader == nullptr || table_name == nullptr || column_name == nullptr ||
         out_filter == nullptr ||
-        (value == nullptr && op != TAG_FILTER_IS_NULL &&
-         op != TAG_FILTER_IS_NOT_NULL)) {
+        (value == nullptr && op != TS_OPERATOR_IS_NULL &&
+         op != TS_OPERATOR_IS_NOT_NULL)) {
         return common::E_INVALID_ARG;
     }
     try {

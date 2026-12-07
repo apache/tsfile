@@ -157,7 +157,7 @@ cdef ExpressionHandle _build_expression(object expr, int depth) except NULL:
                 column, &lower, &upper, expr.is_not, &handle))
         else:
             op = <ExpressionOp>expr.op
-            if op == TS_EXPR_IS_NULL or op == TS_EXPR_IS_NOT_NULL:
+            if op == TS_OPERATOR_IS_NULL or op == TS_OPERATOR_IS_NOT_NULL:
                 check_error(tsfile_expression_create(column, op, NULL, &handle))
             else:
                 value = expr.value
