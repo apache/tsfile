@@ -307,9 +307,7 @@ struct ChunkGroupMeta {
         device_id_ = device_id;
         return 0;
     }
-    FORCE_INLINE int push(ChunkMeta* cm) {
-        return chunk_meta_list_.push_back(cm);
-    }
+    int push(ChunkMeta* cm);
 };
 
 class ITimeseriesIndex {

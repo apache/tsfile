@@ -220,6 +220,76 @@ TEST_F(RestorableTsFileIOWriterTest, OomDuringSelfCheckDoesNotTruncate) {
     EXPECT_EQ(rw.get_truncated_size(), TSFILE_CHECK_INCOMPATIBLE);
 }
 
+TEST_F(RestorableTsFileIOWriterTest, RecoversLongDeviceIDFromFlushedGroup) {
+    // Place a multi-byte length prefix across a 4 KiB read boundary and let
+    // the final segment span multiple windows.
+    const std::string device =
+        "root.sg.site." + std::string(4079, 'a') + "." + std::string(9000, 'b');
+    TsFileWriter tw;
+    ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+    ASSERT_EQ(tw.register_timeseries(device, MeasurementSchema("s1", INT64)),
+              E_OK);
+    TsRecord first(1, device);
+    first.add_point("s1", static_cast<int64_t>(11));
+    ASSERT_EQ(tw.write_record(first), E_OK);
+    ASSERT_EQ(tw.flush(), E_OK);
+    const auto flushed = GetCurrentFileSize();
+    ASSERT_EQ(tw.close(), E_OK);
+    // Recreate the bytes present after flush and before close wrote the footer.
+    WriteFile file;
+    ASSERT_EQ(file.create(file_name_, O_RDWR, 0666), E_OK);
+    ASSERT_EQ(file.truncate(flushed), E_OK);
+    ASSERT_EQ(file.close(), E_OK);
+
+    RestorableTsFileIOWriter recovered;
+    ASSERT_EQ(recovered.open(file_name_, true), E_OK);
+    ASSERT_EQ(recovered.get_truncated_size(), flushed);
+    const auto& groups = recovered.get_recovered_chunk_group_metas();
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front()->device_id_->get_device_name(), device);
+    TsFileTreeWriter append(&recovered);
+    TsRecord next(2, device);
+    next.add_point("s1", static_cast<int64_t>(22));
+    ASSERT_EQ(append.write(next), E_OK);
+    ASSERT_EQ(append.flush(), E_OK);
+    ASSERT_EQ(append.close(), E_OK);
+
+    TsFileTreeReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    EXPECT_EQ(CountTreeReaderRows(reader, {"s1"}), 2);
+    EXPECT_EQ(reader.close(), E_OK);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, MetadataListOomPreservesFileForRetry) {
+    TsFileWriter tw;
+    ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+    ASSERT_EQ(tw.register_timeseries("d1", MeasurementSchema("s1", INT64)),
+              E_OK);
+    TsRecord row(1, "d1");
+    row.add_point("s1", static_cast<int64_t>(11));
+    ASSERT_EQ(tw.write_record(row), E_OK);
+    ASSERT_EQ(tw.flush(), E_OK);
+    ASSERT_EQ(tw.close(), E_OK);
+    CorruptCurrentFileTail(3);
+    const auto original_size = GetCurrentFileSize();
+    for (const char* point :
+         {"chunk_meta_list_push_oom", "recovered_group_list_push_oom"}) {
+        SCOPED_TRACE(point);
+        RestorableTsFileIOWriter rw;
+        common::enable_injection(point, 0);
+        const int ret = rw.open(file_name_, true);
+        common::disable_injection(point);
+        EXPECT_EQ(ret, common::E_OOM);
+        EXPECT_FALSE(rw.can_write());
+        ASSERT_EQ(GetCurrentFileSize(), original_size);
+    }
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    const auto& groups = retry.get_recovered_chunk_group_metas();
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front()->chunk_meta_list_.size(), 1u);
+}
+
 TEST_F(RestorableTsFileIOWriterTest, OpenEmptyFile) {
     RestorableTsFileIOWriter writer;
     ASSERT_EQ(writer.open(file_name_, true), E_OK);

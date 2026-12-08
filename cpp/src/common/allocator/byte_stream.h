@@ -29,6 +29,7 @@
 
 #include <atomic>
 #include <iostream>
+#include <memory>
 #include <new>
 #include <string>
 
@@ -850,13 +851,10 @@ class SerializationUtil {
         return out.write_buf(buf, 8);
     }
 
-    FORCE_INLINE static int read_ui8(uint8_t& ui8, ByteStream& in) {
-        int ret = common::E_OK;
-        char buf[1];
+    template <typename Input>
+    FORCE_INLINE static int read_ui8(uint8_t& ui8, Input& in) {
         uint32_t read_len = 0;
-        ret = in.read_buf(buf, 1, read_len);
-        ui8 = (uint8_t)buf[0];
-        return ret;
+        return in.read_buf(reinterpret_cast<char*>(&ui8), 1, read_len);
     }
     FORCE_INLINE static int read_ui16(uint16_t& ui16, ByteStream& in) {
         int ret = common::E_OK;
@@ -1103,7 +1101,8 @@ class SerializationUtil {
         *(out_buf + offset) = (ui32 & 0x7F);
         return common::E_OK;
     }
-    FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, ByteStream& in) {
+    template <typename Input>
+    FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, Input& in) {
         ui32 = 0;
         for (unsigned shift = 0; shift < 32; shift += 7) {
             uint8_t byte = 0;
@@ -1157,7 +1156,8 @@ class SerializationUtil {
         return do_write_var_uint(ui32, out);
     }
 
-    FORCE_INLINE static int read_var_int(int32_t& i32, ByteStream& in) {
+    template <typename Input>
+    FORCE_INLINE static int read_var_int(int32_t& i32, Input& in) {
         int ret = common::E_OK;
         uint32_t ui32;
         if (RET_FAIL(do_read_var_uint(ui32, in))) {
@@ -1176,7 +1176,8 @@ class SerializationUtil {
                                            const uint32_t out_buf_len) {
         return do_write_var_uint(ui32, out_buf, out_buf_len);
     }
-    FORCE_INLINE static int read_var_uint(uint32_t& ui32, ByteStream& in) {
+    template <typename Input>
+    FORCE_INLINE static int read_var_uint(uint32_t& ui32, Input& in) {
         return do_read_var_uint(ui32, in);
     }
     FORCE_INLINE static int read_var_uint(uint32_t& ui32, char* in_buf,
@@ -1213,46 +1214,33 @@ class SerializationUtil {
 
     // If `str` is not a nullptr after calling `read_var_char_ptr`, it
     // indicates that memory has been allocated and must be freed.
-    FORCE_INLINE static int read_var_char_ptr(std::string*& str,
-                                              ByteStream& in) {
+    template <typename Input>
+    FORCE_INLINE static int read_var_char_ptr(std::string*& str, Input& in) {
         str = nullptr;
-        int ret = common::E_OK;
         int32_t len = 0;
-        if (RET_FAIL(read_var_int(len, in))) {
-            return ret;
-        } else {
-            if (len == storage::NO_STR_TO_READ) {
-                return ret;
-            } else if (len < 0) {
-                return E_OUT_OF_RANGE;
-            } else if (len == 0) {
-                str = new std::string();
-            } else if (static_cast<uint64_t>(len) > in.remaining_size()) {
-                // Reject a corrupt length before resize() zero-fills it: a
-                // bad 4-byte field could otherwise request a 2 GiB string
-                // that is thrown away as soon as the read fails.
-                return E_BUF_NOT_ENOUGH;
-            } else {
-                // Read straight into the string's own buffer instead of a
-                // temporary mem_alloc'd buffer that is copied and freed right
-                // away. One allocation per segment instead of three.
-                std::string* tmp_str = new std::string();
-                tmp_str->resize(static_cast<size_t>(len));
-                uint32_t read_len = 0;
-                if (RET_FAIL(
-                        in.read_buf(reinterpret_cast<uint8_t*>(&(*tmp_str)[0]),
-                                    static_cast<uint32_t>(len), read_len))) {
-                    delete tmp_str;
-                    return ret;
-                } else if (static_cast<uint32_t>(len) != read_len) {
-                    delete tmp_str;
-                    ret = E_BUF_NOT_ENOUGH;
-                } else {
-                    str = tmp_str;
-                }
-            }
+        int ret = read_var_int(len, in);
+        if (ret != E_OK || len == storage::NO_STR_TO_READ) return ret;
+        if (len < 0) return E_OUT_OF_RANGE;
+        if (static_cast<uint64_t>(len) > in.remaining_size()) {
+            return E_BUF_NOT_ENOUGH;
         }
-        return ret;
+        try {
+            std::unique_ptr<std::string> value(new std::string());
+            if (static_cast<size_t>(len) > value->max_size()) return E_OVERFLOW;
+            value->resize(len);
+            if (len > 0) {
+                uint32_t read_len = 0;
+                ret = in.read_buf(&(*value)[0], static_cast<uint32_t>(len),
+                                  read_len);
+                if (ret != E_OK) return ret;
+                if (read_len != static_cast<uint32_t>(len))
+                    return E_BUF_NOT_ENOUGH;
+            }
+            str = value.release();
+        } catch (const std::bad_alloc&) {
+            return E_OOM;
+        }
+        return E_OK;
     }
 
     FORCE_INLINE static int read_var_str(std::string& str, ByteStream& in) {

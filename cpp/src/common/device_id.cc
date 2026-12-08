@@ -137,31 +137,7 @@ int StringArrayDeviceID::serialize(common::ByteStream& write_stream) {
 }
 
 int StringArrayDeviceID::deserialize(common::ByteStream& read_stream) {
-    int ret = common::E_OK;
-
-    uint32_t num_segments;
-    if (RET_FAIL(common::SerializationUtil::read_var_uint(num_segments,
-                                                          read_stream))) {
-        return ret;
-    }
-
-    for (auto& segment : segments_) {
-        if (segment != nullptr) {
-            delete segment;
-        }
-    }
-
-    segments_.clear();
-    for (uint32_t i = 0; i < num_segments; ++i) {
-        std::string* segment = nullptr;
-        if (RET_FAIL(common::SerializationUtil::read_var_char_ptr(
-                segment, read_stream))) {
-            delete segment;
-            return ret;
-        }
-        segments_.push_back(segment);
-    }
-    return ret;
+    return deserialize_from(read_stream);
 }
 
 std::string StringArrayDeviceID::get_table_name() {

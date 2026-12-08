@@ -32,6 +32,10 @@
 #include "common/logger/elog.h"
 #include "writer/chunk_writer.h"
 
+#ifdef ENABLE_TEST
+#include "utils/injection.h"
+#endif
+
 using namespace common;
 
 namespace storage {
@@ -293,6 +297,22 @@ int TsFileIOWriter::end_flush_chunk(Statistic* chunk_statistic) {
         cur_chunk_meta_ = nullptr;
     }
     return ret;
+}
+
+int TsFileIOWriter::push_chunk_group_meta(ChunkGroupMeta* cgm) {
+#ifdef ENABLE_TEST
+    DBUG_EXECUTE_IF("recovered_group_list_push_oom", return common::E_OOM;);
+#endif
+    int ret = chunk_group_meta_list_.push_back(cgm);
+    if (ret != common::E_OK) return ret;
+    if (cgm->device_id_) {
+        // First CGM per device wins, matching the previous linear scan
+        // (which returned the earliest match in list order).  Recovery may
+        // push several CGMs for one device; the lookup must resolve to the
+        // first so reuse targets the same CGM the scan did.
+        chunk_group_meta_index_.emplace(cgm->device_id_, cgm);
+    }
+    return common::E_OK;
 }
 
 int TsFileIOWriter::end_flush_chunk_group(bool is_aligned) {

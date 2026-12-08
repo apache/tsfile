@@ -75,7 +75,11 @@ A name longer than 1 MiB can be read back and recovered if the file contains
 the complete header. Recovery uses 64-bit file sizes and absolute offsets,
 including when scanning and truncating past 2 GiB. If a read inside the
 recorded file extent fails or returns fewer bytes than requested, recovery
-returns an I/O error and preserves the file for a retry.
+returns an I/O error and preserves the file for a retry. Device IDs are
+recovered segment by segment, including IDs larger than the read buffer.
+Enumerating devices follows 64-bit offsets through every level of the device
+index. An allocation failure while rebuilding the chunk or chunk group lists
+returns `E_OOM` before truncation.
 
 ## Guidance
 

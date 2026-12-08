@@ -55,61 +55,39 @@ int parse_paths(const std::vector<std::string>& path_list,
     return E_OK;
 }
 
-int get_all_device_entries(std::vector<DeviceMetaEntry>& entries,
-                           std::shared_ptr<MetaIndexNode> index_node,
-                           RandomAccessReadFile* read_file, PageArena& pa) {
-    int ret = E_OK;
-    if (index_node == nullptr) {
-        return ret;
-    }
-    if (index_node->node_type_ == LEAF_DEVICE) {
-        for (size_t i = 0; i < index_node->children_.size(); i++) {
-            DeviceMetaEntry entry;
-            entry.device_id = index_node->children_[i]->get_device_id();
-            entry.start_offset = index_node->children_[i]->get_offset();
-            entry.end_offset = (i + 1 < index_node->children_.size())
-                                   ? index_node->children_[i + 1]->get_offset()
-                                   : index_node->end_offset_;
-            entries.push_back(entry);
+template <typename Visitor>
+int visit_device_entries(const MetaIndexNode* node, RandomAccessReadFile* file,
+                         PageArena& pa, const Visitor& visit) {
+    if (node == nullptr) return E_OK;
+    for (size_t i = 0; i < node->children_.size(); ++i) {
+        const auto& entry = node->children_[i];
+        const int64_t start = entry->get_offset();
+        const int64_t end = i + 1 < node->children_.size()
+                                ? node->children_[i + 1]->get_offset()
+                                : node->end_offset_;
+        if (node->node_type_ == LEAF_DEVICE) {
+            visit(DeviceMetaEntry{entry->get_device_id(), start, end});
+            continue;
         }
-    } else {
-        for (size_t idx = 0; idx < index_node->children_.size(); idx++) {
-            auto meta_index_entry = index_node->children_[idx];
-            int64_t start_offset = meta_index_entry->get_offset();
-            int64_t end_offset = index_node->end_offset_;
-            if (idx + 1 < index_node->children_.size()) {
-                end_offset = index_node->children_[idx + 1]->get_offset();
-            }
-            ASSERT(end_offset - start_offset > 0);
-            const int32_t read_size = (int32_t)(end_offset - start_offset);
-            int32_t ret_read_len = 0;
-            char* data_buf = (char*)pa.alloc(read_size);
-            void* m_idx_node_buf = pa.alloc(sizeof(MetaIndexNode));
-            if (IS_NULL(data_buf) || IS_NULL(m_idx_node_buf)) {
-                return E_OOM;
-            }
-            auto* top_node_ptr = new (m_idx_node_buf) MetaIndexNode(&pa);
-            auto top_node = std::shared_ptr<MetaIndexNode>(
-                top_node_ptr, [](MetaIndexNode* ptr) {
-                    if (ptr) {
-                        ptr->~MetaIndexNode();
-                    }
-                });
-            if (RET_FAIL(read_file->read(start_offset, data_buf, read_size,
-                                         ret_read_len))) {
-            } else if (ret_read_len != read_size) {
-                ret = E_FILE_READ_ERR;
-            } else if (RET_FAIL(top_node->device_deserialize_from(data_buf,
-                                                                  read_size))) {
-            } else {
-                ret = get_all_device_entries(entries, top_node, read_file, pa);
-            }
-            if (ret != E_OK) {
-                return ret;
-            }
+        if (start < 0 || end <= start || end > file->file_size()) {
+            return E_TSFILE_CORRUPTED;
         }
+        if (end - start > std::numeric_limits<int32_t>::max())
+            return E_OVERFLOW;
+        const int32_t size = static_cast<int32_t>(end - start);
+        char* buf = pa.alloc(size);
+        if (buf == nullptr) return E_OOM;
+        int32_t read_len = 0;
+        int ret = file->read(start, buf, size, read_len);
+        if (ret != E_OK) return ret;
+        if (read_len != size) return E_FILE_READ_ERR;
+        MetaIndexNode child(&pa);
+        ret = child.device_deserialize_from(buf, size);
+        if (ret != E_OK) return ret;
+        ret = visit_device_entries(&child, file, pa, visit);
+        if (ret != E_OK) return ret;
     }
-    return ret;
+    return E_OK;
 }
 
 }  // namespace
@@ -644,52 +622,10 @@ int TsFileReader::get_all_devices(
 int TsFileReader::get_all_devices(
     std::vector<std::shared_ptr<IDeviceID>>& device_ids,
     std::shared_ptr<MetaIndexNode> index_node, PageArena& pa) {
-    int ret = E_OK;
-    if (index_node != nullptr) {
-        if (index_node->node_type_ == LEAF_DEVICE) {
-            for (const auto& meta_index_entry : index_node->children_) {
-                device_ids.push_back(meta_index_entry->get_device_id());
-            }
-        } else {
-            for (size_t idx = 0; idx < index_node->children_.size(); idx++) {
-                auto meta_index_entry = index_node->children_[idx];
-                int start_offset = meta_index_entry->get_offset();
-                int end_offset = index_node->end_offset_;
-                if (idx + 1 < index_node->children_.size()) {
-                    end_offset = index_node->children_[idx + 1]->get_offset();
-                }
-                ASSERT(end_offset - start_offset > 0);
-                const int32_t read_size = (int32_t)end_offset - start_offset;
-                int32_t ret_read_len = 0;
-                char* data_buf = (char*)pa.alloc(read_size);
-                void* m_idx_node_buf = pa.alloc(sizeof(MetaIndexNode));
-                if (IS_NULL(data_buf) || IS_NULL(m_idx_node_buf)) {
-                    return E_OOM;
-                }
-                auto* top_node_ptr = new (m_idx_node_buf) MetaIndexNode(&pa);
-                auto top_node = std::shared_ptr<MetaIndexNode>(
-                    top_node_ptr, [](MetaIndexNode* ptr) {
-                        if (ptr) {
-                            ptr->~MetaIndexNode();
-                        }
-                    });
-
-                if (RET_FAIL(read_file_->read(start_offset, data_buf, read_size,
-                                              ret_read_len))) {
-                    return ret;
-                } else if (ret_read_len != read_size) {
-                    return E_FILE_READ_ERR;
-                } else if (RET_FAIL(top_node->device_deserialize_from(
-                               data_buf, read_size))) {
-                    return ret;
-                } else if (RET_FAIL(
-                               get_all_devices(device_ids, top_node, pa))) {
-                    return ret;
-                }
-            }
-        }
-    }
-    return ret;
+    return visit_device_entries(index_node.get(), read_file_.get(), pa,
+                                [&](const DeviceMetaEntry& entry) {
+                                    device_ids.push_back(entry.device_id);
+                                });
 }
 
 namespace {
@@ -892,8 +828,11 @@ int TsFileReader::get_timeseries_metadata(DeviceTimeseriesMetadataMap& result) {
     pa.init(512, MOD_TSFILE_READER);
     std::vector<DeviceMetaEntry> entries;
     for (auto& table_entry : tsfile_meta->table_metadata_index_node_map_) {
-        if (RET_FAIL(get_all_device_entries(entries, table_entry.second,
-                                            read_file_.get(), pa))) {
+        if (RET_FAIL(visit_device_entries(table_entry.second.get(),
+                                          read_file_.get(), pa,
+                                          [&](const DeviceMetaEntry& entry) {
+                                              entries.push_back(entry);
+                                          }))) {
             return ret;
         }
     }

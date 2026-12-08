@@ -135,6 +135,33 @@ class StringArrayDeviceID : public IDeviceID {
     std::string get_device_name() const override;
     int serialize(common::ByteStream& write_stream) override;
     int deserialize(common::ByteStream& read_stream) override;
+
+    // Recovery streams segments from disk; metadata readers supply a
+    // ByteStream.
+    template <typename Input>
+    int deserialize_from(Input& in) {
+        uint32_t count = 0;
+        int ret = common::SerializationUtil::read_var_uint(count, in);
+        if (ret != common::E_OK) return ret;
+        // Every segment, including a null one, has a length prefix.
+        if (count > in.remaining_size()) return common::E_BUF_NOT_ENOUGH;
+        for (auto* segment : segments_) delete segment;
+        segments_.clear();
+        for (uint32_t i = 0; i < count; ++i) {
+            try {
+                segments_.push_back(nullptr);
+            } catch (const std::bad_alloc&) {
+                return common::E_OOM;
+            }
+            ret = common::SerializationUtil::read_var_char_ptr(segments_.back(),
+                                                               in);
+            if (ret != common::E_OK) {
+                segments_.pop_back();
+                return ret;
+            }
+        }
+        return common::E_OK;
+    }
     std::string get_table_name() override;
     int segment_num() override;
     const std::vector<std::string*>& get_segments() const override;

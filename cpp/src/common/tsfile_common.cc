@@ -27,7 +27,20 @@
 #include "common/schema.h"
 
 using namespace common;
+#ifdef ENABLE_TEST
+#include "utils/injection.h"
+#endif
+
 namespace storage {
+
+int ChunkGroupMeta::push(ChunkMeta* cm) {
+#ifdef ENABLE_TEST
+    using common::g_all_inject_points;
+    using common::InjectPoint;
+    DBUG_EXECUTE_IF("chunk_meta_list_push_oom", return common::E_OOM;);
+#endif
+    return chunk_meta_list_.push_back(cm);
+}
 
 const char* MAGIC_STRING_TSFILE = "TsFile";
 const char VERSION_NUM_BYTE = 0x04;  // 0x03;
