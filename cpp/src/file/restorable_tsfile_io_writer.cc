@@ -39,6 +39,7 @@
 #ifdef _WIN32
 #include <io.h>
 #include <sys/stat.h>
+#include <windows.h>
 ssize_t pread(int fd, void* buf, size_t count, uint64_t offset);
 #else
 #include <sys/stat.h>
@@ -60,11 +61,39 @@ const unsigned char kValueChunkTypeMask = 0x40;
 // Self-check helpers: read file, parse chunk header, recover chunk statistics
 // -----------------------------------------------------------------------------
 
+/**
+ * Lightweight read-only file handle for self-check only.
+ * Use init_from_fd() when WriteFile is already open to avoid opening the file
+ * twice (fixes Windows file sharing and ensures we read the same content).
+ */
 struct SelfCheckReader {
-    int fd_ = -1;
-    int64_t file_size_ = -1;
+    int fd_;
+    int64_t file_size_;
+    bool own_fd_;  // if false, do not close fd_
 
-    ~SelfCheckReader() { close(); }
+    SelfCheckReader() : fd_(-1), file_size_(-1), own_fd_(true) {}
+
+    int init_from_fd(int fd) {
+        fd_ = fd;
+        own_fd_ = false;
+        if (fd_ < 0) {
+            return E_FILE_OPEN_ERR;
+        }
+#ifdef _WIN32
+        struct __stat64 st;
+        if (_fstat64(fd_, &st) < 0) {
+            return E_FILE_STAT_ERR;
+        }
+        file_size_ = st.st_size;
+#else
+        struct stat st;
+        if (fstat(fd_, &st) < 0) {
+            return E_FILE_STAT_ERR;
+        }
+        file_size_ = st.st_size;
+#endif
+        return E_OK;
+    }
 
     int open(const std::string& path) {
         int open_flags = O_RDONLY;
@@ -75,22 +104,27 @@ struct SelfCheckReader {
         if (fd_ < 0) {
             return E_FILE_OPEN_ERR;
         }
+        own_fd_ = true;
 #ifdef _WIN32
         struct __stat64 st;
         if (_fstat64(fd_, &st) < 0) {
-#else
-        struct stat st;
-        if (fstat(fd_, &st) < 0) {
-#endif
             close();
             return E_FILE_STAT_ERR;
         }
         file_size_ = st.st_size;
+#else
+        struct stat st;
+        if (fstat(fd_, &st) < 0) {
+            close();
+            return E_FILE_STAT_ERR;
+        }
+        file_size_ = st.st_size;
+#endif
         return E_OK;
     }
 
     void close() {
-        if (fd_ >= 0) {
+        if (own_fd_ && fd_ >= 0) {
 #ifdef _WIN32
             ::_close(fd_);
 #else
@@ -116,6 +150,22 @@ struct SelfCheckReader {
         return E_OK;
     }
 };
+
+#ifdef _WIN32
+ssize_t pread(int fd, void* buf, size_t count, uint64_t offset) {
+    DWORD read_bytes = 0;
+    OVERLAPPED ov = {};
+    ov.OffsetHigh = (DWORD)((offset >> 32) & 0xFFFFFFFF);
+    ov.Offset = (DWORD)(offset & 0xFFFFFFFF);
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (!ReadFile(h, buf, (DWORD)count, &read_bytes, &ov)) {
+        if (GetLastError() != ERROR_HANDLE_EOF) {
+            return -1;
+        }
+    }
+    return (ssize_t)read_bytes;
+}
+#endif
 
 /**
  * Parse chunk header at chunk_start and compute total chunk size (header +
@@ -757,13 +807,9 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
     // Allocation, I/O and representational limits do not identify a corrupt
     // tail. Preserve the file so recovery can be retried.
     if (ret == common::E_OOM || ret == E_FILE_READ_ERR || ret == E_OVERFLOW) {
-        // The in-progress chunk group lives in the arena, whose destroy() does
-        // not run destructors, so release the device id it owns here; the
-        // fully-built groups are released by close() through
-        // self_check_recovered_cgm_.
+        // The arena does not run the unfinished group's destructor.
         if (cur_cgm != nullptr) {
             cur_cgm->device_id_.reset();
-            cur_cgm = nullptr;
         }
         truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
         reader.close();

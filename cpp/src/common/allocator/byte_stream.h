@@ -29,7 +29,6 @@
 
 #include <atomic>
 #include <iostream>
-#include <new>
 #include <string>
 
 #include "common/allocator/alloc_base.h"
@@ -1100,22 +1099,23 @@ class SerializationUtil {
         return common::E_OK;
     }
     FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, ByteStream& in) {
+        // Follow readUnsignedVarInt in ReadWriteForEncodingUtils.java
+        int ret = common::E_OK;
         ui32 = 0;
-        for (unsigned shift = 0; shift < 32; shift += 7) {
-            uint8_t byte = 0;
-            int ret = read_ui8(byte, in);
-            if (ret != common::E_OK) {
+        int i = 0;
+        uint8_t ui8 = 0;
+        if (RET_FAIL(read_ui8(ui8, in))) {
+            return ret;
+        }
+        while (ui8 != 0xF && (ui8 & 0x80) != 0) {
+            ui32 = ui32 | ((ui8 & 0x7F) << i);
+            i = i + 7;
+            if (RET_FAIL(read_ui8(ui8, in))) {
                 return ret;
             }
-            if (shift == 28 && byte > 0x0F) {
-                return common::E_TSFILE_CORRUPTED;
-            }
-            ui32 |= static_cast<uint32_t>(byte & 0x7F) << shift;
-            if ((byte & 0x80) == 0) {
-                return common::E_OK;
-            }
         }
-        return common::E_TSFILE_CORRUPTED;
+        ui32 = ui32 | (ui8 << i);
+        return ret;
     }
     FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, char* in_buf,
                                              int in_buf_len, int* ret_offset) {
@@ -1272,19 +1272,17 @@ class SerializationUtil {
             // deserialize_buf_not_enough()).
             ret = common::E_PARTIAL_READ;
         } else {
-            std::string value;
-            if (static_cast<size_t>(len) > value.max_size()) return E_OVERFLOW;
-            try {
-                value.resize(len);
-            } catch (const std::bad_alloc&) {
-                return E_OOM;
+            char* tmp_buf =
+                static_cast<char*>(mem_alloc(len + 1, in.get_mid()));
+            if (tmp_buf == nullptr) return E_OOM;
+            tmp_buf[len] = '\0';
+            if (RET_FAIL(in.read_buf(tmp_buf, len, read_len))) {
+            } else if (len != read_len) {
+                ret = E_BUF_NOT_ENOUGH;
+            } else {
+                str.assign(tmp_buf, len);
             }
-            if (len > 0) {
-                ret = in.read_buf(&value[0], len, read_len);
-                if (ret != E_OK) return ret;
-                if (read_len != len) return E_BUF_NOT_ENOUGH;
-            }
-            str.swap(value);
+            mem_free(tmp_buf);
         }
         return ret;
     }

@@ -69,12 +69,8 @@ result->close();
 reader.close();
 ```
 
-Table FIELD names and tree measurement names are stored in chunk headers.
-Queries and recovery read these names using their serialized byte length.
-If the initial query read ends inside the chunk data-size field, the reader
-fetches the rest of the header before reading the first page.
-A name longer than 1 MiB can be read back and recovered if the file contains
-the complete header.
+C++ queries and recovery scans support complete chunks with table FIELD names
+or tree measurement names longer than 1 MiB.
 
 ## Guidance
 

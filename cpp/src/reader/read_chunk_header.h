@@ -63,67 +63,36 @@ inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
         return common::E_FILE_READ_ERR;
     }
 
-    // The marker is followed by a signed varint byte length. Even the
-    // smallest initial window contains the whole length prefix.
     common::ByteStream stream;
-    stream.wrap_from(buf.get() + 1, initial - 1);
-    int32_t name_len = 0;
-    if (RET_FAIL(common::SerializationUtil::read_var_int(name_len, stream))) {
+    stream.wrap_from(buf.get(), read_len);
+    int64_t name_end = 0;
+    ret = header.deserialize_from(stream, name_end);
+    if (!common::deserialize_buf_not_enough(ret) || initial == remaining) {
         return ret;
     }
-    if (name_len < 0) {
-        return common::E_TSFILE_CORRUPTED;
-    }
-    const int64_t name_end =
-        1 + static_cast<int64_t>(stream.read_pos()) + name_len;
-    // The suffix is a 1–5 byte data size followed by three one-byte fields.
-    if (remaining < name_end + 4) {
-        return common::E_PARTIAL_READ;
-    }
+
+    // The suffix contains a 1–5 byte data size and three one-byte fields.
+    if (remaining < name_end + 4) return common::E_PARTIAL_READ;
     const int32_t max_read = std::numeric_limits<int32_t>::max();
-    if (name_end + 4 > max_read) {
+    if (name_end + 4 > max_read || initial == max_read)
         return common::E_OVERFLOW;
-    }
-    int64_t header_end = name_end + 8;
-    if (name_end < initial && initial < header_end) {
-        // The initial window ends near the suffix. Use the actual varint width
-        // when available so an already complete header needs no second read.
-        stream.wrap_from(buf.get() + name_end, initial - name_end);
-        uint32_t data_size = 0;
-        ret = common::SerializationUtil::read_var_uint(data_size, stream);
-        if (ret == common::E_OK) {
-            header_end = name_end + stream.read_pos() + 3;
-        } else if (!common::deserialize_buf_not_enough(ret)) {
-            return ret;
-        }
-    }
     const int32_t target = static_cast<int32_t>(
-        std::min<int64_t>(std::min(remaining, header_end), max_read));
-    if (target > initial) {
-        char* resized =
-            static_cast<char*>(common::mem_realloc(buf.get(), target));
-        if (resized == nullptr) {
-            return common::E_OOM;
-        }
-        // realloc consumed the old allocation.
-        buf.release();
-        buf.reset(resized);
-        buf_size = target;
-        const int32_t needed = target - initial;
-        int32_t extra = 0;
-        if (RET_FAIL(read_file->read(offset + initial, buf.get() + initial,
-                                     needed, extra))) {
-            return ret;
-        }
-        if (extra != needed) {
-            return common::E_FILE_READ_ERR;
-        }
-        read_len = target;
-    }
+        std::min<int64_t>(std::min(remaining, name_end + 8), max_read));
+    char* resized = static_cast<char*>(common::mem_realloc(buf.get(), target));
+    if (resized == nullptr) return common::E_OOM;
+    buf.release();  // realloc consumed the old allocation.
+    buf.reset(resized);
+    buf_size = target;
+    int32_t extra = 0;
+    const int32_t needed = target - initial;
+    ret = read_file->read(offset + initial, buf.get() + initial, needed, extra);
+    if (ret != common::E_OK) return ret;
+    if (extra != needed) return common::E_FILE_READ_ERR;
+
+    read_len = target;
     stream.wrap_from(buf.get(), read_len);
-    header.reset();
     ret = header.deserialize_from(stream);
-    if (common::deserialize_buf_not_enough(ret) && read_len == max_read &&
+    if (common::deserialize_buf_not_enough(ret) && target == max_read &&
         remaining > max_read) {
         return common::E_OVERFLOW;
     }

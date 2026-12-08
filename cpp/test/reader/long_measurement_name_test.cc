@@ -17,18 +17,10 @@
  * under the License.
  */
 
-// A serialized chunk header embeds the measurement/column name, so a long name
-// makes the header longer than the fixed 1024-byte window the chunk readers
-// used to read. These cases write and read back names around that boundary
-// (writing a table column name of 1018+ characters succeeded but
-// the first read returned E_PARTIAL_READ).
-
 #include <fcntl.h>
 #include <gtest/gtest.h>
 
 #include <cstdio>
-#include <cstring>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -37,7 +29,7 @@
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "file/write_file.h"
-#include "reader/table_result_set.h"
+#include "reader/result_set.h"
 #include "reader/tsfile_reader.h"
 #include "reader/tsfile_tree_reader.h"
 #include "writer/tsfile_table_writer.h"
@@ -70,41 +62,25 @@ class LongMeasurementNameTest : public ::testing::Test {
         ASSERT_EQ(E_OK, file.create(file_name, flags, 0666));
     }
 
-    // Table model: a short TAG column, a FIELD column whose name has
-    // @p name_len characters, and a second short FIELD column. The long FIELD
-    // chunk header is what used to overflow the reader's fixed read window.
     void check_table_field_name(size_t name_len) {
         const std::string long_name(name_len, 'n');
         const std::string file_name = make_file_name(name_len);
         WriteFile write_file;
         create_file(file_name, write_file);
 
-        std::vector<MeasurementSchema*> measurement_schemas;
-        std::vector<ColumnCategory> column_categories;
-        measurement_schemas.emplace_back(
-            new MeasurementSchema("tag0", TSDataType::STRING, TSEncoding::PLAIN,
-                                  CompressionType::UNCOMPRESSED));
-        column_categories.emplace_back(ColumnCategory::TAG);
-        measurement_schemas.emplace_back(new MeasurementSchema(
-            long_name, TSDataType::INT64, TSEncoding::PLAIN,
-            CompressionType::UNCOMPRESSED));
-        column_categories.emplace_back(ColumnCategory::FIELD);
-        measurement_schemas.emplace_back(
-            new MeasurementSchema("s1", TSDataType::INT64, TSEncoding::PLAIN,
-                                  CompressionType::UNCOMPRESSED));
-        column_categories.emplace_back(ColumnCategory::FIELD);
-        std::unique_ptr<TableSchema> table_schema(
-            new TableSchema("t", measurement_schemas, column_categories));
+        TableSchema table_schema(
+            "t", {ColumnSchema("tag0", STRING, ColumnCategory::TAG),
+                  ColumnSchema(long_name, INT64), ColumnSchema("s1", INT64)});
 
         const int kRows = 3;
         {
-            TsFileTableWriter writer(&write_file, table_schema.get());
-            Tablet tablet(table_schema->get_table_name(),
-                          table_schema->get_measurement_names(),
-                          table_schema->get_data_types(),
-                          table_schema->get_column_categories(), kRows);
-            char literal[] = "device_id";
-            String literal_str(literal, std::strlen(literal));
+            TsFileTableWriter writer(&write_file, &table_schema);
+            Tablet tablet(table_schema.get_table_name(),
+                          table_schema.get_measurement_names(),
+                          table_schema.get_data_types(),
+                          table_schema.get_column_categories(), kRows);
+            const char literal[] = "device_id";
+            String literal_str(literal, sizeof(literal) - 1);
             for (int i = 0; i < kRows; i++) {
                 ASSERT_EQ(E_OK, tablet.add_timestamp(i, i));
                 ASSERT_EQ(E_OK, tablet.add_value(i, "tag0", literal_str));
@@ -123,27 +99,23 @@ class LongMeasurementNameTest : public ::testing::Test {
         ResultSet* result_set = nullptr;
         std::vector<std::string> columns{long_name, "s1"};
         ASSERT_EQ(E_OK, reader.query("t", columns, 0, kRows, result_set));
-        auto* table_result_set = static_cast<TableResultSet*>(result_set);
-        ASSERT_NE(table_result_set, nullptr);
+        ASSERT_NE(result_set, nullptr);
         int64_t row_num = 0;
         bool has_next = false;
         while (true) {
-            ASSERT_EQ(E_OK, table_result_set->next(has_next));
+            ASSERT_EQ(E_OK, result_set->next(has_next));
             if (!has_next) break;
-            ASSERT_EQ(table_result_set->get_value<int64_t>(long_name), row_num);
+            ASSERT_EQ(result_set->get_value<int64_t>(long_name), row_num);
             // The sibling column after the long-named chunk must stay readable.
-            ASSERT_EQ(table_result_set->get_value<int64_t>("s1"),
-                      100 + row_num);
+            ASSERT_EQ(result_set->get_value<int64_t>("s1"), 100 + row_num);
             row_num++;
         }
         ASSERT_EQ(row_num, kRows);
-        reader.destroy_query_data_set(table_result_set);
+        reader.destroy_query_data_set(result_set);
         ASSERT_EQ(E_OK, reader.close());
         remove(file_name.c_str());
     }
 
-    // Tree model: the measurement name is embedded in the chunk header of the
-    // non-aligned chunk, exercised through ChunkReader::load_by_meta().
     void check_tree_measurement_name(size_t name_len) {
         const std::string long_name(name_len, 'n');
         const std::string file_name = make_file_name(name_len);
@@ -153,10 +125,9 @@ class LongMeasurementNameTest : public ::testing::Test {
         std::string device_id = "root.db.d1";
         {
             TsFileTreeWriter writer(&write_file);
-            auto* measurement =
-                new MeasurementSchema(long_name, TSDataType::INT64);
-            ASSERT_EQ(E_OK, writer.register_timeseries(device_id, measurement));
-            delete measurement;
+            MeasurementSchema measurement(long_name, INT64);
+            ASSERT_EQ(E_OK,
+                      writer.register_timeseries(device_id, &measurement));
             TsRecord record(device_id, 0);
             ASSERT_EQ(E_OK,
                       record.add_point(long_name, static_cast<int64_t>(7)));

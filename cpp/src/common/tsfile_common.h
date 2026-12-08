@@ -24,6 +24,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -155,13 +156,36 @@ struct ChunkHeader {
         return ret;
     }
     int deserialize_from(common::ByteStream& in) {
-        int ret = common::E_OK;
+        int64_t name_end = 0;
+        return deserialize_from(in, name_end);
+    }
+
+    // Report the end of the name even on a partial read, so a file reader
+    // can size its next read without parsing the header a second way.
+    int deserialize_from(common::ByteStream& in, int64_t& name_end) {
         in.mark_read_pos();
-        if (RET_FAIL(common::SerializationUtil::read_char(chunk_type_, in))) {
-        } else if (RET_FAIL(common::SerializationUtil::read_var_str(
-                       measurement_name_, in))) {
-        } else if (RET_FAIL(common::SerializationUtil::read_var_uint(data_size_,
-                                                                     in))) {
+        int ret = common::SerializationUtil::read_char(chunk_type_, in);
+        if (ret != common::E_OK) return ret;
+
+        uint32_t encoded_length = 0;
+        if (RET_FAIL(read_header_var_uint(in, encoded_length))) return ret;
+        if (encoded_length & 1) return common::E_TSFILE_CORRUPTED;
+        const uint32_t length = encoded_length >> 1;
+        name_end = in.get_mark_len() + length;
+        // The data size and the three type/codec bytes follow the name.
+        if (in.remaining_size() < length + 4U) return common::E_PARTIAL_READ;
+        if (length > measurement_name_.max_size()) return common::E_OVERFLOW;
+        try {
+            measurement_name_.resize(length);
+        } catch (const std::bad_alloc&) {
+            return common::E_OOM;
+        }
+        uint32_t read_len = 0;
+        if (length != 0 &&
+            RET_FAIL(in.read_buf(&measurement_name_[0], length, read_len))) {
+            return ret;
+        }
+        if (RET_FAIL(read_header_var_uint(in, data_size_))) {
         } else if (RET_FAIL(common::SerializationUtil::read_char(
                        (char&)data_type_, in))) {
         } else if (RET_FAIL(common::SerializationUtil::read_char(
@@ -196,6 +220,20 @@ struct ChunkHeader {
     char chunk_type_;          // TODO give a description here
 
     static const int MIN_SERIALIZED_SIZE = 7;
+
+   private:
+    static int read_header_var_uint(common::ByteStream& in, uint32_t& value) {
+        value = 0;
+        for (unsigned shift = 0; shift < 32; shift += 7) {
+            uint8_t byte = 0;
+            int ret = common::SerializationUtil::read_ui8(byte, in);
+            if (ret != common::E_OK) return ret;
+            if (shift == 28 && byte > 0x0f) return common::E_TSFILE_CORRUPTED;
+            value |= static_cast<uint32_t>(byte & 0x7f) << shift;
+            if ((byte & 0x80) == 0) return common::E_OK;
+        }
+        return common::E_TSFILE_CORRUPTED;
+    }
 };
 
 struct ChunkMeta {

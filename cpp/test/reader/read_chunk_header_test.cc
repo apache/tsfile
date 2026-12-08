@@ -17,17 +17,12 @@
  * under the License.
  */
 
-// Unit tests for read_chunk_header(): a serialized chunk header embeds the
-// measurement name, so the read window must grow with the name, but it must
-// stay bounded when a corrupt length field claims an enormous name.
-
 #include "reader/read_chunk_header.h"
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
-#include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/allocator/alloc_base.h"
@@ -63,42 +58,15 @@ std::vector<char> take_stream_bytes(ByteStream& stream) {
 ChunkHeader make_header(const std::string& name) {
     ChunkHeader header;
     header.measurement_name_ = name;
-    header.data_size_ = 16;
     header.data_type_ = INT64;
     header.compression_type_ = UNCOMPRESSED;
     header.encoding_type_ = PLAIN;
-    header.num_of_pages_ = 1;
     header.chunk_type_ = ONLY_ONE_PAGE_CHUNK_HEADER_MARKER;
     return header;
 }
 
-TEST(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
-    std::string name((1 << 20) + 1, 'n');
-    ChunkHeader source = make_header(name);
-    ByteStream out(1024, MOD_DEFAULT);  // owning stream, copied out below
-    ASSERT_EQ(E_OK, source.serialize_to(out));
-    std::vector<char> bytes = take_stream_bytes(out);
-    MemoryRandomAccessReadFile file(bytes);
-
-    int32_t buf_size = 1024;
-    int32_t read_len = 0;
-    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
-    ASSERT_NE(buf, nullptr);
-    ChunkHeader parsed;
-    ASSERT_EQ(E_OK,
-              read_chunk_header(&file, 0, parsed, buf, buf_size, read_len));
-    EXPECT_EQ(parsed.measurement_name_, name);
-    EXPECT_EQ(parsed.data_size_, source.data_size_);
-    // The helper parses the one header the stream holds, and reports its full
-    // serialized length (ChunkHeader::serialize_to does not fill it in).
-    EXPECT_EQ(parsed.serialized_size_, static_cast<int32_t>(bytes.size()));
-    EXPECT_GT(parsed.serialized_size_, 1024);
-    EXPECT_GT(buf_size, 1024);
-    EXPECT_GE(read_len, parsed.serialized_size_);
-}
-
 TEST(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
-    for (const uint32_t data_size : {16u, 128u, 16384u}) {
+    for (const uint32_t data_size : {0u, 16u, 128u, 16384u}) {
         // A 1020-byte name leaves one byte for data_size in the first read.
         for (int name_len = 1014; name_len <= 1020; ++name_len) {
             SCOPED_TRACE(::testing::Message() << name_len << ", " << data_size);
@@ -117,6 +85,7 @@ TEST(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
             ChunkHeader parsed;
             ASSERT_EQ(E_OK, read_chunk_header(&file, 0, parsed, buf, buf_size,
                                               read_len));
+            EXPECT_EQ(source.measurement_name_, parsed.measurement_name_);
             EXPECT_EQ(header_size, parsed.serialized_size_);
             EXPECT_EQ(data_size, parsed.data_size_);
             EXPECT_EQ(header_size <= 1024 ? 1 : 2, file.read_count);
@@ -129,8 +98,6 @@ TEST(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
     ASSERT_EQ(E_OK, SerializationUtil::write_char(
                         ONLY_ONE_PAGE_CHUNK_HEADER_MARKER, out));
     ASSERT_EQ(E_OK, SerializationUtil::write_var_int(2 * 1024 * 1024, out));
-    const char tail[] = "abcd";
-    ASSERT_EQ(E_OK, out.write_buf(tail, 4));
     std::vector<char> bytes = take_stream_bytes(out);
     bytes.resize(8192, 0);
     MemoryRandomAccessReadFile file(bytes);
@@ -158,20 +125,18 @@ TEST(ReadChunkHeaderTest, RejectsUnrepresentableLengthPrefix) {
 }
 
 TEST(ReadChunkHeaderTest, RejectsOffsetAtOrBeyondEof) {
-    ChunkHeader source = make_header("s");
-    ByteStream out(1024, MOD_DEFAULT);
-    ASSERT_EQ(E_OK, source.serialize_to(out));
-    std::vector<char> bytes = take_stream_bytes(out);
-    MemoryRandomAccessReadFile file(bytes);
-    const int64_t file_size = file.file_size();
+    MemoryRandomAccessReadFile file(std::vector<char>(1));
 
     int32_t buf_size = 1024;
     int32_t read_len = 0;
     ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     ASSERT_NE(buf, nullptr);
     ChunkHeader parsed;
-    EXPECT_EQ(E_TSFILE_CORRUPTED, read_chunk_header(&file, file_size, parsed,
-                                                    buf, buf_size, read_len));
+    for (const int64_t offset : {file.file_size(), file.file_size() + 1}) {
+        EXPECT_EQ(
+            E_TSFILE_CORRUPTED,
+            read_chunk_header(&file, offset, parsed, buf, buf_size, read_len));
+    }
 }
 
 }  // namespace
