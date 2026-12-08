@@ -303,6 +303,11 @@ TEST_F(SerializationUtilTest, WriteReadUI8) {
     EXPECT_EQ(SerializationUtil::read_ui8(value_read, *byte_stream_),
               common::E_OK);
     EXPECT_EQ(value_to_write, value_read);
+
+    value_read = 0xa5;
+    EXPECT_EQ(SerializationUtil::read_ui8(value_read, *byte_stream_),
+              common::E_PARTIAL_READ);
+    EXPECT_EQ(0xa5, value_read);
 }
 
 TEST_F(SerializationUtilTest, WriteReadUI16) {

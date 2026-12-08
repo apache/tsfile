@@ -99,7 +99,8 @@ TEST(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
 
 TEST(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
     for (const uint32_t data_size : {16u, 128u, 16384u}) {
-        for (int name_len = 1014; name_len <= 1018; ++name_len) {
+        // A 1020-byte name leaves one byte for data_size in the first read.
+        for (int name_len = 1014; name_len <= 1020; ++name_len) {
             SCOPED_TRACE(::testing::Message() << name_len << ", " << data_size);
             ChunkHeader source = make_header(std::string(name_len, 'x'));
             source.data_size_ = data_size;
