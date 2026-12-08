@@ -176,7 +176,8 @@ static int parse_chunk_header_and_skip(SelfCheckReader& reader,
                                        int64_t& bytes_consumed,
                                        ChunkHeader& header) {
     int32_t buf_size = BUF_SIZE;
-    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
+    ChunkReadAheadBuffer buf(
+        static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     if (!buf) return common::E_OOM;
 
     int32_t read_len = 0;

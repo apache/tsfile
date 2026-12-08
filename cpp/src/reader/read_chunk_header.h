@@ -30,16 +30,16 @@
 
 namespace storage {
 
-struct ChunkBufferDeleter {
+struct ChunkReadAheadBufferDeleter {
     void operator()(char* buf) const { common::mem_free(buf); }
 };
-using ChunkBuffer = std::unique_ptr<char, ChunkBufferDeleter>;
+using ChunkReadAheadBuffer = std::unique_ptr<char, ChunkReadAheadBufferDeleter>;
 
 // Keep the initial read-ahead for ordinary headers. For a long measurement
 // name, use the serialized byte length to read the rest of the header.
 template <typename ReadFileT>
 inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
-                             ChunkHeader& header, ChunkBuffer& buf,
+                             ChunkHeader& header, ChunkReadAheadBuffer& buf,
                              int32_t& buf_size, int32_t& read_len) {
     if (read_file == nullptr || buf == nullptr ||
         buf_size < ChunkHeader::MIN_SERIALIZED_SIZE || offset < 0) {

@@ -80,7 +80,7 @@ TEST(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
             CountingReadFile file(std::move(bytes));
             int32_t buf_size = 1024;
             int32_t read_len = 0;
-            ChunkBuffer buf(
+            ChunkReadAheadBuffer buf(
                 static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
             ChunkHeader parsed;
             ASSERT_EQ(E_OK, read_chunk_header(&file, 0, parsed, buf, buf_size,
@@ -104,7 +104,8 @@ TEST(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
 
     int32_t buf_size = 1024;
     int32_t read_len = 0;
-    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
+    ChunkReadAheadBuffer buf(
+        static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     ASSERT_NE(buf, nullptr);
     ChunkHeader parsed;
     EXPECT_EQ(E_PARTIAL_READ,
@@ -117,7 +118,8 @@ TEST(ReadChunkHeaderTest, RejectsUnrepresentableLengthPrefix) {
     MemoryRandomAccessReadFile file(bytes);
     int32_t buf_size = 1024;
     int32_t read_len = 0;
-    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
+    ChunkReadAheadBuffer buf(
+        static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     ASSERT_NE(buf, nullptr);
     ChunkHeader parsed;
     EXPECT_EQ(E_TSFILE_CORRUPTED,
@@ -129,7 +131,8 @@ TEST(ReadChunkHeaderTest, RejectsOffsetAtOrBeyondEof) {
 
     int32_t buf_size = 1024;
     int32_t read_len = 0;
-    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
+    ChunkReadAheadBuffer buf(
+        static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     ASSERT_NE(buf, nullptr);
     ChunkHeader parsed;
     for (const int64_t offset : {file.file_size(), file.file_size() + 1}) {

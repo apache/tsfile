@@ -105,7 +105,7 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
     // TODO configurable
     file_data_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    ChunkBuffer file_data_buf(
+    ChunkReadAheadBuffer file_data_buf(
         static_cast<char*>(mem_alloc(file_data_buf_size_, MOD_CHUNK_READER)));
     if (!file_data_buf) {
         return E_OOM;

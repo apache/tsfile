@@ -250,7 +250,7 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
     file_data_time_buf_size_ = 1024;
     file_data_value_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    ChunkBuffer time_file_data_buf(static_cast<char*>(
+    ChunkReadAheadBuffer time_file_data_buf(static_cast<char*>(
         mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
     if (!time_file_data_buf) {
         return E_OOM;
@@ -274,7 +274,7 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
     time_chunk_visit_offset_ = time_in_stream_.read_pos();
     /* ================ deserialize value_chunk_header ================*/
     ret_read_len = 0;
-    ChunkBuffer value_file_data_buf(static_cast<char*>(
+    ChunkReadAheadBuffer value_file_data_buf(static_cast<char*>(
         mem_alloc(file_data_value_buf_size_, MOD_CHUNK_READER)));
     if (!value_file_data_buf) {
         return E_OOM;
@@ -1230,7 +1230,7 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
     // ── Load time chunk header ──
     file_data_time_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    ChunkBuffer time_file_data_buf(static_cast<char*>(
+    ChunkReadAheadBuffer time_file_data_buf(static_cast<char*>(
         mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
     if (!time_file_data_buf) return E_OOM;
 
@@ -1273,7 +1273,7 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
         col->chunk_meta = value_metas[c];
         col->file_data_buf_size = 1024;
         ret_read_len = 0;
-        ChunkBuffer vbuf(static_cast<char*>(
+        ChunkReadAheadBuffer vbuf(static_cast<char*>(
             mem_alloc(col->file_data_buf_size, MOD_CHUNK_READER)));
         if (!vbuf) return E_OOM;
 
