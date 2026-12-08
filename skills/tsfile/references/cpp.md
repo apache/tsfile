@@ -79,7 +79,13 @@ returns an I/O error and preserves the file for a retry. Device IDs are
 recovered segment by segment, including IDs larger than the read buffer.
 Enumerating devices follows 64-bit offsets through every level of the device
 index. An allocation failure while rebuilding the chunk or chunk group lists
-returns `E_OOM` before truncation.
+returns `E_OOM` before truncation. A device with several recovered chunk
+groups appends to its last group so queries preserve timestamp order. A torn
+aligned chunk rolls back its whole group, while an intact group ending at EOF
+can be recovered. Recovery and queries decode each aligned time chunk using
+the encoding in its header, including across a change of writer settings.
+If loading the root device index runs out of memory, the reader returns
+`E_OOM` and can retry on the same file handle.
 
 ## Guidance
 

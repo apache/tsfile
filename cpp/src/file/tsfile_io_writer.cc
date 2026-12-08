@@ -306,11 +306,8 @@ int TsFileIOWriter::push_chunk_group_meta(ChunkGroupMeta* cgm) {
     int ret = chunk_group_meta_list_.push_back(cgm);
     if (ret != common::E_OK) return ret;
     if (cgm->device_id_) {
-        // First CGM per device wins, matching the previous linear scan
-        // (which returned the earliest match in list order).  Recovery may
-        // push several CGMs for one device; the lookup must resolve to the
-        // first so reuse targets the same CGM the scan did.
-        chunk_group_meta_index_.emplace(cgm->device_id_, cgm);
+        // Add future chunks after all recovered chunks for this device.
+        chunk_group_meta_index_[cgm->device_id_] = cgm;
     }
     return common::E_OK;
 }

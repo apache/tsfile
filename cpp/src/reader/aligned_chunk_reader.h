@@ -220,6 +220,7 @@ class AlignedChunkReader : public IChunkReader {
         return (chunk_header.chunk_type_ & ONLY_ONE_PAGE_CHUNK_HEADER_MARKER) ==
                ONLY_ONE_PAGE_CHUNK_HEADER_MARKER;
     }
+    int load_time_codec();
     int alloc_compressor_and_decoder(storage::Decoder*& decoder,
                                      storage::Compressor*& compressor,
                                      common::TSEncoding encoding,
@@ -355,6 +356,8 @@ class AlignedChunkReader : public IChunkReader {
     const FieldFilter* field_filter_ = nullptr;
     bool chunk_field_all_match_ = false;
 
+    common::TSEncoding time_encoding_ = common::INVALID_ENCODING;
+    common::CompressionType time_compression_ = common::INVALID_COMPRESSION;
     Decoder* time_decoder_;
     Decoder* value_decoder_;
     common::ByteStream time_in_;

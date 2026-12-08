@@ -1234,9 +1234,12 @@ struct TsFileMeta {
 
     explicit TsFileMeta(common::PageArena* pa)
         : meta_offset_(0), bloom_filter_(nullptr), page_arena_(pa) {}
-    ~TsFileMeta() {
+    ~TsFileMeta() { reset(); }
+    void reset() {
+        meta_offset_ = 0;
         if (bloom_filter_ != nullptr) {
             bloom_filter_->destroy();
+            bloom_filter_ = nullptr;
         }
         tsfile_properties_.clear();
         table_metadata_index_node_map_.clear();

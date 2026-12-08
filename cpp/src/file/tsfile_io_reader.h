@@ -136,8 +136,8 @@ class TsFileIOReader {
     RandomAccessReadFile* get_read_file() const { return read_file_; }
 
     TsFileMeta* get_tsfile_meta() {
-        load_tsfile_meta_if_necessary();
-        return &tsfile_meta_;
+        return load_tsfile_meta_if_necessary() == common::E_OK ? &tsfile_meta_
+                                                               : nullptr;
     }
 
     int get_device_timeseries_meta_without_chunk_meta(

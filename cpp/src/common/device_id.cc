@@ -31,6 +31,9 @@
 #include "parser/path_nodes_generator.h"
 #endif
 #include "utils/errno_define.h"
+#ifdef ENABLE_TEST
+#include "utils/injection.h"
+#endif
 
 namespace storage {
 
@@ -137,6 +140,11 @@ int StringArrayDeviceID::serialize(common::ByteStream& write_stream) {
 }
 
 int StringArrayDeviceID::deserialize(common::ByteStream& read_stream) {
+#ifdef ENABLE_TEST
+    using common::g_all_inject_points;
+    using common::InjectPoint;
+    DBUG_EXECUTE_IF("device_id_deserialize_oom", return common::E_OOM;);
+#endif
     return deserialize_from(read_stream);
 }
 

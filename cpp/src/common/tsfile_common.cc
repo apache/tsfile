@@ -291,11 +291,10 @@ int TsFileMeta::serialize_to(common::ByteStream& out,
     return common::E_OK;
 }
 
-int TsFileMeta::deserialize_from(common::ByteStream& in) {
+int TsFileMeta::deserialize_from(common::ByteStream& in) try {
     int ret = common::E_OK;
-    void* index_node_buf = page_arena_->alloc(sizeof(MetaIndexNode));
     void* bloom_filter_buf = page_arena_->alloc(sizeof(BloomFilter));
-    if (IS_NULL(index_node_buf) || IS_NULL(bloom_filter_buf)) {
+    if (IS_NULL(bloom_filter_buf)) {
         return common::E_OOM;
     }
 
@@ -306,28 +305,34 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
 #endif
 
     uint32_t index_node_map_size = 0;
-    SerializationUtil::read_var_uint(index_node_map_size, in);
+    if (RET_FAIL(SerializationUtil::read_var_uint(index_node_map_size, in)))
+        return ret;
     for (uint32_t i = 0; i < index_node_map_size; i++) {
         std::string key;
-        common::SerializationUtil::read_var_str(key, in);
+        if (RET_FAIL(common::SerializationUtil::read_var_str(key, in)))
+            return ret;
         auto value = std::make_shared<MetaIndexNode>(page_arena_);
-        value->device_deserialize_from(in);
+        if (RET_FAIL(value->device_deserialize_from(in))) return ret;
         table_metadata_index_node_map_.emplace(key, std::move(value));
     }
 
     uint32_t table_schemas_size = 0;
-    common::SerializationUtil::read_var_uint(table_schemas_size, in);
+    if (RET_FAIL(
+            common::SerializationUtil::read_var_uint(table_schemas_size, in)))
+        return ret;
     for (uint32_t i = 0; i < table_schemas_size; i++) {
         std::string table_name;
-        common::SerializationUtil::read_var_str(table_name, in);
+        if (RET_FAIL(common::SerializationUtil::read_var_str(table_name, in)))
+            return ret;
         auto table_schema = std::make_shared<TableSchema>();
         table_schema->set_table_name(table_name);
-        table_schema->deserialize(in);
+        if (RET_FAIL(table_schema->deserialize(in))) return ret;
         table_schema->set_table_name(table_name);
         table_schemas_.emplace(table_name, std::move(table_schema));
     }
 
-    common::SerializationUtil::read_i64(meta_offset_, in);
+    if (RET_FAIL(common::SerializationUtil::read_i64(meta_offset_, in)))
+        return ret;
 
     if (RET_FAIL(bloom_filter_->deserialize_from(in))) {
         return ret;
@@ -392,6 +397,8 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
         tsfile_properties_.emplace(key, std::move(value));
     }
     return ret;
+} catch (const std::bad_alloc&) {
+    return common::E_OOM;
 }
 
 /* ================ MetaIndexNode ================ */

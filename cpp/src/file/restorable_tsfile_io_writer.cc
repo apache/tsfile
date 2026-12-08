@@ -289,7 +289,8 @@ static int recover_chunk_statistic(
     }
     if (is_time_column) {
         /* Time chunk: uncompressed = raw time stream only (no var_uint). */
-        Decoder* time_decoder = DecoderFactory::alloc_time_decoder();
+        Decoder* time_decoder = DecoderFactory::alloc_value_decoder(
+            chdr.encoding_type_, common::INT64);
         if (time_decoder == nullptr) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
@@ -303,7 +304,8 @@ static int recover_chunk_statistic(
             out_time_batch->clear();
         }
         while (time_decoder->has_remaining(time_in)) {
-            if (time_decoder->read_int64(t, time_in) != common::E_OK) {
+            ret = time_decoder->read_int64(t, time_in);
+            if (ret != common::E_OK) {
                 break;
             }
             out_stat->update(t);
@@ -314,7 +316,7 @@ static int recover_chunk_statistic(
         DecoderFactory::free(time_decoder);
         compressor->after_uncompress(uncompressed_buf);
         CompressorFactory::free(compressor);
-        return E_OK;
+        return ret;
     }
 
     /* Value chunk: parse layout and decode. */
@@ -660,11 +662,19 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) try {
     ChunkGroupMeta* cur_cgm = nullptr;
     std::vector<int64_t> cur_group_time_batch;
 
-    auto flush_chunk_group = [this, &cur_device_id, &cur_cgm]() {
-        if (cur_cgm != nullptr && cur_device_id != nullptr) {
+    int64_t group_start = HEADER_LEN;
+    bool group_is_aligned = false;
+    auto flush_chunk_group = [&]() {
+        if (cur_cgm == nullptr) return;
+        if (!cur_cgm->chunk_meta_list_.empty()) {
+            // Publish the group only after its chunks have passed the scan.
+            // Track it for cleanup before assigning the shared device ID.
+            self_check_recovered_cgm_.push_back(cur_cgm);
+            cur_cgm->init(cur_device_id);
             get_schema()->update_table_schema(cur_cgm);
-            cur_cgm = nullptr;
+            if (group_is_aligned) aligned_devices_.insert(cur_device_id);
         }
+        cur_cgm = nullptr;
     };
 
     while (pos < file_size) {
@@ -684,6 +694,8 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) try {
         if (marker == static_cast<unsigned char>(CHUNK_GROUP_HEADER_MARKER)) {
             truncated = pos - 1;
             flush_chunk_group();
+            group_start = truncated;
+            group_is_aligned = false;
             cur_group_time_batch.clear();
             DeviceIDInput input(reader, pos);
             auto device = std::make_shared<StringArrayDeviceID>();
@@ -696,10 +708,6 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) try {
                 break;
             }
             cur_cgm = new (group_buf) ChunkGroupMeta(&self_check_arena_);
-            // Register arena-owned groups before assigning their shared device
-            // ID.
-            self_check_recovered_cgm_.push_back(cur_cgm);
-            cur_cgm->init(cur_device_id);
             continue;
         }
 
@@ -727,6 +735,8 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) try {
                 static_cast<unsigned char>(CHUNK_HEADER_MARKER) ||
             (marker & 0x3F) ==
                 static_cast<unsigned char>(ONLY_ONE_PAGE_CHUNK_HEADER_MARKER)) {
+            group_is_aligned |=
+                (marker & (kTimeChunkTypeMask | kValueChunkTypeMask)) != 0;
             int64_t chunk_start = pos - 1;
             int64_t consumed = 0;
             ChunkHeader chdr;
@@ -736,7 +746,6 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) try {
                 break;
             }
             pos = chunk_start + consumed;
-            truncated = pos;
             if (cur_cgm != nullptr) {
                 void* cm_buf = self_check_arena_.alloc(sizeof(ChunkMeta));
                 if (IS_NULL(cm_buf)) {
@@ -785,15 +794,8 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) try {
                 if (ret != E_OK) break;
                 ret = cur_cgm->push(cm);
                 if (ret != E_OK) break;
-                if (cur_device_id != nullptr &&
-                    (static_cast<unsigned char>(chdr.chunk_type_) &
-                     kTimeChunkTypeMask) != 0) {
-                    // For aligned series, a time chunk implies this device
-                    // uses aligned layout. Record it so recovered writer state
-                    // can keep alignment behavior consistent.
-                    aligned_devices_.insert(cur_device_id);
-                }
             }
+            truncated = pos;
             continue;
         }
 
@@ -811,7 +813,13 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) try {
         return ret;
     }
 
-    flush_chunk_group();
+    if (ret != E_OK && cur_cgm != nullptr && group_is_aligned) {
+        // Time and value chunks describe the same rows. A torn chunk makes
+        // every chunk in this group unsafe to publish independently.
+        truncated = group_start;
+    } else {
+        flush_chunk_group();
+    }
     get_schema()->finalize_table_schemas();
     reader.close();
     truncated_size_ = truncated;
