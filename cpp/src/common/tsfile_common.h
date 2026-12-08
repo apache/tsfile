@@ -222,8 +222,7 @@ struct ChunkMeta {
              Statistic* stat, char mask, common::TSEncoding encoding,
              common::CompressionType compression_type, common::PageArena& pa) {
         // TODO check parameter valid
-        int ret = measurement_name_.dup_from(measurement_name, pa);
-        if (ret != common::E_OK) return ret;
+        measurement_name_.dup_from(measurement_name, pa);
         data_type_ = data_type;
         offset_of_chunk_header_ = offset_of_chunk_header;
         statistic_ = stat;
@@ -307,7 +306,9 @@ struct ChunkGroupMeta {
         device_id_ = device_id;
         return 0;
     }
-    int push(ChunkMeta* cm);
+    FORCE_INLINE int push(ChunkMeta* cm) {
+        return chunk_meta_list_.push_back(cm);
+    }
 };
 
 class ITimeseriesIndex {
@@ -1234,12 +1235,9 @@ struct TsFileMeta {
 
     explicit TsFileMeta(common::PageArena* pa)
         : meta_offset_(0), bloom_filter_(nullptr), page_arena_(pa) {}
-    ~TsFileMeta() { reset(); }
-    void reset() {
-        meta_offset_ = 0;
+    ~TsFileMeta() {
         if (bloom_filter_ != nullptr) {
             bloom_filter_->destroy();
-            bloom_filter_ = nullptr;
         }
         tsfile_properties_.clear();
         table_metadata_index_node_map_.clear();

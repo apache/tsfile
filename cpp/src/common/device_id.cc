@@ -31,9 +31,6 @@
 #include "parser/path_nodes_generator.h"
 #endif
 #include "utils/errno_define.h"
-#ifdef ENABLE_TEST
-#include "utils/injection.h"
-#endif
 
 namespace storage {
 
@@ -140,12 +137,31 @@ int StringArrayDeviceID::serialize(common::ByteStream& write_stream) {
 }
 
 int StringArrayDeviceID::deserialize(common::ByteStream& read_stream) {
-#ifdef ENABLE_TEST
-    using common::g_all_inject_points;
-    using common::InjectPoint;
-    DBUG_EXECUTE_IF("device_id_deserialize_oom", return common::E_OOM;);
-#endif
-    return deserialize_from(read_stream);
+    int ret = common::E_OK;
+
+    uint32_t num_segments;
+    if (RET_FAIL(common::SerializationUtil::read_var_uint(num_segments,
+                                                          read_stream))) {
+        return ret;
+    }
+
+    for (auto& segment : segments_) {
+        if (segment != nullptr) {
+            delete segment;
+        }
+    }
+
+    segments_.clear();
+    for (uint32_t i = 0; i < num_segments; ++i) {
+        std::string* segment = nullptr;
+        if (RET_FAIL(common::SerializationUtil::read_var_char_ptr(
+                segment, read_stream))) {
+            delete segment;
+            return ret;
+        }
+        segments_.push_back(segment);
+    }
+    return ret;
 }
 
 std::string StringArrayDeviceID::get_table_name() {

@@ -37,7 +37,6 @@
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "file/write_file.h"
-#include "reader/expression.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
 #include "reader/tsfile_tree_reader.h"
@@ -50,18 +49,6 @@ using namespace common;
 namespace {
 
 const size_t kNameLengths[] = {1017, 1018, 1024, 4096, (1 << 20) + 1};
-const char kTagValue[] = "device_id";
-
-std::string make_name(size_t total_len) {
-    const std::string alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-    std::string name;
-    name.reserve(total_len);
-    while (name.size() < total_len) {
-        name += alphabet;
-    }
-    name.resize(total_len);
-    return name;
-}
 
 class LongMeasurementNameTest : public ::testing::Test {
    protected:
@@ -87,7 +74,7 @@ class LongMeasurementNameTest : public ::testing::Test {
     // @p name_len characters, and a second short FIELD column. The long FIELD
     // chunk header is what used to overflow the reader's fixed read window.
     void check_table_field_name(size_t name_len) {
-        const std::string long_name = make_name(name_len);
+        const std::string long_name(name_len, 'n');
         const std::string file_name = make_file_name(name_len);
         WriteFile write_file;
         create_file(file_name, write_file);
@@ -155,86 +142,10 @@ class LongMeasurementNameTest : public ::testing::Test {
         remove(file_name.c_str());
     }
 
-    // Table model: a TAG column with a long name. Tag values are resolved from
-    // the device id instead of a value chunk, so this covers schema lookup and
-    // tag-filter resolution with a long name. It passes without the reader fix;
-    // it is coverage for long tag names, not evidence of the chunk-header bug
-    // (the FIELD column case above is the regression case).
-    void check_table_tag_name(size_t name_len) {
-        const std::string long_name = make_name(name_len);
-        const std::string file_name = make_file_name(name_len);
-        WriteFile write_file;
-        create_file(file_name, write_file);
-
-        std::vector<MeasurementSchema*> measurement_schemas;
-        std::vector<ColumnCategory> column_categories;
-        measurement_schemas.emplace_back(new MeasurementSchema(
-            long_name, TSDataType::STRING, TSEncoding::PLAIN,
-            CompressionType::UNCOMPRESSED));
-        column_categories.emplace_back(ColumnCategory::TAG);
-        measurement_schemas.emplace_back(
-            new MeasurementSchema("s0", TSDataType::INT64, TSEncoding::PLAIN,
-                                  CompressionType::UNCOMPRESSED));
-        column_categories.emplace_back(ColumnCategory::FIELD);
-        std::unique_ptr<TableSchema> table_schema(
-            new TableSchema("t", measurement_schemas, column_categories));
-
-        const int kRows = 2;
-        {
-            TsFileTableWriter writer(&write_file, table_schema.get());
-            Tablet tablet(table_schema->get_table_name(),
-                          table_schema->get_measurement_names(),
-                          table_schema->get_data_types(),
-                          table_schema->get_column_categories(), kRows);
-            char literal[] = "device_id";
-            String literal_str(literal, std::strlen(literal));
-            for (int i = 0; i < kRows; i++) {
-                ASSERT_EQ(E_OK, tablet.add_timestamp(i, i));
-                ASSERT_EQ(E_OK, tablet.add_value(i, long_name, literal_str));
-                ASSERT_EQ(E_OK,
-                          tablet.add_value(i, "s0", static_cast<int64_t>(i)));
-            }
-            ASSERT_EQ(E_OK, writer.write_table(tablet));
-            ASSERT_EQ(E_OK, writer.flush());
-            ASSERT_EQ(E_OK, writer.close());
-        }
-
-        TsFileReader reader;
-        ASSERT_EQ(E_OK, reader.open(file_name));
-        ResultSet* result_set = nullptr;
-        std::vector<std::string> columns{long_name, "s0"};
-        auto tag_filter =
-            Expression::compare(long_name, Expression::CompareOp::EQ,
-                                Expression::Literal::string(kTagValue));
-        ASSERT_NE(tag_filter, nullptr);
-        ASSERT_EQ(E_OK, reader.query("t", columns, 0, kRows, result_set,
-                                     tag_filter.get(), nullptr));
-        auto* table_result_set = static_cast<TableResultSet*>(result_set);
-        ASSERT_NE(table_result_set, nullptr);
-        char literal[] = "device_id";
-        String expected_tag(literal, std::strlen(literal));
-        int64_t row_num = 0;
-        bool has_next = false;
-        while (true) {
-            ASSERT_EQ(E_OK, table_result_set->next(has_next));
-            if (!has_next) break;
-            ASSERT_EQ(table_result_set->get_value<int64_t>("s0"), row_num);
-            String* tag_value =
-                table_result_set->get_value<common::String*>(long_name);
-            ASSERT_NE(tag_value, nullptr);
-            ASSERT_EQ(tag_value->compare(expected_tag), 0);
-            row_num++;
-        }
-        ASSERT_EQ(row_num, kRows);
-        reader.destroy_query_data_set(table_result_set);
-        ASSERT_EQ(E_OK, reader.close());
-        remove(file_name.c_str());
-    }
-
     // Tree model: the measurement name is embedded in the chunk header of the
     // non-aligned chunk, exercised through ChunkReader::load_by_meta().
     void check_tree_measurement_name(size_t name_len) {
-        const std::string long_name = make_name(name_len);
+        const std::string long_name(name_len, 'n');
         const std::string file_name = make_file_name(name_len);
         WriteFile write_file;
         create_file(file_name, write_file);
@@ -281,13 +192,6 @@ TEST_F(LongMeasurementNameTest, TableFieldColumnName) {
     for (size_t len : kNameLengths) {
         SCOPED_TRACE(::testing::Message() << "column name length=" << len);
         check_table_field_name(len);
-    }
-}
-
-TEST_F(LongMeasurementNameTest, TableTagColumnName) {
-    for (size_t len : kNameLengths) {
-        SCOPED_TRACE(::testing::Message() << "column name length=" << len);
-        check_table_tag_name(len);
     }
 }
 

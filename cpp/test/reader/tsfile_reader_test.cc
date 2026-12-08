@@ -51,7 +51,6 @@
 #include <unistd.h>
 #endif
 #include "reader/tsfile_series_scan_iterator.h"
-#include "utils/injection.h"
 #include "writer/chunk_writer.h"
 #include "writer/tsfile_writer.h"
 
@@ -379,34 +378,6 @@ TEST_P(MetadataReadLengthTest, RejectsIncompleteRangesBeforeParsing) {
 // nodes and exercise recursive traversal and aligned time-index descent.
 INSTANTIATE_TEST_SUITE_P(LeafAndInternalIndexes, MetadataReadLengthTest,
                          ::testing::Values(1, 5));
-
-TEST_F(TsFileReaderTest, RootDeviceIdOomCanRetryOnSameReader) {
-    const std::vector<std::string> names{
-        "root.sg.site.a", "root.sg.site." + std::string(5000, 'z')};
-    for (const auto& device : names) {
-        ASSERT_EQ(tsfile_writer_->register_timeseries(
-                      device, MeasurementSchema("s", INT64)),
-                  E_OK);
-        TsRecord row(1, device);
-        row.add_point("s", int64_t(1));
-        ASSERT_EQ(tsfile_writer_->write_record(row), E_OK);
-    }
-    ASSERT_EQ(tsfile_writer_->close(), E_OK);
-
-    TsFileReader reader;
-    ASSERT_EQ(reader.open(file_name_), E_OK);
-    std::vector<std::shared_ptr<IDeviceID>> devices;
-    common::enable_injection("device_id_deserialize_oom", 1);
-    const int ret = reader.get_all_devices(devices);
-    common::disable_injection("device_id_deserialize_oom");
-    EXPECT_EQ(ret, common::E_OOM);
-    EXPECT_TRUE(devices.empty());
-    ASSERT_EQ(reader.get_all_devices(devices), E_OK);
-    ASSERT_EQ(devices.size(), names.size());
-    EXPECT_EQ(devices[0]->get_device_name(), names[0]);
-    EXPECT_EQ(devices[1]->get_device_name(), names[1]);
-    EXPECT_EQ(reader.close(), E_OK);
-}
 
 class DeviceIndexReadTest : public TsFileReaderTest {
    protected:

@@ -61,7 +61,18 @@ void TsFileIOReader::reset() {
             delete read_file_;
         }
         read_file_ = nullptr;
-        tsfile_meta_.reset();
+        // Drop everything that lives inside tsfile_meta_page_arena_ before
+        // the arena is released: the index graph and the bloom filter are
+        // both allocated there, and touching them afterwards is a
+        // use-after-free (traps under MSVC debug heap and ASan).  Destroying
+        // the bloom filter first releases its separately allocated bit set;
+        // tsfile_meta_'s destructor would otherwise dereference the freed
+        // BloomFilter object.
+        if (tsfile_meta_.bloom_filter_ != nullptr) {
+            tsfile_meta_.bloom_filter_->destroy();
+            tsfile_meta_.bloom_filter_ = nullptr;
+        }
+        tsfile_meta_.table_metadata_index_node_map_.clear();
         tsfile_meta_page_arena_.destroy();
         {
             std::lock_guard<std::mutex> lk(device_node_cache_mu_);
@@ -553,8 +564,7 @@ int TsFileIOReader::load_tsfile_meta_if_necessary() {
     int ret = E_OK;
     if (!tsfile_meta_ready_) {
         if (RET_FAIL(load_tsfile_meta())) {
-            tsfile_meta_.reset();
-            tsfile_meta_page_arena_.destroy();
+            // log_err("load_tsfile_meta error, ret=%d", ret);
             return ret;
         } else {
             tsfile_meta_ready_ = true;

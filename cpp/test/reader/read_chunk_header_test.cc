@@ -33,46 +33,23 @@
 #include "common/allocator/alloc_base.h"
 #include "common/allocator/byte_stream.h"
 #include "common/tsfile_common.h"
-#include "file/random_access_read_file.h"
+#include "file/memory_random_access_read_file.h"
 
 using namespace common;
 using namespace storage;
 
 namespace {
 
-class MemoryReadFile : public RandomAccessReadFile {
+class CountingReadFile : public MemoryRandomAccessReadFile {
    public:
-    explicit MemoryReadFile(std::vector<char> bytes)
-        : bytes_(std::move(bytes)) {}
-    bool is_opened() const override { return true; }
-    int64_t file_size() const override {
-        return static_cast<int64_t>(bytes_.size());
-    }
-    const std::string& file_path() const override { return path_; }
-    int generation(uint64_t& size, uint64_t& fingerprint) const override {
-        size = bytes_.size();
-        fingerprint = 0;
-        return E_OK;
-    }
+    using MemoryRandomAccessReadFile::MemoryRandomAccessReadFile;
     int read(int64_t offset, char* buffer, int32_t size,
              int32_t& read_size) override {
         ++read_count;
-        read_size = 0;
-        if (offset < 0 || size < 0 ||
-            offset >= static_cast<int64_t>(bytes_.size())) {
-            return E_OK;
-        }
-        read_size = static_cast<int32_t>(
-            std::min<int64_t>(size, bytes_.size() - offset));
-        std::memcpy(buffer, bytes_.data() + offset, read_size);
-        return E_OK;
+        return MemoryRandomAccessReadFile::read(offset, buffer, size,
+                                                read_size);
     }
-    void close() override {}
     int read_count = 0;
-
-   private:
-    std::vector<char> bytes_;
-    std::string path_;
 };
 
 std::vector<char> take_stream_bytes(ByteStream& stream) {
@@ -95,15 +72,13 @@ ChunkHeader make_header(const std::string& name) {
     return header;
 }
 
-class ReadChunkHeaderTest : public ::testing::Test {};
-
-TEST_F(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
+TEST(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
     std::string name((1 << 20) + 1, 'n');
     ChunkHeader source = make_header(name);
     ByteStream out(1024, MOD_DEFAULT);  // owning stream, copied out below
     ASSERT_EQ(E_OK, source.serialize_to(out));
     std::vector<char> bytes = take_stream_bytes(out);
-    MemoryReadFile file(bytes);
+    MemoryRandomAccessReadFile file(bytes);
 
     int32_t buf_size = 1024;
     int32_t read_len = 0;
@@ -122,7 +97,7 @@ TEST_F(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
     EXPECT_GE(read_len, parsed.serialized_size_);
 }
 
-TEST_F(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
+TEST(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
     for (const uint32_t data_size : {16u, 128u, 16384u}) {
         for (int name_len = 1014; name_len <= 1018; ++name_len) {
             SCOPED_TRACE(::testing::Message() << name_len << ", " << data_size);
@@ -133,7 +108,7 @@ TEST_F(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
             auto bytes = take_stream_bytes(out);
             const int header_size = static_cast<int>(bytes.size());
             bytes.resize(bytes.size() + data_size);
-            MemoryReadFile file(std::move(bytes));
+            CountingReadFile file(std::move(bytes));
             int32_t buf_size = 1024;
             int32_t read_len = 0;
             ChunkBuffer buf(
@@ -148,7 +123,7 @@ TEST_F(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
     }
 }
 
-TEST_F(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
+TEST(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
     ByteStream out(1024, MOD_DEFAULT);
     ASSERT_EQ(E_OK, SerializationUtil::write_char(
                         ONLY_ONE_PAGE_CHUNK_HEADER_MARKER, out));
@@ -157,7 +132,7 @@ TEST_F(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
     ASSERT_EQ(E_OK, out.write_buf(tail, 4));
     std::vector<char> bytes = take_stream_bytes(out);
     bytes.resize(8192, 0);
-    MemoryReadFile file(bytes);
+    MemoryRandomAccessReadFile file(bytes);
 
     int32_t buf_size = 1024;
     int32_t read_len = 0;
@@ -169,9 +144,9 @@ TEST_F(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
     EXPECT_EQ(buf_size, 1024);
 }
 
-TEST_F(ReadChunkHeaderTest, RejectsUnrepresentableLengthPrefix) {
+TEST(ReadChunkHeaderTest, RejectsUnrepresentableLengthPrefix) {
     std::vector<char> bytes(1024, static_cast<char>(0x80));
-    MemoryReadFile file(bytes);
+    MemoryRandomAccessReadFile file(bytes);
     int32_t buf_size = 1024;
     int32_t read_len = 0;
     ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
@@ -181,12 +156,12 @@ TEST_F(ReadChunkHeaderTest, RejectsUnrepresentableLengthPrefix) {
               read_chunk_header(&file, 0, parsed, buf, buf_size, read_len));
 }
 
-TEST_F(ReadChunkHeaderTest, RejectsOffsetAtOrBeyondEof) {
+TEST(ReadChunkHeaderTest, RejectsOffsetAtOrBeyondEof) {
     ChunkHeader source = make_header("s");
     ByteStream out(1024, MOD_DEFAULT);
     ASSERT_EQ(E_OK, source.serialize_to(out));
     std::vector<char> bytes = take_stream_bytes(out);
-    MemoryReadFile file(bytes);
+    MemoryRandomAccessReadFile file(bytes);
     const int64_t file_size = file.file_size();
 
     int32_t buf_size = 1024;

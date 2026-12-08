@@ -51,13 +51,16 @@ int AlignedChunkReader::init(RandomAccessReadFile* read_file, String m_name,
                              TSDataType data_type, Filter* time_filter) {
     read_file_ = read_file;
     measurement_name_.shallow_copy_from(m_name);
-    time_decoder_ = nullptr;
+    time_decoder_ = DecoderFactory::alloc_time_decoder();
     value_decoder_ = nullptr;
     time_compressor_ = nullptr;
     value_compressor_ = nullptr;
     time_filter_ = time_filter;
     time_uncompressed_buf_ = nullptr;
     value_uncompressed_buf_ = nullptr;
+    if (IS_NULL(time_decoder_)) {
+        return E_OOM;
+    }
     return E_OK;
 }
 
@@ -292,7 +295,10 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
     value_in_stream_.wrap_from(value_file_data_buf.release(), ret_read_len);
     value_in_stream_.wrapped_buf_advance_read_pos(
         value_chunk_header_.serialized_size_);
-    if (RET_FAIL(load_time_codec())) {
+    if (RET_FAIL(alloc_compressor_and_decoder(
+            time_decoder_, time_compressor_, time_chunk_header_.encoding_type_,
+            time_chunk_header_.data_type_,
+            time_chunk_header_.compression_type_))) {
     } else if (RET_FAIL(alloc_compressor_and_decoder(
                    value_decoder_, value_compressor_,
                    value_chunk_header_.encoding_type_,
@@ -308,36 +314,6 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
 #endif
     }
     return ret;
-}
-
-int AlignedChunkReader::load_time_codec() {
-    // A recovered writer may append with a different time codec. Both serial
-    // and parallel readers must select their codec from the current header.
-    if (time_encoding_ != time_chunk_header_.encoding_type_) {
-        time_encoding_ = time_chunk_header_.encoding_type_;
-        DecoderFactory::free(time_decoder_);
-        time_decoder_ = nullptr;
-#ifdef ENABLE_THREADS
-        for (auto& decoder : time_decoder_pool_) {
-            DecoderFactory::free(decoder);
-            decoder = nullptr;
-        }
-#endif
-    }
-    if (time_compression_ != time_chunk_header_.compression_type_) {
-        time_compression_ = time_chunk_header_.compression_type_;
-        CompressorFactory::free(time_compressor_);
-        time_compressor_ = nullptr;
-#ifdef ENABLE_THREADS
-        for (auto& compressor : time_compressor_pool_) {
-            CompressorFactory::free(compressor);
-            compressor = nullptr;
-        }
-#endif
-    }
-    return alloc_compressor_and_decoder(time_decoder_, time_compressor_,
-                                        time_encoding_, common::INT64,
-                                        time_compression_);
 }
 
 int AlignedChunkReader::alloc_compressor_and_decoder(
@@ -1270,7 +1246,16 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
         time_chunk_header_.serialized_size_);
     time_chunk_visit_offset_ = time_in_stream_.read_pos();
 
-    if (RET_FAIL(load_time_codec())) return ret;
+    // Alloc time decoder/compressor
+    if (IS_SUCC(ret)) {
+        if (RET_FAIL(alloc_compressor_and_decoder(
+                time_decoder_, time_compressor_,
+                time_chunk_header_.encoding_type_,
+                time_chunk_header_.data_type_,
+                time_chunk_header_.compression_type_))) {
+            return ret;
+        }
+    }
 
     // ── Load each value column ──
     // Reuse existing ValueColumnState objects if count matches (reset() already
@@ -2124,8 +2109,7 @@ int AlignedChunkReader::decode_all_planned_pages() {
         // even when the vectors already have the requested size.
         for (size_t w = 0; w < worker_count; w++) {
             if (time_decoder_pool_[w] == nullptr) {
-                time_decoder_pool_[w] = DecoderFactory::alloc_value_decoder(
-                    time_encoding_, common::INT64);
+                time_decoder_pool_[w] = DecoderFactory::alloc_time_decoder();
                 if (time_decoder_pool_[w] == nullptr) return E_OOM;
             }
             if (time_compressor_pool_[w] == nullptr) {
