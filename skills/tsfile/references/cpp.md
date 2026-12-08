@@ -69,6 +69,9 @@ result->close();
 reader.close();
 ```
 
+C++ queries and recovery scans support complete chunks with table FIELD names
+or tree measurement names longer than 1 MiB.
+
 ## Guidance
 
 - Current readers use `query(..., ResultSet*&)`; do not reuse old

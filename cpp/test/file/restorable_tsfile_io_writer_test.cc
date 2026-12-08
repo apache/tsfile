@@ -142,6 +142,32 @@ class RestorableTsFileIOWriterTest : public ::testing::Test {
 // header-only
 // -----------------------------------------------------------------------------
 
+TEST_F(RestorableTsFileIOWriterTest, ScanRetainsLongMeasurementName) {
+    const std::string name((1 << 20) + 1, 'n');
+    // Leave the flushed chunk on disk without writing a footer.
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        ASSERT_EQ(
+            writer.register_timeseries("d1", MeasurementSchema(name, INT64)),
+            E_OK);
+        TsRecord row(1, "d1");
+        ASSERT_EQ(row.add_point(name, int64_t(11)), E_OK);
+        ASSERT_EQ(writer.write_record(row), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+    const auto data_end = GetCurrentFileSize();
+
+    RestorableTsFileIOWriter recovery;
+    ASSERT_EQ(recovery.open(file_name_, false), E_OK);
+    EXPECT_EQ(recovery.get_truncated_size(), data_end);
+    const auto& groups = recovery.get_recovered_chunk_group_metas();
+    ASSERT_EQ(groups.size(), 1u);
+    auto& chunks = groups.front()->chunk_meta_list_;
+    ASSERT_EQ(chunks.size(), 1u);
+    EXPECT_EQ(chunks.front()->measurement_name_.to_std_string(), name);
+}
+
 TEST_F(RestorableTsFileIOWriterTest, OpenEmptyFile) {
     RestorableTsFileIOWriter writer;
     ASSERT_EQ(writer.open(file_name_, true), E_OK);
