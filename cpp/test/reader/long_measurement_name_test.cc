@@ -37,7 +37,7 @@
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "file/write_file.h"
-#include "reader/filter/tag_filter.h"
+#include "reader/expression.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
 #include "reader/tsfile_tree_reader.h"
@@ -49,7 +49,7 @@ using namespace common;
 
 namespace {
 
-const size_t kNameLengths[] = {1017, 1018, 1024, 4096};
+const size_t kNameLengths[] = {1017, 1018, 1024, 4096, (1 << 20) + 1};
 const char kTagValue[] = "device_id";
 
 std::string make_name(size_t total_len) {
@@ -140,7 +140,9 @@ class LongMeasurementNameTest : public ::testing::Test {
         ASSERT_NE(table_result_set, nullptr);
         int64_t row_num = 0;
         bool has_next = false;
-        while (table_result_set->next(has_next) == E_OK && has_next) {
+        while (true) {
+            ASSERT_EQ(E_OK, table_result_set->next(has_next));
+            if (!has_next) break;
             ASSERT_EQ(table_result_set->get_value<int64_t>(long_name), row_num);
             // The sibling column after the long-named chunk must stay readable.
             ASSERT_EQ(table_result_set->get_value<int64_t>("s1"),
@@ -201,18 +203,21 @@ class LongMeasurementNameTest : public ::testing::Test {
         ASSERT_EQ(E_OK, reader.open(file_name));
         ResultSet* result_set = nullptr;
         std::vector<std::string> columns{long_name, "s0"};
-        Filter* tag_filter =
-            TagFilterBuilder(table_schema.get()).eq(long_name, kTagValue);
+        auto tag_filter =
+            Expression::compare(long_name, Expression::CompareOp::EQ,
+                                Expression::Literal::string(kTagValue));
         ASSERT_NE(tag_filter, nullptr);
-        ASSERT_EQ(E_OK,
-                  reader.query("t", columns, 0, kRows, result_set, tag_filter));
+        ASSERT_EQ(E_OK, reader.query("t", columns, 0, kRows, result_set,
+                                     tag_filter.get(), nullptr));
         auto* table_result_set = static_cast<TableResultSet*>(result_set);
         ASSERT_NE(table_result_set, nullptr);
         char literal[] = "device_id";
         String expected_tag(literal, std::strlen(literal));
         int64_t row_num = 0;
         bool has_next = false;
-        while (table_result_set->next(has_next) == E_OK && has_next) {
+        while (true) {
+            ASSERT_EQ(E_OK, table_result_set->next(has_next));
+            if (!has_next) break;
             ASSERT_EQ(table_result_set->get_value<int64_t>("s0"), row_num);
             String* tag_value =
                 table_result_set->get_value<common::String*>(long_name);
@@ -222,7 +227,6 @@ class LongMeasurementNameTest : public ::testing::Test {
         }
         ASSERT_EQ(row_num, kRows);
         reader.destroy_query_data_set(table_result_set);
-        delete tag_filter;
         ASSERT_EQ(E_OK, reader.close());
         remove(file_name.c_str());
     }

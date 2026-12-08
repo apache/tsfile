@@ -197,7 +197,8 @@ static int parse_chunk_header_and_skip(SelfCheckReader& reader,
                                 read_len);
     mem_free(buf);
     if (ret != E_OK) {
-        return ret == common::E_OOM ? ret : E_TSFILE_CORRUPTED;
+        return common::deserialize_buf_not_enough(ret) ? E_TSFILE_CORRUPTED
+                                                       : ret;
     }
 
     const int64_t total =
@@ -826,10 +827,9 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
         return E_TSFILE_CORRUPTED;
     }
 
-    // A failed allocation during the scan says nothing about the file: do not
-    // treat it as a corrupt tail and truncate a valid file. Fail the recovery
-    // and leave the file untouched.
-    if (ret == common::E_OOM) {
+    // Allocation, I/O and representational limits do not identify a corrupt
+    // tail. Preserve the file so recovery can be retried.
+    if (ret == common::E_OOM || ret == E_FILE_READ_ERR || ret == E_OVERFLOW) {
         // The in-progress chunk group lives in the arena, whose destroy() does
         // not run destructors, so release the device id it owns here; the
         // fully-built groups are released by close() through

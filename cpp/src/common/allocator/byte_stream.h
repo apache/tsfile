@@ -1103,23 +1103,22 @@ class SerializationUtil {
         return common::E_OK;
     }
     FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, ByteStream& in) {
-        // Follow readUnsignedVarInt in ReadWriteForEncodingUtils.java
-        int ret = common::E_OK;
         ui32 = 0;
-        int i = 0;
-        uint8_t ui8 = 0;
-        if (RET_FAIL(read_ui8(ui8, in))) {
-            return ret;
-        }
-        while (ui8 != 0xF && (ui8 & 0x80) != 0) {
-            ui32 = ui32 | ((ui8 & 0x7F) << i);
-            i = i + 7;
-            if (RET_FAIL(read_ui8(ui8, in))) {
+        for (unsigned shift = 0; shift < 32; shift += 7) {
+            uint8_t byte = 0;
+            int ret = read_ui8(byte, in);
+            if (ret != common::E_OK) {
                 return ret;
             }
+            if (shift == 28 && byte > 0x0F) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            ui32 |= static_cast<uint32_t>(byte & 0x7F) << shift;
+            if ((byte & 0x80) == 0) {
+                return common::E_OK;
+            }
         }
-        ui32 = ui32 | (ui8 << i);
-        return ret;
+        return common::E_TSFILE_CORRUPTED;
     }
     FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, char* in_buf,
                                              int in_buf_len, int* ret_offset) {

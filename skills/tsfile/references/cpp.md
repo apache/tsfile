@@ -69,6 +69,11 @@ result->close();
 reader.close();
 ```
 
+Table FIELD names and tree measurement names are stored in chunk headers.
+Queries and recovery read these names using their serialized byte length.
+A name longer than 1 MiB can be read back and recovered if the file contains
+the complete header.
+
 ## Guidance
 
 - Current readers use `query(..., ResultSet*&)`; do not reuse old

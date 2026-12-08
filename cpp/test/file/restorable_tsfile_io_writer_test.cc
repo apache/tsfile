@@ -147,12 +147,7 @@ class RestorableTsFileIOWriterTest : public ::testing::Test {
 // to keep the existing chunk and allow appending to it.
 TEST_F(RestorableTsFileIOWriterTest,
        RecoverChunkWithLongMeasurementNameAndAppend) {
-    std::string long_name;
-    const std::string alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-    while (long_name.size() < 4096) {
-        long_name += alphabet;
-    }
-    long_name.resize(4096);
+    const std::string long_name((1 << 20) + 1, 'n');
 
     {
         TsFileWriter tw;

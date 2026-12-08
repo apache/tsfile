@@ -96,7 +96,7 @@ ChunkHeader make_header(const std::string& name) {
 class ReadChunkHeaderTest : public ::testing::Test {};
 
 TEST_F(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
-    std::string name(4096, 'n');
+    std::string name((1 << 20) + 1, 'n');
     ChunkHeader source = make_header(name);
     ByteStream out(1024, MOD_DEFAULT);  // owning stream, copied out below
     ASSERT_EQ(E_OK, source.serialize_to(out));
@@ -121,9 +121,7 @@ TEST_F(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
     mem_free(buf);
 }
 
-TEST_F(ReadChunkHeaderTest, CorruptLengthFailsWithinWindowCap) {
-    // A corrupt length field claims a 2 MiB name. The window must stop at
-    // kMaxChunkHeaderWindow instead of reading/allocating the whole tail.
+TEST_F(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
     ByteStream out(1024, MOD_DEFAULT);
     ASSERT_EQ(E_OK, SerializationUtil::write_char(
                         ONLY_ONE_PAGE_CHUNK_HEADER_MARKER, out));
@@ -131,7 +129,7 @@ TEST_F(ReadChunkHeaderTest, CorruptLengthFailsWithinWindowCap) {
     const char tail[] = "abcd";
     ASSERT_EQ(E_OK, out.write_buf(tail, 4));
     std::vector<char> bytes = take_stream_bytes(out);
-    bytes.resize(3 * 1024 * 1024, 0);  // file tail larger than the cap
+    bytes.resize(8192, 0);
     MemoryReadFile file(bytes);
 
     int32_t buf_size = 1024;
@@ -141,7 +139,20 @@ TEST_F(ReadChunkHeaderTest, CorruptLengthFailsWithinWindowCap) {
     ChunkHeader parsed;
     EXPECT_EQ(E_PARTIAL_READ,
               read_chunk_header(&file, 0, parsed, buf, buf_size, read_len));
-    EXPECT_EQ(buf_size, kMaxChunkHeaderWindow);
+    EXPECT_EQ(buf_size, 1024);
+    mem_free(buf);
+}
+
+TEST_F(ReadChunkHeaderTest, RejectsUnrepresentableLengthPrefix) {
+    std::vector<char> bytes(1024, static_cast<char>(0x80));
+    MemoryReadFile file(bytes);
+    int32_t buf_size = 1024;
+    int32_t read_len = 0;
+    char* buf = static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER));
+    ASSERT_NE(buf, nullptr);
+    ChunkHeader parsed;
+    EXPECT_EQ(E_TSFILE_CORRUPTED,
+              read_chunk_header(&file, 0, parsed, buf, buf_size, read_len));
     mem_free(buf);
 }
 
