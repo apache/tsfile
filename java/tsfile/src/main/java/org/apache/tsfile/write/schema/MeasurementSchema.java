@@ -285,6 +285,18 @@ public class MeasurementSchema
     return encodingConverter.getEncoder(dataType);
   }
 
+  /** Returns the value encoder with storage reserved for the expected page value count. */
+  @Override
+  public Encoder getValueEncoder(int initialValueCount) {
+    // it is ok even if encodingConverter is constructed two instances for concurrent scenario
+    if (encodingConverter == null) {
+      // initialize TSEncoding. e.g. set max error for PLA and SDT
+      encodingConverter = TSEncodingBuilder.getEncodingBuilder(encoding);
+      encodingConverter.initFromProps(props);
+    }
+    return encodingConverter.getEncoder(dataType, initialValueCount);
+  }
+
   @Override
   public CompressionType getCompressor() {
     return this.compressionType;

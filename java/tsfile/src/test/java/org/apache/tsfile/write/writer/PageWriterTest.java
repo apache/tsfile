@@ -25,19 +25,39 @@ import org.apache.tsfile.encoding.encoder.PlainEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
+import org.apache.tsfile.write.chunk.ChunkWriterImpl;
 import org.apache.tsfile.write.page.PageWriter;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 
 import org.junit.Test;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
 public class PageWriterTest {
+
+  // A non-aligned chunk writer passes its configured value-buffer capacity to the page writer.
+  @Test
+  public void testChunkWriterPreallocatesEncodedValueBuffer() throws Exception {
+    int initialCapacity = 4096;
+    ChunkWriterImpl chunkWriter =
+        new ChunkWriterImpl(
+            new MeasurementSchema("s0", TSDataType.INT32, TSEncoding.RLE),
+            null,
+            32,
+            initialCapacity);
+    Field valueOutField = PageWriter.class.getDeclaredField("valueOut");
+    valueOutField.setAccessible(true);
+    PublicBAOS valueOut = (PublicBAOS) valueOutField.get(chunkWriter.getPageWriter());
+
+    assertEquals(initialCapacity, valueOut.getBuf().length);
+  }
 
   @Test
   public void testWriteInt() {

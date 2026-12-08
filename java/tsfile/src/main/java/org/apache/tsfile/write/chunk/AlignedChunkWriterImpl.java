@@ -29,6 +29,7 @@ import org.apache.tsfile.exception.write.PageException;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Binary;
@@ -40,6 +41,7 @@ import org.apache.tsfile.write.writer.TsFileIOWriter;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
 
@@ -231,6 +233,68 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
       List<IMeasurementSchema> schemaList,
       EncryptParameter encryptParam,
       int valueOutInitialCapacity) {
+    this(schemaList, encryptParam, valueOutInitialCapacity, 0);
+  }
+
+  /**
+   * Creates an aligned chunk writer with preallocated value output and encoder buffers.
+   *
+   * @param schemaList value measurement schemas
+   * @param encryptParam encryption parameters
+   * @param valueOutInitialCapacity initial output buffer capacity in bytes
+   * @param encoderInitialValueCount expected number of values in a page
+   */
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      int encoderInitialValueCount) {
+    this(
+        schemaList,
+        encryptParam,
+        valueOutInitialCapacity,
+        createEncoderInitialValueCounts(schemaList.size(), encoderInitialValueCount));
+  }
+
+  /**
+   * Creates an aligned chunk writer with per-column encoder buffer reservations.
+   *
+   * @param schemaList value measurement schemas
+   * @param encryptParam encryption parameters
+   * @param valueOutInitialCapacity initial output buffer capacity in bytes
+   * @param encoderInitialValueCounts expected value counts for the corresponding schema columns
+   */
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      int[] encoderInitialValueCounts) {
+    this(
+        schemaList,
+        encryptParam,
+        createValueOutInitialCapacities(schemaList.size(), valueOutInitialCapacity),
+        encoderInitialValueCounts);
+  }
+
+  /**
+   * Creates an aligned chunk writer with per-column value-buffer and encoder reservations.
+   *
+   * @param schemaList value measurement schemas
+   * @param encryptParam encryption parameters
+   * @param valueOutInitialCapacities initial encoded-value buffer capacities by schema column
+   * @param encoderInitialValueCounts expected value counts by schema column
+   */
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int[] valueOutInitialCapacities,
+      int[] encoderInitialValueCounts) {
+    if (valueOutInitialCapacities.length != schemaList.size()
+        || encoderInitialValueCounts.length != schemaList.size()) {
+      throw new IllegalArgumentException(
+          Messages.get("error.write.aligned_chunk_encoder_initial_value_count_mismatch"));
+    }
+
     this.encryptParam = encryptParam;
     TSEncoding timeEncoding =
         TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder());
@@ -252,14 +316,26 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               schemaList.get(i).getCompressor(),
               schemaList.get(i).getType(),
               schemaList.get(i).getEncodingType(),
-              schemaList.get(i).getValueEncoder(),
+              schemaList.get(i).getValueEncoder(encoderInitialValueCounts[i]),
               this.encryptParam,
-              valueOutInitialCapacity));
+              valueOutInitialCapacities[i]));
     }
 
     this.valueIndex = 0;
 
     this.remainingPointsNumber = timeChunkWriter.getRemainingPointNumberForCurrentPage();
+  }
+
+  private static int[] createValueOutInitialCapacities(int schemaCount, int initialCapacity) {
+    int[] initialCapacities = new int[schemaCount];
+    Arrays.fill(initialCapacities, initialCapacity);
+    return initialCapacities;
+  }
+
+  private static int[] createEncoderInitialValueCounts(int schemaCount, int initialValueCount) {
+    int[] initialValueCounts = new int[schemaCount];
+    Arrays.fill(initialValueCounts, initialValueCount);
+    return initialValueCounts;
   }
 
   public void write(long time, int value, boolean isNull) {

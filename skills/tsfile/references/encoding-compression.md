@@ -28,6 +28,11 @@ that a factory can construct the requested codec.
 Validate with `TSEncoding.isSupported(dataType, encoding)`, create encoders with
 `TSEncodingBuilder.getEncodingBuilder(encoding).getEncoder(dataType)`, and
 create decoders with `Decoder.getDecoderByType(encoding, dataType)`.
+Page writers that know the expected value count can call
+`getEncoder(dataType, initialValueCount)`. RLE uses the count to reserve its
+input-value list. Other encodings keep their normal construction behavior.
+Aligned chunk writers can provide a separate expected page value count for each
+column, while the scalar overload continues to apply one count to every column.
 
 | data type | current supported encodings |
 |---|---|
