@@ -222,7 +222,8 @@ struct ChunkMeta {
              Statistic* stat, char mask, common::TSEncoding encoding,
              common::CompressionType compression_type, common::PageArena& pa) {
         // TODO check parameter valid
-        measurement_name_.dup_from(measurement_name, pa);
+        int ret = measurement_name_.dup_from(measurement_name, pa);
+        if (ret != common::E_OK) return ret;
         data_type_ = data_type;
         offset_of_chunk_header_ = offset_of_chunk_header;
         statistic_ = stat;

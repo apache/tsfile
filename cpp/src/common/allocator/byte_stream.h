@@ -29,6 +29,7 @@
 
 #include <atomic>
 #include <iostream>
+#include <new>
 #include <string>
 
 #include "common/allocator/alloc_base.h"
@@ -1275,17 +1276,19 @@ class SerializationUtil {
             // deserialize_buf_not_enough()).
             ret = common::E_PARTIAL_READ;
         } else {
-            char* tmp_buf =
-                static_cast<char*>(mem_alloc(len + 1, in.get_mid()));
-            if (tmp_buf == nullptr) return E_OOM;
-            tmp_buf[len] = '\0';
-            if (RET_FAIL(in.read_buf(tmp_buf, len, read_len))) {
-            } else if (len != read_len) {
-                ret = E_BUF_NOT_ENOUGH;
-            } else {
-                str.assign(tmp_buf, len);
+            std::string value;
+            if (static_cast<size_t>(len) > value.max_size()) return E_OVERFLOW;
+            try {
+                value.resize(len);
+            } catch (const std::bad_alloc&) {
+                return E_OOM;
             }
-            mem_free(tmp_buf);
+            if (len > 0) {
+                ret = in.read_buf(&value[0], len, read_len);
+                if (ret != E_OK) return ret;
+                if (read_len != len) return E_BUF_NOT_ENOUGH;
+            }
+            str.swap(value);
         }
         return ret;
     }

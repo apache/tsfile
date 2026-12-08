@@ -250,9 +250,9 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
     file_data_time_buf_size_ = 1024;
     file_data_value_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    char* time_file_data_buf =
-        (char*)mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER);
-    if (IS_NULL(time_file_data_buf)) {
+    ChunkBuffer time_file_data_buf(static_cast<char*>(
+        mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
+    if (!time_file_data_buf) {
         return E_OOM;
     }
     ret =
@@ -266,18 +266,17 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
                  << ", offset=" << time_chunk_meta_->offset_of_chunk_header_
                  << "read_len=" << ret_read_len);
         }
-        mem_free(time_file_data_buf);
         return ret;
     }
-    time_in_stream_.wrap_from(time_file_data_buf, ret_read_len);
+    time_in_stream_.wrap_from(time_file_data_buf.release(), ret_read_len);
     time_in_stream_.wrapped_buf_advance_read_pos(
         time_chunk_header_.serialized_size_);
     time_chunk_visit_offset_ = time_in_stream_.read_pos();
     /* ================ deserialize value_chunk_header ================*/
     ret_read_len = 0;
-    char* value_file_data_buf =
-        (char*)mem_alloc(file_data_value_buf_size_, MOD_CHUNK_READER);
-    if (IS_NULL(value_file_data_buf)) {
+    ChunkBuffer value_file_data_buf(static_cast<char*>(
+        mem_alloc(file_data_value_buf_size_, MOD_CHUNK_READER)));
+    if (!value_file_data_buf) {
         return E_OOM;
     }
     ret = read_chunk_header(read_file_,
@@ -291,10 +290,9 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
                  << ", offset=" << value_chunk_meta_->offset_of_chunk_header_
                  << "read_len=" << ret_read_len);
         }
-        mem_free(value_file_data_buf);
         return ret;
     }
-    value_in_stream_.wrap_from(value_file_data_buf, ret_read_len);
+    value_in_stream_.wrap_from(value_file_data_buf.release(), ret_read_len);
     value_in_stream_.wrapped_buf_advance_read_pos(
         value_chunk_header_.serialized_size_);
     if (RET_FAIL(alloc_compressor_and_decoder(
@@ -1232,19 +1230,18 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
     // ── Load time chunk header ──
     file_data_time_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    char* time_file_data_buf =
-        (char*)mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER);
-    if (IS_NULL(time_file_data_buf)) return E_OOM;
+    ChunkBuffer time_file_data_buf(static_cast<char*>(
+        mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
+    if (!time_file_data_buf) return E_OOM;
 
     ret =
         read_chunk_header(read_file_, time_chunk_meta_->offset_of_chunk_header_,
                           time_chunk_header_, time_file_data_buf,
                           file_data_time_buf_size_, ret_read_len);
     if (!IS_SUCC(ret)) {
-        mem_free(time_file_data_buf);
         return ret;
     }
-    time_in_stream_.wrap_from(time_file_data_buf, ret_read_len);
+    time_in_stream_.wrap_from(time_file_data_buf.release(), ret_read_len);
     time_in_stream_.wrapped_buf_advance_read_pos(
         time_chunk_header_.serialized_size_);
     time_chunk_visit_offset_ = time_in_stream_.read_pos();
@@ -1276,18 +1273,17 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
         col->chunk_meta = value_metas[c];
         col->file_data_buf_size = 1024;
         ret_read_len = 0;
-        char* vbuf =
-            (char*)mem_alloc(col->file_data_buf_size, MOD_CHUNK_READER);
-        if (IS_NULL(vbuf)) return E_OOM;
+        ChunkBuffer vbuf(static_cast<char*>(
+            mem_alloc(col->file_data_buf_size, MOD_CHUNK_READER)));
+        if (!vbuf) return E_OOM;
 
         ret = read_chunk_header(
             read_file_, col->chunk_meta->offset_of_chunk_header_,
             col->chunk_header, vbuf, col->file_data_buf_size, ret_read_len);
         if (!IS_SUCC(ret)) {
-            mem_free(vbuf);
             return ret;
         }
-        col->in_stream.wrap_from(vbuf, ret_read_len);
+        col->in_stream.wrap_from(vbuf.release(), ret_read_len);
         col->in_stream.wrapped_buf_advance_read_pos(
             col->chunk_header.serialized_size_);
         col->chunk_visit_offset = col->in_stream.read_pos();

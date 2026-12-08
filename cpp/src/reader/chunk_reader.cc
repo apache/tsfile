@@ -105,9 +105,9 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
     // TODO configurable
     file_data_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    char* file_data_buf =
-        (char*)mem_alloc(file_data_buf_size_, MOD_CHUNK_READER);
-    if (IS_NULL(file_data_buf)) {
+    ChunkBuffer file_data_buf(
+        static_cast<char*>(mem_alloc(file_data_buf_size_, MOD_CHUNK_READER)));
+    if (!file_data_buf) {
         return E_OOM;
     }
     ret = read_chunk_header(read_file_, chunk_meta_->offset_of_chunk_header_,
@@ -119,12 +119,11 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
                                         << chunk_meta_->offset_of_chunk_header_
                                         << "read_len=" << ret_read_len);
         }
-        mem_free(file_data_buf);
     }
 
     /* ================ Step 2: deserialize chunk_header ================*/
     if (IS_SUCC(ret)) {
-        in_stream_.wrap_from(file_data_buf, ret_read_len);
+        in_stream_.wrap_from(file_data_buf.release(), ret_read_len);
         in_stream_.wrapped_buf_advance_read_pos(chunk_header_.serialized_size_);
         if (RET_FAIL(alloc_compressor_and_value_decoder(
                 chunk_header_.encoding_type_, chunk_header_.data_type_,

@@ -72,7 +72,10 @@ reader.close();
 Table FIELD names and tree measurement names are stored in chunk headers.
 Queries and recovery read these names using their serialized byte length.
 A name longer than 1 MiB can be read back and recovered if the file contains
-the complete header.
+the complete header. Recovery uses 64-bit file sizes and absolute offsets,
+including when scanning and truncating past 2 GiB. If a read inside the
+recorded file extent fails or returns fewer bytes than requested, recovery
+returns an I/O error and preserves the file for a retry.
 
 ## Guidance
 

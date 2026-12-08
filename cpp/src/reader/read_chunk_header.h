@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 
 #include "common/allocator/alloc_base.h"
 #include "common/allocator/byte_stream.h"
@@ -29,13 +30,17 @@
 
 namespace storage {
 
+struct ChunkBufferDeleter {
+    void operator()(char* buf) const { common::mem_free(buf); }
+};
+using ChunkBuffer = std::unique_ptr<char, ChunkBufferDeleter>;
+
 // Keep the initial read-ahead for ordinary headers. For a long measurement
 // name, use the serialized byte length to read the rest of the header.
-// The caller owns buf on both success and failure; mem_realloc may move it.
 template <typename ReadFileT>
 inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
-                             ChunkHeader& header, char*& buf, int32_t& buf_size,
-                             int32_t& read_len) {
+                             ChunkHeader& header, ChunkBuffer& buf,
+                             int32_t& buf_size, int32_t& read_len) {
     if (read_file == nullptr || buf == nullptr ||
         buf_size < ChunkHeader::MIN_SERIALIZED_SIZE || offset < 0) {
         return common::E_INVALID_ARG;
@@ -50,7 +55,7 @@ inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
     if (initial < ChunkHeader::MIN_SERIALIZED_SIZE) {
         return common::E_TSFILE_CORRUPTED;
     }
-    int ret = read_file->read(offset, buf, initial, read_len);
+    int ret = read_file->read(offset, buf.get(), initial, read_len);
     if (ret != common::E_OK) {
         return ret;
     }
@@ -61,7 +66,7 @@ inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
     // The marker is followed by a signed varint byte length. Even the
     // smallest initial window contains the whole length prefix.
     common::ByteStream stream;
-    stream.wrap_from(buf + 1, initial - 1);
+    stream.wrap_from(buf.get() + 1, initial - 1);
     int32_t name_len = 0;
     if (RET_FAIL(common::SerializationUtil::read_var_int(name_len, stream))) {
         return ret;
@@ -79,19 +84,35 @@ inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
     if (name_end + 4 > max_read) {
         return common::E_OVERFLOW;
     }
+    int64_t header_end = name_end + 8;
+    if (name_end < initial && initial < header_end) {
+        // The initial window ends near the suffix. Use the actual varint width
+        // when available so an already complete header needs no second read.
+        stream.wrap_from(buf.get() + name_end, initial - name_end);
+        uint32_t data_size = 0;
+        ret = common::SerializationUtil::read_var_uint(data_size, stream);
+        if (ret == common::E_OK) {
+            header_end = name_end + stream.read_pos() + 3;
+        } else if (!common::deserialize_buf_not_enough(ret)) {
+            return ret;
+        }
+    }
     const int32_t target = static_cast<int32_t>(
-        std::min<int64_t>(std::min(remaining, name_end + 8), max_read));
+        std::min<int64_t>(std::min(remaining, header_end), max_read));
     if (target > initial) {
-        char* resized = static_cast<char*>(common::mem_realloc(buf, target));
+        char* resized =
+            static_cast<char*>(common::mem_realloc(buf.get(), target));
         if (resized == nullptr) {
             return common::E_OOM;
         }
-        buf = resized;
+        // realloc consumed the old allocation.
+        buf.release();
+        buf.reset(resized);
         buf_size = target;
         const int32_t needed = target - initial;
         int32_t extra = 0;
-        if (RET_FAIL(read_file->read(offset + initial, buf + initial, needed,
-                                     extra))) {
+        if (RET_FAIL(read_file->read(offset + initial, buf.get() + initial,
+                                     needed, extra))) {
             return ret;
         }
         if (extra != needed) {
@@ -99,7 +120,7 @@ inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
         }
         read_len = target;
     }
-    stream.wrap_from(buf, read_len);
+    stream.wrap_from(buf.get(), read_len);
     header.reset();
     ret = header.deserialize_from(stream);
     if (common::deserialize_buf_not_enough(ret) && read_len == max_read &&

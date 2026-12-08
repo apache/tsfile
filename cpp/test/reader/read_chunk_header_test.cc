@@ -56,6 +56,7 @@ class MemoryReadFile : public RandomAccessReadFile {
     }
     int read(int64_t offset, char* buffer, int32_t size,
              int32_t& read_size) override {
+        ++read_count;
         read_size = 0;
         if (offset < 0 || size < 0 ||
             offset >= static_cast<int64_t>(bytes_.size())) {
@@ -67,6 +68,7 @@ class MemoryReadFile : public RandomAccessReadFile {
         return E_OK;
     }
     void close() override {}
+    int read_count = 0;
 
    private:
     std::vector<char> bytes_;
@@ -105,7 +107,7 @@ TEST_F(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
 
     int32_t buf_size = 1024;
     int32_t read_len = 0;
-    char* buf = static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER));
+    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     ASSERT_NE(buf, nullptr);
     ChunkHeader parsed;
     ASSERT_EQ(E_OK,
@@ -118,7 +120,32 @@ TEST_F(ReadChunkHeaderTest, GrowsWindowForLongMeasurementName) {
     EXPECT_GT(parsed.serialized_size_, 1024);
     EXPECT_GT(buf_size, 1024);
     EXPECT_GE(read_len, parsed.serialized_size_);
-    mem_free(buf);
+}
+
+TEST_F(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {
+    for (const uint32_t data_size : {16u, 128u, 16384u}) {
+        for (int name_len = 1014; name_len <= 1018; ++name_len) {
+            SCOPED_TRACE(::testing::Message() << name_len << ", " << data_size);
+            ChunkHeader source = make_header(std::string(name_len, 'x'));
+            source.data_size_ = data_size;
+            ByteStream out(1024, MOD_DEFAULT);
+            ASSERT_EQ(E_OK, source.serialize_to(out));
+            auto bytes = take_stream_bytes(out);
+            const int header_size = static_cast<int>(bytes.size());
+            bytes.resize(bytes.size() + data_size);
+            MemoryReadFile file(std::move(bytes));
+            int32_t buf_size = 1024;
+            int32_t read_len = 0;
+            ChunkBuffer buf(
+                static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
+            ChunkHeader parsed;
+            ASSERT_EQ(E_OK, read_chunk_header(&file, 0, parsed, buf, buf_size,
+                                              read_len));
+            EXPECT_EQ(header_size, parsed.serialized_size_);
+            EXPECT_EQ(data_size, parsed.data_size_);
+            EXPECT_EQ(header_size <= 1024 ? 1 : 2, file.read_count);
+        }
+    }
 }
 
 TEST_F(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
@@ -134,13 +161,12 @@ TEST_F(ReadChunkHeaderTest, RejectsNameBeyondFileBeforeGrowingBuffer) {
 
     int32_t buf_size = 1024;
     int32_t read_len = 0;
-    char* buf = static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER));
+    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     ASSERT_NE(buf, nullptr);
     ChunkHeader parsed;
     EXPECT_EQ(E_PARTIAL_READ,
               read_chunk_header(&file, 0, parsed, buf, buf_size, read_len));
     EXPECT_EQ(buf_size, 1024);
-    mem_free(buf);
 }
 
 TEST_F(ReadChunkHeaderTest, RejectsUnrepresentableLengthPrefix) {
@@ -148,12 +174,11 @@ TEST_F(ReadChunkHeaderTest, RejectsUnrepresentableLengthPrefix) {
     MemoryReadFile file(bytes);
     int32_t buf_size = 1024;
     int32_t read_len = 0;
-    char* buf = static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER));
+    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     ASSERT_NE(buf, nullptr);
     ChunkHeader parsed;
     EXPECT_EQ(E_TSFILE_CORRUPTED,
               read_chunk_header(&file, 0, parsed, buf, buf_size, read_len));
-    mem_free(buf);
 }
 
 TEST_F(ReadChunkHeaderTest, RejectsOffsetAtOrBeyondEof) {
@@ -166,12 +191,11 @@ TEST_F(ReadChunkHeaderTest, RejectsOffsetAtOrBeyondEof) {
 
     int32_t buf_size = 1024;
     int32_t read_len = 0;
-    char* buf = static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER));
+    ChunkBuffer buf(static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
     ASSERT_NE(buf, nullptr);
     ChunkHeader parsed;
     EXPECT_EQ(E_TSFILE_CORRUPTED, read_chunk_header(&file, file_size, parsed,
                                                     buf, buf_size, read_len));
-    mem_free(buf);
 }
 
 }  // namespace

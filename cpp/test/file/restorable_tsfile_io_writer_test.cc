@@ -37,6 +37,7 @@
 #include "file/write_file.h"
 #include "reader/tsfile_reader.h"
 #include "reader/tsfile_tree_reader.h"
+#include "utils/injection.h"
 #include "writer/tsfile_table_writer.h"
 #include "writer/tsfile_tree_writer.h"
 #include "writer/tsfile_writer.h"
@@ -261,6 +262,26 @@ TEST_F(RestorableTsFileIOWriterTest, OpenCompleteFile) {
     EXPECT_EQ(writer.get_truncated_size(), TSFILE_CHECK_COMPLETE);
     EXPECT_EQ(writer.get_tsfile_io_writer(), nullptr);
     writer.close();
+}
+
+TEST_F(RestorableTsFileIOWriterTest, FailedFooterReadPreservesCompleteFile) {
+    TsFileWriter tw;
+    ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+    ASSERT_EQ(tw.close(), E_OK);
+    const auto original_size = GetCurrentFileSize();
+
+    // Let the leading magic/version read succeed and shorten the footer read.
+    common::enable_injection("self_check_short_read", 1);
+    RestorableTsFileIOWriter writer;
+    const int ret = writer.open(file_name_, true);
+    common::disable_injection("self_check_short_read");
+    EXPECT_EQ(ret, E_FILE_READ_ERR);
+    EXPECT_FALSE(writer.can_write());
+    EXPECT_EQ(GetCurrentFileSize(), original_size);
+
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    EXPECT_FALSE(retry.has_crashed());
 }
 
 TEST_F(RestorableTsFileIOWriterTest, OpenTruncatedFile) {
