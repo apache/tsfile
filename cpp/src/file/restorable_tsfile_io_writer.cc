@@ -923,7 +923,8 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
                 stat->reset();
                 if (chdr.data_size_ > 0) {
                     const int32_t header_len = chdr.serialized_size_;
-                    if (header_len > 0 && chunk_start + consumed <= scan_limit) {
+                    if (header_len > 0 &&
+                        chunk_start + consumed <= scan_limit) {
                         std::vector<char> chunk_data(chdr.data_size_);
                         int32_t read_len = 0;
                         ret = reader.read(chunk_start + header_len,
