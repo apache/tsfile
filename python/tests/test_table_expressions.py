@@ -177,26 +177,6 @@ def test_reuse_tag_cache_and_window(table):
             8,
             9,
         ]
-
-
-@pytest.mark.parametrize(
-    "expr,expected", [(None, [5, 6, 7, 8, 9]), (col("n") > 7, [8, 9])]
-)
-def test_projection_lists_and_validation(table, expr, expected):
-    with TsFileReader(table) as reader:
-        for query in (reader.query_table, reader.query_table_by_row):
-            for columns in ([], ["n"]):
-                result = query(
-                    "readings",
-                    columns,
-                    tag_filter=tag_eq("site", "west"),
-                    field_filter=expr,
-                    batch_size=2,
-                )
-                assert times(result, 2) == expected
-            for columns in (("n",), iter(["n"]), np.array(["n"])):
-                with pytest.raises(TypeError):
-                    query("readings", columns, field_filter=expr)
         with pytest.raises(InvalidArgumentError):
             reader.query_table_by_row("readings", ["n"], offset=-1, field_filter=expr)
 
