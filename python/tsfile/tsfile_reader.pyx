@@ -615,7 +615,7 @@ cdef class TsFileReaderPy:
             raise get_exception(error_code, message or None)
 
     @_reader_operation
-    def query_table(self, table_name : str, column_names,
+    def query_table(self, table_name : str, column_names : List[str],
                     start_time : int = INT64_MIN, end_time : int = INT64_MAX,
                     tag_filter = None, batch_size : int = 0, field_filter = None) -> ResultSetPy:
         """
@@ -636,10 +636,8 @@ cdef class TsFileReaderPy:
         :return: query result handler.
         """
         cdef ResultSetPy pyresult
-        # A cache miss can revisit the projection. Consume iterators only once.
         if (self._prepared_query_cache_size > 0 and batch_size > 0
                 and tag_filter is not None and field_filter is None
-                and isinstance(column_names, (list, tuple))
                 and 0 < len(column_names) < _PREPARED_CACHE_MAX_COLUMNS):
             key = self._prepared_query_key(table_name, column_names, tag_filter)
             if key is not None:
@@ -821,7 +819,7 @@ cdef class TsFileReaderPy:
         return pyresult
 
     @_reader_operation
-    def query_table_by_row(self, table_name : str, column_names,
+    def query_table_by_row(self, table_name : str, column_names : List[str],
                              offset : int = 0, limit : int = -1,
                              tag_filter = None, batch_size : int = 0,
                              field_filter = None) -> ResultSetPy:
