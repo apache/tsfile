@@ -850,12 +850,8 @@ class SerializationUtil {
     }
 
     FORCE_INLINE static int read_ui8(uint8_t& ui8, ByteStream& in) {
-        int ret = common::E_OK;
-        char buf[1];
         uint32_t read_len = 0;
-        ret = in.read_buf(buf, 1, read_len);
-        ui8 = (uint8_t)buf[0];
-        return ret;
+        return in.read_buf(&ui8, 1, read_len);
     }
     FORCE_INLINE static int read_ui16(uint16_t& ui16, ByteStream& in) {
         int ret = common::E_OK;
