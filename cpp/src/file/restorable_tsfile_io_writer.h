@@ -61,7 +61,8 @@ constexpr int64_t TSFILE_CHECK_INCOMPATIBLE = -2;
  *
  * `close()` here only releases resources; it does not regenerate the metadata
  * tail. After a successful append-open, callers must initialize and close a
- * higher-level writer (TsFileWriter/TsFileTableWriter) so the footer is written.
+ * higher-level writer (TsFileWriter/TsFileTableWriter) so the footer is
+ * written.
  */
 class RestorableTsFileIOWriter : public TsFileIOWriter {
    public:
