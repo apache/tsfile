@@ -800,6 +800,19 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
             truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
             return E_TSFILE_CORRUPTED;
         }
+        // Encrypted chunks cannot be validated by scanning plaintext page
+        // statistics, and closing would rewrite the footer with this
+        // writer's unencrypted defaults. Refuse before any truncation.
+        const auto encrypt_level_it =
+            tsfile_meta.tsfile_properties_.find("encryptLevel");
+        if (encrypt_level_it != tsfile_meta.tsfile_properties_.end() &&
+            (encrypt_level_it->second.is_null ||
+             encrypt_level_it->second.value.size() != 1 ||
+             encrypt_level_it->second.value[0] != '0')) {
+            reader.close();
+            truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
+            return E_TSFILE_CORRUPTED;
+        }
         metadata_start = tsfile_meta.meta_offset_;
         recovered_properties_ = tsfile_meta.tsfile_properties_;
         // The footer offset and the exact-consumption scan below are the

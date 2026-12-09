@@ -477,6 +477,34 @@ TEST_F(RestorableTsFileAppendTest, AppendRefusesCorruptChunkWithIntactFooter) {
     EXPECT_EQ(ReadWholeFile(file_name_), bytes_before);
 }
 
+// A footer advertising an unsupported encryptLevel must be refused before
+// any truncation: recovery cannot validate encrypted payloads, and closing
+// would rewrite the encryption metadata with unencrypted defaults.
+TEST_F(RestorableTsFileAppendTest, AppendRefusesEncryptedFooter) {
+    WriteCompleteTreeFile(4);
+
+    // Locate the encryptLevel property written into the footer and flip its
+    // one-byte value from "0" (unencrypted) to "2" (unsupported here). The
+    // value-length varint (1) sits between the key and the value byte.
+    std::string bytes = ReadWholeFile(file_name_);
+    const size_t key_pos = bytes.find("encryptLevel");
+    ASSERT_NE(key_pos, std::string::npos);
+    const size_t value_pos = key_pos + std::string("encryptLevel").size() + 1;
+    ASSERT_EQ(bytes[value_pos], '0');
+    PokeFile(file_name_, static_cast<int64_t>(value_pos),
+             std::vector<char>{'2'});
+
+    const std::string bytes_before = ReadWholeFile(file_name_);
+
+    RestorableTsFileIOWriter writer;
+    EXPECT_NE(writer.open_for_append(file_name_), E_OK);
+    EXPECT_FALSE(writer.can_write());
+    EXPECT_FALSE(writer.is_append_on_complete());
+    writer.close();
+
+    EXPECT_EQ(ReadWholeFile(file_name_), bytes_before);
+}
+
 TEST_F(RestorableTsFileAppendTest, AppendRefusesBytesThatAreNotATsFile) {
     {
         std::ofstream f(file_name_);
