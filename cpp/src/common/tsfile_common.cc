@@ -75,6 +75,8 @@ int TSMIterator::init() {
         // Sort each group of chunk metas by offset
         for (auto it = groups.begin(); it != groups.end(); ++it) {
             std::vector<ChunkMeta*>& group = it->second;
+            // The comparator orders chunks by file offset.
+            // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
             std::sort(group.begin(), group.end(),
                       [](ChunkMeta* a, ChunkMeta* b) {
                           return a->offset_of_chunk_header_ <
@@ -173,6 +175,7 @@ int TSMIterator::get_next(std::shared_ptr<IDeviceID>& ret_device_id,
         ret_ts_index.finish();
     }
     if (UNLIKELY(ret_device_id == nullptr)) {
+        // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
         ret = E_TSFILE_WRITER_META_ERR;
         // log_err("null device name from chunk_group_meta_iter, ret=%d", ret);
         ASSERT(false);
@@ -383,14 +386,16 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
 
 /* ================ MetaIndexNode ================ */
 int MetaIndexNode::binary_search_children(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
     std::shared_ptr<IComparable> key, bool exact_search,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
     int64_t& ret_end_offset) {
-    return binary_search_children(key, exact_search, ret_index_entry,
+    return binary_search_children(std::move(key), exact_search, ret_index_entry,
                                   ret_end_offset, *pa_);
 }
 
 int MetaIndexNode::binary_search_children(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
     std::shared_ptr<IComparable> key, bool exact_search,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry, int64_t& ret_end_offset,
     common::PageArena& result_pa) {

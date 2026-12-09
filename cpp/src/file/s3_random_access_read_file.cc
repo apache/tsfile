@@ -282,9 +282,15 @@ bool matches_content_range(const char* value, const char* end,
     if (end - value < 6 || !curl_strnequal(value, "bytes ", 6)) return false;
     value += 6;
     int64_t first, last, total;
-    return read_decimal(value, end, first) && value != end && *value++ == '-' &&
-           read_decimal(value, end, last) && value != end && *value++ == '/' &&
-           read_decimal(value, end, total) && value == end &&
+    if (!read_decimal(value, end, first) || value == end || *value != '-') {
+        return false;
+    }
+    ++value;
+    if (!read_decimal(value, end, last) || value == end || *value != '/') {
+        return false;
+    }
+    ++value;
+    return read_decimal(value, end, total) && value == end &&
            first == ctx.offset && last == ctx.offset + ctx.want - 1 &&
            total == ctx.file_size;
 }
@@ -343,7 +349,7 @@ class S3ReadFile : public RandomAccessReadFile {
         }
     }
 
-    ~S3ReadFile() override { close(); }
+    ~S3ReadFile() override { S3ReadFile::close(); }
 
     int open(std::string* error_message);
 
