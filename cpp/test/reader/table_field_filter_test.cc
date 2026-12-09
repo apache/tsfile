@@ -25,13 +25,16 @@
 #include <memory>
 
 #include "common/config/config.h"
+#include "common/statistic.h"
 #include "common/tablet.h"
 #include "file/write_file.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/tag_filter.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
 #include "table_query_test_reader.h"
 #include "writer/tsfile_table_writer.h"
+#include "writer/tsfile_writer.h"
 
 #ifdef _WIN32
 #include <process.h>
@@ -532,6 +535,379 @@ TEST_P(TableFieldFilterTest, NullOnlyChunksAndAcceptedRowPagination) {
               std::vector<int64_t>({base_ + 2, base_ + 1}));
     EXPECT_TRUE(
         scan_field({"empty"}, Expression::is_not_null("empty")).empty());
+}
+
+// Regression test for issue 1204: REGEXP and NOT_REGEXP on string-valued FIELD
+// columns (STRING, TEXT, BLOB) use UTF-8 byte substring search matching
+// TagFilter and Java ValueFilterApi.regexp/notRegexp, exclude NULL rows
+// (including under NOT), and work across time-range and row-window queries
+// even when the filtered column is omitted from the projection.
+TEST_P(TableFieldFilterTest, RegexpFiltersStringFieldsAcrossEntryPoints) {
+    // Fixture string/text/blob columns store "a\0b" on odd t and "" on even t;
+    // regex search must inspect the full byte range past embedded NUL bytes.
+    for (const std::string& name : {"s", "text", "blob"}) {
+        EXPECT_EQ(scan_field({"v"}, Expression::regexp(name, "b")),
+                  expected([](int t) { return t % 2 == 1; }));
+        EXPECT_EQ(scan_field({"v"}, Expression::regexp(name, "b", true)),
+                  expected([](int t) { return t % 2 == 0; }));
+        EXPECT_EQ(scan_field({"v"}, Expression::not_filter(
+                                        Expression::regexp(name, "b"))),
+                  expected([](int t) { return t % 2 == 0; }));
+        EXPECT_EQ(scan_field({"v"}, Expression::regexp(name, "^b")),
+                  std::vector<int64_t>{});
+    }
+
+    // Dedicated file matching issue 1204 acceptance criteria:
+    // "sensor-42", "offline", NULL, UTF-8, empty string, plus an all-NULL
+    // chunk.
+    const std::string regex_file = filename_ + ".regexp.tsfile";
+    struct Cleanup {
+        std::string path;
+        ~Cleanup() { std::remove(path.c_str()); }
+    } cleanup{regex_file};
+
+    WriteFile file;
+    int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+    flags |= O_BINARY;
+#endif
+    ASSERT_EQ(file.create(regex_file, flags, 0666), E_OK);
+    TableSchema schema(
+        "readings",
+        {{"id", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::TAG},
+         {"v", INT32, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+         {"status", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+         {"note", TEXT, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+         {"raw", BLOB, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+    TsFileTableWriter writer(&file, &schema);
+    {
+        Tablet tablet("readings", schema.get_measurement_names(),
+                      schema.get_data_types(), schema.get_column_categories(),
+                      5);
+        const std::vector<std::string> statuses{"sensor-42", "offline", "",
+                                                "读数2", ""};
+        for (int r = 0; r < 5; ++r) {
+            ASSERT_EQ(tablet.add_timestamp(r, r), E_OK);
+            ASSERT_EQ(tablet.add_value(r, "id", "d0"), E_OK);
+            ASSERT_EQ(tablet.add_value(r, "v", int32_t(r * 10)), E_OK);
+            if (r != 2) {
+                ASSERT_EQ(tablet.add_value(r, "status", statuses[r].c_str()),
+                          E_OK);
+                ASSERT_EQ(tablet.add_value(r, "note", statuses[r].c_str()),
+                          E_OK);
+                ASSERT_EQ(tablet.add_value(
+                              r, "raw",
+                              String(statuses[r].data(), statuses[r].size())),
+                          E_OK);
+            }
+        }
+        ASSERT_EQ(writer.write_table(tablet), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+    // Second chunk leaves status/note/raw completely NULL to exercise
+    // all-NULL chunk/page statistics pruning.
+    {
+        Tablet tablet("readings", schema.get_measurement_names(),
+                      schema.get_data_types(), schema.get_column_categories(),
+                      2);
+        for (int r = 0; r < 2; ++r) {
+            ASSERT_EQ(tablet.add_timestamp(r, 10 + r), E_OK);
+            ASSERT_EQ(tablet.add_value(r, "id", "d0"), E_OK);
+            ASSERT_EQ(tablet.add_value(r, "v", int32_t(100 + r)), E_OK);
+        }
+        ASSERT_EQ(writer.write_table(tablet), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+    ASSERT_EQ(writer.close(), E_OK);
+
+    const int batch_size = std::get<1>(GetParam());
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(regex_file), E_OK);
+
+    auto run_query = [&](bool by_row, const std::vector<std::string>& cols,
+                         int64_t start, int64_t end, int offset, int limit,
+                         const Expression& expr) {
+        ResultSet* result = nullptr;
+        const int ret =
+            by_row ? reader.queryByRow("readings", cols, offset, limit, result,
+                                       nullptr, &expr, batch_size)
+                   : reader.query("readings", cols, start, end, offset, limit,
+                                  result, nullptr, &expr, batch_size);
+        EXPECT_EQ(ret, E_OK);
+        return read_times(reader, result, E_OK);
+    };
+
+    for (bool by_row : {false, true}) {
+        for (const auto& cols : std::vector<std::vector<std::string>>{
+                 {"status"}, {"v"}, {"id", "v"}}) {
+            // Issue 1204: "sor-4" matches "sensor-42" (t=0); NOT_REGEXP and
+            // NOT(REGEXP) match non-NULL non-matching rows (t=1,3,4) and
+            // exclude NULL rows (t=2,10,11).
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
+                                *Expression::regexp("status", "sor-4")),
+                      std::vector<int64_t>({0}));
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
+                                *Expression::regexp("status", "sor-4", true)),
+                      std::vector<int64_t>({1, 3, 4}));
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
+                                *Expression::not_filter(
+                                    Expression::regexp("status", "sor-4"))),
+                      std::vector<int64_t>({1, 3, 4}));
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
+                                *Expression::not_filter(Expression::regexp(
+                                    "status", "sor-4", true))),
+                      std::vector<int64_t>({0}));
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
+                                *Expression::or_filter(
+                                    Expression::regexp("status", "sor-4"),
+                                    Expression::is_null("status"))),
+                      std::vector<int64_t>({0, 2, 10, 11}));
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
+                                *Expression::regexp("status", "读数")),
+                      std::vector<int64_t>({3}));
+            // Narrow time/row window + TEXT and BLOB fields outside projection.
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
+                                *Expression::regexp("note", "sor-4")),
+                      std::vector<int64_t>({0}));
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
+                                *Expression::regexp("raw", "sor-4")),
+                      std::vector<int64_t>({0}));
+            EXPECT_EQ(run_query(by_row, cols, 0, 2, 0, -1,
+                                *Expression::regexp("note", "sor-4", true)),
+                      by_row ? std::vector<int64_t>({1, 3, 4})
+                             : std::vector<int64_t>({1}));
+            EXPECT_EQ(run_query(by_row, cols, 0, 11, 1, 2,
+                                *Expression::regexp("raw", "sor-4", true)),
+                      std::vector<int64_t>({3, 4}));
+        }
+    }
+    reader.close();
+}
+
+// Regression test for issue 1204 covering bind validation, statistics
+// classification, direct TsBlock evaluation, and non-aligned table reads.
+TEST(TableFieldRegexpTest, BindValidationStatisticsNonAlignedAndTsBlock) {
+    struct LibInit {
+        LibInit() { libtsfile_init(); }
+        ~LibInit() { libtsfile_destroy(); }
+    } lib_init;
+    TableSchema schema(
+        "t", {{"tag", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::TAG},
+              {"b", BOOLEAN, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"i32", INT32, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"i64", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"f32", FLOAT, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"f64", DOUBLE, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"d", DATE, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"ts", TIMESTAMP, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"s", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"txt", TEXT, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"raw", BLOB, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+
+    for (bool negated : {false, true}) {
+        for (const std::string& ok_col : {"s", "txt", "raw", "S"}) {
+            FieldFilter::Ptr bound;
+            EXPECT_EQ(E_OK, FieldFilter::bind(
+                                *Expression::regexp(ok_col, "sor-4", negated),
+                                schema, bound));
+            EXPECT_NE(nullptr, bound);
+        }
+        for (const std::string& bad_type :
+             {"b", "i32", "i64", "f32", "f64", "d", "ts"}) {
+            FieldFilter::Ptr bound;
+            EXPECT_EQ(
+                E_NOT_SUPPORT,
+                FieldFilter::bind(*Expression::regexp(bad_type, ".*", negated),
+                                  schema, bound))
+                << bad_type;
+            EXPECT_EQ(nullptr, bound);
+        }
+        FieldFilter::Ptr bound;
+        EXPECT_EQ(E_INVALID_ARG,
+                  FieldFilter::bind(*Expression::regexp("s", "[", negated),
+                                    schema, bound));
+        EXPECT_EQ(E_INVALID_ARG,
+                  FieldFilter::bind(*Expression::regexp("tag", ".*", negated),
+                                    schema, bound));
+        EXPECT_EQ(
+            E_COLUMN_NOT_EXIST,
+            FieldFilter::bind(*Expression::regexp("missing", ".*", negated),
+                              schema, bound));
+
+        // Manually constructed REGEXP/NOT_REGEXP node with null pattern.
+        Expression missing_pattern(negated ? NOT_REGEXP : REGEXP);
+        missing_pattern.operand_.reset(
+            new Expression::Operand("s", Expression::CompareOp::EQ, {}, {}));
+        EXPECT_EQ(E_INVALID_ARG,
+                  FieldFilter::bind(missing_pattern, schema, bound));
+    }
+
+    // Statistics classification: all-NULL pages prune to None; non-empty
+    // pages stay Possible (never None or All), including with mismatched stats.
+    using Match = FieldFilter::StatisticsMatch;
+    StringStatistic empty_stat, populated_stat;
+    populated_stat.count_ = 3;
+    Int64Statistic numeric_stat;
+    numeric_stat.update(1, int64_t(42));
+    const FieldFilter::Statistics empty_stats{{"s", {&empty_stat, PLAIN}}};
+    const FieldFilter::Statistics non_empty_stats{
+        {"s", {&populated_stat, PLAIN}}};
+    const FieldFilter::Statistics mismatched_stats{
+        {"s", {&numeric_stat, PLAIN}}};
+
+    FieldFilter::Ptr re_filter, not_re_filter, negated_re, re_or_null;
+    ASSERT_EQ(E_OK, FieldFilter::bind(*Expression::regexp("s", "sor-4"), schema,
+                                      re_filter));
+    ASSERT_EQ(E_OK, FieldFilter::bind(*Expression::regexp("s", "sor-4", true),
+                                      schema, not_re_filter));
+    ASSERT_EQ(E_OK, FieldFilter::bind(*Expression::not_filter(
+                                          Expression::regexp("s", "sor-4")),
+                                      schema, negated_re));
+    ASSERT_EQ(E_OK, FieldFilter::bind(
+                        *Expression::or_filter(Expression::regexp("s", "sor-4"),
+                                               Expression::is_null("s")),
+                        schema, re_or_null));
+    EXPECT_EQ(Match::None, re_filter->classify(empty_stats, 3));
+    EXPECT_EQ(Match::None, not_re_filter->classify(empty_stats, 3));
+    EXPECT_EQ(Match::None, negated_re->classify(empty_stats, 3));
+    EXPECT_EQ(Match::All, re_or_null->classify(empty_stats, 3));
+    EXPECT_EQ(Match::Possible, re_filter->classify(non_empty_stats, 3));
+    EXPECT_EQ(Match::Possible, not_re_filter->classify(non_empty_stats, 3));
+    EXPECT_EQ(Match::Possible, negated_re->classify(non_empty_stats, 3));
+    EXPECT_EQ(Match::Possible, re_filter->classify(mismatched_stats, 1));
+    EXPECT_EQ(Match::Possible, not_re_filter->classify(mismatched_stats, 1));
+
+    // Direct TsBlock evaluation path (FieldFilter::evaluate).
+    TupleDesc tuple;
+    tuple.push_back(g_time_column_schema);
+    tuple.push_back(ColumnSchema("s", STRING, UNCOMPRESSED, PLAIN));
+    TsBlock block(&tuple, 4);
+    ASSERT_EQ(E_OK, block.init());
+    RowAppender appender(&block);
+    const std::string nul_str("a\0b", 3);
+    for (int r = 0; r < 4; ++r) {
+        ASSERT_TRUE(appender.add_row());
+        int64_t ts = r;
+        appender.append(0, reinterpret_cast<const char*>(&ts), sizeof(ts));
+        if (r == 0)
+            appender.append(1, "sensor-42", 9);
+        else if (r == 1)
+            appender.append(1, "offline", 7);
+        else if (r == 2)
+            appender.append_null(1);
+        else
+            appender.append(1, nul_str.data(), nul_str.size());
+    }
+    SelectionMask mask;
+    ASSERT_EQ(E_OK, re_filter->evaluate(block, {"s"}, mask));
+    EXPECT_TRUE(mask.test(0));
+    EXPECT_FALSE(mask.test(1));
+    EXPECT_FALSE(mask.test(2));
+    EXPECT_FALSE(mask.test(3));
+    ASSERT_EQ(E_OK, not_re_filter->evaluate(block, {"s"}, mask));
+    EXPECT_FALSE(mask.test(0));
+    EXPECT_TRUE(mask.test(1));
+    EXPECT_FALSE(mask.test(2));
+    EXPECT_TRUE(mask.test(3));
+    ASSERT_EQ(E_OK, negated_re->evaluate(block, {"s"}, mask));
+    EXPECT_FALSE(mask.test(0));
+    EXPECT_TRUE(mask.test(1));
+    EXPECT_FALSE(mask.test(2));
+    EXPECT_TRUE(mask.test(3));
+    FieldFilter::Ptr nul_filter;
+    ASSERT_EQ(E_OK, FieldFilter::bind(*Expression::regexp("s", "b"), schema,
+                                      nul_filter));
+    ASSERT_EQ(E_OK, nul_filter->evaluate(block, {"s"}, mask));
+    EXPECT_FALSE(mask.test(0));
+    EXPECT_FALSE(mask.test(1));
+    EXPECT_FALSE(mask.test(2));
+    EXPECT_TRUE(mask.test(3));
+
+    // Runtime type guard: evaluating a bound string REGEXP/NOT_REGEXP filter
+    // against a non-string column in a TsBlock returns E_NOT_SUPPORT.
+    TupleDesc int_tuple;
+    int_tuple.push_back(g_time_column_schema);
+    int_tuple.push_back(ColumnSchema("s", INT32, UNCOMPRESSED, PLAIN));
+    TsBlock int_block(&int_tuple, 1);
+    ASSERT_EQ(E_OK, int_block.init());
+    RowAppender int_appender(&int_block);
+    ASSERT_TRUE(int_appender.add_row());
+    int64_t int_ts = 0;
+    int32_t int_val = 42;
+    int_appender.append(0, reinterpret_cast<const char*>(&int_ts),
+                        sizeof(int_ts));
+    int_appender.append(1, reinterpret_cast<const char*>(&int_val),
+                        sizeof(int_val));
+    EXPECT_EQ(E_NOT_SUPPORT, re_filter->evaluate(int_block, {"s"}, mask));
+    EXPECT_EQ(E_NOT_SUPPORT, not_re_filter->evaluate(int_block, {"s"}, mask));
+
+    // Non-aligned table path (SingleDeviceTsBlockReader::satisfy_field_filter).
+#ifdef _WIN32
+    const auto process_id = static_cast<uint64_t>(_getpid());
+#else
+    const auto process_id = static_cast<uint64_t>(getpid());
+#endif
+    const std::string nonaligned_path =
+        "table_field_regexp_nonaligned_" +
+        std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()) +
+        "_" + std::to_string(process_id) + ".tsfile";
+    struct Cleanup {
+        std::string path;
+        ~Cleanup() { std::remove(path.c_str()); }
+    } cleanup{nonaligned_path};
+    {
+        WriteFile file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(E_OK, file.create(nonaligned_path, flags, 0666));
+        TsFileWriter writer;
+        ASSERT_EQ(E_OK, writer.init(&file));
+        writer.set_generate_table_schema(false);
+        const std::vector<ColumnSchema> cols{
+            {"id", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::TAG},
+            {"v", INT32, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+            {"status", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}};
+        ASSERT_EQ(E_OK, writer.register_table(
+                            std::make_shared<TableSchema>("t", cols)));
+        std::vector<MeasurementSchema*> measurements{
+            new MeasurementSchema("v", INT32, PLAIN, UNCOMPRESSED),
+            new MeasurementSchema("status", STRING, PLAIN, UNCOMPRESSED)};
+        ASSERT_EQ(E_OK, writer.register_timeseries("t.d0", measurements));
+        for (int r = 0; r < 3; ++r) {
+            TsRecord rec(r, "t.d0");
+            rec.add_point("v", int32_t(r * 10));
+            if (r == 0)
+                rec.add_point("status", String("sensor-42", 9));
+            else if (r == 1)
+                rec.add_point("status", String("offline", 7));
+            ASSERT_EQ(E_OK, writer.write_record(rec));
+        }
+        ASSERT_EQ(E_OK, writer.flush());
+        ASSERT_EQ(E_OK, writer.close());
+    }
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(nonaligned_path));
+    for (bool negated : {false, true}) {
+        auto expr = Expression::regexp("status", "sor-4", negated);
+        for (bool by_row : {false, true}) {
+            ResultSet* rs = nullptr;
+            ASSERT_EQ(E_OK, by_row ? reader.queryByRow("t", {"v"}, 0, -1, rs,
+                                                       nullptr, expr.get())
+                                   : reader.query("t", {"v"}, 0, 2, 0, -1, rs,
+                                                  nullptr, expr.get()));
+            std::vector<int64_t> times;
+            bool has_next = false;
+            while (rs->next(has_next) == E_OK && has_next)
+                times.push_back(rs->get_value<int64_t>(1));
+            reader.destroy_query_data_set(rs);
+            EXPECT_EQ(times, std::vector<int64_t>(
+                                 {negated ? int64_t(1) : int64_t(0)}));
+        }
+    }
+    reader.close();
 }
 
 INSTANTIATE_TEST_SUITE_P(RowAndBatchParallelModes, TableFieldFilterTest,
