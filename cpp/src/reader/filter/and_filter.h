@@ -72,9 +72,9 @@ class AndFilter : public BinaryFilter {
     }
 
     std::vector<TimeRange*>* get_time_ranges() {
-        std::vector<TimeRange*>* result = new std::vector<TimeRange*>();
-        std::vector<TimeRange*>* left_time_ranges = left_->get_time_ranges();
-        std::vector<TimeRange*>* right_time_ranges = right_->get_time_ranges();
+        OwnedTimeRanges left_time_ranges(left_->get_time_ranges());
+        OwnedTimeRanges right_time_ranges(right_->get_time_ranges());
+        OwnedTimeRanges result(new std::vector<TimeRange*>());
 
         int left_index = 0, right_index = 0;
         int left_size = left_time_ranges->size();
@@ -89,19 +89,21 @@ class AndFilter : public BinaryFilter {
             } else if (right_range->end_time_ < left_range->start_time_) {
                 right_index++;
             } else {
-                TimeRange* intersection = new TimeRange(
+                const int64_t intersection_end =
+                    std::min(left_range->end_time_, right_range->end_time_);
+                append_time_range(
+                    *result,
                     std::max(left_range->start_time_, right_range->start_time_),
-                    std::min(left_range->end_time_, right_range->end_time_));
-                result->push_back(intersection);
-                if (left_range->end_time_ <= intersection->end_time_) {
+                    intersection_end);
+                if (left_range->end_time_ <= intersection_end) {
                     left_index++;
                 }
-                if (right_range->end_time_ <= intersection->end_time_) {
+                if (right_range->end_time_ <= intersection_end) {
                     right_index++;
                 }
             }
         }
-        return result;
+        return result.release();
     }
 };
 

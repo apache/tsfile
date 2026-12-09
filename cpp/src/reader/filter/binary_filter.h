@@ -19,6 +19,8 @@
 #ifndef READER_FILTER_BASIC_BINARY_FILTER_H
 #define READER_FILTER_BASIC_BINARY_FILTER_H
 
+#include <memory>
+
 #include "filter.h"
 #include "filter_type.h"
 
@@ -36,6 +38,24 @@ class BinaryFilter : public Filter {
     Filter get_right() { return *right_; }
 
    protected:
+    struct TimeRangesDeleter {
+        void operator()(std::vector<TimeRange*>* ranges) const {
+            for (auto* range : *ranges) {
+                delete range;
+            }
+            delete ranges;
+        }
+    };
+    using OwnedTimeRanges =
+        std::unique_ptr<std::vector<TimeRange*>, TimeRangesDeleter>;
+
+    static void append_time_range(std::vector<TimeRange*>& ranges,
+                                  int64_t start, int64_t end) {
+        // Grow the owning vector before allocating the interval.
+        ranges.push_back(nullptr);
+        ranges.back() = new TimeRange(start, end);
+    }
+
     Filter* left_;
     Filter* right_;
 };

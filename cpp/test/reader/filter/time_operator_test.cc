@@ -35,6 +35,8 @@
 #include "common/schema.h"
 #include "common/statistic.h"
 #include "reader/expression.h"
+#include "reader/filter/and_filter.h"
+#include "reader/filter/or_filter.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_writer.h"
 
@@ -363,6 +365,101 @@ TEST(TimeOperatorTest, BatchHandlesVectorWidthAndTail) {
     TimeBetween between(2, 4, /*not_between=*/false);
     EXPECT_EQ(run_batch(between, five_times),
               (std::vector<bool>{false, true, true, false, false}));
+}
+
+TEST(TimeOperatorTest, AndOrPointAndPagePredicates) {
+    TimeBetween left(1, 4, false);
+    TimeBetween right(3, 6, false);
+    AndFilter both(&left, &right);
+    OrFilter either(&left, &right);
+
+    for (int64_t t = 0; t <= 7; ++t) {
+        SCOPED_TRACE(t);
+        EXPECT_EQ(both.satisfy(t, 0), 3 <= t && t <= 4);
+        EXPECT_EQ(either.satisfy(t, 0), 1 <= t && t <= 6);
+    }
+
+    struct Page {
+        int64_t start, end;
+        bool and_overlaps, or_overlaps, and_contains, or_contains;
+    };
+    const Page pages[] = {
+        {0, 0, false, false, false, false}, {0, 1, false, true, false, false},
+        {1, 2, false, true, false, true},   {3, 4, true, true, true, true},
+        {4, 6, true, true, false, true},    {5, 6, false, true, false, true},
+    };
+    for (const auto& page : pages) {
+        SCOPED_TRACE(::testing::Message() << page.start << ".." << page.end);
+        EXPECT_EQ(satisfy_stat(both, page.start, page.end), page.and_overlaps);
+        EXPECT_EQ(satisfy_stat(either, page.start, page.end), page.or_overlaps);
+        EXPECT_EQ(both.satisfy_start_end_time(page.start, page.end),
+                  page.and_overlaps);
+        EXPECT_EQ(either.satisfy_start_end_time(page.start, page.end),
+                  page.or_overlaps);
+        EXPECT_EQ(both.contain_start_end_time(page.start, page.end),
+                  page.and_contains);
+        EXPECT_EQ(either.contain_start_end_time(page.start, page.end),
+                  page.or_contains);
+    }
+}
+
+TEST(TimeOperatorTest, AndOrBatchMatchesPointPredicates) {
+    TimeBetween left(1, 4, false);
+    TimeBetween right(3, 6, false);
+    AndFilter both(&left, &right);
+    OrFilter either(&left, &right);
+    for (int count : {0, 7, 256, 257}) {
+        SCOPED_TRACE(count);
+        std::vector<int64_t> times;
+        std::vector<bool> intersection, union_mask;
+        for (int i = 0; i < count; ++i) {
+            int64_t t = i % 8;
+            times.push_back(t);
+            intersection.push_back(both.satisfy(t, 0));
+            union_mask.push_back(either.satisfy(t, 0));
+        }
+        EXPECT_EQ(run_batch(both, times), intersection);
+        EXPECT_EQ(run_batch(either, times), union_mask);
+    }
+}
+
+TEST(TimeOperatorTest, AndOrEnumerateClosedTimeRanges) {
+    TimeBetween outer(0, 10, false);
+    TimeBetween gap(3, 7, /*not_between=*/true);
+    AndFilter split(&outer, &gap);
+    EXPECT_EQ(collect_time_ranges(split),
+              (std::vector<Range>{{0, 2}, {8, 10}}));
+
+    TimeBetween bridge(2, 8, false);
+    OrFilter merged(&bridge, &split);
+    AndFilter endpoints(&split, &bridge);
+    EXPECT_EQ(collect_time_ranges(merged), (std::vector<Range>{{0, 10}}));
+    EXPECT_EQ(collect_time_ranges(endpoints),
+              (std::vector<Range>{{2, 2}, {8, 8}}));
+
+    TimeEq last_point(10);
+    AndFilter last_match(&split, &last_point);
+    EXPECT_EQ(collect_time_ranges(last_match), (std::vector<Range>{{10, 10}}));
+
+    TimeEq later(15);
+    AndFilter disjoint(&later, &outer);
+    OrFilter separated(&later, &outer);
+    EXPECT_TRUE(collect_time_ranges(disjoint).empty());
+    EXPECT_EQ(collect_time_ranges(separated),
+              (std::vector<Range>{{0, 10}, {15, 15}}));
+}
+
+TEST(TimeOperatorTest, AndOrEnumerateEmptyOperands) {
+    TimeGt empty(std::numeric_limits<int64_t>::max());
+    TimeEq point(4);
+    AndFilter intersection(&point, &empty);
+    OrFilter empty_left(&empty, &point);
+    OrFilter empty_right(&point, &empty);
+    OrFilter both_empty(&empty, &empty);
+    EXPECT_TRUE(collect_time_ranges(intersection).empty());
+    EXPECT_EQ(collect_time_ranges(empty_left), (std::vector<Range>{{4, 4}}));
+    EXPECT_EQ(collect_time_ranges(empty_right), (std::vector<Range>{{4, 4}}));
+    EXPECT_TRUE(collect_time_ranges(both_empty).empty());
 }
 
 std::string unique_time_operator_file() {

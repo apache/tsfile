@@ -89,6 +89,11 @@ For C++ `TsFileReader::query(QueryExpression*, ResultSet*&)` with a series
 predicate, selecting a missing measurement makes the query fail. A missing
 measurement used only in the predicate contributes no matching timestamps.
 
+C++ time filters enumerate closed intervals with `get_time_ranges()`.
+`AndFilter` intersects its operands' intervals and `OrFilter` merges overlapping
+intervals. Two empty operands yield an empty list for either operator. The
+caller owns the returned vector and each `TimeRange` in it.
+
 ## Cross-Language Files
 
 - Write with one binding and read with every binding required by the target
