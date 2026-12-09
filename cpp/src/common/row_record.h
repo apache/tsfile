@@ -211,9 +211,8 @@ class RowRecord {
 
     ~RowRecord() {
         if (fields_) {
-            int size = fields_->size();
-            for (int i = 0; i < size; ++i) {
-                delete fields_->at(i);
+            for (Field* field : *fields_) {
+                delete field;
             }
             delete fields_;
         }

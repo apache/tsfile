@@ -317,7 +317,7 @@ class IdColumnContext {
     explicit IdColumnContext(const std::vector<int32_t>& pos_in_result,
                              int32_t pos_in_device_id)
         : pos_in_result_(pos_in_result), pos_in_device_id_(pos_in_device_id) {}
-    const std::vector<int32_t> pos_in_result_;
+    std::vector<int32_t> pos_in_result_;
     const int32_t pos_in_device_id_;
 };
 }  // namespace storage

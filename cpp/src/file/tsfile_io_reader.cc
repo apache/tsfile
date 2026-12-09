@@ -1190,14 +1190,13 @@ int TsFileIOReader::search_from_internal_node(
     }
 
     while (IS_SUCC(ret)) {
-        // reader next level index node
-        const int64_t read_size = end_offset - index_entry->get_offset();
+        const int64_t start_offset = index_entry->get_offset();
 #if DEBUG_SE
         std::cout << "search_from_internal_node, end_offset=" << end_offset
-                  << ", index_entry.offset_=" << index_entry.get_offset()
-                  << std::endl;
+                  << ", index_entry.offset_=" << start_offset << std::endl;
 #endif
-        ASSERT(read_size > 0 && read_size < (1 << 30));
+        ASSERT(end_offset > start_offset &&
+               end_offset - start_offset < (1 << 30));
         // Served from the index-node cache when it is the same node as a
         // previous lookup: one leaf covers up to max_degree_of_index_node
         // devices, so an uncached walk would re-read and re-deserialize the
@@ -1205,8 +1204,8 @@ int TsFileIOReader::search_from_internal_node(
         // Keep the arena alive for as long as the node is used: the cache
         // may evict this entry (and release its arena) concurrently.
         CachedIndexNode cur_level;
-        if (RET_FAIL(get_cached_index_node(index_entry->get_offset(),
-                                           end_offset, is_device, cur_level))) {
+        if (RET_FAIL(get_cached_index_node(start_offset, end_offset, is_device,
+                                           cur_level))) {
             return ret;
         }
         if (cur_level.node->node_type_ == LEAF_DEVICE) {

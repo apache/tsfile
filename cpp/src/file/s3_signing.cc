@@ -234,7 +234,7 @@ std::string s3_derive_region_from_endpoint(const std::string& endpoint) {
     }
     if (prefix.empty()) return {};
     const size_t last_dot = prefix.rfind('.');
-    const std::string region = prefix.substr(last_dot + 1);
+    std::string region = prefix.substr(last_dot + 1);
     if (region == "s3") return "us-east-1";
     if (region == "s3-accelerate") return {};
     if (region.compare(0, 3, "s3-") == 0) return region.substr(3);

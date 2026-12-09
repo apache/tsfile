@@ -274,7 +274,7 @@ class TableSchema {
           max_level_(other.max_level_),
           updatable_(other.updatable_) {}
 
-    TableSchema(const TableSchema& other) noexcept
+    TableSchema(const TableSchema& other)
         : table_name_(other.table_name_),
           column_categories_(other.column_categories_),
           updatable_(false) {

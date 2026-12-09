@@ -75,6 +75,8 @@ int TSMIterator::init() {
         // Sort each group of chunk metas by offset
         for (auto it = groups.begin(); it != groups.end(); ++it) {
             std::vector<ChunkMeta*>& group = it->second;
+            // The comparator orders chunks by file offset.
+            // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
             std::sort(group.begin(), group.end(),
                       [](ChunkMeta* a, ChunkMeta* b) {
                           return a->offset_of_chunk_header_ <

@@ -114,8 +114,10 @@ Expression::Ptr Expression::between(std::string reference, Literal lower,
         std::move(reference), CompareOp::EQ, std::move(lower),
         std::move(upper));
 }
-Expression::Ptr Expression::regexp(std::string reference, std::string pattern,
-                                   bool negated) {
+Expression::Ptr Expression::regexp(
+    std::string reference,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::string pattern, bool negated) {
     try {
         auto compiled = std::make_shared<const std::regex>(pattern);
         auto expr = named(negated ? NOT_REGEXP : REGEXP, std::move(reference));
