@@ -35,10 +35,19 @@ public class LongRleEncoder extends RleEncoder<Long> {
 
   /** Constructor of LongRleEncoder. */
   public LongRleEncoder() {
+    this(0);
+  }
+
+  /**
+   * Creates an RLE encoder with storage reserved for the expected number of input values.
+   *
+   * @param initialValueCount expected number of values to encode
+   */
+  public LongRleEncoder(int initialValueCount) {
     super();
     bufferedValues = new Long[TSFileConfig.RLE_MIN_REPEATED_NUM];
     preValue = (long) 0;
-    values = new ArrayList<Long>();
+    values = new ArrayList<>(initialValueCount);
   }
 
   @Override

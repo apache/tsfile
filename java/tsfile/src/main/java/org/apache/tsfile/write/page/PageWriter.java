@@ -93,9 +93,52 @@ public class PageWriter {
     this.compressor = ICompressor.getCompressor(measurementSchema.getCompressor());
   }
 
+  /**
+   * Creates a page writer whose value encoder reserves space for the expected page value count.
+   *
+   * @param measurementSchema schema of this measurement
+   * @param encryptParam encryption parameters
+   * @param initialValueCount expected number of values in a page
+   */
+  public PageWriter(
+      IMeasurementSchema measurementSchema, EncryptParameter encryptParam, int initialValueCount) {
+    this(measurementSchema, encryptParam, initialValueCount, 0);
+  }
+
+  /**
+   * Creates a page writer with encoder and encoded-value-buffer space reserved for a page.
+   *
+   * @param measurementSchema schema of this measurement
+   * @param encryptParam encryption parameters
+   * @param initialValueCount expected number of values in a page
+   * @param valueOutInitialCapacity initial encoded values buffer capacity in bytes
+   */
+  public PageWriter(
+      IMeasurementSchema measurementSchema,
+      EncryptParameter encryptParam,
+      int initialValueCount,
+      int valueOutInitialCapacity) {
+    this(
+        measurementSchema.getTimeEncoder(),
+        measurementSchema.getValueEncoder(initialValueCount),
+        encryptParam,
+        valueOutInitialCapacity);
+    this.statistics = Statistics.getStatsByType(measurementSchema.getType());
+    this.compressor = ICompressor.getCompressor(measurementSchema.getCompressor());
+  }
+
   private PageWriter(Encoder timeEncoder, Encoder valueEncoder, EncryptParameter encryptParam) {
+    this(timeEncoder, valueEncoder, encryptParam, 0);
+  }
+
+  private PageWriter(
+      Encoder timeEncoder,
+      Encoder valueEncoder,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity) {
     this.timeOut = new PublicBAOS();
-    this.valueOut = new PublicBAOS();
+    this.valueOut =
+        valueOutInitialCapacity > 0 ? new PublicBAOS(valueOutInitialCapacity) : new PublicBAOS();
     this.timeEncoder = timeEncoder;
     this.valueEncoder = valueEncoder;
     this.encryptParam = encryptParam;
