@@ -90,11 +90,24 @@ int TsFileIOReader::alloc_ssi(std::shared_ptr<IDeviceID> device_id,
                               const std::string& measurement_name,
                               TsFileSeriesScanIterator*& ssi,
                               common::PageArena& pa, Filter* time_filter) {
+    return alloc_ssi(device_id, measurement_name, ssi, pa, time_filter,
+                     nullptr);
+}
+
+int TsFileIOReader::alloc_ssi(std::shared_ptr<IDeviceID> device_id,
+                              const std::string& measurement_name,
+                              TsFileSeriesScanIterator*& ssi,
+                              common::PageArena& pa, Filter* time_filter,
+                              common::TSDataType* out_series_type) {
     int ret = E_OK;
     if (RET_FAIL(load_tsfile_meta_if_necessary())) {
     } else if (!bloom_filter_contains(device_id->get_device_name(),
                                       measurement_name)) {
-        return E_NO_MORE_DATA;
+        // The measurement is absent from this file (the bloom filter has no
+        // false negatives). Report it as not-found rather than E_NO_MORE_DATA
+        // so callers can tell a missing series apart from one that exists but
+        // has no data in the query range.
+        return E_NOT_EXIST;
     } else {
         void* ssi_buf =
             mem_alloc(sizeof(TsFileSeriesScanIterator), MOD_TSFILE_READER);
@@ -106,6 +119,9 @@ int TsFileIOReader::alloc_ssi(std::shared_ptr<IDeviceID> device_id,
         } else if (time_filter != nullptr &&
                    !filter_stasify(ssi->itimeseries_index_, time_filter)) {
             ret = E_NO_MORE_DATA;
+            if (out_series_type != nullptr) {
+                *out_series_type = ssi->get_data_type();
+            }
         } else if (RET_FAIL(ssi->init_chunk_reader())) {
         }
         if (ret != E_OK) {
@@ -251,9 +267,21 @@ int TsFileIOReader::alloc_prepared_ssi(
     if (prepared == nullptr || prepared->index() == nullptr) {
         return E_INVALID_ARG;
     }
-    if (time_filter != nullptr &&
-        !filter_stasify(prepared->index(), time_filter)) {
-        return E_NO_MORE_DATA;
+    if (time_filter != nullptr) {
+        // A device's value statistics exclude NULL cells, but their timestamps
+        // still belong to the aligned rows the query must return.  Prune on the
+        // shared time index instead, which has no NULLs; this mirrors
+        // alloc_prepared_multi_ssi() and the aligned page/chunk filtering.
+        ITimeseriesIndex* filter_index = prepared->index();
+        if (auto* aligned =
+                dynamic_cast<AlignedTimeseriesIndex*>(filter_index)) {
+            if (aligned->time_ts_idx_ != nullptr) {
+                filter_index = aligned->time_ts_idx_;
+            }
+        }
+        if (!filter_stasify(filter_index, time_filter)) {
+            return E_NO_MORE_DATA;
+        }
     }
     void* memory =
         mem_alloc(sizeof(TsFileSeriesScanIterator), MOD_TSFILE_READER);
@@ -314,7 +342,7 @@ int TsFileIOReader::alloc_multi_ssi(
     std::shared_ptr<IDeviceID> device_id,
     const std::vector<std::string>& measurement_names,
     TsFileSeriesScanIterator*& ssi, common::PageArena& pa, Filter* time_filter,
-    AlignedFieldFilter* field_filter) {
+    const FieldFilter* field_filter) {
     int ret = E_OK;
     if (RET_FAIL(load_tsfile_meta_if_necessary())) return ret;
 
@@ -548,8 +576,7 @@ int TsFileIOReader::load_tsfile_meta_if_necessary() {
 int TsFileIOReader::load_tsfile_meta() {
     const int32_t TSFILE_READ_IO_SIZE = 1024;  // TODO make it configurable
     const int32_t TAIL_MAGIC_AND_META_SIZE_SIZE =
-        10;                   // magic(6B) + meta_size(4B)
-    ASSERT(file_size() > 0);  // > 13
+        10;  // magic(6B) + meta_size(4B)
 
     int ret = E_OK;
     uint32_t tsfile_meta_size = 0;
@@ -559,6 +586,9 @@ int TsFileIOReader::load_tsfile_meta() {
     // Step 1: reader the tsfile_meta_size
     // 1.1 prepare reader buffer
     const int64_t fsize = file_size();
+    if (fsize < TAIL_MAGIC_AND_META_SIZE_SIZE) {
+        return E_TSFILE_CORRUPTED;
+    }
     const int32_t alloc_size = static_cast<int32_t>(
         UTIL_MIN(static_cast<int64_t>(TSFILE_READ_IO_SIZE), fsize));
     char* read_buf = (char*)mem_alloc(alloc_size, MOD_TSFILE_READER);
@@ -581,7 +611,12 @@ int TsFileIOReader::load_tsfile_meta() {
         // deserialize tsfile_meta_size
         char* size_buf = read_buf + alloc_size - TAIL_MAGIC_AND_META_SIZE_SIZE;
         tsfile_meta_size = SerializationUtil::read_ui32(size_buf);
-        ASSERT(tsfile_meta_size > 0 && tsfile_meta_size <= (1ll << 20));
+        if (tsfile_meta_size == 0 ||
+            tsfile_meta_size > fsize - TAIL_MAGIC_AND_META_SIZE_SIZE) {
+            ret = E_TSFILE_CORRUPTED;
+        } else if (tsfile_meta_size > std::numeric_limits<int32_t>::max()) {
+            ret = E_OVERFLOW;
+        }
     }
 
     // Step 2: reader TsFileMeta
@@ -1291,7 +1326,7 @@ int TsFileIOReader::do_load_timeseries_index(
         std::cout << "do_load_timeseries_index, reader file at " << start_offset
                   << " to " << end_offset << std::endl;
 #endif
-        while (IS_SUCC(ret)) {
+        while (IS_SUCC(ret) && bs.has_remaining()) {
             TimeseriesIndex cur_timeseries_index;
             PageArena cur_timeseries_index_pa;
             cur_timeseries_index_pa.init(512, MOD_TSFILE_READER);  // TODO 512
@@ -1340,7 +1375,10 @@ int TsFileIOReader::do_load_timeseries_index(
                 break;
             }
         }  // end while
-        if (!found) {
+        if (!found && IS_SUCC(ret)) {
+            // Every complete entry in the range was scanned without a match.
+            // A deserialization error mid-entry (E_PARTIAL_READ, E_OOM, ...)
+            // is propagated instead of being masked as a missing series.
             ret = E_NOT_EXIST;
         }
     }

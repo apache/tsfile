@@ -57,19 +57,27 @@ public final class EncodingTypeServices {
 
   public static final TypeService<EncoderBuilder> RLE_ENCODER_SERVICE =
       type ->
-          switch (type.getTypeEnum()) {
-            case INT32, DATE, BOOLEAN -> maxPointNumber -> new IntRleEncoder();
-            case INT64, TIMESTAMP -> maxPointNumber -> new LongRleEncoder();
-            case FLOAT ->
-                maxPointNumber ->
-                    new FloatEncoder(TSEncoding.RLE, TSDataType.FLOAT, maxPointNumber);
-            case DOUBLE ->
-                maxPointNumber ->
-                    new FloatEncoder(TSEncoding.RLE, TSDataType.DOUBLE, maxPointNumber);
-            case TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
-                maxPointNumber -> {
-                  throw unsupported(TSEncoding.RLE, type.getTypeEnum());
-                };
+          new EncoderBuilder() {
+            @Override
+            public Encoder build(int maxPointNumber) {
+              return build(maxPointNumber, 0);
+            }
+
+            @Override
+            public Encoder build(int maxPointNumber, int initialValueCount) {
+              return switch (type.getTypeEnum()) {
+                case INT32, DATE, BOOLEAN -> new IntRleEncoder(initialValueCount);
+                case INT64, TIMESTAMP -> new LongRleEncoder(initialValueCount);
+                case FLOAT ->
+                    new FloatEncoder(
+                        TSEncoding.RLE, TSDataType.FLOAT, maxPointNumber, initialValueCount);
+                case DOUBLE ->
+                    new FloatEncoder(
+                        TSEncoding.RLE, TSDataType.DOUBLE, maxPointNumber, initialValueCount);
+                case TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+                    throw unsupported(TSEncoding.RLE, type.getTypeEnum());
+              };
+            }
           };
 
   public static final TypeService<EncoderBuilder> TS_2DIFF_ENCODER_SERVICE =
@@ -194,5 +202,9 @@ public final class EncodingTypeServices {
   public interface EncoderBuilder {
 
     Encoder build(int maxPointNumber);
+
+    default Encoder build(int maxPointNumber, int initialValueCount) {
+      return build(maxPointNumber);
+    }
   }
 }

@@ -56,6 +56,7 @@
 #include "common/tablet.h"
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
+#include "encoding/encode_utils.h"
 #include "encoding/encoder_factory.h"
 #include "file/local_random_access_read_file.h"
 #include "file/write_file.h"
@@ -120,11 +121,15 @@ enum class ValueProfile {
     DEFAULT,
     TS2DIFF,
     TS2DIFF_MPN0,
+    TS2DIFF_MPN2,
+    TS2DIFF_MPN5,
     RLE_OVERFLOW,
     SPRINTZ,
+    SPRINTZ_WIDE,
     RUNS,
     STRINGS,
     DICT_HIGH,
+    UNICODE_TAGS,
     BLOB
 };
 
@@ -154,16 +159,24 @@ const char* ProfileName(ValueProfile profile) {
             return "TS2DIFF";
         case ValueProfile::TS2DIFF_MPN0:
             return "TS2DIFF_MPN0";
+        case ValueProfile::TS2DIFF_MPN2:
+            return "TS2DIFF_MPN2";
+        case ValueProfile::TS2DIFF_MPN5:
+            return "TS2DIFF_MPN5";
         case ValueProfile::RLE_OVERFLOW:
             return "RLE_OVERFLOW";
         case ValueProfile::SPRINTZ:
             return "SPRINTZ";
+        case ValueProfile::SPRINTZ_WIDE:
+            return "SPRINTZ_WIDE";
         case ValueProfile::RUNS:
             return "RUNS";
         case ValueProfile::STRINGS:
             return "STRINGS";
         case ValueProfile::DICT_HIGH:
             return "DICT_HIGH";
+        case ValueProfile::UNICODE_TAGS:
+            return "UNICODE_TAGS";
         case ValueProfile::BLOB:
             return "BLOB";
     }
@@ -279,16 +292,17 @@ const uint64_t kDoubleBits[] = {
     UINT64_C(0x405edd2f1a9fbe77), UINT64_C(0xc05edd2f1a9fbe77),
 };
 
+// Include +/-1.234567 in the first page to distinguish precisions 0, 2 and 5.
 const uint32_t kTs2DiffFloatBits[] = {
-    0x00000000U, 0x3f800000U, 0xbf800000U, 0x461c4000U,
+    0x00000000U, 0x3f9e064bU, 0xbf9e064bU, 0x461c4000U,
     0xc61c4000U, 0x4eb2d05eU, 0x7f800000U, 0xff800000U,
     0x7fc00000U, 0x3f800000U, 0x00000000U, 0x4a742400U,
     0xca742400U, 0x4e6e6b28U, 0x3f800000U, 0x00000000U,
 };
 
 const uint64_t kTs2DiffDoubleBits[] = {
-    UINT64_C(0x0000000000000000), UINT64_C(0x3ff0000000000000),
-    UINT64_C(0xbff0000000000000), UINT64_C(0x40c3880000000000),
+    UINT64_C(0x0000000000000000), UINT64_C(0x3ff3c0c9539b8887),
+    UINT64_C(0xbff3c0c9539b8887), UINT64_C(0x40c3880000000000),
     UINT64_C(0xc0c3880000000000), UINT64_C(0x43abc16d674ec800),
     UINT64_C(0x7ff0000000000000), UINT64_C(0xfff0000000000000),
     UINT64_C(0x7ff8000000000000), UINT64_C(0x3ff0000000000000),
@@ -359,13 +373,19 @@ int RleOverflowIndex(int row) {
     return index < 24 ? index : index - 24;
 }
 
-// SPRINTZ predicts from first-order differences of the stored integers; a
-// block spanning INT_MIN and INT_MAX overflows the predictor, so this profile
-// stays inside a safe range. Streaming numeric extremes are covered under the
-// other encodings.
+// SPRINTZ predicts from first-order differences of the stored integers. The
+// SPRINTZ profile stays inside the FIRE predictor's comfortable range;
+// SPRINTZ_WIDE covers the full INT32/INT64 range, including 0 -> INT_MIN,
+// whose residual is the single value the ZigZag mapping represents with the
+// 0xFF..FF sentinel, plus residuals that need the full 32/64-bit width.
 const int32_t kSprintzIntValues[] = {
     0,       1,         -1,         7,  -8, 1024, -1024, 123456,
     -654321, 100000000, -100000000, 42, 42, 0,    -8,    2048,
+};
+
+const int32_t kSprintzWideIntValues[] = {
+    0,    INT32_MIN, INT32_MAX, 1,  -1,        7,       -8,        INT32_MIN,
+    1024, INT32_MAX, -1024,     42, INT32_MIN, -654321, INT32_MAX, 0,
 };
 
 const int64_t kSprintzLongValues[] = {
@@ -385,6 +405,12 @@ const int64_t kSprintzLongValues[] = {
     0LL,
     -8LL,
     2048LL,
+};
+
+const int64_t kSprintzWideLongValues[] = {
+    0LL,       INT64_MIN, INT64_MAX, 1LL,       -1LL,    7LL,
+    -8LL,      INT64_MIN, 1024LL,    INT64_MAX, -1024LL, 42LL,
+    INT64_MIN, -654321LL, INT64_MAX, 0LL,
 };
 
 const uint32_t kSprintzFloatBits[] = {
@@ -457,11 +483,6 @@ int32_t IntAt(const int32_t (&values)[N], int row) {
     return values[static_cast<size_t>(row) % N];
 }
 
-// Mirrors Java Math.round(x) == floor(x + 0.5).
-double JavaRound(double x) {
-    return static_cast<double>(java_round_to_long(x));
-}
-
 uint32_t FloatBits(float value) {
     uint32_t bits;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -503,8 +524,28 @@ bool IsFloatEncoderCase(const FixtureCase& fixture_case) {
             fixture_case.data_type == DOUBLE);
 }
 
+const char* ExplicitMaxPointNumber(ValueProfile profile) {
+    switch (profile) {
+        case ValueProfile::TS2DIFF_MPN0:
+            return "0";
+        case ValueProfile::TS2DIFF_MPN2:
+            return "2";
+        case ValueProfile::TS2DIFF_MPN5:
+            return "5";
+        default:
+            return nullptr;
+    }
+}
+
 double MaxPointValue(const FixtureCase& fixture_case) {
-    return fixture_case.profile == ValueProfile::TS2DIFF_MPN0 ? 1.0 : 100.0;
+    switch (fixture_case.profile) {
+        case ValueProfile::TS2DIFF_MPN0:
+            return 1.0;
+        case ValueProfile::TS2DIFF_MPN5:
+            return 100000.0;
+        default:
+            return 100.0;
+    }
 }
 
 bool BooleanValue(int row) {
@@ -518,6 +559,9 @@ int32_t IntValue(const FixtureCase& fixture_case, int row) {
     if (fixture_case.profile == ValueProfile::SPRINTZ) {
         return IntAt(kSprintzIntValues, row);
     }
+    if (fixture_case.profile == ValueProfile::SPRINTZ_WIDE) {
+        return IntAt(kSprintzWideIntValues, row);
+    }
     return IntAt(kIntValues, row);
 }
 
@@ -529,6 +573,11 @@ int64_t LongValue(const FixtureCase& fixture_case, int row) {
         const size_t count =
             sizeof(kSprintzLongValues) / sizeof(kSprintzLongValues[0]);
         return kSprintzLongValues[static_cast<size_t>(row) % count];
+    }
+    if (fixture_case.profile == ValueProfile::SPRINTZ_WIDE) {
+        const size_t count =
+            sizeof(kSprintzWideLongValues) / sizeof(kSprintzWideLongValues[0]);
+        return kSprintzWideLongValues[static_cast<size_t>(row) % count];
     }
     const size_t count = sizeof(kLongValues) / sizeof(kLongValues[0]);
     return kLongValues[static_cast<size_t>(row) % count];
@@ -542,17 +591,68 @@ int32_t DateValue(const FixtureCase& fixture_case, int row) {
     return kDateValues[static_cast<size_t>(row) % count];
 }
 
+// Four complete blocks. Keep the block bases and following values in sync
+// with the Java fixture to test prediction after each reset.
+template <typename T>
+T SprintzWideFloatingValue(int row, T negative_nan, T payload_nan) {
+    const T values[] = {
+        -4.5,
+        -3.5,
+        -2.5,
+        -1.5,
+        0.5,
+        1.5,
+        2.5,
+        3.5,
+        4.5,
+        -1,
+        1,
+        -std::numeric_limits<T>::max(),
+        std::numeric_limits<T>::max(),
+        -std::numeric_limits<T>::denorm_min(),
+        std::numeric_limits<T>::denorm_min(),
+        -0.0,
+        0.0,
+        0.0,
+        negative_nan,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        payload_nan,
+        1,
+        -3,
+        2,
+        4,
+        -1,
+        1,
+        0,
+        2,
+    };
+    return values[static_cast<size_t>(row) %
+                  (sizeof(values) / sizeof(values[0]))];
+}
+
 float FloatValue(const FixtureCase& fixture_case, int row) {
     switch (fixture_case.profile) {
         case ValueProfile::RLE_OVERFLOW:
             return kRleOverflowFloatValues[RleOverflowIndex(row)];
         case ValueProfile::TS2DIFF:
         case ValueProfile::TS2DIFF_MPN0:
+        case ValueProfile::TS2DIFF_MPN2:
+        case ValueProfile::TS2DIFF_MPN5:
             return BitsToFloat(FloatBitsAt(kTs2DiffFloatBits, row));
         case ValueProfile::RUNS:
             return static_cast<float>((row / 256) % 4 - 1);
         case ValueProfile::SPRINTZ:
             return BitsToFloat(FloatBitsAt(kSprintzFloatBits, row));
+        case ValueProfile::SPRINTZ_WIDE:
+            return SprintzWideFloatingValue(row, BitsToFloat(0xffc00000U),
+                                            BitsToFloat(0x7fc00001U));
         default:
             return BitsToFloat(FloatBitsAt(kFloatBits, row));
     }
@@ -564,11 +664,17 @@ double DoubleValue(const FixtureCase& fixture_case, int row) {
             return kRleOverflowDoubleValues[RleOverflowIndex(row)];
         case ValueProfile::TS2DIFF:
         case ValueProfile::TS2DIFF_MPN0:
+        case ValueProfile::TS2DIFF_MPN2:
+        case ValueProfile::TS2DIFF_MPN5:
             return BitsToDouble(DoubleBitsAt(kTs2DiffDoubleBits, row));
         case ValueProfile::RUNS:
             return static_cast<double>((row / 256) % 4 - 1);
         case ValueProfile::SPRINTZ:
             return BitsToDouble(DoubleBitsAt(kSprintzDoubleBits, row));
+        case ValueProfile::SPRINTZ_WIDE:
+            return SprintzWideFloatingValue(
+                row, BitsToDouble(UINT64_C(0xfff8000000000000)),
+                BitsToDouble(UINT64_C(0x7ff8000000000001)));
         default:
             return BitsToDouble(DoubleBitsAt(kDoubleBits, row));
     }
@@ -608,9 +714,10 @@ float ExpectedFloatValue(const FixtureCase& fixture_case, int row) {
         if (value_overflows) {
             return value;
         }
-        return static_cast<float>(JavaRound(value)) / 1.0f;
+        return static_cast<float>(round_ties_up_to_int64(value));
     }
-    return static_cast<float>(JavaRound(scaled) / mpv);
+    return static_cast<float>(
+        static_cast<double>(round_ties_up_to_int64(scaled)) / mpv);
 }
 
 double ExpectedDoubleValue(const FixtureCase& fixture_case, int row) {
@@ -633,9 +740,9 @@ double ExpectedDoubleValue(const FixtureCase& fixture_case, int row) {
         if (value_overflows) {
             return value;
         }
-        return JavaRound(value) / 1.0;
+        return static_cast<double>(round_ties_up_to_int64(value));
     }
-    return JavaRound(scaled) / mpv;
+    return static_cast<double>(round_ties_up_to_int64(scaled)) / mpv;
 }
 
 // ---------------------------------------------------------------------------
@@ -711,10 +818,12 @@ bool ParseProfile(const std::string& value, ValueProfile& out) {
     std::string upper = Upper(value);
     static const ValueProfile kProfiles[] = {
         ValueProfile::DEFAULT,      ValueProfile::TS2DIFF,
-        ValueProfile::TS2DIFF_MPN0, ValueProfile::SPRINTZ,
-        ValueProfile::RLE_OVERFLOW, ValueProfile::RUNS,
-        ValueProfile::STRINGS,      ValueProfile::DICT_HIGH,
-        ValueProfile::BLOB,
+        ValueProfile::TS2DIFF_MPN0, ValueProfile::TS2DIFF_MPN2,
+        ValueProfile::TS2DIFF_MPN5, ValueProfile::SPRINTZ,
+        ValueProfile::SPRINTZ_WIDE, ValueProfile::RLE_OVERFLOW,
+        ValueProfile::RUNS,         ValueProfile::STRINGS,
+        ValueProfile::DICT_HIGH,    ValueProfile::BLOB,
+        ValueProfile::UNICODE_TAGS,
     };
     for (ValueProfile profile : kProfiles) {
         if (upper == ProfileName(profile)) {
@@ -1240,15 +1349,35 @@ std::string DeviceId(int device) {
     return std::string(kDevicePrefix) + std::to_string(device);
 }
 
+std::string TableTag(const FixtureCase& fixture_case, int device) {
+    if (fixture_case.profile != ValueProfile::UNICODE_TAGS) {
+        return DeviceId(device);
+    }
+    // The last two keys are in Java UTF-16 order, reversed in UTF-8.
+    if (device == fixture_case.devices - 2) return "\U0001F600";
+    if (device == fixture_case.devices - 1) return "\uFF21";
+    // Keep the ASCII prefix in lexical order even past device 9.
+    return DeviceId(1000 + device);
+}
+
+MeasurementSchema* CreateValueSchema(const FixtureCase& fixture_case) {
+    auto* schema =
+        new MeasurementSchema(kValueColumn, fixture_case.data_type,
+                              fixture_case.encoding, fixture_case.compression);
+    const char* precision = ExplicitMaxPointNumber(fixture_case.profile);
+    if (precision != nullptr) {
+        schema->props_["max_point_number"] = precision;
+    }
+    return schema;
+}
+
 TableSchema* CreateTableSchema(const FixtureCase& fixture_case) {
     std::vector<MeasurementSchema*> measurement_schemas;
     std::vector<ColumnCategory> column_categories;
     measurement_schemas.emplace_back(
         new MeasurementSchema(kTagColumn, STRING, PLAIN, UNCOMPRESSED));
     column_categories.emplace_back(ColumnCategory::TAG);
-    measurement_schemas.emplace_back(
-        new MeasurementSchema(kValueColumn, fixture_case.data_type,
-                              fixture_case.encoding, fixture_case.compression));
+    measurement_schemas.emplace_back(CreateValueSchema(fixture_case));
     column_categories.emplace_back(ColumnCategory::FIELD);
     if (fixture_case.null_pattern != NullPattern::NONE) {
         measurement_schemas.emplace_back(new MeasurementSchema(
@@ -1314,8 +1443,9 @@ Tablet CreateTablet(TableSchema* table_schema, const FixtureCase& fixture_case,
     uint32_t index = 0;
     for (int row = start; row < end; row++, index++) {
         EXPECT_EQ(E_OK, tablet.add_timestamp(index, TimeOf(fixture_case, row)));
-        EXPECT_EQ(E_OK, tablet.add_value(index, kTagColumn,
-                                         common::String(DeviceId(device))));
+        EXPECT_EQ(E_OK, tablet.add_value(
+                            index, kTagColumn,
+                            common::String(TableTag(fixture_case, device))));
         if (!IsNull(fixture_case, row)) {
             AddTabletValue(tablet, fixture_case, index, row);
         }
@@ -1413,9 +1543,7 @@ void WriteTreeFixture(const std::string& directory,
     TsFileTreeWriter writer(&write_file);
     for (int device = 0; device < fixture_case.devices; device++) {
         std::string device_id = DeviceId(device);
-        MeasurementSchema* value_schema = new MeasurementSchema(
-            kValueColumn, fixture_case.data_type, fixture_case.encoding,
-            fixture_case.compression);
+        MeasurementSchema* value_schema = CreateValueSchema(fixture_case);
         ASSERT_EQ(E_OK, writer.register_timeseries(device_id, value_schema));
         delete value_schema;
         if (fixture_case.null_pattern != NullPattern::NONE) {
@@ -1467,17 +1595,11 @@ void AssertOnWireCodec(const std::string& directory,
 
     std::vector<std::shared_ptr<IDeviceID>> devices;
     if (fixture_case.model == Model::TABLE) {
-        MetaIndexNode* table_root = nullptr;
-        ASSERT_EQ(E_OK, tsfile_meta->get_table_metaindex_node(kTableName,
-                                                              table_root));
-        ASSERT_NE(nullptr, table_root);
-        for (const std::shared_ptr<IMetaIndexEntry>& entry :
-             table_root->children_) {
-            std::shared_ptr<IDeviceID> device_id = entry->get_device_id();
-            if (device_id != nullptr) {
-                devices.push_back(device_id);
-            }
-        }
+        // Internal nodes contain only the first key of each subtree.
+        TsFileReader reader;
+        ASSERT_EQ(E_OK, reader.open(path));
+        ASSERT_EQ(E_OK, reader.get_all_devices(kTableName, devices));
+        ASSERT_EQ(E_OK, reader.close());
     } else {
         for (int device = 0; device < fixture_case.devices; device++) {
             devices.push_back(
@@ -1549,6 +1671,20 @@ std::string StringOf(const common::String* value) {
     return std::string(value->buf_, value->len_);
 }
 
+template <typename T, typename Bits>
+void ExpectFloatingValue(const FixtureCase& fixture_case, T expected, T actual,
+                         Bits bits) {
+    if (fixture_case.profile == ValueProfile::SPRINTZ_WIDE &&
+        std::isnan(expected)) {
+        // Java preserves the NaN base in its header; C++ writes a canonical
+        // NaN.
+        EXPECT_TRUE(bits(actual) == bits(expected) ||
+                    bits(actual) == bits(std::numeric_limits<T>::quiet_NaN()));
+    } else {
+        EXPECT_EQ(bits(expected), bits(actual));
+    }
+}
+
 // Verifies one value cell of a TableResultSet against the fixture's expected
 // value.  Primitive types use the direct buffer accessors (get_*_at), which
 // read straight from the column vector without materializing a RowRecord/Field
@@ -1574,12 +1710,14 @@ void ExpectTableValue(const FixtureCase& fixture_case, int row,
                       result_set->get_int64_at(3));
             break;
         case FLOAT:
-            EXPECT_EQ(FloatBits(ExpectedFloatValue(fixture_case, row)),
-                      FloatBits(result_set->get_float_at(3)));
+            ExpectFloatingValue(fixture_case,
+                                ExpectedFloatValue(fixture_case, row),
+                                result_set->get_float_at(3), FloatBits);
             break;
         case DOUBLE:
-            EXPECT_EQ(DoubleBits(ExpectedDoubleValue(fixture_case, row)),
-                      DoubleBits(result_set->get_double_at(3)));
+            ExpectFloatingValue(fixture_case,
+                                ExpectedDoubleValue(fixture_case, row),
+                                result_set->get_double_at(3), DoubleBits);
             break;
         case TEXT:
         case STRING:
@@ -1616,12 +1754,14 @@ void ExpectFieldValue(const FixtureCase& fixture_case, int row, Field* field) {
                       field->get_value<int64_t>());
             break;
         case FLOAT:
-            EXPECT_EQ(FloatBits(ExpectedFloatValue(fixture_case, row)),
-                      FloatBits(field->get_value<float>()));
+            ExpectFloatingValue(fixture_case,
+                                ExpectedFloatValue(fixture_case, row),
+                                field->get_value<float>(), FloatBits);
             break;
         case DOUBLE:
-            EXPECT_EQ(DoubleBits(ExpectedDoubleValue(fixture_case, row)),
-                      DoubleBits(field->get_value<double>()));
+            ExpectFloatingValue(fixture_case,
+                                ExpectedDoubleValue(fixture_case, row),
+                                field->get_value<double>(), DoubleBits);
             break;
         case TEXT:
         case STRING:
@@ -1666,6 +1806,21 @@ void ValidateTableRange(const std::string& directory,
     std::string path = JoinPath(directory, fixture_case.FileName());
     TsFileReader reader;
     ASSERT_EQ(E_OK, reader.open(path));
+    const char* precision = ExplicitMaxPointNumber(fixture_case.profile);
+    if (precision != nullptr || fixture_case.profile == ValueProfile::TS2DIFF) {
+        auto table = reader.get_table_schema(kTableName);
+        ASSERT_NE(nullptr, table);
+        int index = table->find_column_index(kValueColumn);
+        ASSERT_GE(index, 0);
+        const auto& props = table->get_measurement_schemas().at(index)->props_;
+        auto it = props.find("max_point_number");
+        if (precision == nullptr) {
+            EXPECT_EQ(props.end(), it);
+        } else {
+            ASSERT_NE(props.end(), it);
+            EXPECT_EQ(precision, it->second);
+        }
+    }
     std::vector<std::string> columns = {kTagColumn, kValueColumn};
     if (with_anchor) {
         columns.push_back(kAnchorColumn);
@@ -1712,7 +1867,7 @@ void ValidateTableRange(const std::string& directory,
         if (!tag_verified) {
             common::String* tag = owned_result->get_value<common::String*>(2);
             ASSERT_NE(nullptr, tag);
-            EXPECT_EQ(DeviceId(device), StringOf(tag));
+            EXPECT_EQ(TableTag(fixture_case, device), StringOf(tag));
             tag_verified = true;
         }
 
@@ -1740,6 +1895,36 @@ void ValidateTableRange(const std::string& directory,
     EXPECT_EQ(fixture_case.devices, device);
     EXPECT_EQ(fixture_case.devices * range_len, total_rows);
     owned_result.reset();
+    ASSERT_EQ(E_OK, reader.close());
+}
+
+// A full scan alone does not exercise the single-TAG equality fast path.
+void ValidateUnicodeTagLookups(const std::string& directory,
+                               const FixtureCase& fixture_case) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(JoinPath(directory, fixture_case.FileName())));
+    for (const char* tag : {"\U0001F600", "\uFF21", "\U0001F601"}) {
+        SCOPED_TRACE(tag);
+        auto filter = Expression::compare(kTagColumn, Expression::CompareOp::EQ,
+                                          Expression::Literal::string(tag));
+        ResultSet* raw = nullptr;
+        ASSERT_EQ(E_OK,
+                  reader.queryByRow(kTableName, {kTagColumn, kValueColumn}, 0,
+                                    -1, raw, filter.get()));
+        std::unique_ptr<ResultSet> rows(raw);
+        ASSERT_NE(nullptr, rows);
+        int count = 0;
+        bool next = false;
+        for (;;) {
+            ASSERT_EQ(E_OK, rows->next(next));
+            if (!next) break;
+            ASSERT_LT(count, fixture_case.row_count);
+            EXPECT_EQ(tag, StringOf(rows->get_value<common::String*>(2)));
+            ExpectTableValue(fixture_case, count++, rows.get());
+        }
+        EXPECT_EQ(std::string(tag) == "\U0001F601" ? 0 : fixture_case.row_count,
+                  count);
+    }
     ASSERT_EQ(E_OK, reader.close());
 }
 
@@ -1806,6 +1991,10 @@ void ValidateTreeRange(const std::string& directory,
 void ValidateFixture(const std::string& directory,
                      const FixtureCase& fixture_case) {
     SCOPED_TRACE(fixture_case.Describe());
+    if (fixture_case.profile == ValueProfile::UNICODE_TAGS) {
+        ASSERT_NO_FATAL_FAILURE(
+            ValidateUnicodeTagLookups(directory, fixture_case));
+    }
     for (const Range& range : QueryRanges(fixture_case)) {
         if (fixture_case.model == Model::TABLE) {
             ValidateTableRange(directory, fixture_case, range, false);

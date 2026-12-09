@@ -22,7 +22,9 @@
 #include <chrono>
 #include <iomanip>
 #include <map>
+#include <new>
 #include <set>
+#include <unordered_set>
 
 #include "chunk_writer.h"
 #include "common/config/config.h"
@@ -85,6 +87,7 @@ TsFileWriter::TsFileWriter()
 TsFileWriter::~TsFileWriter() { destroy(); }
 
 void TsFileWriter::destroy() {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (write_file_created_ && write_file_ != nullptr) {
         delete write_file_;
         write_file_ = nullptr;
@@ -118,6 +121,7 @@ void TsFileWriter::destroy() {
 }
 
 int TsFileWriter::init(RandomAccessWriteFile* write_file) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (write_file == nullptr) {
         return E_INVALID_ARG;
     } else if (!write_file->is_opened()) {
@@ -152,6 +156,7 @@ int TsFileWriter::init(RandomAccessWriteFile* write_file) {
 // All new MeasurementSchemaGroup/MeasurementSchema are freed in destroy().
 // -----------------------------------------------------------------------------
 int TsFileWriter::init(std::unique_ptr<RandomAccessWriteFile> write_file) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (!write_file || !write_file->is_opened()) {
         return E_INVALID_ARG;
     }
@@ -177,6 +182,7 @@ int TsFileWriter::init(std::unique_ptr<RandomAccessWriteFile> write_file) {
 }
 
 int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (rw == nullptr || !rw->can_write()) {
         return E_INVALID_ARG;
     }
@@ -212,8 +218,7 @@ int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
             group = it->second;
         } else {
             group = new MeasurementSchemaGroup;
-            group->is_aligned_ =
-                rw->is_device_aligned(device_id->get_table_name());
+            group->is_aligned_ = rw->is_device_aligned(device_id);
             schemas_.insert(std::make_pair(device_id, group));
         }
 
@@ -224,13 +229,18 @@ int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
             if (cm == nullptr) {
                 continue;
             }
-            // Track the highest end_time across recovered chunks so that
-            // appending writes can refuse out-of-order timestamps.
-            if (cm->statistic_ != nullptr && cm->statistic_->count_ > 0) {
-                group->last_time_ =
-                    std::max(group->last_time_, cm->statistic_->end_time_);
-            }
             std::string mname = cm->measurement_name_.to_std_string();
+            if (cm->statistic_ != nullptr && cm->statistic_->count_ > 0) {
+                const int64_t end_time = cm->statistic_->end_time_;
+                if (group->is_aligned_) {
+                    group->update_last_time(end_time);
+                } else {
+                    auto entry = group->recovered_series_end_times_
+                                     .emplace(mname, end_time)
+                                     .first;
+                    entry->second = std::max(entry->second, end_time);
+                }
+            }
             if (mname.empty()) {
                 continue;
             }
@@ -258,11 +268,13 @@ int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
 }
 
 void TsFileWriter::set_generate_table_schema(bool generate_table_schema) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     io_writer_->set_generate_table_schema(generate_table_schema);
 }
 
 int TsFileWriter::register_table(
     const std::shared_ptr<TableSchema>& table_schema) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (!table_schema) return E_INVALID_ARG;
 
     // Empty table name or column name is not allowed.
@@ -295,6 +307,7 @@ int TsFileWriter::register_table(
 }
 
 int TsFileWriter::open(const std::string& file_path, int flags, mode_t mode) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (write_file_ != nullptr || io_writer_ != nullptr) {
         return E_ALREADY_EXIST;
     }
@@ -322,14 +335,17 @@ int TsFileWriter::open(const std::string& file_path, int flags, mode_t mode) {
 }
 
 int TsFileWriter::open(const std::string& file_path) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     return open(file_path, O_RDWR | O_CREAT | O_TRUNC, 0666);
 }
 
 int TsFileWriter::register_aligned_timeseries(
     const std::string& device_id, const MeasurementSchema& measurement_schema) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     MeasurementSchema* ms = new MeasurementSchema(
         measurement_schema.measurement_name_, measurement_schema.data_type_,
         measurement_schema.encoding_, measurement_schema.compression_type_);
+    ms->props_ = measurement_schema.props_;
     int ret = register_aligned_timeseries(device_id,
                                           std::vector<MeasurementSchema*>{ms});
     if (ret != E_OK) {
@@ -341,6 +357,7 @@ int TsFileWriter::register_aligned_timeseries(
 int TsFileWriter::register_aligned_timeseries(
     const std::string& device_id,
     const std::vector<MeasurementSchema*>& measurement_schemas) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     std::shared_ptr<IDeviceID> id =
         std::make_shared<StringArrayDeviceID>(device_id);
     // Fix the complete aligned schema at the first registration, like Java.
@@ -376,9 +393,11 @@ int TsFileWriter::register_aligned_timeseries(
 
 int TsFileWriter::register_timeseries(
     const std::string& device_id, const MeasurementSchema& measurement_schema) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     MeasurementSchema* ms = new MeasurementSchema(
         measurement_schema.measurement_name_, measurement_schema.data_type_,
         measurement_schema.encoding_, measurement_schema.compression_type_);
+    ms->props_ = measurement_schema.props_;
     int ret = register_timeseries(device_id, ms);
     if (ret != E_OK) {
         delete ms;
@@ -388,6 +407,7 @@ int TsFileWriter::register_timeseries(
 
 int TsFileWriter::register_timeseries(const std::string& device_path,
                                       MeasurementSchema* measurement_schema) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (measurement_schema == nullptr) {
         return E_INVALID_ARG;
     }
@@ -421,6 +441,7 @@ int TsFileWriter::register_timeseries(const std::string& device_path,
 int TsFileWriter::register_timeseries(
     const std::string& device_id,
     const std::vector<MeasurementSchema*>& measurement_schema_vec) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     int ret = E_OK;
     auto it = measurement_schema_vec.begin();
     for (; it != measurement_schema_vec.end();
@@ -525,6 +546,7 @@ int TsFileWriter::do_check_and_prepare_tablet(Tablet& tablet) {
 
 std::shared_ptr<TableSchema> TsFileWriter::get_table_schema(
     const std::string& table_name) const {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     auto& schema_map = io_writer_->get_schema()->table_schema_map_;
     auto it = schema_map.find(table_name);
     if (it == schema_map.end()) return nullptr;
@@ -558,10 +580,17 @@ int TsFileWriter::do_check_schema(
             MeasurementSchema* ms = ms_iter->second;
             if (IS_NULL(ms->chunk_writer_)) {
                 ms->chunk_writer_ = new ChunkWriter;
-                ret = ms->chunk_writer_->init(ms->measurement_name_,
-                                              ms->data_type_, ms->encoding_,
-                                              ms->compression_type_);
+                ret = ms->chunk_writer_->init(*ms);
                 if (IS_SUCC(ret)) {
+                    if (enforce_recovered_last_time_order_) {
+                        auto& ends = device_schema->recovered_series_end_times_;
+                        auto it = ends.find(ms->measurement_name_);
+                        if (it != ends.end()) {
+                            ms->chunk_writer_->last_timestamp_ = it->second;
+                            ms->chunk_writer_->has_last_timestamp_ = true;
+                            ends.erase(it);
+                        }
+                    }
                     chunk_writers.push_back(ms->chunk_writer_);
                 } else {
                     for (size_t chunk_writer_idx = 0;
@@ -588,13 +617,11 @@ int TsFileWriter::ensure_aligned_value_chunk_writer(
     if (measurement_schema->value_chunk_writer_ != nullptr) {
         return E_OK;
     }
-    ValueChunkWriter* value_chunk_writer = new ValueChunkWriter;
+    ValueChunkWriter* value_chunk_writer = new (std::nothrow) ValueChunkWriter;
     if (IS_NULL(value_chunk_writer)) {
         return E_OOM;
     }
-    int ret = value_chunk_writer->init(
-        measurement_schema->measurement_name_, measurement_schema->data_type_,
-        measurement_schema->encoding_, measurement_schema->compression_type_);
+    int ret = value_chunk_writer->init(*measurement_schema);
     if (RET_FAIL(ret)) {
         delete value_chunk_writer;
         return (ret == E_OOM) ? ret : common::E_INVALID_ARG;
@@ -719,9 +746,7 @@ int TsFileWriter::do_check_schema_table(
             MeasurementSchema* ms = ms_iter->second;
             if (IS_NULL(ms->value_chunk_writer_)) {
                 ms->value_chunk_writer_ = new ValueChunkWriter;
-                ret = ms->value_chunk_writer_->init(
-                    ms->measurement_name_, ms->data_type_, ms->encoding_,
-                    ms->compression_type_);
+                ret = ms->value_chunk_writer_->init(*ms);
                 if (IS_SUCC(ret)) {
                     value_chunk_writers.push_back(ms->value_chunk_writer_);
                 } else {
@@ -745,6 +770,7 @@ int TsFileWriter::do_check_schema_table(
 }
 
 int64_t TsFileWriter::calculate_mem_size_for_all_group() {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     int64_t mem_total_size = 0;
     DeviceSchemasMapIter device_iter;
     for (device_iter = schemas_.begin(); device_iter != schemas_.end();
@@ -781,6 +807,7 @@ int64_t TsFileWriter::calculate_mem_size_for_all_group() {
 }
 
 int64_t TsFileWriter::calculate_meta_mem_size() const {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     return io_writer_->get_meta_size();
 }
 
@@ -789,6 +816,7 @@ int64_t TsFileWriter::calculate_meta_mem_size() const {
  * them to given OutputStream.
  */
 int TsFileWriter::check_memory_size_and_may_flush_chunks() {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     int ret = E_OK;
     if (record_count_since_last_flush_ >= record_count_for_next_mem_check_) {
         // chunk-writer memory drops to ~0 after flush, but chunk metadata
@@ -816,7 +844,8 @@ bool TsFileWriter::recovered_last_time_order_violated(
         return false;
     }
     auto schema_it = schemas_.find(device_id);
-    if (schema_it == schemas_.end() || schema_it->second == nullptr) {
+    if (schema_it == schemas_.end() || schema_it->second == nullptr ||
+        !schema_it->second->has_last_time_) {
         return false;
     }
     return common::g_config_value_.allow_non_decreasing_timestamps_
@@ -825,15 +854,16 @@ bool TsFileWriter::recovered_last_time_order_violated(
 }
 
 int TsFileWriter::write_record(const TsRecord& record) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
+    std::unordered_set<std::string> measurements;
+    for (const auto& point : record.points_) {
+        if (!measurements.insert(point.measurement_name_).second) {
+            return E_INVALID_ARG;
+        }
+    }
     int ret = E_OK;
     auto device_id = std::make_shared<StringArrayDeviceID>(record.device_id_);
-    // After recovery, refuse writes whose timestamp would land at or before
-    // any already-flushed chunk's end_time for this device.
-    if (recovered_last_time_order_violated(device_id, record.timestamp_)) {
-        return E_OUT_OF_ORDER;
-    }
-    // std::vector<ChunkWriter*> chunk_writers;
     SimpleVector<ChunkWriter*> chunk_writers;
     SimpleVector<common::TSDataType> data_types;
     MeasurementNamesFromRecord mnames_getter(record);
@@ -843,6 +873,15 @@ int TsFileWriter::write_record(const TsRecord& record) {
     }
 
     ASSERT(chunk_writers.size() == record.points_.size());
+    for (uint32_t c = 0; c < chunk_writers.size(); ++c) {
+        ChunkWriter* writer = chunk_writers[c];
+        if (writer == nullptr) continue;
+        if (writer->has_last_timestamp_ &&
+            TimePageWriter::is_out_of_order(record.timestamp_,
+                                            writer->last_timestamp_)) {
+            return E_OUT_OF_ORDER;
+        }
+    }
     for (uint32_t c = 0; c < chunk_writers.size(); c++) {
         ChunkWriter* chunk_writer = chunk_writers[c];
         if (IS_NULL(chunk_writer)) {
@@ -853,20 +892,20 @@ int TsFileWriter::write_record(const TsRecord& record) {
                     record.points_[c]);
     }
 
-    if (enforce_recovered_last_time_order_) {
-        auto schema_it = schemas_.find(device_id);
-        if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->last_time_ =
-                std::max(schema_it->second->last_time_, record.timestamp_);
-        }
-    }
     record_count_since_last_flush_++;
     ret = check_memory_size_and_may_flush_chunks();
     return ret;
 }
 
 int TsFileWriter::write_record_aligned(const TsRecord& record) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
+    std::unordered_set<std::string> measurements;
+    for (const auto& point : record.points_) {
+        if (!measurements.insert(point.measurement_name_).second) {
+            return E_INVALID_ARG;
+        }
+    }
     int ret = E_OK;
     auto device_id = std::make_shared<StringArrayDeviceID>(record.device_id_);
     if (recovered_last_time_order_violated(device_id, record.timestamp_)) {
@@ -889,13 +928,6 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
         return E_DEVICE_NOT_EXIST;
     }
     MeasurementSchemaGroup* device_schema = dev_it->second;
-    // Index of the point that carries each measurement of this row.  A
-    // duplicate point for the same measurement keeps the last one, so that
-    // every value column advances exactly one row per timestamp.
-    std::map<std::string, uint32_t> row_point_index;
-    for (uint32_t c = 0; c < record.points_.size(); c++) {
-        row_point_index[record.points_[c].measurement_name_] = c;
-    }
     // A record may only carry a subset of the device's measurements. The
     // measurements it does not mention still have to advance one row (as a
     // NULL) so that every value column's not-null bitmap stays aligned with
@@ -912,7 +944,7 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
     MeasurementSchemaMap& msm = device_schema->measurement_schema_map_;
     for (MeasurementSchemaMapIter ms_iter = msm.begin(); ms_iter != msm.end();
          ms_iter++) {
-        if (row_point_index.find(ms_iter->first) != row_point_index.end()) {
+        if (measurements.find(ms_iter->first) != measurements.end()) {
             continue;
         }
         MeasurementSchema* ms = ms_iter->second;
@@ -940,14 +972,8 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
         if (IS_NULL(value_chunk_writer)) {
             continue;
         }
-        const DataPoint& point = record.points_[c];
-        if (row_point_index[point.measurement_name_] != c) {
-            // Duplicate point for this measurement: skipped, the last one is
-            // written below (one row per column per timestamp).
-            continue;
-        }
         if (RET_FAIL(write_point_aligned(value_chunk_writer, record.timestamp_,
-                                         data_types[c], point))) {
+                                         data_types[c], record.points_[c]))) {
             // Time wrote the row but at least one value column failed
             // mid-record; the per-column row counts no longer agree.
             // Mark the writer unrecoverable so flush/close refuses to
@@ -972,8 +998,7 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
     if (enforce_recovered_last_time_order_) {
         auto schema_it = schemas_.find(device_id);
         if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->last_time_ =
-                std::max(schema_it->second->last_time_, record.timestamp_);
+            schema_it->second->update_last_time(record.timestamp_);
         }
     }
     return ret;
@@ -1082,6 +1107,7 @@ int TsFileWriter::write_point_aligned(ValueChunkWriter* value_chunk_writer,
 }
 
 int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = E_OK;
     auto device_id =
@@ -1216,15 +1242,15 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
         tablet.timestamps_ != nullptr) {
         auto schema_it = schemas_.find(device_id);
         if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->last_time_ =
-                std::max(schema_it->second->last_time_,
-                         tablet.timestamps_[total_rows - 1]);
+            schema_it->second->update_last_time(
+                tablet.timestamps_[total_rows - 1]);
         }
     }
     return ret;
 }
 
 int TsFileWriter::write_tablet(const Tablet& tablet) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = E_OK;
     auto device_id =
@@ -1233,8 +1259,10 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
     // and would let uninitialized timestamps/values past the live range leak
     // into the chunk.
     const uint32_t total_rows = tablet.get_cur_row_size();
-    if (total_rows > 0 && tablet.timestamps_ != nullptr &&
-        recovered_last_time_order_violated(device_id, tablet.timestamps_[0])) {
+    if (tablet.err_code_ != E_OK) return tablet.err_code_;
+    if (total_rows > tablet.max_row_num_) return E_OUT_OF_RANGE;
+    if (total_rows > 0 && tablet.timestamps_ == nullptr) return E_INVALID_ARG;
+    if (!TimePageWriter::is_batch_in_order(tablet.timestamps_, total_rows)) {
         return E_OUT_OF_ORDER;
     }
     SimpleVector<ChunkWriter*> chunk_writers;
@@ -1245,6 +1273,7 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
         return ret;
     }
     ASSERT(data_types.size() == tablet.get_column_count());
+    ASSERT(chunk_writers.size() == tablet.get_column_count());
     for (uint32_t c = 0; c < data_types.size(); c++) {
         if (data_types[c] == common::NULL_TYPE) {
             continue;
@@ -1252,8 +1281,18 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
         if (data_types[c] != tablet.schema_vec_->at(c).data_type_) {
             return E_TYPE_NOT_MATCH;
         }
+        ChunkWriter* writer = chunk_writers[c];
+        BitMap& nulls = tablet.bitmaps_[c];
+        uint32_t first = 0;
+        while (first < total_rows && nulls.test(first)) ++first;
+        if (first == total_rows) continue;
+        const int64_t first_time = tablet.timestamps_[first];
+        if (writer->has_last_timestamp_ &&
+            TimePageWriter::is_out_of_order(first_time,
+                                            writer->last_timestamp_)) {
+            return E_OUT_OF_ORDER;
+        }
     }
-    ASSERT(chunk_writers.size() == tablet.get_column_count());
     uint32_t columns_written = 0;
     for (uint32_t c = 0; c < chunk_writers.size(); c++) {
         ChunkWriter* chunk_writer = chunk_writers[c];
@@ -1272,21 +1311,13 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
         columns_written++;
     }
 
-    if (enforce_recovered_last_time_order_ && total_rows > 0 &&
-        tablet.timestamps_ != nullptr) {
-        auto schema_it = schemas_.find(device_id);
-        if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->last_time_ =
-                std::max(schema_it->second->last_time_,
-                         tablet.timestamps_[total_rows - 1]);
-        }
-    }
     record_count_since_last_flush_ += total_rows;
     ret = check_memory_size_and_may_flush_chunks();
     return ret;
 }
 
 int TsFileWriter::write_tree(const Tablet& tablet) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     auto device_id =
         std::make_shared<StringArrayDeviceID>(tablet.insert_target_name_);
     if (schemas_.find(device_id) != schemas_.end()) {
@@ -1300,6 +1331,7 @@ int TsFileWriter::write_tree(const Tablet& tablet) {
 }
 
 int TsFileWriter::write_tree(const TsRecord& record) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     auto device_id = std::make_shared<StringArrayDeviceID>(record.device_id_);
     if (schemas_.find(device_id) != schemas_.end()) {
         auto schema = schemas_[device_id];
@@ -1312,6 +1344,7 @@ int TsFileWriter::write_tree(const TsRecord& record) {
 }
 
 int TsFileWriter::write_table(Tablet& tablet) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = E_OK;
     if (io_writer_->get_schema()->table_schema_map_.find(
@@ -1324,6 +1357,13 @@ int TsFileWriter::write_table(Tablet& tablet) {
         return ret;
     }
 
+    if (tablet.get_cur_row_size() > tablet.max_row_num_) {
+        return E_OUT_OF_RANGE;
+    }
+    if (table_aligned_ && tablet.get_cur_row_size() != 0 &&
+        !tablet.timestamps_) {
+        return E_INVALID_ARG;
+    }
     auto device_id_end_index_pairs = split_tablet_by_device(tablet);
 
     if (table_aligned_) {
@@ -1336,10 +1376,11 @@ int TsFileWriter::write_table(Tablet& tablet) {
             uint32_t ei;
         };
         struct DeviceWriteCtx {
-            TimeChunkWriter* tcw;
+            std::shared_ptr<IDeviceID> device_id;
+            TimeChunkWriter* tcw = nullptr;
             std::vector<ValueTask> value_tasks;
             std::vector<SegmentRange> segments;
-            uint32_t initial_page_points;
+            uint32_t initial_page_points = 0;
         };
 
         const uint32_t page_max_points =
@@ -1348,95 +1389,102 @@ int TsFileWriter::write_table(Tablet& tablet) {
         std::vector<DeviceWriteCtx> device_ctxs;
         std::map<std::shared_ptr<IDeviceID>, size_t, IDeviceIDComparator>
             device_ctx_index;
-        int start_idx = 0;
-        for (auto& pair : device_id_end_index_pairs) {
-            auto device_id = pair.first;
-            int end_idx = pair.second;
-            if (end_idx == 0) continue;
+        // Keep the ranges in input order for each device. Validate every
+        // range before preparing writers, which can seal existing pages.
+        const int64_t* times = tablet.timestamps_;
+        uint32_t start = 0;
+        for (const auto& pair : device_id_end_index_pairs) {
+            const uint32_t end = pair.second;
+            if (end == 0) continue;
+            const auto& device_id = pair.first;
+            const auto index =
+                device_ctx_index.emplace(device_id, device_ctxs.size());
+            if (index.second) {
+                device_ctxs.emplace_back();
+                device_ctxs.back().device_id = device_id;
+                auto schema_it = schemas_.find(device_id);
+                if (schema_it != schemas_.end() && schema_it->second) {
+                    const auto* group = schema_it->second;
+                    auto* chunk = group->time_chunk_writer_;
+                    if ((group->has_last_time_ &&
+                         TimePageWriter::is_out_of_order(times[start],
+                                                         group->last_time_)) ||
+                        (chunk && chunk->hasData() &&
+                         TimePageWriter::is_out_of_order(
+                             times[start], chunk->get_last_time()))) {
+                        return E_OUT_OF_ORDER;
+                    }
+                }
+            }
 
-            const uint32_t si = static_cast<uint32_t>(start_idx);
-            const uint32_t ei = static_cast<uint32_t>(end_idx);
-            // Recovery: refuse any segment whose first timestamp would land
-            // at or before a flushed chunk's end_time for this device. This
-            // mirrors the per-record / per-tablet check on the tree path.
-            if (tablet.timestamps_ && ei > si &&
-                recovered_last_time_order_violated(device_id,
-                                                   tablet.timestamps_[si])) {
+            auto& segments = device_ctxs[index.first->second].segments;
+            if ((!segments.empty() &&
+                 TimePageWriter::is_out_of_order(
+                     times[start], times[segments.back().ei - 1])) ||
+                !TimePageWriter::is_batch_in_order(times + start,
+                                                   end - start)) {
                 return E_OUT_OF_ORDER;
             }
-            auto idx_it = device_ctx_index.find(device_id);
-            if (idx_it == device_ctx_index.end()) {
-                SimpleVector<ValueChunkWriter*> value_chunk_writers;
-                TimeChunkWriter* time_chunk_writer = nullptr;
-                if (RET_FAIL(do_check_schema_table(device_id, tablet,
-                                                   time_chunk_writer,
-                                                   value_chunk_writers))) {
-                    return ret;
-                }
+            segments.push_back({start, end});
+            start = end;
+        }
 
-                // device_ctx_index tracks devices seen in *this* tablet, but
-                // do_check_schema_table returns the device's persistent chunk
-                // writer, which may already hold points from earlier
-                // tablets/records in the same un-flushed chunk group — so
-                // time_cur_points can be > 0 even on first sight in this
-                // tablet.
-                uint32_t time_cur_points = time_chunk_writer->get_point_numer();
-                if (time_cur_points >= page_max_points) {
-                    // Seal the time page first, then every value page in
-                    // lockstep.  Any failure leaves columns at different
-                    // page boundaries and the chunk group can no longer be
-                    // sealed coherently — mark the writer unrecoverable.
-                    if (time_chunk_writer->has_current_page_data()) {
-                        if (RET_FAIL(time_chunk_writer->seal_current_page())) {
+        for (auto& ctx : device_ctxs) {
+            SimpleVector<ValueChunkWriter*> value_chunk_writers;
+            TimeChunkWriter* time_chunk_writer = nullptr;
+            if (RET_FAIL(do_check_schema_table(ctx.device_id, tablet,
+                                               time_chunk_writer,
+                                               value_chunk_writers))) {
+                return ret;
+            }
+
+            // Earlier tablets may have left a partially filled page.
+            uint32_t time_cur_points = time_chunk_writer->get_point_numer();
+            if (time_cur_points >= page_max_points) {
+                // Seal the time page first, then every value page in
+                // lockstep.  Any failure leaves columns at different
+                // page boundaries and the chunk group can no longer be
+                // sealed coherently — mark the writer unrecoverable.
+                if (time_chunk_writer->has_current_page_data()) {
+                    if (RET_FAIL(time_chunk_writer->seal_current_page())) {
+                        unrecoverable_ = true;
+                        return ret;
+                    }
+                }
+                for (uint32_t k = 0; k < value_chunk_writers.size(); k++) {
+                    if (!IS_NULL(value_chunk_writers[k]) &&
+                        value_chunk_writers[k]->has_current_page_data()) {
+                        if (RET_FAIL(
+                                value_chunk_writers[k]->seal_current_page())) {
                             unrecoverable_ = true;
                             return ret;
                         }
                     }
-                    for (uint32_t k = 0; k < value_chunk_writers.size(); k++) {
-                        if (!IS_NULL(value_chunk_writers[k]) &&
-                            value_chunk_writers[k]->has_current_page_data()) {
-                            if (RET_FAIL(value_chunk_writers[k]
-                                             ->seal_current_page())) {
-                                unrecoverable_ = true;
-                                return ret;
-                            }
-                        }
-                    }
-                    time_cur_points = 0;
                 }
-
-                DeviceWriteCtx ctx;
-                ctx.tcw = time_chunk_writer;
-                ctx.initial_page_points = time_cur_points;
-                uint32_t field_col_count = 0;
-                for (uint32_t i = 0; i < tablet.get_column_count(); ++i) {
-                    if (tablet.column_categories_[i] ==
-                        common::ColumnCategory::FIELD) {
-                        ValueChunkWriter* vcw =
-                            value_chunk_writers[field_col_count];
-                        if (!IS_NULL(vcw)) {
-                            ctx.value_tasks.push_back({vcw, i});
-                        }
-                        field_col_count++;
-                    }
-                }
-                device_ctxs.push_back(std::move(ctx));
-                idx_it = device_ctx_index
-                             .insert(std::make_pair(device_id,
-                                                    device_ctxs.size() - 1))
-                             .first;
+                time_cur_points = 0;
             }
 
-            device_ctxs[idx_it->second].segments.push_back({si, ei});
-            start_idx = end_idx;
+            ctx.tcw = time_chunk_writer;
+            ctx.initial_page_points = time_cur_points;
+            uint32_t field_col_count = 0;
+            for (uint32_t i = 0; i < tablet.get_column_count(); ++i) {
+                if (tablet.column_categories_[i] ==
+                    common::ColumnCategory::FIELD) {
+                    ValueChunkWriter* vcw =
+                        value_chunk_writers[field_col_count];
+                    if (!IS_NULL(vcw)) {
+                        ctx.value_tasks.push_back({vcw, i});
+                    }
+                    field_col_count++;
+                }
+            }
         }
 
         auto write_time_segments =
-            [this, &tablet, page_max_points](
-                TimeChunkWriter* tcw, const std::vector<SegmentRange>& segments,
-                uint32_t initial_page_points) -> int {
+            [times, page_max_points](TimeChunkWriter* tcw,
+                                     const std::vector<SegmentRange>& segments,
+                                     uint32_t initial_page_points) -> int {
             int r = E_OK;
-            tcw->set_enable_page_seal_if_full(false);
             // The caller seals and resets time_cur_points to 0 once it reaches
             // page_max_points, so initial_page_points is always in
             // [0, page_max_points): >0 means a partial page (room is the
@@ -1452,23 +1500,20 @@ int TsFileWriter::write_table(Tablet& tablet) {
                 while (seg_pos < segment.ei) {
                     uint32_t batch =
                         std::min(page_remaining, segment.ei - seg_pos);
-                    if ((r = time_write_column_batch(
-                             tcw, tablet, seg_pos, seg_pos + batch)) != E_OK) {
-                        tcw->set_enable_page_seal_if_full(true);
+                    if ((r = tcw->write_ordered_page_batch(times + seg_pos,
+                                                           batch)) != E_OK) {
                         return r;
                     }
                     seg_pos += batch;
                     page_remaining -= batch;
                     if (page_remaining == 0) {
                         if ((r = tcw->seal_current_page()) != E_OK) {
-                            tcw->set_enable_page_seal_if_full(true);
                             return r;
                         }
                         page_remaining = page_max_points;
                     }
                 }
             }
-            tcw->set_enable_page_seal_if_full(true);
             return r;
         };
 
@@ -1560,9 +1605,11 @@ int TsFileWriter::write_table(Tablet& tablet) {
             for (auto& ctx : device_ctxs) {
                 if (RET_FAIL(write_time_segments(ctx.tcw, ctx.segments,
                                                  ctx.initial_page_points))) {
-                    // Time wrote partial rows before failing; value columns
-                    // still hold the prior count.  Same column-alignment
-                    // hazard as the parallel path.
+                    // Time may have partially written before failing (e.g. an
+                    // encoder or allocation error); the value columns then lag
+                    // the time column, so the aligned chunk group can no
+                    // longer be sealed coherently.  Out-of-order input is
+                    // already rejected by the up-front check above.
                     unrecoverable_ = true;
                     return ret;
                 }
@@ -1659,9 +1706,8 @@ int TsFileWriter::write_table(Tablet& tablet) {
                 auto schema_it = schemas_.find(pair.first);
                 if (schema_it != schemas_.end() &&
                     schema_it->second != nullptr) {
-                    schema_it->second->last_time_ =
-                        std::max(schema_it->second->last_time_,
-                                 tablet.timestamps_[end_idx - 1]);
+                    schema_it->second->update_last_time(
+                        tablet.timestamps_[end_idx - 1]);
                 }
             }
             update_start = end_idx;
@@ -1964,6 +2010,7 @@ int TsFileWriter::value_write_column_batch(ValueChunkWriter* value_chunk_writer,
 
 // TODO make sure ret is meaningful to SDK user
 int TsFileWriter::flush() {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = E_OK;
     if (!start_file_done_) {
@@ -2102,6 +2149,13 @@ int TsFileWriter::flush_chunk_group(MeasurementSchemaGroup* chunk_group,
     if (chunk_group->is_aligned_) {
         TimeChunkWriter*& time_chunk_writer = chunk_group->time_chunk_writer_;
         ChunkHeader chunk_header = time_chunk_writer->get_chunk_header();
+        // Retain the device's last accepted timestamp across the flush so
+        // the next write's up-front order check can still compare against
+        // data that has already been flushed (the chunk writer is reset
+        // below).
+        if (time_chunk_writer->hasData()) {
+            chunk_group->update_last_time(time_chunk_writer->get_last_time());
+        }
         FLUSH_CHUNK(time_chunk_writer, io_writer_,
                     chunk_header.measurement_name_, chunk_header.data_type_,
                     chunk_header.encoding_type_, chunk_header.compression_type_,
@@ -2135,6 +2189,7 @@ int TsFileWriter::flush_chunk_group(MeasurementSchemaGroup* chunk_group,
 }
 
 int TsFileWriter::close() {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = flush();
     if (ret != E_OK) {
@@ -2146,6 +2201,7 @@ int TsFileWriter::close() {
 int TsFileWriter::add_tsfile_property(const std::string& key,
                                       const uint8_t* value,
                                       uint32_t value_len) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (io_writer_ == nullptr) {
         return E_FILE_WRITE_ERR;
     }
@@ -2154,6 +2210,7 @@ int TsFileWriter::add_tsfile_property(const std::string& key,
 
 int TsFileWriter::add_tsfile_property(const std::string& key,
                                       const std::vector<uint8_t>& value) {
+    std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (io_writer_ == nullptr) {
         return E_FILE_WRITE_ERR;
     }

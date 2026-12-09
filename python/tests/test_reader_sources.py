@@ -23,7 +23,9 @@ import io
 import os
 import subprocess
 import sys
+import threading
 import weakref
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from typing import Optional
 
@@ -62,6 +64,25 @@ class TrackingBytesIO(io.BytesIO):
     def close(self):
         self.close_calls += 1
         super().close()
+
+
+@pytest.fixture
+def uncached_sources():
+    """Run the test with the block cache disabled.
+
+    The failure-injection tests in this file assert that source-level read
+    errors surface at specific calls. A block already served from the cache
+    legitimately never reaches the source, so these tests exercise the
+    uncached path; the cache-hit path is covered by the block-cache tests.
+    """
+    from tsfile import get_tsfile_config, set_tsfile_config
+
+    original = get_tsfile_config()["read_cache_enabled_"]
+    set_tsfile_config({"read_cache_enabled_": False})
+    try:
+        yield
+    finally:
+        set_tsfile_config({"read_cache_enabled_": original})
 
 
 def collect_table_rows(source):
@@ -305,7 +326,9 @@ def test_source_read_error_during_open_preserves_cursor():
     assert source.close_calls == 0
 
 
-def test_source_read_error_during_query_preserves_cursor_and_source():
+def test_source_read_error_during_query_preserves_cursor_and_source(
+    uncached_sources,
+):
     path = RESOURCES / "simple_table_t1.tsfile"
 
     class FailingBytesIO(TrackingBytesIO):
@@ -334,7 +357,9 @@ def test_source_read_error_during_query_preserves_cursor_and_source():
 
 @pytest.mark.parametrize("measurements", [["temperature"], ["temperature", "status"]])
 @pytest.mark.parametrize("stage", ["initial_block", "next_block"])
-def test_tree_query_propagates_data_block_read_errors(tmp_path, measurements, stage):
+def test_tree_query_propagates_data_block_read_errors(
+    tmp_path, measurements, stage, uncached_sources
+):
     class FailingBytesIO(TrackingBytesIO):
         read_calls = 0
         fail_at = None
@@ -415,7 +440,7 @@ def test_tree_query_propagates_data_block_read_errors(tmp_path, measurements, st
         "get_timeseries_metadata",
     ],
 )
-def test_metadata_read_failure_is_not_an_empty_result(method):
+def test_metadata_read_failure_is_not_an_empty_result(method, uncached_sources):
     class FailingBytesIO(TrackingBytesIO):
         fail_reads = False
         failed = False
@@ -440,7 +465,103 @@ def test_metadata_read_failure_is_not_an_empty_result(method):
     assert source.close_calls == 0
 
 
-def test_device_index_read_failure_does_not_return_partial_devices(tmp_path):
+def test_large_unsigned_file_cache_block_setting(device_index_file):
+    from tsfile import get_tsfile_config, set_tsfile_config
+
+    data = device_index_file.read_bytes()
+    assert 4096 < len(data) < 64 << 20
+    source = TrackingBytesIO(data)
+    options = {
+        "read_cache_block_size_": 1 << 31,
+        "read_cache_capacity_": 64 << 20,
+        "read_cache_enabled_": True,
+    }
+    saved = {key: get_tsfile_config()[key] for key in options}
+    try:
+        set_tsfile_config(options)
+        with TsFileReader(source) as reader:
+            assert len(reader.get_all_devices()) == 513
+    finally:
+        set_tsfile_config(saved)
+    assert source.read_sizes == [len(data)]
+
+
+def test_reader_close_waits_for_query_registration():
+    entered = threading.Event()
+    resume = threading.Event()
+    closing = threading.Event()
+
+    class Column(str):
+        def lower(self):
+            entered.set()
+            assert resume.wait(10)
+            return super().lower()
+
+    path = RESOURCES / "simple_table_t1.tsfile"
+    with TsFileReader(path) as reader, TsFileReader(path) as other:
+
+        def close():
+            closing.set()
+            reader.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            query = pool.submit(reader.query_table, "test", [Column("s2")])
+            try:
+                assert entered.wait(10)
+                closed = pool.submit(close)
+                assert closing.wait(10)
+                assert other.get_all_devices()
+                with pytest.raises(TimeoutError):
+                    closed.result(timeout=0.1)
+            finally:
+                resume.set()
+            result = query.result(timeout=10)
+            closed.result(timeout=10)
+        assert not result.get_result_set_valid()
+        assert not reader.get_active_query_result()
+
+
+def test_concurrent_file_object_device_reads_complete(device_index_file):
+    # Bound the entire interpreter: a timeout inside a worker cannot fire
+    # when another thread holds the GIL while waiting on the same cache block.
+    script = """
+import io
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tsfile import TsFileReader, set_tsfile_config
+
+class SlowFile(io.BytesIO):
+    def read(self, size):
+        time.sleep(0.01)
+        return super().read(size)
+
+set_tsfile_config({"read_cache_enabled_": True, "read_cache_block_size_": 4096,
+                   "read_cache_capacity_": 4096})
+with TsFileReader(SlowFile(Path(sys.argv[1]).read_bytes())) as reader:
+    reader.get_all_table_schemas()
+    start = threading.Barrier(2)
+    def devices():
+        start.wait()
+        return [d.path for d in reader.get_all_devices()]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [pool.submit(devices) for _ in range(2)]
+        assert first.result() == second.result()
+        assert len(first.result()) == 513
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(device_index_file)],
+        cwd=Path(__file__).parents[1],
+        check=True,
+        timeout=30,
+    )
+
+
+def test_device_index_read_failure_does_not_return_partial_devices(
+    device_index_file, uncached_sources
+):
     class FailingBytesIO(TrackingBytesIO):
         fail_index_reads = False
         index_reads = 0
@@ -454,16 +575,7 @@ def test_device_index_read_failure_does_not_return_partial_devices(tmp_path):
                     raise OSError("device index read failed")
             return super().read(size)
 
-    # More than two default index nodes (256 children each), so a failure in
-    # the second node must not be hidden by a successful read of the third.
-    path = tmp_path / "device_index.tsfile"
-    with TsFileWriter(str(path)) as writer:
-        for index in range(513):
-            device = f"root.sg.d{index:04d}"
-            writer.register_timeseries(device, TimeseriesSchema("s", TSDataType.INT64))
-            writer.write_row_record(
-                RowRecord(device, 0, [Field("s", index, TSDataType.INT64)])
-            )
+    path = device_index_file
     source = FailingBytesIO(path.read_bytes())
     source.seek(17)
     with TsFileReader(source) as reader:
@@ -492,7 +604,14 @@ def test_device_index_read_failure_does_not_return_partial_devices(tmp_path):
 @pytest.mark.parametrize("short_read", [False, True])
 @pytest.mark.parametrize("persistent", [False, True])
 def test_table_queries_propagate_every_read_failure(
-    method, columns, offset, tag_kind, batch_size, short_read, persistent
+    method,
+    columns,
+    offset,
+    tag_kind,
+    batch_size,
+    short_read,
+    persistent,
+    uncached_sources,
 ):
     class FailingBytesIO(TrackingBytesIO):
         read_calls = 0
@@ -572,3 +691,51 @@ def test_table_queries_propagate_every_read_failure(
         assert source.tell() == 17
         assert not source.closed
         assert source.close_calls == 0
+
+
+def _run_table_query(reader):
+    result = reader.query_table("test", ["s0", "s2"])
+    try:
+        rows = []
+        while result.next():
+            rows.append(tuple(result.get_value_by_index(i) for i in range(1, 4)))
+        return rows
+    finally:
+        result.close()
+
+
+def test_file_object_repeated_query_is_served_from_block_cache():
+    """The second identical query must not issue new reads on the source."""
+    path = RESOURCES / "simple_table_t1.tsfile"
+    source = TrackingBytesIO(path.read_bytes())
+    with TsFileReader(source) as reader:
+        first = _run_table_query(reader)
+        assert first
+        reads_after_first = len(source.read_sizes)
+        second = _run_table_query(reader)
+    assert second == first
+    assert len(source.read_sizes) == reads_after_first
+
+
+def test_file_object_block_cache_can_be_disabled():
+    from tsfile import get_tsfile_config, set_tsfile_config
+
+    path = RESOURCES / "simple_table_t1.tsfile"
+    expected = collect_table_rows(str(path))
+
+    original = get_tsfile_config()["read_cache_enabled_"]
+    try:
+        set_tsfile_config({"read_cache_enabled_": False})
+        uncached_source = TrackingBytesIO(path.read_bytes())
+        assert collect_table_rows(uncached_source) == expected
+        uncached_reads = len(uncached_source.read_sizes)
+
+        set_tsfile_config({"read_cache_enabled_": True})
+        cached_source = TrackingBytesIO(path.read_bytes())
+        assert collect_table_rows(cached_source) == expected
+        cached_reads = len(cached_source.read_sizes)
+    finally:
+        set_tsfile_config({"read_cache_enabled_": original})
+
+    assert uncached_reads > 0
+    assert cached_reads < uncached_reads

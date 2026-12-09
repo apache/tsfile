@@ -101,7 +101,7 @@ struct MeasurementSchema {
                        compression_type_, out))) {
         }
         if (ret == common::E_OK) {
-            if (RET_FAIL(common::SerializationUtil::write_ui32(props_.size(),
+            if (RET_SUCC(common::SerializationUtil::write_ui32(props_.size(),
                                                                out))) {
                 for (const auto& prop : props_) {
                     if (RET_FAIL(common::SerializationUtil::write_str(
@@ -173,8 +173,18 @@ struct MeasurementSchemaGroup {
     // measurement_name -> MeasurementSchema
     MeasurementSchemaMap measurement_schema_map_;
     bool is_aligned_ = false;
+    bool has_last_time_ = false;
     TimeChunkWriter* time_chunk_writer_ = nullptr;
     int64_t last_time_ = INT64_MIN;
+
+    // Transferred to each non-aligned chunk writer on its first use after
+    // recovery.
+    std::map<std::string, int64_t> recovered_series_end_times_;
+
+    void update_last_time(int64_t timestamp) {
+        last_time_ = std::max(last_time_, timestamp);
+        has_last_time_ = true;
+    }
 
     ~MeasurementSchemaGroup() {
         if (time_chunk_writer_ != nullptr) {

@@ -33,7 +33,7 @@
 
 namespace storage {
 
-// Decoder for the Java FloatEncoder RLE layout; see FloatRLEEncoder.
+// Decode the floating-point RLE page layout described in FloatRLEEncoder.
 class FloatRLEDecoder : public Decoder {
    public:
     FloatRLEDecoder() { reset(); }
@@ -114,8 +114,8 @@ class FloatRLEDecoder : public Decoder {
         if (page_meta_parsed_) {
             return common::E_OK;
         }
-        ts2diff_java_detail::PageMeta meta;
-        int ret = ts2diff_java_detail::read_page_meta(in, meta);
+        float_page_detail::PageMeta meta;
+        int ret = float_page_detail::read_page_meta(in, meta);
         if (RET_FAIL(ret)) {
             return ret;
         }
@@ -132,12 +132,12 @@ class FloatRLEDecoder : public Decoder {
 
     float value_at(int32_t value_int) const {
         if (!raw_bm_.empty() &&
-            ts2diff_java_detail::bitmap_marked(raw_bm_, page_pos_)) {
+            float_page_detail::bitmap_marked(raw_bm_, page_pos_)) {
             return common::int_to_float(value_int);
         }
         const bool use_scaled =
             scaled_bm_.empty() ||
-            ts2diff_java_detail::bitmap_marked(scaled_bm_, page_pos_);
+            float_page_detail::bitmap_marked(scaled_bm_, page_pos_);
         const double divisor = use_scaled ? max_point_value_ : 1.0;
         return static_cast<float>(static_cast<double>(value_int) / divisor);
     }
@@ -229,8 +229,8 @@ class DoubleRLEDecoder : public Decoder {
         if (page_meta_parsed_) {
             return common::E_OK;
         }
-        ts2diff_java_detail::PageMeta meta;
-        int ret = ts2diff_java_detail::read_page_meta(in, meta);
+        float_page_detail::PageMeta meta;
+        int ret = float_page_detail::read_page_meta(in, meta);
         if (RET_FAIL(ret)) {
             return ret;
         }
@@ -247,12 +247,12 @@ class DoubleRLEDecoder : public Decoder {
 
     double value_at(int64_t value_long) const {
         if (!raw_bm_.empty() &&
-            ts2diff_java_detail::bitmap_marked(raw_bm_, page_pos_)) {
+            float_page_detail::bitmap_marked(raw_bm_, page_pos_)) {
             return common::long_to_double(value_long);
         }
         const bool use_scaled =
             scaled_bm_.empty() ||
-            ts2diff_java_detail::bitmap_marked(scaled_bm_, page_pos_);
+            float_page_detail::bitmap_marked(scaled_bm_, page_pos_);
         const double divisor = use_scaled ? max_point_value_ : 1.0;
         return static_cast<double>(value_long) / divisor;
     }

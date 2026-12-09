@@ -93,8 +93,7 @@ public class FloatSprintzDecoder extends SprintzDecoder {
   @Override
   protected void recalculate() {
     for (int i = 0; i < Block_size; i++) {
-      if (convertBuffer[i] % 2 == 0) convertBuffer[i] = -convertBuffer[i] / 2;
-      else convertBuffer[i] = (convertBuffer[i] + 1) / 2;
+      convertBuffer[i] = decodeResidual(convertBuffer[i]);
     }
     if (predictScheme.equals("delta")) {
       convertBuffer[0] = convertBuffer[0] + Float.floatToIntBits(preValue);

@@ -19,7 +19,7 @@ name: tsfile
 description: >-
   Work with the current Apache TsFile SDKs, tools, and file format. Use for
   Java, Python, C++, or C reads and writes; Python DataFrame and Arrow batches;
-  Java CSV/Parquet/Arrow import; file properties; TAG filters; query-by-row and
+  Java CSV/Parquet/Arrow import; file properties; TAG and FIELD filters; query-by-row and
   metadata APIs; C++ incomplete-writer recovery and append; static/shared C++
   builds; parallel and TsBlock writes; encoding/compression factories; schema
   design; performance; and cross-language integration. Route operations
@@ -69,7 +69,7 @@ Read only the files required by the current task:
 - Python DataFrame datasets, persistent indexes, resource limits, pandas
   conversion, and Arrow batch I/O:
   `references/dataframe-arrow.md`
-- File-level properties, timestamp-policy metadata, and Table-model TAG
+- File-level properties, timestamp-policy metadata, and Table-model TAG and FIELD
   filters across bindings:
   `references/properties-filters.md`
 - C++ static/shared and installed SDK linking, plus parallel read/write
@@ -112,7 +112,7 @@ or language bindings.
   persistent indexes and resource limits, PyArrow `Table`/`RecordBatch`, or
   Arrow C Data batch paths.
 - Use `references/properties-filters.md` for binary file properties or
-  Table-model TAG predicate construction and composition.
+  Table-model TAG and FIELD predicate construction and composition.
 - Use `references/cpp-build-write.md` for C++ library linkage or read/write
   concurrency. Configure the current source APIs; do not emit legacy aliases.
 - Use `references/encoding-compression.md` before naming a factory or claiming

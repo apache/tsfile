@@ -48,7 +48,7 @@ static constexpr int DOUBLE_MANTISSA_BITS = 52;
 static constexpr int ENCODER_DECIMAL_MAX_COUNT = 10;
 static constexpr int DECODER_DECIMAL_MAX_COUNT = 15;
 
-static constexpr uint64_t JAVA_CANONICAL_DOUBLE_NAN =
+static constexpr uint64_t CANONICAL_DOUBLE_NAN_BITS =
     UINT64_C(0x7ff8000000000000);
 
 static constexpr int64_t POWERS_10[DECODER_DECIMAL_MAX_COUNT] = {
@@ -81,9 +81,9 @@ FORCE_INLINE uint64_t double_to_raw_bits(double value) {
     return static_cast<uint64_t>(common::double_to_long(value));
 }
 
-FORCE_INLINE uint64_t java_double_to_long_bits(double value) {
+FORCE_INLINE uint64_t double_to_canonical_bits(double value) {
     if (value != value) {
-        return JAVA_CANONICAL_DOUBLE_NAN;
+        return CANONICAL_DOUBLE_NAN_BITS;
     }
     return double_to_raw_bits(value);
 }
@@ -92,52 +92,11 @@ FORCE_INLINE double long_bits_to_double(uint64_t bits) {
     return common::long_to_double(static_cast<int64_t>(bits));
 }
 
-FORCE_INLINE int64_t java_double_to_long(double value) {
-    if (value != value) {
-        return 0;
-    }
-    const double upper = ldexp(1.0, 63);
-    const double lower = -ldexp(1.0, 63);
-    if (value >= upper) {
-        return std::numeric_limits<int64_t>::max();
-    }
-    if (value <= lower) {
-        return std::numeric_limits<int64_t>::min();
-    }
-    return static_cast<int64_t>(value);
-}
-
-FORCE_INLINE int64_t java_math_round(double value) {
-    // Exact translation of Java's Math.round(double) (round half up), matching
-    // java_round_to_long in ts2diff_encoder.h.  A literal floor(value + 0.5)
-    // is not equivalent once |value| >= 2^52, where value + 0.5 rounds back to
-    // value and a value just below a half-integer boundary rounds the wrong
-    // way; Java computes the result from the IEEE bits instead.
-    if (value != value) {  // NaN
-        return 0;
-    }
-    const uint64_t bits = double_to_raw_bits(value);
-    const uint64_t kExpMask = UINT64_C(0x7FF0000000000000);
-    const uint64_t kSignifMask = UINT64_C(0x000FFFFFFFFFFFFF);
-    const uint64_t kSignBit = UINT64_C(0x8000000000000000);
-    const int64_t biased_exp = static_cast<int64_t>((bits & kExpMask) >> 52);
-    const int64_t shift = (53 - 2 + 1023) - biased_exp;
-    if ((shift & -64) == 0) {  // 0 <= shift < 64
-        int64_t r =
-            static_cast<int64_t>((bits & kSignifMask) | (kSignifMask + 1));
-        if ((bits & kSignBit) != 0) {
-            r = -r;
-        }
-        return ((r >> shift) + 1) >> 1;
-    }
-    return java_double_to_long(value);
-}
-
-FORCE_INLINE uint64_t add_as_java_long(int64_t left, int64_t right) {
+FORCE_INLINE uint64_t wrapping_add64(int64_t left, int64_t right) {
     return static_cast<uint64_t>(left) + static_cast<uint64_t>(right);
 }
 
-FORCE_INLINE uint64_t sub_as_java_long(int64_t left, int64_t right) {
+FORCE_INLINE uint64_t wrapping_sub64(int64_t left, int64_t right) {
     return static_cast<uint64_t>(left) - static_cast<uint64_t>(right);
 }
 
@@ -230,14 +189,14 @@ class CamelEncoder : public Encoder {
         } else if (RET_FAIL(compress_value(value))) {
             return ret;
         }
-        previous_value_ = camel_detail::java_double_to_long_bits(value);
+        previous_value_ = camel_detail::double_to_canonical_bits(value);
         return common::E_OK;
     }
 
     int write_first(uint64_t value) {
         is_first_ = false;
-        stored_val_ = camel_detail::java_double_to_long(
-            camel_detail::long_bits_to_double(value));
+        stored_val_ =
+            saturating_trunc_to_int64(camel_detail::long_bits_to_double(value));
         return bit_writer_.write_bits(value, camel_detail::BITS_FOR_FIRST_VALUE,
                                       bit_buffer_);
     }
@@ -245,7 +204,7 @@ class CamelEncoder : public Encoder {
     int compress_value(double value) {
         int ret = common::E_OK;
         int sign_bit =
-            static_cast<int>((camel_detail::java_double_to_long_bits(value) >>
+            static_cast<int>((camel_detail::double_to_canonical_bits(value) >>
                               (camel_detail::DOUBLE_TOTAL_BITS - 1)) &
                              1U);
         if (RET_FAIL(bit_writer_.write_bits(static_cast<uint64_t>(sign_bit),
@@ -266,7 +225,7 @@ class CamelEncoder : public Encoder {
             return encode_gorilla(value);
         }
 
-        int64_t integer_part = camel_detail::java_double_to_long(value);
+        int64_t integer_part = saturating_trunc_to_int64(value);
         int num_digits = 1;
         int64_t abs_int = integer_part < 0 ? -integer_part : integer_part;
         while (abs_int >= 10) {
@@ -276,9 +235,8 @@ class CamelEncoder : public Encoder {
 
         double factor = 1;
         int decimal_count = 0;
-        while (fabs(value * factor -
-                    static_cast<double>(
-                        camel_detail::java_math_round(value * factor))) > 0) {
+        while (fabs(value * factor - static_cast<double>(round_ties_up_to_int64(
+                                         value * factor))) > 0) {
             factor *= 10.0;
             ++decimal_count;
             if (num_digits + decimal_count >
@@ -293,9 +251,8 @@ class CamelEncoder : public Encoder {
         if (decimal_count + num_digits <=
             camel_detail::ENCODER_DECIMAL_MAX_COUNT) {
             int64_t pow = camel_detail::POWERS_10[decimal_count - 1];
-            int64_t decimal_value = camel_detail::java_math_round(
-                                        value * static_cast<double>(pow)) %
-                                    pow;
+            int64_t decimal_value =
+                round_ties_up_to_int64(value * static_cast<double>(pow)) % pow;
             if (RET_FAIL(bit_writer_.write_bits(1, camel_detail::BITS_FOR_TYPE,
                                                 bit_buffer_))) {
                 return ret;
@@ -317,7 +274,7 @@ class CamelEncoder : public Encoder {
 
     int compress_integer_value(int64_t value) {
         int64_t diff = static_cast<int64_t>(
-            camel_detail::sub_as_java_long(value, stored_val_));
+            camel_detail::wrapping_sub64(value, stored_val_));
         stored_val_ = value;
         return write_var_long(diff);
     }
@@ -343,11 +300,11 @@ class CamelEncoder : public Encoder {
 
             int64_t pow = camel_detail::POWERS_10[decimal_count - 1];
             uint64_t xor_value =
-                camel_detail::java_double_to_long_bits(
+                camel_detail::double_to_canonical_bits(
                     static_cast<double>(decimal_value) /
                         static_cast<double>(pow) +
                     1) ^
-                camel_detail::java_double_to_long_bits(
+                camel_detail::double_to_canonical_bits(
                     static_cast<double>(m) / static_cast<double>(pow) + 1);
             if (RET_FAIL(bit_writer_.write_bits(
                     xor_value >>
@@ -384,7 +341,7 @@ class CamelEncoder : public Encoder {
 
     int encode_gorilla(double value) {
         int ret = common::E_OK;
-        uint64_t curr = camel_detail::java_double_to_long_bits(value);
+        uint64_t curr = camel_detail::double_to_canonical_bits(value);
         if (is_first_) {
             if (RET_FAIL(bit_writer_.write_bits(
                     curr, camel_detail::BITS_FOR_FIRST_VALUE, bit_buffer_))) {

@@ -112,27 +112,19 @@ class TsFileReader {
               const std::vector<std::string>& columns_names, int64_t start_time,
               int64_t end_time, ResultSet*& result_set, int batch_size = -1);
 
-    /**
-     * @brief query the tsfile by the table name, columns names, start time
-     * and end time, tag filter. this method is used to query the tsfile by the
-     * table model.
-     *
-     * @param [in] table_name the table name
-     * @param [in] columns_names the columns names
-     * @param [in] start_time the start time
-     * @param [in] end_time the end time
-     * @param [in] tag_filter the tag filter
-     * @param [out] result_set the result set
-     */
+    // Each expression may be null. The result owns its query-time bindings.
+    // The caller owns both expressions. Each query binds the referenced TAG
+    // and FIELD names to this table and owns the resulting filters.
     int query(const std::string& table_name,
-              const std::vector<std::string>& columns_names, int64_t start_time,
-              int64_t end_time, ResultSet*& result_set, Filter* tag_filter,
-              int batch_size = 0);
-
+              const std::vector<std::string>& columns, int64_t start_time,
+              int64_t end_time, ResultSet*& result_set,
+              const Expression* tag_filter,
+              const Expression* field_filter = nullptr, int batch_size = 0);
     int query(const std::string& table_name,
-              const std::vector<std::string>& columns_names, int64_t start_time,
+              const std::vector<std::string>& columns, int64_t start_time,
               int64_t end_time, int offset, int limit, ResultSet*& result_set,
-              Filter* tag_filter = nullptr, int batch_size = 0);
+              const Expression* tag_filter = nullptr,
+              const Expression* field_filter = nullptr, int batch_size = 0);
 
     /**
      * @brief Query tree-model time series by row with offset and limit.
@@ -153,13 +145,32 @@ class TsFileReader {
         const FileGeneration& generation, const PreparedLocator& locator,
         const std::shared_ptr<PreparedSeries>& aligned_time_owner,
         std::shared_ptr<PreparedSeries>& prepared);
+    /**
+     * @brief Resolve one table column selected by @p tag_filter into a reusable
+     * prepared series.
+     *
+     * The device lookup and timeseries-index parse happen once; repeated
+     * `query_prepared()` calls then skip both. The filter must match exactly
+     * one device, otherwise E_NOT_SUPPORT is returned so that callers can fall
+     * back to the regular table query path.
+     *
+     * @param [in] table_name the table name
+     * @param [in] column_name the measurement (field) column name
+     * @param [in] tag_filter the device tag filter; nullptr means no filter
+     * @param [out] prepared the prepared series
+     */
+    int prepare_table_series(const std::string& table_name,
+                             const std::string& column_name,
+                             const Expression* tag_filter,
+                             std::shared_ptr<PreparedSeries>& prepared);
     int query_prepared(const std::shared_ptr<PreparedSeries>& prepared,
                        int64_t start_time, int64_t end_time, int offset,
-                       int limit, ResultSet*& result_set);
+                       int limit, ResultSet*& result_set,
+                       uint32_t block_rows = 0);
     int query_prepared_multi(
         const std::vector<std::shared_ptr<PreparedSeries>>& prepared,
         int64_t start_time, int64_t end_time, int offset, int limit,
-        ResultSet*& result_set);
+        ResultSet*& result_set, uint32_t block_rows = 0);
 
     /**
      * @brief Query table-model data by row with offset/limit pushdown.
@@ -179,9 +190,11 @@ class TsFileReader {
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int queryByRow(const std::string& table_name,
-                   const std::vector<std::string>& column_names, int offset,
+                   const std::vector<std::string>& columns, int offset,
                    int limit, ResultSet*& result_set,
-                   Filter* tag_filter = nullptr, int batch_size = 0);
+                   const Expression* tag_filter = nullptr,
+                   const Expression* field_filter = nullptr,
+                   int batch_size = 0);
 
     int query_table_on_tree(const std::vector<std::string>& measurement_names,
                             int64_t star_time, int64_t end_time,
@@ -327,7 +340,12 @@ class TsFileReader {
    private:
     int open_source(std::unique_ptr<RandomAccessReadFile> read_file,
                     unsigned char file_version);
-    int ensure_table_query_executor(int batch_size);
+    TableQueryExecutor& table_query_executor();
+    int query_table(const std::string& table_name,
+                    const std::vector<std::string>& columns,
+                    TimeFilter::Ptr time_filter, int offset, int limit,
+                    ResultSet*& result_set, const Expression* tag_filter,
+                    const Expression* field_filter, int batch_size);
     int get_timeseries_metadata_impl(
         std::shared_ptr<IDeviceID> device_id,
         std::vector<std::shared_ptr<ITimeseriesIndex>>& result);
@@ -337,11 +355,11 @@ class TsFileReader {
     std::unique_ptr<storage::RandomAccessReadFile> read_file_;
     storage::TsFileExecutor* tsfile_executor_;
     storage::TableQueryExecutor* table_query_executor_;
-    int table_query_executor_batch_size_ = -1;
     unsigned char file_version_ = 0;
     common::PageArena tsfile_reader_meta_pa_;
     // Test-only hook for the unbounded-arena-growth regression check.
     friend class TsFileReaderMetaArenaTest;
+    friend class TableQueryTestReader;
 };
 
 }  // namespace storage

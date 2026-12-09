@@ -184,3 +184,64 @@ with fsspec.open("s3://bucket/example.tsfile", "rb") as source:
 文件对象必须提供 `seek()`、`tell()` 和带明确长度的二进制 `read(size)`。
 该对象仍由调用方管理：`TsFileReader` 会在使用期间保持其存活、恢复其游标位置，
 但不会关闭它。本地 `FileReadBackend` 配置不适用于文件对象。
+
+## 表查询表达式
+
+用 `col()` 构造 `Expression` 时无需打开文件。`query_table` 和 `query_table_by_row`
+在查询时绑定列名，使用 `tag_filter` 选择设备，使用 `field_filter` 筛选行。
+过滤列可以不出现在返回列中。按行查询的偏移量和行数限制只计算匹配的行。
+
+```python
+from tsfile import TsFileReader, col, tag_eq
+
+device = col("device") == "dev_a"  # 等价于 tag_eq("device", "dev_a")
+values = col("value").between(10, 20) & col("quality").is_not_null()
+with TsFileReader("data.tsfile") as reader:
+    with reader.query_table(
+        "sensors", ["value"], tag_filter=device, field_filter=values
+    ) as result:
+        while result.next():
+            print(result.get_value_by_index(1), result.get_value_by_index(2))
+```
+
+用括号包住比较条件，再用 `&`、`|` 和 `~` 组合。判断空值用 `is_null()` 或
+`is_not_null()`。`between()` 包含两个端点。`regexp()` 和 `not_regexp()` 仅适用于 TAG，按 UTF-8 字节匹配。
+例如，`^.$` 可以匹配 `A`。要匹配单个 `西`，可以用 `^西$`。
+原来的 `tag_eq` 等 `tag_*` 函数也返回表达式，可以与新写法组合。
+`tag_filter, batch_size` 的位置保持不变，建议用关键字传入 `field_filter`。
+
+布尔列也要显式比较，例如 `(col("active") == True) & (col("value") > 4)`。
+把列或表达式直接当作 Python 真值使用会抛出 `TypeError`。
+表达式最多 512 层，单个叶子节点算一层。
+
+查询开始时，读取器会检查 FIELD 条件中的数值，包括范围的两个端点。
+涉及整数的转换必须精确。INT32 列接受 `1.0`，遇到 `1.5`、NaN 或越界值时
+会抛出 `TypeMismatchError`。FLOAT 和 DOUBLE 之间允许正常舍入，因此 FLOAT
+列可以与 `0.1` 比较。有限值溢出为无穷大时会报错。
+Python 数值字面量接受 `int`、`float` 和 NumPy 的整数、浮点标量。整数必须在
+INT64 范围内，NumPy 扩展精度浮点数必须能用 DOUBLE 精确表示。传入 `Fraction`
+或 `Decimal` 会在构造表达式时抛出 `TypeError`，包括 `Fraction(1, 2)`。
+
+## 重复点查
+
+批量查询未指定 FIELD 条件且 TAG 条件只命中一个设备时，会在 reader 上缓存已解析的字段列。
+对同一 (表, tag 过滤条件, 列组合) 的重复查询不再重新解析设备与 timeseries 索引；
+单列走 `query_prepared`，多列走 `query_prepared_multi`。缓存是按
+`TSFILE_QUERY_CACHE_SIZE` 限制的 LRU（默认 `1024`，`0` 关闭），查询结果不变。
+同时选择 TAG 列、行模式查询、以及过滤命中 0 个或多个设备的情况保持原路径；
+列数达到 16 个及以上的宽投影同样走原路径。
+
+```python
+reader = TsFileReader("data.tsfile")
+for start, end in windows:
+    with reader.query_table(
+        "sensors", ["value"], start, end,
+        tag_filter=tag_eq("device", "dev_a"), batch_size=4096,
+    ) as result:
+        ...
+```
+
+需要显式控制时，`reader.prepare_table_series(table, column, tag_filter)`
+只解析一列并返回句柄，可配合 `reader.query_prepared(...)` 使用；
+`reader.query_prepared_multi([...])` 用于多列对齐读取。过滤条件必须只命中
+一个设备，否则自动缓存会退回普通查询路径。

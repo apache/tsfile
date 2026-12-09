@@ -72,12 +72,7 @@ public class IntSprintzEncoder extends SprintzEncoder {
       throw new TsFileEncodingException(
           Messages.get("error.encoding.sprintz_encoder_unsupported_predict_method"));
     }
-    if (pred <= 0) {
-      pred = -2 * pred;
-    } else {
-      pred = 2 * pred - 1; // TODO:overflow
-    }
-    return pred;
+    return encodeResidual(pred);
   }
 
   @Override
@@ -117,7 +112,8 @@ public class IntSprintzEncoder extends SprintzEncoder {
       int size = values.size();
       size |= (1 << 7);
       ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(size, out, 1);
-      IntRleEncoder encoder = new IntRleEncoder();
+      // The remaining values are known at flush, so reserve their reference slots up front.
+      IntRleEncoder encoder = new IntRleEncoder(values.size());
       for (int val : values) {
         encoder.encode(val, out);
       }

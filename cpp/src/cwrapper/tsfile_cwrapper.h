@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/stat.h>
 
@@ -292,7 +293,8 @@ typedef void* Tablet;
 typedef void* TsRecord;
 
 typedef void* ResultSet;
-typedef void* TagFilterHandle;
+typedef void* ExpressionHandle;
+typedef ExpressionHandle TagFilterHandle;
 typedef void* PreparedSeriesHandle;
 
 typedef struct TsFilePreparedLocator {
@@ -843,6 +845,15 @@ PreparedSeriesHandle tsfile_reader_prepare_series_with_time_owner(
 void tsfile_prepared_series_free(PreparedSeriesHandle prepared);
 
 /**
+ * Resolve one table column selected by a tag filter into a reusable series.
+ * The filter must match exactly one device; otherwise E_NOT_SUPPORT is
+ * returned and the caller should fall back to the regular table query.
+ */
+PreparedSeriesHandle tsfile_reader_prepare_table_series(
+    TsFileReader reader, const char* table_name, const char* column_name,
+    TagFilterHandle tag_filter, ERRNO* err_code);
+
+/**
  * Query a prepared series without traversing the TsFile footer index.
  * An inverted time range succeeds with an empty result set.
  */
@@ -852,6 +863,17 @@ ResultSet tsfile_reader_query_prepared(TsFileReader reader,
                                        int offset, int limit, ERRNO* err_code);
 
 /**
+ * Same as tsfile_reader_query_prepared, with an explicit TsBlock row
+ * capacity. block_rows == 0 keeps the default capacity.
+ */
+ResultSet tsfile_reader_query_prepared_ex(TsFileReader reader,
+                                          PreparedSeriesHandle prepared,
+                                          Timestamp start_time,
+                                          Timestamp end_time, int offset,
+                                          int limit, uint32_t block_rows,
+                                          ERRNO* err_code);
+
+/**
  * Query multiple aligned prepared value columns sharing one time axis.
  * An inverted time range succeeds with an empty result set.
  */
@@ -859,6 +881,15 @@ ResultSet tsfile_reader_query_prepared_multi(
     TsFileReader reader, const PreparedSeriesHandle* prepared,
     uint32_t prepared_count, Timestamp start_time, Timestamp end_time,
     int offset, int limit, ERRNO* err_code);
+
+/**
+ * Same as tsfile_reader_query_prepared_multi, with an explicit TsBlock row
+ * capacity. block_rows == 0 keeps the default capacity.
+ */
+ResultSet tsfile_reader_query_prepared_multi_ex(
+    TsFileReader reader, const PreparedSeriesHandle* prepared,
+    uint32_t prepared_count, Timestamp start_time, Timestamp end_time,
+    int offset, int limit, uint32_t block_rows, ERRNO* err_code);
 
 /**
  * @brief Queries time series data from a specific table within time range.
@@ -1198,23 +1229,95 @@ DeviceSchema* tsfile_reader_get_all_timeseries_schemas(TsFileReader reader,
 ERRNO tsfile_reader_get_all_timeseries_schemas_checked(
     TsFileReader reader, DeviceSchema** out_schemas, uint32_t* out_size);
 
-// ---------- Tag Filter API ----------
+// ---------- Table expressions ----------
+
+#define TSFILE_MAX_EXPRESSION_DEPTH 512
+
+typedef enum {
+    TS_OPERATOR_EQ = 0,
+    TS_OPERATOR_NEQ = 1,
+    TS_OPERATOR_LT = 2,
+    TS_OPERATOR_LTEQ = 3,
+    TS_OPERATOR_GT = 4,
+    TS_OPERATOR_GTEQ = 5,
+    TS_OPERATOR_REGEXP = 6,
+    TS_OPERATOR_NOT_REGEXP = 7,
+    TS_OPERATOR_IS_NULL = 8,
+    TS_OPERATOR_IS_NOT_NULL = 9,
+} ExpressionOp;
+
+typedef union {
+    bool boolean;
+    int64_t integer;
+    double real;
+    const char* string;
+} ExpressionValue;
+
+/** BOOLEAN, INT64, DOUBLE or STRING. UTF-8 strings use an explicit byte count.
+ */
+typedef struct {
+    TSDataType type;
+    ExpressionValue value;
+    size_t string_length;
+} ExpressionLiteral;
 
 /**
- * @brief Tag filter comparison operators.
+ * Create an unbound expression. Names and string bytes are copied. Pass NULL
+ * for the value of IS_NULL and IS_NOT_NULL. REGEXP requires a string TAG.
+ * A malformed REGEXP or NOT_REGEXP pattern returns RET_INVALID_ARG.
+ * On failure *out is NULL. Free successful expressions with
+ * tsfile_expression_free.
  */
-typedef enum {
-    TAG_FILTER_EQ = 0,
-    TAG_FILTER_NEQ = 1,
-    TAG_FILTER_LT = 2,
-    TAG_FILTER_LTEQ = 3,
-    TAG_FILTER_GT = 4,
-    TAG_FILTER_GTEQ = 5,
-    TAG_FILTER_REGEXP = 6,
-    TAG_FILTER_NOT_REGEXP = 7,
-    TAG_FILTER_IS_NULL = 8,
-    TAG_FILTER_IS_NOT_NULL = 9,
-} TagFilterOp;
+ERRNO tsfile_expression_create(const char* column, ExpressionOp op,
+                               const ExpressionLiteral* value,
+                               ExpressionHandle* out);
+ERRNO tsfile_expression_between(const char* column,
+                                const ExpressionLiteral* lower,
+                                const ExpressionLiteral* upper, bool is_not,
+                                ExpressionHandle* out);
+
+/** On success the parent owns the operands. On failure the caller retains them.
+ * Binary operands must be distinct. A leaf has depth 1. Combining beyond
+ * TSFILE_MAX_EXPRESSION_DEPTH returns NULL. Free only the root of a composed
+ * expression. */
+ExpressionHandle tsfile_expression_and(ExpressionHandle left,
+                                       ExpressionHandle right);
+ExpressionHandle tsfile_expression_or(ExpressionHandle left,
+                                      ExpressionHandle right);
+ExpressionHandle tsfile_expression_not(ExpressionHandle child);
+void tsfile_expression_free(ExpressionHandle expression);
+
+/**
+ * Queries borrow both optional expressions until the call returns. Bindings
+ * belong to the result. Offset and limit count matching rows. A nonpositive
+ * batch size selects row mode. Use the row variant to omit the time range.
+ * Numeric FIELD literals must bind exactly when either type is integral.
+ * FLOAT and DOUBLE allow rounding. Finite overflow fails binding.
+ */
+ResultSet tsfile_query_table_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, Timestamp start_time, Timestamp end_time, int offset,
+    int limit, ExpressionHandle tag_filter, ExpressionHandle field_filter,
+    int batch_size, ERRNO* err_code);
+ResultSet tsfile_query_table_by_row_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, int offset, int limit, ExpressionHandle tag_filter,
+    ExpressionHandle field_filter, int batch_size, ERRNO* err_code);
+
+// ---------- Tag Filter API ----------
+
+// Compatibility with the original TAG operators.
+typedef ExpressionOp TagFilterOp;
+#define TAG_FILTER_EQ TS_OPERATOR_EQ
+#define TAG_FILTER_NEQ TS_OPERATOR_NEQ
+#define TAG_FILTER_LT TS_OPERATOR_LT
+#define TAG_FILTER_LTEQ TS_OPERATOR_LTEQ
+#define TAG_FILTER_GT TS_OPERATOR_GT
+#define TAG_FILTER_GTEQ TS_OPERATOR_GTEQ
+#define TAG_FILTER_REGEXP TS_OPERATOR_REGEXP
+#define TAG_FILTER_NOT_REGEXP TS_OPERATOR_NOT_REGEXP
+#define TAG_FILTER_IS_NULL TS_OPERATOR_IS_NULL
+#define TAG_FILTER_IS_NOT_NULL TS_OPERATOR_IS_NOT_NULL
 
 /**
  * @brief Create a tag filter with a comparison operator.

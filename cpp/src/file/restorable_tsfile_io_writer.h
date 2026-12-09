@@ -81,8 +81,8 @@ class RestorableTsFileIOWriter : public TsFileIOWriter {
     int64_t get_truncated_size() const { return truncated_size_; }
     std::shared_ptr<Schema> get_known_schema() { return get_schema(); }
 
-    /** True if the device was recovered as aligned (has time column). */
-    bool is_device_aligned(const std::string& device) const;
+    /** True if this device was recovered with an aligned time chunk. */
+    bool is_device_aligned(const std::shared_ptr<IDeviceID>& device) const;
 
     /**
      * Recovered chunk group metas from self_check (actual device_id and chunk
@@ -122,7 +122,7 @@ class RestorableTsFileIOWriter : public TsFileIOWriter {
     bool crashed_;
     bool can_write_;
 
-    std::set<std::string> aligned_devices_;
+    std::set<std::shared_ptr<IDeviceID>, IDeviceIDComparator> aligned_devices_;
     common::PageArena self_check_arena_;
     /** ChunkGroupMeta* allocated from self_check_arena_; reset device_id before
      * arena destroy to avoid leak. */

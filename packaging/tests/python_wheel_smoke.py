@@ -20,6 +20,7 @@
 
 from importlib.metadata import version
 from pathlib import Path
+import sys
 import tempfile
 
 import tsfile
@@ -45,6 +46,9 @@ def main():
         raise RuntimeError(
             f"Imported the source tree instead of the installed wheel: {module}"
         )
+
+    if sys.platform.startswith("linux") and not tsfile.s3_available():
+        raise RuntimeError("The Linux wheel was built without native S3 support")
 
     with tempfile.TemporaryDirectory(prefix="tsfile-wheel-smoke-") as temporary:
         table_path = str(Path(temporary) / "table.tsfile")

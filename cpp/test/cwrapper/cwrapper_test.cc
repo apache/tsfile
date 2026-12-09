@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -720,6 +720,19 @@ TEST(TagFilterCApiTest, RejectsNullInputs) {
     EXPECT_EQ(tsfile_tag_filter_create(reinterpret_cast<TsFileReader>(1), table,
                                        col, val, TAG_FILTER_EQ, nullptr),
               nullptr);
+}
+
+TEST(CApiCompatibilityTest, LegacyTagOperatorsKeepTheirNumericValues) {
+    const TagFilterOp legacy[] = {TAG_FILTER_EQ,      TAG_FILTER_NEQ,
+                                  TAG_FILTER_LT,      TAG_FILTER_LTEQ,
+                                  TAG_FILTER_GT,      TAG_FILTER_GTEQ,
+                                  TAG_FILTER_REGEXP,  TAG_FILTER_NOT_REGEXP,
+                                  TAG_FILTER_IS_NULL, TAG_FILTER_IS_NOT_NULL};
+    int expected = 0;
+    for (ExpressionOp op : legacy) {
+        EXPECT_EQ(expected, static_cast<int>(op));
+        ++expected;
+    }
 }
 
 TEST(CApiCompatibilityTest, KeepsLegacySchemaAndTagFilterEntryPoints) {

@@ -34,10 +34,19 @@ public class IntRleEncoder extends RleEncoder<Integer> {
   private IntPacker packer;
 
   public IntRleEncoder() {
+    this(0);
+  }
+
+  /**
+   * Creates an RLE encoder with storage reserved for the expected number of input values.
+   *
+   * @param initialValueCount expected number of values to encode
+   */
+  public IntRleEncoder(int initialValueCount) {
     super();
     bufferedValues = new Integer[TSFileConfig.RLE_MIN_REPEATED_NUM];
     preValue = 0;
-    values = new ArrayList<>();
+    values = new ArrayList<>(initialValueCount);
   }
 
   @Override
@@ -124,6 +133,6 @@ public class IntRleEncoder extends RleEncoder<Integer> {
     }
     // try to calculate max value
     int groupNum = (values.size() / 8 + 1) / 63 + 1;
-    return (long) 8 + groupNum * 5 + values.size() * 4;
+    return (long) 8 + groupNum * 5L + (long) values.size() * 4;
   }
 }

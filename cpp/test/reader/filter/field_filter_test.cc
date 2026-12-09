@@ -17,7 +17,7 @@
  * under the License.
  */
 
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 
 #include <gtest/gtest.h>
 
@@ -28,14 +28,27 @@
 
 #include "common/schema.h"
 #include "common/statistic.h"
+#include "reader/filter/bind_expression.h"
 #include "reader/filter/selection_mask.h"
 
 namespace storage {
 namespace {
 
-TEST(AlignedFieldFilterTest, MissingNotOperandsStayInvalidAfterRewriting) {
+FieldFilter::Ptr bind_field(Expression::Ptr expr,
+                            common::TSDataType type = common::INT64) {
+    std::vector<common::ColumnSchema> columns;
+    for (const auto& name : expr->referenced_columns())
+        columns.emplace_back(name, type, common::UNCOMPRESSED, common::PLAIN,
+                             common::ColumnCategory::FIELD);
+    TableSchema schema("t", columns);
+    FieldFilter::Ptr filter;
+    EXPECT_EQ(common::E_OK, FieldFilter::bind(*expr, schema, filter));
+    return filter;
+}
+
+TEST(FieldFilterTest, MissingNotOperandsStayInvalidAfterRewriting) {
     using namespace common;
-    using A = AlignedFieldFilter;
+    using A = Expression;
     TableSchema schema(
         "t", {{"v", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
     for (int shape = 0; shape < 5; ++shape) {
@@ -51,22 +64,40 @@ TEST(AlignedFieldFilterTest, MissingNotOperandsStayInvalidAfterRewriting) {
             SCOPED_TRACE(::testing::Message() << shape << ":" << depth);
             filter = A::not_filter(std::move(filter));
             ASSERT_NE(filter, nullptr);
-            EXPECT_FALSE(filter->is_valid());
-            EXPECT_EQ(filter->bind(schema), E_INVALID_ARG);
-            SelectionMask mask;
-            EXPECT_EQ(filter->evaluate_columns({}, 0, mask), E_INVALID_ARG);
+            FieldFilter::Ptr bound;
+            EXPECT_EQ(FieldFilter::bind(*filter, schema, bound), E_INVALID_ARG);
+            EXPECT_EQ(bound, nullptr);
         }
     }
 }
 
-TEST(AlignedFieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
+TEST(FieldFilterTest, AlternatingNotPreservesNullSemanticsAfterBinding) {
+    using A = Expression;
+    const int levels = 32;
+    auto expr = A::is_null("v");
+    for (int height = 1; height < levels; ++height) {
+        expr = A::not_filter(A::and_filter(std::move(expr), A::is_null("v")));
+    }
+    TableSchema schema("t", {{"v", common::INT64, common::UNCOMPRESSED,
+                              common::PLAIN, common::ColumnCategory::FIELD}});
+    FieldFilter::Ptr bound;
+    ASSERT_EQ(common::E_OK, FieldFilter::bind(*expr, schema, bound));
+    FieldFilter::ColumnView v;
+    v.name = "v";
+    v.type = common::INT64;
+    SelectionMask mask;
+    ASSERT_EQ(common::E_OK, bound->evaluate_columns({v}, 1, mask));
+    EXPECT_EQ((levels % 2) == 1, mask.test(0));
+}
+
+TEST(FieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
     using namespace common;
-    using A = AlignedFieldFilter;
+    using A = Expression;
     const uint8_t bitmap = 0x90;  // rows 0 and 3 have values
     const int64_t values[] = {4, 9};
     const String strings[] = {String("a", 1), String("b", 1)};
     for (bool text : {false, true}) {
-        A::ColumnView view;
+        FieldFilter::ColumnView view;
         view.name = "v";
         view.type = text ? STRING : INT64;
         view.notnull_bitmap = &bitmap;
@@ -74,7 +105,7 @@ TEST(AlignedFieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
         view.fixed_values = reinterpret_cast<const char*>(values);
         view.string_values = strings;
         view.value_count = 2;
-        auto filter = A::is_not_null("v");
+        auto filter = bind_field(A::is_not_null("v"), view.type);
         SelectionMask mask;
         ASSERT_EQ(filter->evaluate_columns({view}, 4, mask), E_OK);
         EXPECT_EQ(mask.count_ones(), 2U);
@@ -94,48 +125,43 @@ TEST(AlignedFieldFilterTest, ColumnViewsRejectTruncatedBuffersAndOffsets) {
         view.notnull_bitmap = nullptr;
         view.nonnull_start = 0;
         view.value_count = 0;
-        ASSERT_EQ(A::is_null("v")->evaluate_columns({view}, 4, mask), E_OK);
+        ASSERT_EQ(bind_field(A::is_null("v"), view.type)
+                      ->evaluate_columns({view}, 4, mask),
+                  E_OK);
         EXPECT_EQ(mask.count_ones(), 4U);
     }
 }
 
-TEST(AlignedFieldFilterTest, NumericBindingMatchesJavaNumberConversions) {
+TEST(FieldFilterTest, NumericBindingAllowsExactConversionsAndFloatingRounding) {
     using namespace common;
-    using A = AlignedFieldFilter;
+    using A = Expression;
     using L = A::Literal;
     using Case = std::tuple<TSDataType, L, L>;
     const double infinity = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const float maximum = std::numeric_limits<float>::max();
     const double overflow = double(maximum) + std::ldexp(1.0, 103);
-    // Golden results verified against Java ValueFilterApi.eq, including
-    // narrowing, saturation, rounding, NaN, signed zero, and date aliases.
     const std::vector<Case> cases{
         {INT64, L::int32(10), L::int64(10)},
-        {INT32, L::int64(4294967297LL), L::int32(1)},
-        {INT32, L::int64(INT64_MAX), L::int32(-1)},
-        {INT32, L::int64(INT64_MIN), L::int32(0)},
-        {INT32, L::float64(1.9), L::int32(1)},
-        {INT32, L::float32(-1.9F), L::int32(-1)},
-        {INT32, L::float64(infinity), L::int32(INT32_MAX)},
-        {INT32, L::float64(-infinity), L::int32(INT32_MIN)},
-        {INT64, L::float64(nan), L::int64(0)},
-        {INT64, L::float64(infinity), L::int64(INT64_MAX)},
-        {INT64, L::float32(-infinity), L::int64(INT64_MIN)},
-        {INT64, L::float64(std::ldexp(1.0, 63)), L::int64(INT64_MAX)},
+        {INT32, L::int64(INT32_MIN), L::int32(INT32_MIN)},
+        {INT32, L::float64(INT32_MAX), L::int32(INT32_MAX)},
+        {INT32, L::float64(1.0), L::int32(1)},
+        {INT64, L::float64(-std::ldexp(1.0, 63)), L::int64(INT64_MIN)},
         {INT64, L::float64(std::nextafter(std::ldexp(1.0, 63), 0.0)),
          L::int64(9223372036854774784LL)},
-        {DATE, L::int64(4294967297LL), L::int32(1)},
+        {DATE, L::int64(1), L::int32(1)},
         {TIMESTAMP, L::int32(10), L::int64(10)},
-        {FLOAT, L::int64(16777217), L::float32(16777216)},
-        {DOUBLE, L::int64(9007199254740993LL), L::float64(9007199254740992.0)},
+        {FLOAT, L::int64(16777218), L::float32(16777218)},
+        {DOUBLE, L::int64(9007199254740994LL), L::float64(9007199254740994.0)},
+        {DOUBLE, L::int64(INT64_MIN), L::float64(-std::ldexp(1.0, 63))},
+        {FLOAT, L::float64(0.1), L::float32(0.1F)},
         {FLOAT, L::float64(std::nextafter(double(maximum), infinity)),
          L::float32(maximum)},
         {FLOAT, L::float64(std::nextafter(overflow, 0.0)), L::float32(maximum)},
-        {FLOAT, L::float64(overflow), L::float32(infinity)},
+        {FLOAT, L::float64(infinity), L::float32(infinity)},
         {FLOAT, L::float64(std::nextafter(-overflow, 0.0)),
          L::float32(-maximum)},
-        {FLOAT, L::float64(-overflow), L::float32(-infinity)},
+        {FLOAT, L::float64(-infinity), L::float32(-infinity)},
         {FLOAT, L::float64(nan), L::float32(nan)},
         {FLOAT, L::float64(-0.0), L::float32(-0.0F)},
         {DOUBLE, L::float32(1.9F), L::float64(1.89999997615814208984375)}};
@@ -145,11 +171,8 @@ TEST(AlignedFieldFilterTest, NumericBindingMatchesJavaNumberConversions) {
         const L& expected = std::get<2>(item);
         SCOPED_TRACE(::testing::Message()
                      << int(type) << ":" << int(input.type));
-        TableSchema schema(
-            "t", {{"v", type, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
-        auto filter = A::compare("v", A::CompareOp::EQ, input);
-        ASSERT_EQ(filter->bind(schema), E_OK);
-        const L& actual = filter->literal();
+        L actual = input;
+        ASSERT_EQ(detail::bind_literal(actual, type), E_OK);
         ASSERT_EQ(actual.type, expected.type);
         if (actual.type == INT32) {
             EXPECT_EQ(actual.int32_value, expected.int32_value);
@@ -172,6 +195,39 @@ TEST(AlignedFieldFilterTest, NumericBindingMatchesJavaNumberConversions) {
                           std::signbit(expected.double_value));
             }
         }
+    }
+}
+
+TEST(FieldFilterTest, NumericBindingRejectsLossyConversions) {
+    using namespace common;
+    using L = Expression::Literal;
+    const double limit = std::ldexp(1.0, 63);
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double overflow =
+        double(std::numeric_limits<float>::max()) + std::ldexp(1.0, 103);
+    const std::vector<std::pair<TSDataType, L>> cases{
+        {INT32, L::int64(4294967297LL)},
+        {INT32, L::int64(int64_t(INT32_MIN) - 1)},
+        {INT32, L::int64(int64_t(INT32_MAX) + 1)},
+        {INT32, L::float64(1.5)},
+        {INT32, L::float32(-1.9F)},
+        {INT32, L::float64(infinity)},
+        {INT64, L::float32(-infinity)},
+        {INT64, L::float64(std::numeric_limits<double>::quiet_NaN())},
+        {INT64, L::float64(limit)},
+        {INT64, L::float64(std::nextafter(-limit, -infinity))},
+        {DATE, L::int64(4294967297LL)},
+        {TIMESTAMP, L::float64(-0.1)},
+        {FLOAT, L::int32(16777217)},
+        {FLOAT, L::int64(-16777217)},
+        {DOUBLE, L::int64(9007199254740993LL)},
+        {DOUBLE, L::int64(INT64_MAX)},
+        {FLOAT, L::float64(overflow)},
+        {FLOAT, L::float64(-overflow)}};
+    for (const auto& item : cases) {
+        L actual = item.second;
+        EXPECT_EQ(detail::bind_literal(actual, item.first), E_TYPE_NOT_MATCH)
+            << int(item.first) << ":" << int(actual.type);
     }
 }
 
@@ -267,102 +323,106 @@ TEST(SelectionMaskTest, SelectedRunsMatchScalarOracle) {
     }
 }
 
-TEST(AlignedFieldFilterTest, PageStatisticsAreConservative) {
+using Match = FieldFilter::StatisticsMatch;
+
+TEST(FieldFilterTest, PageStatisticsAreConservative) {
     Int64Statistic statistic;
     statistic.count_ = 5;
     statistic.min_value_ = 10;
     statistic.max_value_ = 20;
-    const std::map<std::string, Statistic*> stats{{"a", &statistic}};
+    const FieldFilter::Statistics stats{{"a", {&statistic, common::PLAIN}}};
 
-    auto below =
-        AlignedFieldFilter::compare("a", AlignedFieldFilter::CompareOp::LT,
-                                    AlignedFieldFilter::Literal::int64(5));
-    EXPECT_FALSE(below->may_match(stats, 5));
+    auto below = bind_field(Expression::compare("a", Expression::CompareOp::LT,
+                                                Expression::Literal::int64(5)));
+    EXPECT_EQ(Match::None, below->classify(stats, 5));
 
-    auto overlap =
-        AlignedFieldFilter::compare("a", AlignedFieldFilter::CompareOp::LE,
-                                    AlignedFieldFilter::Literal::int64(10));
-    EXPECT_TRUE(overlap->may_match(stats, 5));
+    auto overlap = bind_field(Expression::compare(
+        "a", Expression::CompareOp::LE, Expression::Literal::int64(10)));
+    EXPECT_NE(Match::None, overlap->classify(stats, 5));
 
-    auto is_null = AlignedFieldFilter::is_null("a");
-    EXPECT_FALSE(is_null->may_match(stats, 5));
+    auto is_null = bind_field(Expression::is_null("a"));
+    EXPECT_EQ(Match::None, is_null->classify(stats, 5));
     statistic.count_ = 4;
-    EXPECT_TRUE(is_null->may_match(stats, 5));
+    EXPECT_NE(Match::None, is_null->classify(stats, 5));
 
-    auto missing = AlignedFieldFilter::compare(
-        "missing", AlignedFieldFilter::CompareOp::EQ,
-        AlignedFieldFilter::Literal::int64(1));
-    EXPECT_TRUE(missing->may_match(stats, 5));
+    auto missing = bind_field(Expression::compare(
+        "missing", Expression::CompareOp::EQ, Expression::Literal::int64(1)));
+    EXPECT_NE(Match::None, missing->classify(stats, 5));
 }
 
-TEST(AlignedFieldFilterTest, PageStatisticsAllMatchIsConservative) {
+TEST(FieldFilterTest, UnknownRowCountCannotProveWholePageMatches) {
+    using Field = Expression;
+    Int64Statistic empty, values;
+    values.update(1, int64_t(5));
+    values.update(2, int64_t(15));
+    const FieldFilter::Statistics stats{{"a", {&empty, common::PLAIN}},
+                                        {"b", {&values, common::PLAIN}}};
+    auto filter = bind_field(Field::or_filter(
+        Field::is_not_null("a"),
+        Field::compare("b", Field::CompareOp::GT, Field::Literal::int64(10))));
+
+    EXPECT_EQ(Match::Possible, filter->classify(stats, 0));
+}
+
+TEST(FieldFilterTest, PageStatisticsAllMatchIsConservative) {
     Int64Statistic statistic;
     statistic.count_ = 5;
     statistic.min_value_ = 10;
     statistic.max_value_ = 20;
-    const std::map<std::string, Statistic*> stats{{"a", &statistic}};
+    const FieldFilter::Statistics stats{{"a", {&statistic, common::PLAIN}}};
 
-    auto ge =
-        AlignedFieldFilter::compare("a", AlignedFieldFilter::CompareOp::GE,
-                                    AlignedFieldFilter::Literal::int64(10));
-    EXPECT_TRUE(ge->all_match(stats, 5));
+    auto ge = bind_field(Expression::compare("a", Expression::CompareOp::GE,
+                                             Expression::Literal::int64(10)));
+    EXPECT_EQ(Match::All, ge->classify(stats, 5));
 
-    auto lt =
-        AlignedFieldFilter::compare("a", AlignedFieldFilter::CompareOp::LT,
-                                    AlignedFieldFilter::Literal::int64(21));
-    EXPECT_TRUE(lt->all_match(stats, 5));
+    auto lt = bind_field(Expression::compare("a", Expression::CompareOp::LT,
+                                             Expression::Literal::int64(21)));
+    EXPECT_EQ(Match::All, lt->classify(stats, 5));
 
-    auto strict_lt =
-        AlignedFieldFilter::compare("a", AlignedFieldFilter::CompareOp::LT,
-                                    AlignedFieldFilter::Literal::int64(20));
-    EXPECT_FALSE(strict_lt->all_match(stats, 5));
+    auto strict_lt = bind_field(Expression::compare(
+        "a", Expression::CompareOp::LT, Expression::Literal::int64(20)));
+    EXPECT_NE(Match::All, strict_lt->classify(stats, 5));
 
-    auto not_null = AlignedFieldFilter::is_not_null("a");
-    EXPECT_TRUE(not_null->all_match(stats, 5));
+    auto not_null = bind_field(Expression::is_not_null("a"));
+    EXPECT_EQ(Match::All, not_null->classify(stats, 5));
     statistic.count_ = 4;
-    EXPECT_FALSE(not_null->all_match(stats, 5));
-    auto is_null = AlignedFieldFilter::is_null("a");
+    EXPECT_NE(Match::All, not_null->classify(stats, 5));
+    auto is_null = bind_field(Expression::is_null("a"));
     statistic.count_ = 0;
-    EXPECT_TRUE(is_null->all_match(stats, 5));
+    EXPECT_EQ(Match::All, is_null->classify(stats, 5));
 
     statistic.count_ = 5;
-    auto combined = AlignedFieldFilter::and_filter(
-        AlignedFieldFilter::compare("a", AlignedFieldFilter::CompareOp::GE,
-                                    AlignedFieldFilter::Literal::int64(10)),
-        AlignedFieldFilter::is_not_null("a"));
-    EXPECT_TRUE(combined->all_match(stats, 5));
+    auto combined = bind_field(Expression::and_filter(
+        Expression::compare("a", Expression::CompareOp::GE,
+                            Expression::Literal::int64(10)),
+        Expression::is_not_null("a")));
+    EXPECT_EQ(Match::All, combined->classify(stats, 5));
 }
 
-TEST(AlignedFieldFilterTest, CollectsReferencedColumnsOnce) {
-    auto left =
-        AlignedFieldFilter::compare("a", AlignedFieldFilter::CompareOp::EQ,
-                                    AlignedFieldFilter::Literal::int32(1));
-    auto right = AlignedFieldFilter::or_filter(
-        AlignedFieldFilter::is_null("b"),
-        AlignedFieldFilter::compare("a", AlignedFieldFilter::CompareOp::GT,
-                                    AlignedFieldFilter::Literal::int32(3)));
-    auto root =
-        AlignedFieldFilter::and_filter(std::move(left), std::move(right));
+TEST(FieldFilterTest, CollectsReferencedColumnsOnce) {
+    auto left = Expression::compare("a", Expression::CompareOp::EQ,
+                                    Expression::Literal::int32(1));
+    auto right = Expression::or_filter(
+        Expression::is_null("b"),
+        Expression::compare("a", Expression::CompareOp::GT,
+                            Expression::Literal::int32(3)));
+    auto root = Expression::and_filter(std::move(left), std::move(right));
     EXPECT_EQ(root->referenced_columns(), (std::vector<std::string>{"a", "b"}));
 }
 
-TEST(AlignedFieldFilterTest, NaNStatisticsCannotProvePageMatchesOrExclusion) {
-    const auto check = [](Statistic& stat,
-                          const AlignedFieldFilter::Literal& literal) {
-        const std::map<std::string, Statistic*> stats{{"v", &stat}};
-        for (auto op : {AlignedFieldFilter::CompareOp::EQ,
-                        AlignedFieldFilter::CompareOp::NE,
-                        AlignedFieldFilter::CompareOp::LT,
-                        AlignedFieldFilter::CompareOp::LE,
-                        AlignedFieldFilter::CompareOp::GT,
-                        AlignedFieldFilter::CompareOp::GE}) {
-            auto filter = AlignedFieldFilter::compare("v", op, literal);
-            EXPECT_TRUE(filter->may_match(stats, 3));
-            EXPECT_FALSE(filter->all_match(stats, 3));
-            auto negated = AlignedFieldFilter::not_filter(
-                AlignedFieldFilter::compare("v", op, literal));
-            EXPECT_TRUE(negated->may_match(stats, 3));
-            EXPECT_FALSE(negated->all_match(stats, 3));
+TEST(FieldFilterTest, NaNStatisticsCannotProvePageMatchesOrExclusion) {
+    const auto check = [](Statistic& stat, const Expression::Literal& literal) {
+        const FieldFilter::Statistics stats{{"v", {&stat, common::PLAIN}}};
+        for (auto op : {Expression::CompareOp::EQ, Expression::CompareOp::NE,
+                        Expression::CompareOp::LT, Expression::CompareOp::LE,
+                        Expression::CompareOp::GT, Expression::CompareOp::GE}) {
+            auto filter =
+                bind_field(Expression::compare("v", op, literal), literal.type);
+            EXPECT_EQ(Match::Possible, filter->classify(stats, 3));
+            auto negated = bind_field(
+                Expression::not_filter(Expression::compare("v", op, literal)),
+                literal.type);
+            EXPECT_EQ(Match::Possible, negated->classify(stats, 3));
         }
     };
     FloatStatistic floats;
@@ -373,33 +433,35 @@ TEST(AlignedFieldFilterTest, NaNStatisticsCannotProvePageMatchesOrExclusion) {
         doubles.update(r,
                        r == 1 ? std::numeric_limits<double>::quiet_NaN() : 1.0);
     }
-    check(floats, AlignedFieldFilter::Literal::float32(1));
-    check(doubles, AlignedFieldFilter::Literal::float64(1));
+    check(floats, Expression::Literal::float32(1));
+    check(doubles, Expression::Literal::float64(1));
 }
 
-TEST(AlignedFieldFilterTest, FiniteFloatingStatisticsRetainFastPaths) {
+TEST(FieldFilterTest, FiniteFloatingStatisticsRetainFastPaths) {
     FloatStatistic floats;
     DoubleStatistic doubles;
     for (int r = 0; r < 3; ++r) {
         floats.update(r, 1.0f);
         doubles.update(r, 1.0);
     }
-    auto f =
-        AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::EQ,
-                                    AlignedFieldFilter::Literal::float32(1));
-    auto d =
-        AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::EQ,
-                                    AlignedFieldFilter::Literal::float64(1));
-    EXPECT_TRUE(f->all_match({{"v", &floats}}, 3));
-    EXPECT_TRUE(d->all_match({{"v", &doubles}}, 3));
+    auto f = bind_field(Expression::compare("v", Expression::CompareOp::EQ,
+                                            Expression::Literal::float32(1)),
+                        common::FLOAT);
+    auto d = bind_field(Expression::compare("v", Expression::CompareOp::EQ,
+                                            Expression::Literal::float64(1)),
+                        common::DOUBLE);
+    EXPECT_EQ(Match::All, f->classify({{"v", {&floats, common::PLAIN}}}, 3));
+    EXPECT_EQ(Match::All, d->classify({{"v", {&doubles, common::PLAIN}}}, 3));
     auto below =
-        AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::LT,
-                                    AlignedFieldFilter::Literal::float32(0));
-    EXPECT_FALSE(below->may_match({{"v", &floats}}, 3));
+        bind_field(Expression::compare("v", Expression::CompareOp::LT,
+                                       Expression::Literal::float32(0)),
+                   common::FLOAT);
+    EXPECT_EQ(Match::None,
+              below->classify({{"v", {&floats, common::PLAIN}}}, 3));
 }
 
-TEST(AlignedFieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
-    using A = AlignedFieldFilter;
+TEST(FieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
+    using A = Expression;
     FloatStatistic floats;
     DoubleStatistic doubles;
     for (int value : {10, 15, 20}) {
@@ -407,9 +469,11 @@ TEST(AlignedFieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
         doubles.update(value, static_cast<double>(value));
     }
     for (bool is_float : {true, false}) {
-        const std::map<std::string, Statistic*> stats{
-            {"v", is_float ? static_cast<Statistic*>(&floats)
-                           : static_cast<Statistic*>(&doubles)}};
+        const FieldFilter::Statistics stats{
+            {"v",
+             {is_float ? static_cast<Statistic*>(&floats)
+                       : static_cast<Statistic*>(&doubles),
+              common::PLAIN}}};
         for (auto op : {A::CompareOp::LT, A::CompareOp::LE, A::CompareOp::GT,
                         A::CompareOp::GE}) {
             for (double threshold :
@@ -442,34 +506,42 @@ TEST(AlignedFieldFilterTest, NegatedFloatingStatisticsPreserveSafeShortcuts) {
                     is_float
                         ? A::Literal::float32(static_cast<float>(threshold))
                         : A::Literal::float64(threshold);
-                auto filter = A::not_filter(A::compare("v", op, literal));
-                EXPECT_EQ(filter->may_match(stats, 3), matches != 0);
-                EXPECT_EQ(filter->all_match(stats, 3), matches == 3);
+                auto filter =
+                    bind_field(A::not_filter(A::compare("v", op, literal)),
+                               (is_float ? common::FLOAT : common::DOUBLE));
+                EXPECT_EQ(filter->classify(stats, 3) != Match::None,
+                          matches != 0);
+                EXPECT_EQ(filter->classify(stats, 3) == Match::All,
+                          matches == 3);
                 // The same non-NULL statistics can describe a page with
                 // another NULL row, which must never match a comparison.
-                EXPECT_EQ(filter->may_match(stats, 4), matches != 0);
-                EXPECT_FALSE(filter->all_match(stats, 4));
-                auto original = A::compare("v", op, literal);
-                auto twice =
-                    A::not_filter(A::not_filter(A::compare("v", op, literal)));
-                EXPECT_EQ(twice->may_match(stats, 3),
-                          original->may_match(stats, 3));
-                EXPECT_EQ(twice->all_match(stats, 3),
-                          original->all_match(stats, 3));
+                EXPECT_EQ(filter->classify(stats, 4) != Match::None,
+                          matches != 0);
+                EXPECT_NE(Match::All, filter->classify(stats, 4));
+                auto original =
+                    bind_field(A::compare("v", op, literal),
+                               (is_float ? common::FLOAT : common::DOUBLE));
+                auto twice = bind_field(
+                    A::not_filter(A::not_filter(A::compare("v", op, literal))),
+                    (is_float ? common::FLOAT : common::DOUBLE));
+                EXPECT_EQ(twice->classify(stats, 3),
+                          original->classify(stats, 3));
             }
             const auto nan =
                 is_float ? A::Literal::float32(
                                std::numeric_limits<float>::quiet_NaN())
                          : A::Literal::float64(
                                std::numeric_limits<double>::quiet_NaN());
-            auto filter = A::not_filter(A::compare("v", op, nan));
-            EXPECT_TRUE(filter->may_match(stats, 3));
-            EXPECT_FALSE(filter->all_match(stats, 3));
+            auto filter =
+                bind_field(A::not_filter(A::compare("v", op, nan)),
+                           (is_float ? common::FLOAT : common::DOUBLE));
+            EXPECT_EQ(Match::Possible, filter->classify(stats, 3));
         }
-        auto mismatched = A::not_filter(
-            A::compare("v", A::CompareOp::LT, A::Literal::int32(15)));
-        EXPECT_TRUE(mismatched->may_match(stats, 3));
-        EXPECT_FALSE(mismatched->all_match(stats, 3));
+        auto mismatched =
+            bind_field(A::not_filter(A::compare("v", A::CompareOp::LT,
+                                                A::Literal::int32(15))),
+                       common::INT32);
+        EXPECT_EQ(Match::Possible, mismatched->classify(stats, 3));
     }
 }
 

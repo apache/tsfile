@@ -25,6 +25,7 @@ import os
 import pandas as pd
 import numpy as np
 
+from libc.stdint cimport UINT32_MAX
 from libc.stdlib cimport free
 from libc.stdlib cimport malloc
 from libc.string cimport strdup
@@ -883,6 +884,22 @@ cdef PreparedSeriesHandle tsfile_reader_prepare_series_with_time_owner_c(
     check_error(code, b"Failed to prepare aligned Dataset Index locator")
     return prepared
 
+cdef PreparedSeriesHandle tsfile_reader_prepare_table_series_c(
+        TsFileReader reader, object table_name, object column_name,
+        TagFilterHandle tag_filter) except NULL:
+    cdef ErrorCode code = 0
+    cdef bytes table_bytes = table_name.encode('utf-8')
+    cdef bytes column_bytes = column_name.encode('utf-8')
+    cdef const char * c_table = table_bytes
+    cdef const char * c_column = column_bytes
+    cdef PreparedSeriesHandle prepared
+    with nogil:
+        prepared = tsfile_reader_prepare_table_series(
+            reader, c_table, c_column, tag_filter, &code
+        )
+    check_error(code, b"Failed to prepare table series")
+    return prepared
+
 cdef ResultSet tsfile_reader_query_prepared_c(
         TsFileReader reader, PreparedSeriesHandle prepared,
         int64_t start_time, int64_t end_time, int offset, int limit):
@@ -891,6 +908,19 @@ cdef ResultSet tsfile_reader_query_prepared_c(
     with nogil:
         result = tsfile_reader_query_prepared(
             reader, prepared, start_time, end_time, offset, limit, &code)
+    check_error(code, b"Failed to query prepared series")
+    return result
+
+cdef ResultSet tsfile_reader_query_prepared_ex_c(
+        TsFileReader reader, PreparedSeriesHandle prepared,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        uint32_t block_rows):
+    cdef ErrorCode code = 0
+    cdef ResultSet result
+    with nogil:
+        result = tsfile_reader_query_prepared_ex(
+            reader, prepared, start_time, end_time, offset, limit,
+            block_rows, &code)
     check_error(code, b"Failed to query prepared series")
     return result
 
@@ -917,6 +947,10 @@ cpdef object get_tsfile_config():
         "default_compression_type_": CompressorPy(int(g_config_value_.default_compression_type_)),
         "file_read_backend_": FileReadBackendPy(int(tsfile_get_file_read_backend())),
         "allow_non_decreasing_timestamps_": g_config_value_.allow_non_decreasing_timestamps_,
+        "read_cache_enabled_": bool(g_config_value_.read_cache_enabled_),
+        "read_cache_block_size_": g_config_value_.read_cache_block_size_,
+        "read_cache_capacity_": g_config_value_.read_cache_capacity_,
+        "read_cache_max_readahead_blocks_": g_config_value_.read_cache_max_readahead_blocks_,
         "parallel_read_enabled_": bool(g_config_value_.parallel_read_enabled_),
         "parallel_write_enabled_": bool(g_config_value_.parallel_write_enabled_),
         "thread_count_": g_config_value_.thread_count_,
@@ -1076,6 +1110,18 @@ cpdef void set_tsfile_config(dict new_config):
         _check_bool(new_config["allow_non_decreasing_timestamps_"])
         set_allow_non_decreasing_timestamps(
             <bint> new_config["allow_non_decreasing_timestamps_"])
+    if "read_cache_enabled_" in new_config:
+        _check_bool(new_config["read_cache_enabled_"])
+        g_config_value_.read_cache_enabled_ = <bint> new_config["read_cache_enabled_"]
+    if "read_cache_block_size_" in new_config:
+        _check_uint32(new_config["read_cache_block_size_"])
+        g_config_value_.read_cache_block_size_ = new_config["read_cache_block_size_"]
+    if "read_cache_capacity_" in new_config:
+        _check_uint32(new_config["read_cache_capacity_"])
+        g_config_value_.read_cache_capacity_ = new_config["read_cache_capacity_"]
+    if "read_cache_max_readahead_blocks_" in new_config:
+        _check_uint32(new_config["read_cache_max_readahead_blocks_"])
+        g_config_value_.read_cache_max_readahead_blocks_ = new_config["read_cache_max_readahead_blocks_"]
 
 cdef _check_uint32(value):
     if not isinstance(value, int) or value < 0 or value > 0xFFFFFFFF:
@@ -1119,32 +1165,45 @@ cdef bint tsfile_result_set_is_null_by_name_c(ResultSet result_set, object name)
     cdef const char * c_name = encoded_name
     return tsfile_result_set_is_null_by_name(result_set, c_name)
 
-cdef ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
-                                           int64_t start_time, int64_t end_time):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
+cdef ResultSet query_table_with_filters_c(
+        TsFileReader reader, object table_name, object column_list, bint by_row,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        ExpressionHandle tag_filter, ExpressionHandle field_filter, int batch_size) except NULL:
+    cdef bytes table = table_name.encode('utf-8')
+    # Keep the encoded names alive while the native query borrows their bytes.
+    cdef list names = [name.encode('utf-8') for name in column_list]
+    cdef char** columns = NULL
+    cdef uint32_t i, count
     cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
+    cdef ResultSet result
+    if len(names) > UINT32_MAX:
+        raise OverflowError("Too many table columns")
+    count = len(names)
+    if count:
+        columns = <char**>malloc(sizeof(char*) * count)
+        if columns == NULL:
+            raise MemoryError("Failed to allocate table query columns")
     try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table(reader, table_name_c, columns, column_num, start_time, end_time, &code)
+        for i in range(count):
+            columns[i] = <bytes>names[i]
+        if by_row:
+            result = tsfile_query_table_by_row_with_filters(
+                reader, table, columns, count, offset, limit,
+                tag_filter, field_filter, batch_size, &code)
+        else:
+            result = tsfile_query_table_with_filters(
+                reader, table, columns, count, start_time, end_time, offset,
+                limit, tag_filter, field_filter, batch_size, &code)
         check_error(code)
         return result
     finally:
-        if columns != NULL:
-            for i in range(column_num):
-                free(<void *> columns[i])
-                columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+        free(columns)
+
+cdef ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
+                                           int64_t start_time, int64_t end_time):
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, NULL, NULL, 0)
+
 
 cdef ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object column_list,
                                                    int64_t start_time, int64_t end_time):
@@ -1225,66 +1284,16 @@ cdef ResultSet tsfile_reader_query_table_by_row_c(TsFileReader reader,
                                                    int offset, int limit,
                                                    void* tag_filter,
                                                    int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef ErrorCode code = 0
+    return query_table_with_filters_c(reader, table_name, column_list,
+        True, 0, 0, offset, limit, tag_filter, NULL, batch_size)
 
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for table by-row query columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-
-        result = tsfile_reader_query_table_by_row(reader,
-                                                   table_name_c, columns, column_num,
-                                                   offset, limit, tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
 
 cdef ResultSet tsfile_reader_query_table_batch_c(TsFileReader reader, object table_name, object column_list,
                                                  int64_t start_time, int64_t end_time, void* tag_filter,
                                                  int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_batch(reader, table_name_c, columns,
-                                          column_num, start_time, end_time,
-                                          tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, tag_filter, NULL, batch_size)
+
 
 cdef ResultSet tsfile_reader_query_paths_c(TsFileReader reader, object device_name, object sensor_list,
                                            int64_t start_time,
@@ -1320,31 +1329,9 @@ cdef ResultSet tsfile_reader_query_table_with_tag_filter_c(TsFileReader reader, 
                                                                object column_list, int64_t start_time,
                                                                int64_t end_time, void* tag_filter,
                                                                int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_with_tag_filter(reader, table_name_c, columns, column_num,
-                                                     start_time, end_time, tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                free(<void *> columns[i])
-                columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, tag_filter, NULL, batch_size)
+
 
 cdef object get_table_schema(TsFileReader reader, object table_name):
     cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)

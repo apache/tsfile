@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -22,7 +22,9 @@
 #include <cfloat>
 #include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -1052,6 +1054,279 @@ TEST_F(SprintzCodecTest, DoubleBatchReadExactChunks) {
     CheckReadExactChunks<double>(1000, 1);
 }
 
+int Skip(Int32SprintzDecoder& decoder, int count, int& skipped,
+         ByteStream& in) {
+    return decoder.skip_int32(count, skipped, in);
+}
+
+int ReferenceSkip(Int32SprintzDecoder& decoder, int count, int& skipped,
+                  ByteStream& in) {
+    return decoder.Decoder::skip_int32(count, skipped, in);
+}
+
+int Skip(Int64SprintzDecoder& decoder, int count, int& skipped,
+         ByteStream& in) {
+    return decoder.skip_int64(count, skipped, in);
+}
+
+int ReferenceSkip(Int64SprintzDecoder& decoder, int count, int& skipped,
+                  ByteStream& in) {
+    return decoder.Decoder::skip_int64(count, skipped, in);
+}
+
+int Skip(FloatSprintzDecoder& decoder, int count, int& skipped,
+         ByteStream& in) {
+    return decoder.skip_float(count, skipped, in);
+}
+
+int ReferenceSkip(FloatSprintzDecoder& decoder, int count, int& skipped,
+                  ByteStream& in) {
+    return decoder.Decoder::skip_float(count, skipped, in);
+}
+
+int Skip(DoubleSprintzDecoder& decoder, int count, int& skipped,
+         ByteStream& in) {
+    return decoder.skip_double(count, skipped, in);
+}
+
+int ReferenceSkip(DoubleSprintzDecoder& decoder, int count, int& skipped,
+                  ByteStream& in) {
+    return decoder.Decoder::skip_double(count, skipped, in);
+}
+
+int SkipExact(Int32SprintzDecoder& decoder, int count, ByteStream& in) {
+    return decoder.skip_exact_int32(count, in);
+}
+
+int SkipExact(Int64SprintzDecoder& decoder, int count, ByteStream& in) {
+    return decoder.skip_exact_int64(count, in);
+}
+
+int SkipExact(FloatSprintzDecoder& decoder, int count, ByteStream& in) {
+    return decoder.skip_exact_float(count, in);
+}
+
+int SkipExact(DoubleSprintzDecoder& decoder, int count, ByteStream& in) {
+    return decoder.skip_exact_double(count, in);
+}
+
+template <typename DecoderT>
+class CountingSprintzDecoder : public DecoderT {
+   public:
+    int scalar_reads = 0;
+
+    int read_int32(int32_t& value, ByteStream& in) override {
+        ++scalar_reads;
+        return DecoderT::read_int32(value, in);
+    }
+    int read_int64(int64_t& value, ByteStream& in) override {
+        ++scalar_reads;
+        return DecoderT::read_int64(value, in);
+    }
+    int read_float(float& value, ByteStream& in) override {
+        ++scalar_reads;
+        return DecoderT::read_float(value, in);
+    }
+    int read_double(double& value, ByteStream& in) override {
+        ++scalar_reads;
+        return DecoderT::read_double(value, in);
+    }
+};
+
+template <typename T>
+void CheckSkipAvoidsScalarReads() {
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+    ByteStream in(1024, MOD_ENCODER_OBJ);
+    ValueSets<T> sets = MakeValueSets<T>(40, 13);
+    EncodeAll(sets.smooth, in);
+    CountingSprintzDecoder<Decoder> decoder;
+    T first = T();
+    ASSERT_EQ(E_OK, ReadOne(decoder, first, in));
+    const int scalar_reads = decoder.scalar_reads;
+    int skipped = -1;
+    ASSERT_EQ(E_OK, Skip(decoder, 7, skipped, in));
+    ASSERT_EQ(7, skipped);
+    EXPECT_EQ(scalar_reads, decoder.scalar_reads);
+    T next = T();
+    ASSERT_EQ(E_OK, ReadOne(decoder, next, in));
+    ExpectSameBits(sets.smooth[8], next, "value after skipped block");
+}
+
+template <typename T, typename DecoderT>
+void CheckSkipStreams(ByteStream& ref_in, ByteStream& fast_in,
+                      const std::vector<int>& counts) {
+    DecoderT ref_decoder;
+    DecoderT fast_decoder;
+    for (size_t round = 0; round < counts.size(); ++round) {
+        const int count = counts[round];
+        SCOPED_TRACE(::testing::Message()
+                     << "round " << round << " count " << count);
+        int ref_skipped = -1;
+        int fast_skipped = -1;
+        int ref_ret = ReferenceSkip(ref_decoder, count, ref_skipped, ref_in);
+        int fast_ret = Skip(fast_decoder, count, fast_skipped, fast_in);
+        ASSERT_EQ(ref_ret, fast_ret);
+        ASSERT_EQ(ref_skipped, fast_skipped);
+        ASSERT_EQ(ref_in.remaining_size(), fast_in.remaining_size());
+        ASSERT_EQ(ref_decoder.has_remaining(ref_in),
+                  fast_decoder.has_remaining(fast_in));
+        if (ref_ret != E_OK) return;
+
+        T ref_values[4] = {};
+        T fast_values[4] = {};
+        int ref_actual = -1;
+        int fast_actual = -1;
+        ref_ret = ReadBatch(ref_decoder, ref_values, 4, ref_actual, ref_in);
+        fast_ret =
+            ReadBatch(fast_decoder, fast_values, 4, fast_actual, fast_in);
+        ASSERT_EQ(ref_ret, fast_ret);
+        ASSERT_EQ(ref_actual, fast_actual);
+        for (int i = 0; i < ref_actual; ++i) {
+            ExpectSameBits(ref_values[i], fast_values[i], "read after skip");
+        }
+        ASSERT_EQ(ref_in.remaining_size(), fast_in.remaining_size());
+        if (ref_ret != E_OK) return;
+        if (ref_decoder.has_remaining(ref_in)) {
+            T ref_value = T();
+            T fast_value = T();
+            ref_ret = ReadOne(ref_decoder, ref_value, ref_in);
+            fast_ret = ReadOne(fast_decoder, fast_value, fast_in);
+            ASSERT_EQ(ref_ret, fast_ret);
+            if (ref_ret != E_OK) return;
+            ExpectSameBits(ref_value, fast_value, "scalar handoff after skip");
+        }
+    }
+    while (ref_decoder.has_remaining(ref_in)) {
+        ASSERT_TRUE(fast_decoder.has_remaining(fast_in));
+        T ref_value = T();
+        T fast_value = T();
+        const int ref_ret = ReadOne(ref_decoder, ref_value, ref_in);
+        const int fast_ret = ReadOne(fast_decoder, fast_value, fast_in);
+        ASSERT_EQ(ref_ret, fast_ret);
+        if (ref_ret != E_OK) return;
+        ExpectSameBits(ref_value, fast_value, "remaining value after skips");
+    }
+    ASSERT_FALSE(fast_decoder.has_remaining(fast_in));
+    ASSERT_EQ(ref_in.remaining_size(), fast_in.remaining_size());
+}
+
+template <typename T>
+void CheckSkipParity() {
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+    const std::vector<int> counts =
+        RepeatScript({0, -3, 1, 7, 8, 9, 10, 17, 129}, 25);
+    for (int size = 0; size <= 40; ++size) {
+        SCOPED_TRACE(::testing::Message() << "size " << size);
+        ByteStream ref_in(16, MOD_ENCODER_OBJ);
+        ByteStream fast_in(16, MOD_ENCODER_OBJ);
+        ValueSets<T> sets = MakeValueSets<T>(size, 17);
+        EncodeAll(sets.smooth, ref_in);
+        EncodeAll(sets.smooth, fast_in);
+        CheckSkipStreams<T, Decoder>(ref_in, fast_in, counts);
+    }
+    ValueSets<T> sets = MakeValueSets<T>(1000, 19);
+    for (const auto& values :
+         {sets.smooth, sets.random, sets.constant, sets.jumps}) {
+        ByteStream ref_in(16, MOD_ENCODER_OBJ);
+        ByteStream fast_in(16, MOD_ENCODER_OBJ);
+        EncodeAll(values, ref_in);
+        EncodeAll(values, fast_in);
+        CheckSkipStreams<T, Decoder>(ref_in, fast_in, counts);
+    }
+}
+
+template <typename T>
+void CheckExactSkip() {
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+    for (int size = 0; size <= 40; ++size) {
+        ValueSets<T> sets = MakeValueSets<T>(size, 29);
+        for (int count = 0; count <= size; ++count) {
+            SCOPED_TRACE(::testing::Message()
+                         << "size " << size << " skip " << count);
+            ByteStream in(16, MOD_ENCODER_OBJ);
+            EncodeAll(sets.smooth, in);
+            Decoder decoder;
+            ASSERT_EQ(E_INVALID_ARG, SkipExact(decoder, -1, in));
+            ASSERT_EQ(E_OK, SkipExact(decoder, count, in));
+            std::vector<T> remaining(size - count + 1);
+            ASSERT_EQ(E_OK,
+                      ReadExact(decoder, remaining.data(), size - count, in));
+            for (int i = count; i < size; ++i) {
+                ExpectSameBits(sets.smooth[i], remaining[i - count],
+                               "exact skip suffix");
+            }
+        }
+    }
+}
+
+template <typename T>
+void CheckTruncatedSkip() {
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+    ByteStream full(1024, MOD_ENCODER_OBJ);
+    EncodeAll(MakeValueSets<T>(40, 23).smooth, full);
+    const std::vector<uint8_t> bytes = CopyStreamBytes(full);
+    for (size_t size = 0; size <= bytes.size(); ++size) {
+        SCOPED_TRACE(::testing::Message() << "prefix " << size);
+        ByteStream ref_in(16, MOD_ENCODER_OBJ);
+        ByteStream fast_in(16, MOD_ENCODER_OBJ);
+        if (size) {
+            ref_in.write_buf(reinterpret_cast<const char*>(bytes.data()),
+                             static_cast<uint32_t>(size));
+            fast_in.write_buf(reinterpret_cast<const char*>(bytes.data()),
+                              static_cast<uint32_t>(size));
+        }
+        CheckSkipStreams<T, Decoder>(ref_in, fast_in, {0, 1, 8, 129, 129});
+    }
+}
+
+TEST_F(SprintzCodecTest, Int32SkipAvoidsScalarReads) {
+    CheckSkipAvoidsScalarReads<int32_t>();
+}
+
+TEST_F(SprintzCodecTest, Int32ExactSkip) { CheckExactSkip<int32_t>(); }
+
+TEST_F(SprintzCodecTest, Int32SkipParity) { CheckSkipParity<int32_t>(); }
+
+TEST_F(SprintzCodecTest, Int32SkipTruncatedStream) {
+    CheckTruncatedSkip<int32_t>();
+}
+
+TEST_F(SprintzCodecTest, Int64SkipAvoidsScalarReads) {
+    CheckSkipAvoidsScalarReads<int64_t>();
+}
+
+TEST_F(SprintzCodecTest, Int64ExactSkip) { CheckExactSkip<int64_t>(); }
+
+TEST_F(SprintzCodecTest, Int64SkipParity) { CheckSkipParity<int64_t>(); }
+
+TEST_F(SprintzCodecTest, Int64SkipTruncatedStream) {
+    CheckTruncatedSkip<int64_t>();
+}
+
+TEST_F(SprintzCodecTest, FloatSkipAvoidsScalarReads) {
+    CheckSkipAvoidsScalarReads<float>();
+}
+
+TEST_F(SprintzCodecTest, FloatExactSkip) { CheckExactSkip<float>(); }
+
+TEST_F(SprintzCodecTest, FloatSkipParity) { CheckSkipParity<float>(); }
+
+TEST_F(SprintzCodecTest, FloatSkipTruncatedStream) {
+    CheckTruncatedSkip<float>();
+}
+
+TEST_F(SprintzCodecTest, DoubleSkipAvoidsScalarReads) {
+    CheckSkipAvoidsScalarReads<double>();
+}
+
+TEST_F(SprintzCodecTest, DoubleExactSkip) { CheckExactSkip<double>(); }
+
+TEST_F(SprintzCodecTest, DoubleSkipParity) { CheckSkipParity<double>(); }
+
+TEST_F(SprintzCodecTest, DoubleSkipTruncatedStream) {
+    CheckTruncatedSkip<double>();
+}
+
 // ── Java-generated golden streams ────────────────────────────────────────
 //
 // These byte streams were produced by the Java implementation
@@ -1121,6 +1396,91 @@ const int64_t kJavaInt64Timestamps17Values[] = {
     1732000008000LL, 1732000009000LL, 1732000010000LL, 1732000011000LL,
     1732000012000LL, 1732000013000LL, 1732000014000LL, 1732000015000LL,
     1732000016000LL,
+};
+// JavaInt32Extremes12: the first FIRE residual of the block is INT32_MIN
+// itself (0 -> INT32_MIN), and the block also carries full-width residuals;
+// the stream ends in a short tail block (Java IntSprintzEncoder, 12 values).
+const uint8_t kJavaInt32Extremes12Bytes[] = {
+    0x20, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x02, 0xff, 0xbf,
+    0xff, 0xff, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff,
+    0xff, 0xff, 0x00, 0xff, 0xff, 0xfd, 0x00, 0x40, 0x00, 0x01, 0x83, 0x23,
+    0x20, 0x03, 0x03, 0x00, 0x00, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x07, 0xff,
+    0xff, 0xff, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+const int32_t kJavaInt32Extremes12Values[] = {
+    0,         INT32_MIN, INT32_MAX, -1, 1, 0,
+    INT32_MIN, INT32_MAX, INT32_MIN, 42, 7, -8,
+};
+// JavaInt64Extremes12: INT64 analog, exercising the 0xFFFFFFFFFFFFFFFF
+// sentinel (Java LongSprintzEncoder, 12 values).
+const uint8_t kJavaInt64Extremes12Bytes[] = {
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x83, 0x43, 0x40, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+const int64_t kJavaInt64Extremes12Values[] = {
+    0LL,       INT64_MIN, INT64_MAX, -1LL, 1LL, 0LL,
+    INT64_MIN, INT64_MAX, INT64_MIN, 42LL, 7LL, -8LL,
+};
+// JavaInt32WideRange17: full-range pseudo-random values that drive the FIRE
+// predictor across the whole integer range, one full block plus a short tail
+// (Java IntSprintzEncoder, 17 values).
+const uint8_t kJavaInt32WideRange17Bytes[] = {
+    0x20, 0x00, 0xc3, 0x91, 0x0c, 0x9e, 0xc3, 0x91, 0x0c, 0x9e, 0xc3, 0x23,
+    0xc6, 0x00, 0xc3, 0x72, 0xee, 0x56, 0xc4, 0x42, 0x16, 0xae, 0xc2, 0x91,
+    0x3f, 0x04, 0xc4, 0x23, 0xf8, 0x68, 0xc2, 0xf3, 0x20, 0xbe, 0x88, 0x23,
+    0x20, 0x03, 0x08, 0x8f, 0xf3, 0x47, 0x39, 0x2e, 0x2a, 0xc0, 0xea, 0xcc,
+    0x62, 0x3a, 0x9b, 0x6a, 0x99, 0xb4, 0x4c, 0x08, 0xd1, 0x2d, 0xfd, 0xa7,
+    0x08, 0xa7, 0xae, 0x45, 0x40, 0x21, 0x5f, 0xe3, 0x77, 0x9b, 0x10,
+};
+const int32_t kJavaInt32WideRange17Values[] = {
+    0,           -1640531535, 1013904226,  -626627309,  2027808452, 387276917,
+    -1253254618, 1401181143,  -239350392,  -1879881927, 774553834,  -865977701,
+    1788458060,  147926525,   -1492605010, 1161830751,  -478700784,
+};
+// JavaInt64WideRange17: INT64 analog (Java LongSprintzEncoder, 17 values).
+const uint8_t kJavaInt64WideRange17Bytes[] = {
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc3, 0x91, 0x0c,
+    0x8d, 0x01, 0x6b, 0x07, 0xd6, 0xc3, 0x91, 0x0c, 0x8d, 0x01, 0x6b, 0x07,
+    0xd6, 0xc3, 0x91, 0x92, 0x11, 0x80, 0xe2, 0x74, 0xcc, 0xc3, 0x90, 0x77,
+    0x68, 0x9f, 0x5f, 0x21, 0xc2, 0xc3, 0x90, 0x39, 0x5c, 0x12, 0x49, 0x8d,
+    0x4c, 0xc3, 0x91, 0x1e, 0xb3, 0x30, 0xc6, 0x3a, 0x42, 0xc3, 0x91, 0xa4,
+    0x37, 0xb0, 0x3d, 0xa7, 0x38, 0xc3, 0x91, 0xc5, 0xfd, 0xc2, 0x2d, 0x52,
+    0xc4, 0x88, 0x43, 0x40, 0x03, 0x08, 0x8f, 0xf3, 0x47, 0x85, 0x79, 0x9e,
+    0x5c, 0xbd, 0x2e, 0x2a, 0xc1, 0x3e, 0xf8, 0xe8, 0xd8, 0xd2, 0xcc, 0x62,
+    0x3a, 0xf8, 0x78, 0x33, 0x54, 0xe7, 0x6a, 0x99, 0xb4, 0xb1, 0xf7, 0x7d,
+    0xd0, 0xfc, 0x08, 0xd1, 0x2e, 0x6b, 0x76, 0xc8, 0x4d, 0x11, 0xa7, 0x08,
+    0xa8, 0x24, 0xf6, 0x12, 0xc9, 0x26, 0x45, 0x40, 0x21, 0xde, 0x75, 0x5d,
+    0x45, 0x3b, 0xe3, 0x77, 0x9b, 0x97, 0xf4, 0xa7, 0xc1, 0x50,
+};
+const int64_t kJavaInt64WideRange17Values[] = {
+    0LL,
+    -7046029254386353131LL,
+    4354685564936845354LL,
+    -2691343689449507777LL,
+    8709371129873690708LL,
+    1663341875487337577LL,
+    -5382687378899015554LL,
+    6018027440424182931LL,
+    -1028001813962170200LL,
+    -8074031068348523331LL,
+    3326683750974675154LL,
+    -3719345503411677977LL,
+    7681369315911520508LL,
+    635340061525167377LL,
+    -6410689192861185754LL,
+    4990025626462012731LL,
+    -2056003627924340400LL,
 };
 // JavaFloatSmooth12: smooth float series (Java FloatSprintzEncoder, 12 values)
 const uint8_t kJavaFloatSmooth12Bytes[] = {
@@ -1211,6 +1571,16 @@ void CheckJavaGolden(const uint8_t* bytes, size_t len, const T* expected,
         ASSERT_LE(in.remaining_size(), 8u);
     }
 
+    {
+        ByteStream ref_in(16, MOD_ENCODER_OBJ);
+        ByteStream fast_in(16, MOD_ENCODER_OBJ);
+        ref_in.write_buf(reinterpret_cast<const char*>(bytes),
+                         static_cast<uint32_t>(len));
+        fast_in.write_buf(reinterpret_cast<const char*>(bytes),
+                          static_cast<uint32_t>(len));
+        CheckSkipStreams<T, DecoderT>(ref_in, fast_in, {0, 1, 7, 8, 9, 129});
+    }
+
     ByteStream ref_in(1024, MOD_ENCODER_OBJ);
     ByteStream bat_in(1024, MOD_ENCODER_OBJ);
     ref_in.write_buf(reinterpret_cast<const char*>(bytes),
@@ -1285,6 +1655,45 @@ TEST_F(SprintzCodecTest, JavaGoldenInt64) {
     CheckJavaGolden<int64_t, Int64SprintzDecoder>(
         kJavaInt64Timestamps17Bytes, sizeof(kJavaInt64Timestamps17Bytes),
         kJavaInt64Timestamps17Values, static_cast<int>(values.size()));
+}
+
+// Full-range residuals, including the INT_MIN/INT64_MIN residual that the
+// encoder maps to the 0xFF..FF sentinel, must produce identical bytes in
+// Java and C++ and decode in the other language's implementation.
+TEST_F(SprintzCodecTest, JavaGoldenInt32Extremes) {
+    std::vector<int32_t> values = ToVector(kJavaInt32Extremes12Values);
+    ExpectEncoderMatchesJava<int32_t, Int32SprintzEncoder>(
+        values, kJavaInt32Extremes12Bytes, sizeof(kJavaInt32Extremes12Bytes));
+    CheckJavaGolden<int32_t, Int32SprintzDecoder>(
+        kJavaInt32Extremes12Bytes, sizeof(kJavaInt32Extremes12Bytes),
+        kJavaInt32Extremes12Values, static_cast<int>(values.size()));
+}
+
+TEST_F(SprintzCodecTest, JavaGoldenInt64Extremes) {
+    std::vector<int64_t> values = ToVector(kJavaInt64Extremes12Values);
+    ExpectEncoderMatchesJava<int64_t, Int64SprintzEncoder>(
+        values, kJavaInt64Extremes12Bytes, sizeof(kJavaInt64Extremes12Bytes));
+    CheckJavaGolden<int64_t, Int64SprintzDecoder>(
+        kJavaInt64Extremes12Bytes, sizeof(kJavaInt64Extremes12Bytes),
+        kJavaInt64Extremes12Values, static_cast<int>(values.size()));
+}
+
+TEST_F(SprintzCodecTest, JavaGoldenInt32WideRange) {
+    std::vector<int32_t> values = ToVector(kJavaInt32WideRange17Values);
+    ExpectEncoderMatchesJava<int32_t, Int32SprintzEncoder>(
+        values, kJavaInt32WideRange17Bytes, sizeof(kJavaInt32WideRange17Bytes));
+    CheckJavaGolden<int32_t, Int32SprintzDecoder>(
+        kJavaInt32WideRange17Bytes, sizeof(kJavaInt32WideRange17Bytes),
+        kJavaInt32WideRange17Values, static_cast<int>(values.size()));
+}
+
+TEST_F(SprintzCodecTest, JavaGoldenInt64WideRange) {
+    std::vector<int64_t> values = ToVector(kJavaInt64WideRange17Values);
+    ExpectEncoderMatchesJava<int64_t, Int64SprintzEncoder>(
+        values, kJavaInt64WideRange17Bytes, sizeof(kJavaInt64WideRange17Bytes));
+    CheckJavaGolden<int64_t, Int64SprintzDecoder>(
+        kJavaInt64WideRange17Bytes, sizeof(kJavaInt64WideRange17Bytes),
+        kJavaInt64WideRange17Values, static_cast<int>(values.size()));
 }
 
 TEST_F(SprintzCodecTest, JavaGoldenFloat) {
@@ -1419,6 +1828,293 @@ TEST_F(SprintzCodecTest, Int32SpecialBlockAtCapacityStillDecodes) {
         ASSERT_EQ(actual, i * 7);
     }
     ASSERT_FALSE(decoder.has_remaining(stream));
+}
+
+// Wide-range values make consecutive residuals jump across the whole integer
+// range, exercising the residual subtraction and ZigZag overflow paths that
+// small or fixed-extreme data never reach. These must round-trip losslessly.
+TEST_F(SprintzCodecTest, Int32WideRangeRoundTrip) {
+    std::vector<int32_t> values;
+    for (int r = 0; r < 1000; ++r) {
+        values.push_back(
+            static_cast<int32_t>(static_cast<uint32_t>(r) * 2654435761u));
+    }
+
+    Int32SprintzEncoder encoder;
+    ByteStream stream(8192, MOD_ENCODER_OBJ);
+    for (int32_t v : values) {
+        ASSERT_EQ(encoder.encode(v, stream), E_OK);
+    }
+    ASSERT_EQ(encoder.flush(stream), E_OK);
+
+    Int32SprintzDecoder decoder;
+    for (size_t i = 0; i < values.size(); ++i) {
+        int32_t actual = 0;
+        ASSERT_TRUE(decoder.has_remaining(stream)) << "i=" << i;
+        ASSERT_EQ(decoder.read_int32(actual, stream), E_OK);
+        ASSERT_EQ(actual, values[i]) << "i=" << i;
+    }
+    ASSERT_FALSE(decoder.has_remaining(stream));
+}
+
+TEST_F(SprintzCodecTest, Int64WideRangeRoundTrip) {
+    std::vector<int64_t> values;
+    for (int r = 0; r < 1000; ++r) {
+        values.push_back(static_cast<int64_t>(static_cast<uint64_t>(r) *
+                                              0x9E3779B97F4A7C15ull));
+    }
+
+    Int64SprintzEncoder encoder;
+    ByteStream stream(16384, MOD_ENCODER_OBJ);
+    for (int64_t v : values) {
+        ASSERT_EQ(encoder.encode(v, stream), E_OK);
+    }
+    ASSERT_EQ(encoder.flush(stream), E_OK);
+
+    Int64SprintzDecoder decoder;
+    for (size_t i = 0; i < values.size(); ++i) {
+        int64_t actual = 0;
+        ASSERT_TRUE(decoder.has_remaining(stream)) << "i=" << i;
+        ASSERT_EQ(decoder.read_int64(actual, stream), E_OK);
+        ASSERT_EQ(actual, values[i]) << "i=" << i;
+    }
+    ASSERT_FALSE(decoder.has_remaining(stream));
+}
+
+// With the "delta" predictor, 0 -> INT32_MIN produces a residual of exactly
+// INT32_MIN, whose classic ZigZag overflows to 2^32 (33 bits). The encoder
+// maps it to the 0xFFFFFFFF sentinel; the decoder must recover INT32_MIN.
+TEST_F(SprintzCodecTest, Int32DeltaIntMinResidual) {
+    std::vector<int32_t> values = {0, INT32_MIN, 1, 2, 3, 4, 5, 6, 7};
+
+    Int32SprintzEncoder encoder;
+    encoder.set_predict_method("delta");
+    ByteStream stream(512, MOD_ENCODER_OBJ);
+    for (int32_t v : values) {
+        ASSERT_EQ(encoder.encode(v, stream), E_OK);
+    }
+    ASSERT_EQ(encoder.flush(stream), E_OK);
+
+    Int32SprintzDecoder decoder;
+    decoder.set_predict_method("delta");
+    // read_exact consumes the whole lone full block; the per-value
+    // has_remaining() loop stops one short of a stream that ends on a full
+    // block (documented in CheckBatchParity).
+    std::vector<int32_t> out(values.size());
+    ASSERT_EQ(
+        ReadExact(decoder, out.data(), static_cast<int>(values.size()), stream),
+        E_OK);
+    for (size_t i = 0; i < values.size(); ++i) {
+        ASSERT_EQ(values[i], out[i]) << "i=" << i;
+    }
+}
+
+// INT64 analog of Int32DeltaIntMinResidual.
+TEST_F(SprintzCodecTest, Int64DeltaIntMinResidual) {
+    std::vector<int64_t> values = {0, INT64_MIN, 1, 2, 3, 4, 5, 6, 7};
+
+    Int64SprintzEncoder encoder;
+    encoder.set_predict_method("delta");
+    ByteStream stream(512, MOD_ENCODER_OBJ);
+    for (int64_t v : values) {
+        ASSERT_EQ(encoder.encode(v, stream), E_OK);
+    }
+    ASSERT_EQ(encoder.flush(stream), E_OK);
+
+    Int64SprintzDecoder decoder;
+    decoder.set_predict_method("delta");
+    // read_exact consumes the whole lone full block (see
+    // Int32DeltaIntMinResidual).
+    std::vector<int64_t> out(values.size());
+    ASSERT_EQ(
+        ReadExact(decoder, out.data(), static_cast<int>(values.size()), stream),
+        E_OK);
+    for (size_t i = 0; i < values.size(); ++i) {
+        ASSERT_EQ(values[i], out[i]) << "i=" << i;
+    }
+}
+
+// The default "fire" predictor is reset at each block start, so its first
+// prediction is the previous value: 0 -> INT32_MIN is again an INT32_MIN
+// residual, exercising the sentinel through the fire path rather than delta.
+TEST_F(SprintzCodecTest, Int32FireIntMinResidual) {
+    std::vector<int32_t> values = {0, INT32_MIN, 1, 2, 3, 4, 5, 6, 7, 42};
+
+    Int32SprintzEncoder encoder;  // default "fire"
+    ByteStream stream(512, MOD_ENCODER_OBJ);
+    for (int32_t v : values) {
+        ASSERT_EQ(encoder.encode(v, stream), E_OK);
+    }
+    ASSERT_EQ(encoder.flush(stream), E_OK);
+
+    Int32SprintzDecoder decoder;  // default "fire"
+    std::vector<int32_t> out(values.size());
+    ASSERT_EQ(
+        ReadExact(decoder, out.data(), static_cast<int>(values.size()), stream),
+        E_OK);
+    for (size_t i = 0; i < values.size(); ++i) {
+        ASSERT_EQ(values[i], out[i]) << "i=" << i;
+    }
+}
+
+// INT64 analog of Int32FireIntMinResidual.
+TEST_F(SprintzCodecTest, Int64FireIntMinResidual) {
+    std::vector<int64_t> values = {0, INT64_MIN, 1, 2, 3, 4, 5, 6, 7, 42};
+
+    Int64SprintzEncoder encoder;  // default "fire"
+    ByteStream stream(512, MOD_ENCODER_OBJ);
+    for (int64_t v : values) {
+        ASSERT_EQ(encoder.encode(v, stream), E_OK);
+    }
+    ASSERT_EQ(encoder.flush(stream), E_OK);
+
+    Int64SprintzDecoder decoder;  // default "fire"
+    std::vector<int64_t> out(values.size());
+    ASSERT_EQ(
+        ReadExact(decoder, out.data(), static_cast<int>(values.size()), stream),
+        E_OK);
+    for (size_t i = 0; i < values.size(); ++i) {
+        ASSERT_EQ(values[i], out[i]) << "i=" << i;
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatSignChangeInPackedBlock) {
+    const float largest = std::numeric_limits<float>::max();
+    const float smallest = std::numeric_limits<float>::denorm_min();
+    // The first two values of the second packed block differ only in sign.
+    const std::vector<float> values = {
+        -4.5f, -3.5f, -2.5f,    -1.5f,   0.5f,      1.5f,     2.5f,  3.5f, 4.5f,
+        -1,    1,     -largest, largest, -smallest, smallest, -0.0f, 0.0f, 0.0f,
+    };
+    for (const char* method : {"fire", "delta"}) {
+        FloatSprintzEncoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(512, MOD_ENCODER_OBJ);
+        for (float v : values) {
+            ASSERT_EQ(encoder.encode(v, stream), E_OK);
+        }
+        ASSERT_EQ(encoder.flush(stream), E_OK);
+
+        FloatSprintzDecoder decoder;
+        decoder.set_predict_method(method);
+        std::vector<float> out(values.size());
+        ASSERT_EQ(ReadExact(decoder, out.data(),
+                            static_cast<int>(values.size()), stream),
+                  E_OK);
+        for (size_t i = 0; i < values.size(); ++i) {
+            ASSERT_EQ(float_to_int(values[i]), float_to_int(out[i]))
+                << method << " i=" << i;
+        }
+    }
+}
+
+TEST_F(SprintzCodecTest, DoubleSignChangeInPackedBlock) {
+    const double largest = std::numeric_limits<double>::max();
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    // The first two values of the second packed block differ only in sign.
+    const std::vector<double> values = {
+        -4.5, -3.5, -2.5,     -1.5,    0.5,       1.5,      2.5,  3.5, 4.5,
+        -1,   1,    -largest, largest, -smallest, smallest, -0.0, 0.0, 0.0,
+    };
+    for (const char* method : {"fire", "delta"}) {
+        DoubleSprintzEncoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(512, MOD_ENCODER_OBJ);
+        for (double v : values) {
+            ASSERT_EQ(encoder.encode(v, stream), E_OK);
+        }
+        ASSERT_EQ(encoder.flush(stream), E_OK);
+
+        DoubleSprintzDecoder decoder;
+        decoder.set_predict_method(method);
+        std::vector<double> out(values.size());
+        ASSERT_EQ(ReadExact(decoder, out.data(),
+                            static_cast<int>(values.size()), stream),
+                  E_OK);
+        for (size_t i = 0; i < values.size(); ++i) {
+            ASSERT_EQ(double_to_long(values[i]), double_to_long(out[i]))
+                << method << " i=" << i;
+        }
+    }
+}
+
+template <typename T>
+void CheckMaxSignedCode() {
+    const std::vector<T> values = {0, 2, 2, 2, 2, 2, 2, 2, 2};
+    ByteStream stream(128, MOD_ENCODER_OBJ);
+    ASSERT_NO_FATAL_FAILURE(EncodeAll(values, stream));
+    const auto bytes = CopyStreamBytes(stream);
+    const size_t width = sizeof(T) * 8 - 1;
+    ASSERT_EQ(1 + sizeof(T) + width, bytes.size());
+    ASSERT_EQ(width, bytes[0]);
+    // The first code consists of 31 or 63 one bits. The next code is zero.
+    for (size_t i = 0; i < sizeof(T) - 1; ++i) {
+        ASSERT_EQ(0xff, bytes[1 + sizeof(T) + i]);
+    }
+    ASSERT_EQ(0xfe, bytes[2 * sizeof(T)]);
+
+    typename SprintzTypes<T>::Decoder decoder;
+    T out[9];
+    ASSERT_EQ(E_OK, ReadExact(decoder, out, 9, stream));
+    for (size_t i = 0; i < values.size(); ++i) {
+        ExpectSameBits(values[i], out[i], "maximum signed code");
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatMaxSignedCode) { CheckMaxSignedCode<float>(); }
+
+TEST_F(SprintzCodecTest, DoubleMaxSignedCode) { CheckMaxSignedCode<double>(); }
+
+template <typename T, typename UInt>
+void CheckNaNBase(T base, UInt raw_bits) {
+    const std::vector<T> values = {base, 2, 1, -3, 4, 2, -1, 0, 2};
+    for (const char* method : {"fire", "delta"}) {
+        SCOPED_TRACE(method);
+        typename SprintzTypes<T>::Encoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(128, MOD_ENCODER_OBJ);
+        for (T value : values) {
+            ASSERT_EQ(E_OK, encoder.encode(value, stream));
+        }
+        ASSERT_EQ(E_OK, encoder.flush(stream));
+        auto bytes = CopyStreamBytes(stream);
+        ASSERT_GT(bytes.size(), 1 + sizeof(T));
+        // Check the C++ header, then substitute the raw base used by Java.
+        for (bool raw_header : {false, true}) {
+            if (raw_header) {
+                for (size_t i = 0; i < sizeof(T); ++i) {
+                    bytes[sizeof(T) - i] =
+                        static_cast<uint8_t>(raw_bits >> (8 * i));
+                }
+            }
+            ByteStream input;
+            input.wrap_from(reinterpret_cast<char*>(bytes.data()),
+                            bytes.size());
+            typename SprintzTypes<T>::Decoder decoder;
+            decoder.set_predict_method(method);
+            T out[9];
+            ASSERT_EQ(E_OK, ReadExact(decoder, out, 9, input));
+            ExpectSameBits(
+                raw_header ? base : std::numeric_limits<T>::quiet_NaN(), out[0],
+                "block base");
+            for (size_t i = 1; i < values.size(); ++i) {
+                ExpectSameBits(values[i], out[i], "value after NaN base");
+            }
+        }
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatNaNBase) {
+    for (uint32_t bits : {0xffc00000U, 0x7fc00001U}) {
+        CheckNaNBase(int_to_float(static_cast<int32_t>(bits)), bits);
+    }
+}
+
+TEST_F(SprintzCodecTest, DoubleNaNBase) {
+    for (uint64_t bits :
+         {UINT64_C(0xfff8000000000000), UINT64_C(0x7ff8000000000001)}) {
+        CheckNaNBase(long_to_double(static_cast<int64_t>(bits)), bits);
+    }
 }
 
 }  // namespace

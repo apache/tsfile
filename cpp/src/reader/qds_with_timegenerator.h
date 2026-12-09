@@ -43,6 +43,7 @@ struct SeriesScanStream {
           ssi_(nullptr),
           tsblock_(nullptr),
           col_iter_(nullptr) {}
+    ~SeriesScanStream() { destroy(); }
     int init();
     void destroy();
     int64_t front();

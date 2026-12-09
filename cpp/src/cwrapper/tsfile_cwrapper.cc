@@ -43,7 +43,6 @@
 #include "common/statistic.h"
 #include "common/tablet.h"
 #include "common/tsfile_common.h"
-#include "reader/filter/tag_filter.h"
 #include "reader/result_set.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
@@ -107,6 +106,34 @@ ERRNO validate_table_schema(const TableSchema* schema) {
         }
     }
     return common::E_OK;
+}
+
+// Translate failures from column preparation, expression binding and query
+// setup at the C boundary.
+template <typename Query>
+ResultSet run_table_query(TsFileReader reader, const char* table_name,
+                          char** columns, uint32_t column_num, int offset,
+                          ERRNO* err_code, Query query) {
+    if (!err_code) return nullptr;
+    try {
+        storage::ResultSet* result = nullptr;
+        *err_code = common::E_INVALID_ARG;
+        if (!reader || !table_name || (column_num && !columns) || offset < 0)
+            return nullptr;
+        std::vector<std::string> names;
+        names.reserve(column_num);
+        for (uint32_t i = 0; i < column_num; ++i) {
+            if (!columns[i]) return nullptr;
+            names.emplace_back(columns[i]);
+        }
+        *err_code = query(names, result);
+        return result;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+    } catch (...) {
+        *err_code = common::E_FILE_READ_ERR;
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -687,6 +714,40 @@ PreparedSeriesHandle tsfile_reader_prepare_series(
     return handle;
 }
 
+PreparedSeriesHandle tsfile_reader_prepare_table_series(
+    TsFileReader reader, const char* table_name, const char* column_name,
+    TagFilterHandle tag_filter, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || table_name == nullptr || column_name == nullptr) {
+        return nullptr;
+    }
+    try {
+        std::shared_ptr<storage::PreparedSeries> prepared;
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        *err_code = r->prepare_table_series(
+            table_name, column_name,
+            static_cast<const storage::Expression*>(tag_filter), prepared);
+        if (*err_code != common::E_OK) {
+            return nullptr;
+        }
+        auto* handle = new (std::nothrow)
+            std::shared_ptr<storage::PreparedSeries>(std::move(prepared));
+        if (handle == nullptr) {
+            *err_code = common::E_OOM;
+        }
+        return handle;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    } catch (...) {
+        *err_code = common::E_FILE_READ_ERR;
+        return nullptr;
+    }
+}
+
 PreparedSeriesHandle tsfile_reader_prepare_series_with_time_owner(
     TsFileReader reader, const TsFilePreparedLocator* locator,
     PreparedSeriesHandle aligned_time_owner, bool trust_index,
@@ -739,6 +800,16 @@ ResultSet tsfile_reader_query_prepared(TsFileReader reader,
                                        PreparedSeriesHandle prepared,
                                        Timestamp start_time, Timestamp end_time,
                                        int offset, int limit, ERRNO* err_code) {
+    return tsfile_reader_query_prepared_ex(
+        reader, prepared, start_time, end_time, offset, limit, 0, err_code);
+}
+
+ResultSet tsfile_reader_query_prepared_ex(TsFileReader reader,
+                                          PreparedSeriesHandle prepared,
+                                          Timestamp start_time,
+                                          Timestamp end_time, int offset,
+                                          int limit, uint32_t block_rows,
+                                          ERRNO* err_code) {
     if (err_code == nullptr) {
         return nullptr;
     }
@@ -750,7 +821,7 @@ ResultSet tsfile_reader_query_prepared(TsFileReader reader,
         static_cast<std::shared_ptr<storage::PreparedSeries>*>(prepared);
     storage::ResultSet* result = nullptr;
     *err_code = static_cast<storage::TsFileReader*>(reader)->query_prepared(
-        *handle, start_time, end_time, offset, limit, result);
+        *handle, start_time, end_time, offset, limit, result, block_rows);
     return result;
 }
 
@@ -758,6 +829,15 @@ ResultSet tsfile_reader_query_prepared_multi(
     TsFileReader reader, const PreparedSeriesHandle* prepared,
     uint32_t prepared_count, Timestamp start_time, Timestamp end_time,
     int offset, int limit, ERRNO* err_code) {
+    return tsfile_reader_query_prepared_multi_ex(
+        reader, prepared, prepared_count, start_time, end_time, offset, limit,
+        0, err_code);
+}
+
+ResultSet tsfile_reader_query_prepared_multi_ex(
+    TsFileReader reader, const PreparedSeriesHandle* prepared,
+    uint32_t prepared_count, Timestamp start_time, Timestamp end_time,
+    int offset, int limit, uint32_t block_rows, ERRNO* err_code) {
     if (err_code == nullptr) {
         return nullptr;
     }
@@ -780,7 +860,8 @@ ResultSet tsfile_reader_query_prepared_multi(
     storage::ResultSet* result = nullptr;
     *err_code =
         static_cast<storage::TsFileReader*>(reader)->query_prepared_multi(
-            native_prepared, start_time, end_time, offset, limit, result);
+            native_prepared, start_time, end_time, offset, limit, result,
+            block_rows);
     return result;
 }
 
@@ -879,22 +960,26 @@ ResultSet tsfile_reader_query_table_by_row(
     TsFileReader reader, const char* table_name, char** column_names,
     int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
     int batch_size, ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* result_set = nullptr;
+    return tsfile_query_table_by_row_with_filters(
+        reader, table_name, column_names,
+        column_names_len > 0 ? column_names_len : 0, offset, limit, tag_filter,
+        nullptr, batch_size, err_code);
+}
 
-    std::vector<std::string> columns;
-    if (column_names_len > 0) {
-        columns.reserve(static_cast<size_t>(column_names_len));
-    }
-    for (int i = 0; i < column_names_len; i++) {
-        const char* name = column_names[i];
-        columns.emplace_back(name == nullptr ? "" : std::string(name));
-    }
-
-    *err_code = r->queryByRow(
-        table_name == nullptr ? "" : table_name, columns, offset, limit,
-        result_set, static_cast<storage::Filter*>(tag_filter), batch_size);
-    return result_set;
+ResultSet tsfile_query_table_by_row_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, int offset, int limit, ExpressionHandle tag_filter,
+    ExpressionHandle field_filter, int batch_size, ERRNO* err_code) {
+    return run_table_query(
+        reader, table_name, columns, column_num, offset, err_code,
+        [&](const std::vector<std::string>& names,
+            storage::ResultSet*& result) -> int {
+            return static_cast<storage::TsFileReader*>(reader)->queryByRow(
+                table_name, names, offset, limit, result,
+                static_cast<const storage::Expression*>(tag_filter),
+                static_cast<const storage::Expression*>(field_filter),
+                batch_size);
+        });
 }
 
 ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
@@ -904,36 +989,13 @@ ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
                                     int offset, int limit,
                                     TagFilterHandle tag_filter, int batch_size,
                                     ERRNO* err_code) {
-    if (err_code == nullptr) {
+    if (column_names_len == 0 || batch_size < 0) {
+        if (err_code) *err_code = common::E_INVALID_ARG;
         return nullptr;
     }
-    *err_code = common::E_INVALID_ARG;
-    if (reader == nullptr || table_name == nullptr || column_names == nullptr ||
-        column_names_len == 0 || offset < 0 || batch_size < 0) {
-        return nullptr;
-    }
-    try {
-        std::vector<std::string> columns;
-        columns.reserve(column_names_len);
-        for (uint32_t i = 0; i < column_names_len; ++i) {
-            if (column_names[i] == nullptr) {
-                return nullptr;
-            }
-            columns.emplace_back(column_names[i]);
-        }
-        storage::ResultSet* result_set = nullptr;
-        const int normalized_limit = limit < 0 ? -1 : limit;
-        *err_code = static_cast<storage::TsFileReader*>(reader)->query(
-            table_name, columns, start_time, end_time, offset, normalized_limit,
-            result_set, static_cast<storage::Filter*>(tag_filter), batch_size);
-        return result_set;
-    } catch (const std::bad_alloc&) {
-        *err_code = common::E_OOM;
-        return nullptr;
-    } catch (...) {
-        *err_code = common::E_FILE_READ_ERR;
-        return nullptr;
-    }
+    return tsfile_query_table_with_filters(
+        reader, table_name, column_names, column_names_len, start_time,
+        end_time, offset, limit, tag_filter, nullptr, batch_size, err_code);
 }
 
 ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
@@ -941,16 +1003,27 @@ ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
                                    Timestamp start_time, Timestamp end_time,
                                    TagFilterHandle tag_filter, int batch_size,
                                    ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* table_result_set = nullptr;
-    std::vector<std::string> column_names;
-    for (uint32_t i = 0; i < column_num; i++) {
-        column_names.emplace_back(columns[i]);
-    }
-    *err_code = r->query(table_name, column_names, start_time, end_time,
-                         table_result_set,
-                         static_cast<storage::Filter*>(tag_filter), batch_size);
-    return table_result_set;
+    return tsfile_query_table_with_filters(
+        reader, table_name, columns, column_num, start_time, end_time, 0, -1,
+        tag_filter, nullptr, batch_size, err_code);
+}
+
+ResultSet tsfile_query_table_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, Timestamp start_time, Timestamp end_time, int offset,
+    int limit, ExpressionHandle tag_filter, ExpressionHandle field_filter,
+    int batch_size, ERRNO* err_code) {
+    return run_table_query(
+        reader, table_name, columns, column_num, offset, err_code,
+        [&](const std::vector<std::string>& names,
+            storage::ResultSet*& result) -> int {
+            return static_cast<storage::TsFileReader*>(reader)->query(
+                table_name, names, start_time, end_time, offset,
+                limit < 0 ? -1 : limit, result,
+                static_cast<const storage::Expression*>(tag_filter),
+                static_cast<const storage::Expression*>(field_filter),
+                batch_size);
+        });
 }
 
 bool tsfile_result_set_next(ResultSet result_set, ERRNO* err_code) {
@@ -2741,219 +2814,13 @@ ResultSet _tsfile_reader_query_device(TsFileReader reader,
     return qds;
 }
 
-// ============== Tag Filter API Implementation ==============
-
-#define DEFINE_TAG_FILTER_FACTORY(name, op)                                   \
-    TagFilterHandle tsfile_tag_filter_##name(                                 \
-        TsFileReader reader, const char* table_name, const char* column_name, \
-        const char* value) {                                                  \
-        ERRNO error_code = common::E_OK;                                      \
-        return tsfile_tag_filter_create(reader, table_name, column_name,      \
-                                        value, TAG_FILTER_##op, &error_code); \
-    }
-
-DEFINE_TAG_FILTER_FACTORY(eq, EQ)
-DEFINE_TAG_FILTER_FACTORY(neq, NEQ)
-DEFINE_TAG_FILTER_FACTORY(lt, LT)
-DEFINE_TAG_FILTER_FACTORY(lteq, LTEQ)
-DEFINE_TAG_FILTER_FACTORY(gt, GT)
-DEFINE_TAG_FILTER_FACTORY(gteq, GTEQ)
-
-#undef DEFINE_TAG_FILTER_FACTORY
-
-ERRNO tsfile_tag_filter_create_checked(TsFileReader reader,
-                                       const char* table_name,
-                                       const char* column_name,
-                                       const char* value, TagFilterOp op,
-                                       TagFilterHandle* out_filter) {
-    if (out_filter != nullptr) {
-        *out_filter = nullptr;
-    }
-    if (reader == nullptr || table_name == nullptr || column_name == nullptr ||
-        out_filter == nullptr ||
-        (value == nullptr && op != TAG_FILTER_IS_NULL &&
-         op != TAG_FILTER_IS_NOT_NULL)) {
-        return common::E_INVALID_ARG;
-    }
-    try {
-        auto* r = static_cast<storage::TsFileReader*>(reader);
-        std::shared_ptr<storage::TableSchema> schema;
-        const int ret = r->get_table_schema(table_name, schema);
-        if (ret != common::E_OK) {
-            return ret;
-        }
-        storage::TagFilterBuilder builder(schema.get());
-        storage::Filter* filter = nullptr;
-        switch (op) {
-            case TAG_FILTER_EQ:
-                filter = builder.eq(column_name, value);
-                break;
-            case TAG_FILTER_NEQ:
-                filter = builder.neq(column_name, value);
-                break;
-            case TAG_FILTER_LT:
-                filter = builder.lt(column_name, value);
-                break;
-            case TAG_FILTER_LTEQ:
-                filter = builder.lteq(column_name, value);
-                break;
-            case TAG_FILTER_GT:
-                filter = builder.gt(column_name, value);
-                break;
-            case TAG_FILTER_GTEQ:
-                filter = builder.gteq(column_name, value);
-                break;
-            case TAG_FILTER_REGEXP:
-                filter = builder.reg_exp(column_name, value);
-                break;
-            case TAG_FILTER_NOT_REGEXP:
-                filter = builder.not_reg_exp(column_name, value);
-                break;
-            case TAG_FILTER_IS_NULL:
-                filter = builder.is_null(column_name);
-                break;
-            case TAG_FILTER_IS_NOT_NULL:
-                filter = builder.is_not_null(column_name);
-                break;
-            default:
-                return common::E_INVALID_ARG;
-        }
-        if (filter == nullptr) {
-            return common::E_COLUMN_NOT_EXIST;
-        }
-        *out_filter = static_cast<void*>(filter);
-        return common::E_OK;
-    } catch (const std::bad_alloc&) {
-        return common::E_OOM;
-    } catch (...) {
-        return common::E_FILE_READ_ERR;
-    }
-}
-
-TagFilterHandle tsfile_tag_filter_create(TsFileReader reader,
-                                         const char* table_name,
-                                         const char* column_name,
-                                         const char* value, TagFilterOp op,
-                                         ERRNO* err_code) {
-    if (err_code == nullptr) {
-        return nullptr;
-    }
-    TagFilterHandle filter = nullptr;
-    *err_code = tsfile_tag_filter_create_checked(
-        reader, table_name, column_name, value, op, &filter);
-    if (*err_code == common::E_TABLE_NOT_EXIST) {
-        *err_code = common::E_INVALID_ARG;
-    }
-    return *err_code == common::E_OK ? filter : nullptr;
-}
-
-ERRNO tsfile_tag_filter_between_checked(TsFileReader reader,
-                                        const char* table_name,
-                                        const char* column_name,
-                                        const char* lower, const char* upper,
-                                        bool is_not,
-                                        TagFilterHandle* out_filter) {
-    if (out_filter != nullptr) {
-        *out_filter = nullptr;
-    }
-    if (reader == nullptr || table_name == nullptr || column_name == nullptr ||
-        lower == nullptr || upper == nullptr || out_filter == nullptr) {
-        return common::E_INVALID_ARG;
-    }
-    try {
-        auto* r = static_cast<storage::TsFileReader*>(reader);
-        std::shared_ptr<storage::TableSchema> schema;
-        const int ret = r->get_table_schema(table_name, schema);
-        if (ret != common::E_OK) {
-            return ret;
-        }
-        storage::TagFilterBuilder builder(schema.get());
-        storage::Filter* filter =
-            is_not ? builder.not_between_and(column_name, lower, upper)
-                   : builder.between_and(column_name, lower, upper);
-        if (filter == nullptr) {
-            return common::E_COLUMN_NOT_EXIST;
-        }
-        *out_filter = static_cast<void*>(filter);
-        return common::E_OK;
-    } catch (const std::bad_alloc&) {
-        return common::E_OOM;
-    } catch (...) {
-        return common::E_FILE_READ_ERR;
-    }
-}
-
-TagFilterHandle tsfile_tag_filter_between(TsFileReader reader,
-                                          const char* table_name,
-                                          const char* column_name,
-                                          const char* lower, const char* upper,
-                                          bool is_not, ERRNO* err_code) {
-    if (err_code == nullptr) {
-        return nullptr;
-    }
-    TagFilterHandle filter = nullptr;
-    *err_code = tsfile_tag_filter_between_checked(
-        reader, table_name, column_name, lower, upper, is_not, &filter);
-    if (*err_code == common::E_TABLE_NOT_EXIST) {
-        *err_code = common::E_INVALID_ARG;
-    }
-    return *err_code == common::E_OK ? filter : nullptr;
-}
-
-TagFilterHandle tsfile_tag_filter_and(TagFilterHandle left,
-                                      TagFilterHandle right) {
-    if (!left || !right) return nullptr;
-    try {
-        return storage::TagFilterBuilder::and_filter(
-            static_cast<storage::Filter*>(left),
-            static_cast<storage::Filter*>(right));
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-TagFilterHandle tsfile_tag_filter_or(TagFilterHandle left,
-                                     TagFilterHandle right) {
-    if (!left || !right) return nullptr;
-    try {
-        return storage::TagFilterBuilder::or_filter(
-            static_cast<storage::Filter*>(left),
-            static_cast<storage::Filter*>(right));
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-TagFilterHandle tsfile_tag_filter_not(TagFilterHandle filter) {
-    if (!filter) return nullptr;
-    try {
-        return storage::TagFilterBuilder::not_filter(
-            static_cast<storage::Filter*>(filter));
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-void tsfile_tag_filter_free(TagFilterHandle filter) {
-    if (filter) {
-        delete static_cast<storage::Filter*>(filter);
-    }
-}
-
 ResultSet tsfile_query_table_with_tag_filter(
     TsFileReader reader, const char* table_name, char** columns,
     uint32_t column_num, Timestamp start_time, Timestamp end_time,
     TagFilterHandle tag_filter, int batch_size, ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* table_result_set = nullptr;
-    std::vector<std::string> column_names;
-    for (uint32_t i = 0; i < column_num; i++) {
-        column_names.emplace_back(columns[i]);
-    }
-    *err_code = r->query(table_name, column_names, start_time, end_time,
-                         table_result_set,
-                         static_cast<storage::Filter*>(tag_filter), batch_size);
-    return table_result_set;
+    return tsfile_query_table_batch(reader, table_name, columns, column_num,
+                                    start_time, end_time, tag_filter,
+                                    batch_size, err_code);
 }
 
 #ifdef __cplusplus

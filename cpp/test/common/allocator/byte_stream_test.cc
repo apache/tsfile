@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -303,6 +303,11 @@ TEST_F(SerializationUtilTest, WriteReadUI8) {
     EXPECT_EQ(SerializationUtil::read_ui8(value_read, *byte_stream_),
               common::E_OK);
     EXPECT_EQ(value_to_write, value_read);
+
+    value_read = 0xa5;
+    EXPECT_EQ(SerializationUtil::read_ui8(value_read, *byte_stream_),
+              common::E_PARTIAL_READ);
+    EXPECT_EQ(0xa5, value_read);
 }
 
 TEST_F(SerializationUtilTest, WriteReadUI16) {

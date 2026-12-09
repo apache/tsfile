@@ -472,6 +472,51 @@ def test_tablet_write_and_read():
             os.remove("tablet_write_and_read.tsfile")
 
 
+def test_tablet_remove_and_add_column_round_trip(tmp_path):
+    path = str(tmp_path / "changed_columns.tsfile")
+    table = TableSchema(
+        "readings",
+        [ColumnSchema("b", TSDataType.INT32), ColumnSchema("c", TSDataType.INT32)],
+    )
+    tablet = Tablet(["a", "b"], [TSDataType.INT32, TSDataType.INT32], 1)
+    tablet.add_timestamp(0, 1)
+    tablet.add_value_by_name("a", 0, 11)
+    tablet.add_value_by_name("b", 0, 22)
+    tablet.remove_column("a")
+    tablet.add_column("c", TSDataType.INT32)
+
+    with TsFileTableWriter(path, table) as writer:
+        writer.write_table(tablet)
+
+    with TsFileReader(path) as reader:
+        with reader.query_table("readings", ["b", "c"], 1, 1) as result:
+            assert result.next()
+            assert result.get_value_by_name("b") == 22
+            assert result.is_null_by_name("c")
+            assert not result.next()
+
+
+def test_tablet_added_mixed_case_column_round_trip(tmp_path):
+    path = str(tmp_path / "mixed_case_column.tsfile")
+    dtype = TSDataType.INT32
+    table = TableSchema(
+        "readings", [ColumnSchema("base", dtype), ColumnSchema("value", dtype)]
+    )
+    tablet = Tablet(["base"], [dtype], 1)
+    tablet.add_column("VaLuE", dtype)
+    tablet.add_timestamp(0, 1)
+    tablet.add_value_by_index(0, 0, 11)
+    tablet.add_value_by_index(1, 0, 42)
+
+    with TsFileTableWriter(path, table) as writer:
+        writer.write_table(tablet)
+    with TsFileReader(path) as reader:
+        with reader.query_table("readings", ["base", "value"], 1, 1) as result:
+            assert result.next()
+            assert result.get_value_by_name("base") == 11
+            assert result.get_value_by_name("value") == 42
+
+
 def test_table_writer_and_reader():
     table = TableSchema(
         "test_table",
@@ -1109,3 +1154,98 @@ def test_tree_all_datatype_query_to_dataframe_variants():
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     pytest.main(["test_write_and_read.py::test_row_record_write_and_read", "-s", "-v"])
+
+
+def test_read_cache_config_keys():
+    from tsfile import get_tsfile_config, set_tsfile_config
+
+    original = get_tsfile_config()
+    cache_keys = (
+        "read_cache_enabled_",
+        "read_cache_block_size_",
+        "read_cache_capacity_",
+        "read_cache_max_readahead_blocks_",
+    )
+    assert set(cache_keys) <= set(original)
+    try:
+        set_tsfile_config(
+            {
+                "read_cache_enabled_": False,
+                "read_cache_block_size_": 1 << 20,
+                "read_cache_capacity_": 64 * 1024 * 1024,
+                "read_cache_max_readahead_blocks_": 4,
+            }
+        )
+        config = get_tsfile_config()
+        assert config["read_cache_enabled_"] is False
+        assert config["read_cache_block_size_"] == 1 << 20
+        assert config["read_cache_capacity_"] == 64 * 1024 * 1024
+        assert config["read_cache_max_readahead_blocks_"] == 4
+        with pytest.raises(TypeError):
+            set_tsfile_config({"read_cache_enabled_": 1})
+        with pytest.raises(TypeError):
+            set_tsfile_config({"read_cache_block_size_": -1})
+        with pytest.raises(TypeError):
+            set_tsfile_config({"read_cache_capacity_": 1 << 40})
+    finally:
+        set_tsfile_config({key: original[key] for key in cache_keys})
+
+
+def test_float_nan_inf_write_and_read():
+    import struct
+
+    file_path = "float_nan_inf_write_and_read.tsfile"
+    specials = [float("nan"), float("inf"), float("-inf")]
+    expected_bits = [0x7FC00000, 0x7F800000, 0xFF800000]
+
+    def f32_bits(value):
+        return struct.unpack("<I", struct.pack("<f", float(value)))[0]
+
+    try:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+        writer = TsFileWriter(file_path)
+        writer.register_timeseries(
+            "root.float_special",
+            TimeseriesSchema(
+                "f_alp", TSDataType.FLOAT, TSEncoding.ALP, Compressor.UNCOMPRESSED
+            ),
+        )
+        writer.register_timeseries(
+            "root.float_special",
+            TimeseriesSchema("f_plain", TSDataType.FLOAT, TSEncoding.PLAIN),
+        )
+
+        for i, value in enumerate(specials):
+            writer.write_row_record(
+                RowRecord(
+                    "root.float_special",
+                    i,
+                    [
+                        Field("f_alp", value, TSDataType.FLOAT),
+                        Field("f_plain", value, TSDataType.FLOAT),
+                    ],
+                )
+            )
+        writer.close()
+
+        reader = TsFileReader(file_path)
+        result = reader.query_timeseries(
+            "root.float_special", ["f_alp", "f_plain"], 0, 10
+        )
+        read_back = []
+        while result.next():
+            read_back.append(
+                (result.get_value_by_index(2), result.get_value_by_index(3))
+            )
+        result.close()
+        reader.close()
+
+        assert len(read_back) == len(specials)
+        for i, (alp, plain) in enumerate(read_back):
+            assert f32_bits(alp) == expected_bits[i]
+            assert f32_bits(plain) == expected_bits[i]
+    finally:
+        if os.path.exists(file_path):
+            os.remove(file_path)

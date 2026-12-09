@@ -25,14 +25,18 @@ the listed current source.
 ## Row-window Queries
 
 - C++ exposes `TsFileReader::queryByRow` for Tree paths and for Table columns,
-  with `offset`, `limit`, optional Table TAG filter, and optional batch size.
+  with `offset` and `limit`. The Table overload also accepts optional
+  `tag_filter` and `field_filter` expressions followed by `batch_size`.
   `TsFileTreeReader::queryByRow` accepts device and measurement lists.
 - Python exposes `query_tree_by_row` and `query_table_by_row`; Table queries
-  accept `tag_filter` and `batch_size`.
+  accept `tag_filter`, `batch_size`, then `field_filter`. Use `col()` to build
+  expressions for either filter. Row offsets count matching rows.
 - Treat `limit < 0` as unlimited and reject negative offsets. Close or destroy
   every result set through the binding that created it.
 - Table `TsFileReader::query` also has an overload combining start/end times,
-  offset/limit, a TAG filter, and batch size; `queryByRow` has no time bounds.
+  offset/limit, TAG and FIELD expressions, and batch size. Use `queryByRow`
+  for a row window without time bounds. See the
+  [C++ table query examples](properties-filters.md#c-table-queries).
 
 ## Timestamp Ordering
 
@@ -43,6 +47,29 @@ or Python writer argument `allow_non_decreasing_timestamps=True` (default `False
 This is process-wide, including Python constructor defaults; avoid conflicting
 writers. Decreases remain invalid. See `properties-filters.md` for the persisted
 policy; CLI `write` has no opt-in.
+
+C++ non-aligned tree tablets require ordered timestamps across all rows,
+including all-null rows. Each measurement's first non-null timestamp must
+follow its own last written point, including across flushes and recovery.
+An out-of-order tree record or tablet returns `E_OUT_OF_ORDER` before writing
+any measurement. Python reports `OutOfOrderError`.
+
+C++ tree records require unique measurement names. A duplicate returns
+`E_INVALID_ARG` before any points are written under either timestamp policy.
+Python reports `InvalidArgumentError`. Keep Tablet column names unique when
+renaming columns.
+
+C++ aligned table writes check each device's first timestamp against its last
+accepted timestamp, including `INT64_MIN`, across tablets and chunk-group flushes.
+Later rows for that device follow the configured order even when other devices'
+rows appear in between. An out-of-order tablet
+returns `E_OUT_OF_ORDER` before writing any of its rows. The writer can then
+accept an ordered tablet and flush or close normally.
+
+When reusing a C++ tablet, keep the row count passed to `Tablet::reset`
+within its allocated capacity. Debug builds assert this limit at reset.
+In release builds, a table write returns `E_OUT_OF_RANGE` for an oversized
+tablet before reading its rows. Reset and refill the tablet to retry.
 
 ## Timeseries Metadata
 
@@ -85,6 +112,26 @@ custom sources must handle short/concurrent reads. Writers borrow an open
 opens: PREAD is default, MMAP requires mapping, AUTO allows PREAD fallback.
 Do not mutate mapped files; Python file objects (`python.md`) bypass this setting.
 
+When the library is built with `ENABLE_S3=ON` and libcurl 7.42 or newer is found,
+`open_s3_read_file(S3Options, &error)` returns an object-storage source that
+issues HTTP range GETs with SigV4 signing (also used by the Python `s3://`
+support). Leave both credential fields empty for anonymous access; an
+incomplete key pair is rejected. Region inference recognizes regional AWS S3 and Alibaba OSS service hosts.
+Set the bucket region explicitly when signing requests to S3 Transfer Acceleration or custom endpoints. For Alibaba OSS, use `https://s3.oss-<region>.aliyuncs.com` and
+set `path_style = false`. Virtual-hosted bucket names must consist of DNS
+labels. Object keys retain literal path segments.
+The opening HEAD request and all range GETs use HTTP or HTTPS.
+Opening requires a strong ETag, and each GET uses that ETag with `If-Match`.
+The reader checks the offsets and total size in each 206 response. For a 200
+response it consumes the prefix through the requested range. If the object
+changes, reopen the reader to query the replacement. Wrap it in `make_cached_read_file` for block
+caching: `ReadCacheOptions.prefetch_threads > 0` moves read-ahead onto
+background workers (one contiguous block group per request) so several range
+GETs are in flight at once. Cached and in-flight payloads share one per-reader byte budget.
+A miss waits when that budget is exhausted. HEAD and GET retry HTTP 408, 429, and transient
+failures; other 4xx responses return immediately. With `ENABLE_THREADS=OFF`, reads and read-ahead run synchronously. `s3_support_available()` reports whether the build
+includes the backend.
+
 ## C++ Recovery and Append
 
 Use `storage::RestorableTsFileIOWriter` to inspect and optionally truncate an
@@ -94,6 +141,9 @@ incomplete file before continuing a write. After `open(path, true)`, require
 do not register a replacement schema. A complete file reports
 `can_write() == false`. Keep the restorable writer alive longer than the facade
 writer and preserve increasing timestamps beyond the recovered last values.
+Tree recovery restores alignment per device, including when aligned and
+non-aligned devices share a path prefix. The recovered timestamp boundary is per
+device for aligned writes and per measurement for non-aligned writes.
 
 ## Java BitMap Ranges
 

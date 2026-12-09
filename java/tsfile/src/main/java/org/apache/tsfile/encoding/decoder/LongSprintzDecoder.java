@@ -89,8 +89,7 @@ public class LongSprintzDecoder extends SprintzDecoder {
   @Override
   protected void recalculate() {
     for (int i = 1; i <= Block_size; i++) {
-      if (currentBuffer[i] % 2 == 0) currentBuffer[i] = -currentBuffer[i] / 2;
-      else currentBuffer[i] = (currentBuffer[i] + 1) / 2;
+      currentBuffer[i] = decodeResidual(currentBuffer[i]);
     }
     if (predictScheme.equals("delta")) {
       for (int i = 1; i < currentBuffer.length; i++) {
