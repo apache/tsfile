@@ -347,10 +347,10 @@ class TsFileReader {
                     ResultSet*& result_set, const Expression* tag_filter,
                     const Expression* field_filter, int batch_size);
     int get_timeseries_metadata_impl(
-        std::shared_ptr<IDeviceID> device_id,
+        const std::shared_ptr<IDeviceID>& device_id,
         std::vector<std::shared_ptr<ITimeseriesIndex>>& result);
     int get_all_devices(std::vector<std::shared_ptr<IDeviceID>>& device_ids,
-                        std::shared_ptr<MetaIndexNode> index_node,
+                        const std::shared_ptr<MetaIndexNode>& index_node,
                         common::PageArena& pa);
     std::unique_ptr<storage::RandomAccessReadFile> read_file_;
     storage::TsFileExecutor* tsfile_executor_;

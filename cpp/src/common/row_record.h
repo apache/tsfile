@@ -93,7 +93,7 @@ struct Field {
             }
             default: {
                 assert(false);
-                std::cout << "unknown data type" << std::endl;
+                std::cout << "unknown data type" << '\n';
             }
         }
     }
@@ -114,7 +114,7 @@ struct Field {
             case common::TSDataType::DOUBLE:
                 return value_.dval_;
             default:
-                std::cout << "unknown data type" << std::endl;
+                std::cout << "unknown data type" << '\n';
                 break;
         }
         return -1;  // when data type is unknown
@@ -211,9 +211,8 @@ class RowRecord {
 
     ~RowRecord() {
         if (fields_) {
-            int size = fields_->size();
-            for (int i = 0; i < size; ++i) {
-                delete fields_->at(i);
+            for (Field* field : *fields_) {
+                delete field;
             }
             delete fields_;
         }

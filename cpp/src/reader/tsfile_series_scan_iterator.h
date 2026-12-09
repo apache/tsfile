@@ -66,7 +66,7 @@ class TsFileSeriesScanIterator {
              common::PageArena& data_pa,
              const FieldFilter* field_filter = nullptr) {
         ASSERT(read_file != nullptr);
-        device_id_ = device_id;
+        device_id_ = std::move(device_id);
         measurement_name_ = measurement_name;
         read_file_ = read_file;
         time_filter_ = time_filter;

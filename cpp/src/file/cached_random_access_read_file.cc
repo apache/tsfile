@@ -104,7 +104,9 @@ CachedRandomAccessReadFile::CachedRandomAccessReadFile(
 #endif
 }
 
-CachedRandomAccessReadFile::~CachedRandomAccessReadFile() { close(); }
+CachedRandomAccessReadFile::~CachedRandomAccessReadFile() {
+    CachedRandomAccessReadFile::close();
+}
 
 bool CachedRandomAccessReadFile::is_opened() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);

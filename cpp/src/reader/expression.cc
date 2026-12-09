@@ -114,8 +114,10 @@ Expression::Ptr Expression::between(std::string reference, Literal lower,
         std::move(reference), CompareOp::EQ, std::move(lower),
         std::move(upper));
 }
-Expression::Ptr Expression::regexp(std::string reference, std::string pattern,
-                                   bool negated) {
+Expression::Ptr Expression::regexp(
+    std::string reference,
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::string pattern, bool negated) {
     try {
         auto compiled = std::make_shared<const std::regex>(pattern);
         auto expr = named(negated ? NOT_REGEXP : REGEXP, std::move(reference));
@@ -160,7 +162,7 @@ void QueryExpression::add_time_filter_to_query_filter(Filter* time_filter,
     } else {
         std::cout << "Expression should contains only SingleSeriesExpression "
                      "but other type is found"
-                  << std::endl;
+                  << '\n';
     }
 }
 
@@ -179,7 +181,7 @@ Expression* QueryExpression::combine_two_global_time_filter(
         my_exprs_.push_back(expr);
         return expr;
     }
-    std::cout << "unrecognized QueryFilterOperatorType :" << type << std::endl;
+    std::cout << "unrecognized QueryFilterOperatorType :" << type << '\n';
     return nullptr;
 }
 
@@ -227,7 +229,7 @@ Expression* QueryExpression::merge_second_tree_to_first_tree(
 Expression* QueryExpression::push_global_time_filter_to_all_series(
     Expression* time_filter, std::vector<Path>& selected_series) {
     if (selected_series.empty()) {
-        std::cout << "size of selectSeries could not be 0" << std::endl;
+        std::cout << "size of selectSeries could not be 0" << '\n';
         return nullptr;
     }
 
@@ -267,7 +269,7 @@ Expression* QueryExpression::handle_one_global_time_filter(
         }
         return merge_second_tree_to_first_tree(after_transform, expr);
     }
-    std::cout << "unknown relation in Expression:" << type << std::endl;
+    std::cout << "unknown relation in Expression:" << type << '\n';
     return nullptr;
 }
 
@@ -310,7 +312,7 @@ Expression* QueryExpression::optimize(Expression* expression,
             }
         }
     } else {
-        std::cout << "unknown Expression type:" << type << std::endl;
+        std::cout << "unknown Expression type:" << type << '\n';
     }
     return nullptr;
 }

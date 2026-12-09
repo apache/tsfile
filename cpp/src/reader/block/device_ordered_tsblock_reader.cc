@@ -101,9 +101,14 @@ int DeviceOrderedTsBlockReader::next(common::TsBlock*& ret_block) {
     int ret = common::E_OK;
     bool next = false;
     if (RET_FAIL(has_next(next)) || !next) {
-    } else if (RET_FAIL(current_reader_->next(ret_block))) {
+        return ret;
     }
-    return ret;
+    // has_next() only reports true after a reader has been created; keep an
+    // explicit guard so a future change cannot dereference null here.
+    if (UNLIKELY(current_reader_ == nullptr)) {
+        return common::E_INVALID_ARG;
+    }
+    return current_reader_->next(ret_block);
 }
 
 void DeviceOrderedTsBlockReader::close() {
