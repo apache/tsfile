@@ -16,8 +16,8 @@
 # under the License.
 
 # clang-tidy configuration for Apache TsFile C++.
-# Scope is tsfile's own sources (cpp/src); third_party is excluded by the
-# header filter below and by the run script's file regex.
+# The header filter includes project headers. Select project translation
+# units when invoking clang-tidy against a CMake compilation database.
 #
 # Enabled: clang-analyzer (real bug hunting), bugprone, performance.
 # Disabled noisy groups:

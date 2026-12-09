@@ -469,28 +469,24 @@ int TsFileIOWriter::write_file_index() {
         if (IS_SUCC(ret)) {
             OFFSET_DEBUG("before ts_index written");
             common::String tmp_device_name;
-            tmp_device_name.dup_from(device_id->get_device_name(),
-                                     meta_allocator_);
-            // Time column also need add to bloom filter.
-            if (RET_FAIL(
-                    filter.add_path_entry(tmp_device_name, measurement_name))) {
-            } else if (RET_FAIL(ts_index.serialize_to(write_stream_))) {
-            } else {
-#if DEBUG_SE
-                std::cout << "ts_index.serialize. ts_index=" << ts_index
-                          << " file_pos=" << cur_file_position() << std::endl;
-#endif
-                entry_count_in_cur_device++;
-                // add_ts_time_index_entry(ts_index);
+            // Include the time column in the bloom filter as well.
+            if (RET_FAIL(tmp_device_name.dup_from(device_id->get_device_name(),
+                                                  meta_allocator_)) ||
+                RET_FAIL(
+                    filter.add_path_entry(tmp_device_name, measurement_name)) ||
+                RET_FAIL(ts_index.serialize_to(write_stream_))) {
+                break;
             }
+#if DEBUG_SE
+            std::cout << "ts_index.serialize. ts_index=" << ts_index
+                      << " file_pos=" << cur_file_position() << std::endl;
+#endif
+            entry_count_in_cur_device++;
         }
     }  // end while
     if (ret == E_NO_MORE_DATA) {
         ret = E_OK;
     }
-    // A non-OK value here is a propagated failure (for example a failed
-    // bloom-filter allocation); the guarded finalization below skips
-    // itself and the error is returned to the caller.
     if (IS_SUCC(ret) && cur_index_node != nullptr &&
         cur_index_node_queue != nullptr) {  // iter finish
         ASSERT(cur_index_node != nullptr);

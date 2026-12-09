@@ -393,6 +393,53 @@ not be modified or truncated while a mapped reader is open. After a mapping is
 created successfully, the original file descriptor is closed; the mapping
 itself remains valid until the reader closes.
 
+### Object Storage Read Backend
+
+With `ENABLE_S3=ON` (the default) and libcurl 7.42 or newer available at configure time, the
+SDK can read a TsFile directly from S3-compatible object storage (AWS S3,
+Alibaba Cloud OSS, MinIO, ...) with signed HTTP range requests. Check
+`s3_support_available()` when the build environment is unknown.
+
+```cpp
+#include "file/cached_random_access_read_file.h"
+#include "file/s3_random_access_read_file.h"
+#include "reader/tsfile_reader.h"
+
+storage::S3Options options;
+options.endpoint = "https://s3.oss-cn-beijing.aliyuncs.com";  // or AWS/MinIO
+options.path_style = false;          // Alibaba OSS uses virtual-hosted addressing
+options.bucket = "bucket";
+options.key = "path/example.tsfile";
+options.access_key_id = "...";       // empty pair => anonymous access
+options.secret_access_key = "...";
+options.region = "cn-beijing";       // derived from the endpoint when empty
+std::string error;
+std::unique_ptr<storage::RandomAccessReadFile> source =
+    storage::open_s3_read_file(options, &error);
+
+storage::ReadCacheOptions cache;
+cache.prefetch_threads = 4;          // background grouped range GETs
+source = storage::make_cached_read_file(std::move(source), cache);
+
+storage::TsFileReader reader;
+reader.open(std::move(source));
+```
+
+Opening requires a strong ETag. Every range GET uses it with `If-Match`.
+A 206 response must identify the requested offsets and object size in
+`Content-Range`. For a 200 response the reader consumes the prefix through the
+requested range and ends the transfer there. Single-thread builds perform
+read-ahead synchronously. Reopen the reader to read a replacement object. The cache capacity includes in-flight range buffers and blocks held by active reads.
+When the budget is full, a new cache miss waits for space. Sequential read-ahead grows up to the
+configured limit (0–64 extra blocks), subject to capacity and transfer-size limits.
+
+Opening reports signing failures and HTTP problems through `error`, and
+`read()` retries transient failures `max_retries` times before returning a
+read error. The block cache wrapper is optional but strongly recommended for
+remote sources. Set the bucket's signing region explicitly for custom and S3 Transfer Acceleration endpoints. HTTP 408 and 429 are
+retryable; other 4xx responses end the request immediately. See `ReadCacheOptions` for block size, capacity and
+read-ahead.
+
 ## Use TsFile
 
 You can find examples on how to read and write data in `demo_read.cpp` and `demo_write.cpp` located under `./examples/cpp_examples`. There are also examples under `./examples/c_examples` on how to use a C-style API to read and write data in a C environment. The examples will be built automatically when you run the main build command.

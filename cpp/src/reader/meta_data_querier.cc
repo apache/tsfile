@@ -77,13 +77,13 @@ std::vector<TimeRange> MetadataQuerier::convert_space_to_time_partition(
 void MetadataQuerier::clear() {}
 
 std::unique_ptr<DeviceMetaIterator> MetadataQuerier::device_iterator(
-    MetaIndexNode* root, const Filter* id_filter) {
+    MetaIndexNode* root, const TagFilter* id_filter) {
     return std::unique_ptr<DeviceMetaIterator>(
         new DeviceMetaIterator(io_reader_, root, id_filter));
 }
 
 std::unique_ptr<DeviceMetaIterator> MetadataQuerier::device_iterator(
-    std::vector<MetaIndexNode*> root, const Filter* id_filter) {
+    std::vector<MetaIndexNode*> root, const TagFilter* id_filter) {
     return std::unique_ptr<DeviceMetaIterator>(
         new DeviceMetaIterator(io_reader_, root, id_filter));
 }

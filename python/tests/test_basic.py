@@ -69,6 +69,65 @@ def test_tablet():
     assert np.iinfo(np.int32).max == tablet.get_value_list_by_name("temp1")[30]
 
 
+def test_tablet_add_column():
+    tablet = Tablet(["a"], [TSDataType.INT32], 3)
+    tablet.add_value_by_name("a", 2, 11)
+
+    tablet.add_column("b", TSDataType.INT32)
+
+    assert tablet.get_value_list_by_name("b") == [None, None, None]
+    tablet.add_value_by_name("b", 2, 22)
+    assert tablet.get_value_by_index(0, 2) == 11
+    assert tablet.get_value_by_index(1, 2) == 22
+
+
+def test_tablet_column_names_are_case_insensitive():
+    tablet = Tablet(["First"], [TSDataType.INT32], 1)
+    tablet.add_column("NewField", TSDataType.INT32)
+    tablet.add_value_by_name("NEWFIELD", 0, 42)
+
+    assert tablet.get_column_name_list() == ["first", "newfield"]
+    assert tablet.get_value_by_name("NewField", 0) == 42
+    assert tablet.get_value_list_by_name("NEWFIELD") == [42]
+    tablet.remove_column("FIRST")
+    assert tablet.get_column_name_list() == ["newfield"]
+    assert tablet.get_value_by_index(0, 0) == 42
+
+
+def test_tablet_remove_column_with_repeated_type():
+    tablet = Tablet(
+        ["a", "b", "c", "d"],
+        [TSDataType.INT32, TSDataType.STRING, TSDataType.INT32, TSDataType.BOOLEAN],
+        1,
+    )
+    for name, value in [("a", 11), ("b", "text"), ("c", 33), ("d", True)]:
+        tablet.add_value_by_name(name, 0, value)
+
+    tablet.remove_column("c")
+
+    assert tablet.get_column_name_list() == ["a", "b", "d"]
+    assert tablet.get_data_type_list() == [
+        TSDataType.INT32,
+        TSDataType.STRING,
+        TSDataType.BOOLEAN,
+    ]
+    assert tablet.get_value_list() == [[11], ["text"], [True]]
+
+
+def test_tablet_column_changes_keep_shared_input_types_intact():
+    types = [TSDataType.INT32]
+    first = Tablet(["a"], types, 1)
+    second = Tablet(["a"], types, 1)
+
+    first.remove_column("a")
+    first.add_column("b", TSDataType.STRING)
+
+    assert types == [TSDataType.INT32]
+    assert second.get_data_type_list() == [TSDataType.INT32]
+    second.add_value_by_name("a", 0, 11)
+    assert second.get_value_by_name("a", 0) == 11
+
+
 def test_field():
     field_int32 = Field("int32", 10, TSDataType.INT32)
     field_int64 = Field("int64", np.iinfo(np.int32).max + 1, TSDataType.INT64)

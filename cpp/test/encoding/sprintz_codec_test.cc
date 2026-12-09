@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -1053,6 +1054,279 @@ TEST_F(SprintzCodecTest, DoubleBatchReadExactChunks) {
     CheckReadExactChunks<double>(1000, 1);
 }
 
+int Skip(Int32SprintzDecoder& decoder, int count, int& skipped,
+         ByteStream& in) {
+    return decoder.skip_int32(count, skipped, in);
+}
+
+int ReferenceSkip(Int32SprintzDecoder& decoder, int count, int& skipped,
+                  ByteStream& in) {
+    return decoder.Decoder::skip_int32(count, skipped, in);
+}
+
+int Skip(Int64SprintzDecoder& decoder, int count, int& skipped,
+         ByteStream& in) {
+    return decoder.skip_int64(count, skipped, in);
+}
+
+int ReferenceSkip(Int64SprintzDecoder& decoder, int count, int& skipped,
+                  ByteStream& in) {
+    return decoder.Decoder::skip_int64(count, skipped, in);
+}
+
+int Skip(FloatSprintzDecoder& decoder, int count, int& skipped,
+         ByteStream& in) {
+    return decoder.skip_float(count, skipped, in);
+}
+
+int ReferenceSkip(FloatSprintzDecoder& decoder, int count, int& skipped,
+                  ByteStream& in) {
+    return decoder.Decoder::skip_float(count, skipped, in);
+}
+
+int Skip(DoubleSprintzDecoder& decoder, int count, int& skipped,
+         ByteStream& in) {
+    return decoder.skip_double(count, skipped, in);
+}
+
+int ReferenceSkip(DoubleSprintzDecoder& decoder, int count, int& skipped,
+                  ByteStream& in) {
+    return decoder.Decoder::skip_double(count, skipped, in);
+}
+
+int SkipExact(Int32SprintzDecoder& decoder, int count, ByteStream& in) {
+    return decoder.skip_exact_int32(count, in);
+}
+
+int SkipExact(Int64SprintzDecoder& decoder, int count, ByteStream& in) {
+    return decoder.skip_exact_int64(count, in);
+}
+
+int SkipExact(FloatSprintzDecoder& decoder, int count, ByteStream& in) {
+    return decoder.skip_exact_float(count, in);
+}
+
+int SkipExact(DoubleSprintzDecoder& decoder, int count, ByteStream& in) {
+    return decoder.skip_exact_double(count, in);
+}
+
+template <typename DecoderT>
+class CountingSprintzDecoder : public DecoderT {
+   public:
+    int scalar_reads = 0;
+
+    int read_int32(int32_t& value, ByteStream& in) override {
+        ++scalar_reads;
+        return DecoderT::read_int32(value, in);
+    }
+    int read_int64(int64_t& value, ByteStream& in) override {
+        ++scalar_reads;
+        return DecoderT::read_int64(value, in);
+    }
+    int read_float(float& value, ByteStream& in) override {
+        ++scalar_reads;
+        return DecoderT::read_float(value, in);
+    }
+    int read_double(double& value, ByteStream& in) override {
+        ++scalar_reads;
+        return DecoderT::read_double(value, in);
+    }
+};
+
+template <typename T>
+void CheckSkipAvoidsScalarReads() {
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+    ByteStream in(1024, MOD_ENCODER_OBJ);
+    ValueSets<T> sets = MakeValueSets<T>(40, 13);
+    EncodeAll(sets.smooth, in);
+    CountingSprintzDecoder<Decoder> decoder;
+    T first = T();
+    ASSERT_EQ(E_OK, ReadOne(decoder, first, in));
+    const int scalar_reads = decoder.scalar_reads;
+    int skipped = -1;
+    ASSERT_EQ(E_OK, Skip(decoder, 7, skipped, in));
+    ASSERT_EQ(7, skipped);
+    EXPECT_EQ(scalar_reads, decoder.scalar_reads);
+    T next = T();
+    ASSERT_EQ(E_OK, ReadOne(decoder, next, in));
+    ExpectSameBits(sets.smooth[8], next, "value after skipped block");
+}
+
+template <typename T, typename DecoderT>
+void CheckSkipStreams(ByteStream& ref_in, ByteStream& fast_in,
+                      const std::vector<int>& counts) {
+    DecoderT ref_decoder;
+    DecoderT fast_decoder;
+    for (size_t round = 0; round < counts.size(); ++round) {
+        const int count = counts[round];
+        SCOPED_TRACE(::testing::Message()
+                     << "round " << round << " count " << count);
+        int ref_skipped = -1;
+        int fast_skipped = -1;
+        int ref_ret = ReferenceSkip(ref_decoder, count, ref_skipped, ref_in);
+        int fast_ret = Skip(fast_decoder, count, fast_skipped, fast_in);
+        ASSERT_EQ(ref_ret, fast_ret);
+        ASSERT_EQ(ref_skipped, fast_skipped);
+        ASSERT_EQ(ref_in.remaining_size(), fast_in.remaining_size());
+        ASSERT_EQ(ref_decoder.has_remaining(ref_in),
+                  fast_decoder.has_remaining(fast_in));
+        if (ref_ret != E_OK) return;
+
+        T ref_values[4] = {};
+        T fast_values[4] = {};
+        int ref_actual = -1;
+        int fast_actual = -1;
+        ref_ret = ReadBatch(ref_decoder, ref_values, 4, ref_actual, ref_in);
+        fast_ret =
+            ReadBatch(fast_decoder, fast_values, 4, fast_actual, fast_in);
+        ASSERT_EQ(ref_ret, fast_ret);
+        ASSERT_EQ(ref_actual, fast_actual);
+        for (int i = 0; i < ref_actual; ++i) {
+            ExpectSameBits(ref_values[i], fast_values[i], "read after skip");
+        }
+        ASSERT_EQ(ref_in.remaining_size(), fast_in.remaining_size());
+        if (ref_ret != E_OK) return;
+        if (ref_decoder.has_remaining(ref_in)) {
+            T ref_value = T();
+            T fast_value = T();
+            ref_ret = ReadOne(ref_decoder, ref_value, ref_in);
+            fast_ret = ReadOne(fast_decoder, fast_value, fast_in);
+            ASSERT_EQ(ref_ret, fast_ret);
+            if (ref_ret != E_OK) return;
+            ExpectSameBits(ref_value, fast_value, "scalar handoff after skip");
+        }
+    }
+    while (ref_decoder.has_remaining(ref_in)) {
+        ASSERT_TRUE(fast_decoder.has_remaining(fast_in));
+        T ref_value = T();
+        T fast_value = T();
+        const int ref_ret = ReadOne(ref_decoder, ref_value, ref_in);
+        const int fast_ret = ReadOne(fast_decoder, fast_value, fast_in);
+        ASSERT_EQ(ref_ret, fast_ret);
+        if (ref_ret != E_OK) return;
+        ExpectSameBits(ref_value, fast_value, "remaining value after skips");
+    }
+    ASSERT_FALSE(fast_decoder.has_remaining(fast_in));
+    ASSERT_EQ(ref_in.remaining_size(), fast_in.remaining_size());
+}
+
+template <typename T>
+void CheckSkipParity() {
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+    const std::vector<int> counts =
+        RepeatScript({0, -3, 1, 7, 8, 9, 10, 17, 129}, 25);
+    for (int size = 0; size <= 40; ++size) {
+        SCOPED_TRACE(::testing::Message() << "size " << size);
+        ByteStream ref_in(16, MOD_ENCODER_OBJ);
+        ByteStream fast_in(16, MOD_ENCODER_OBJ);
+        ValueSets<T> sets = MakeValueSets<T>(size, 17);
+        EncodeAll(sets.smooth, ref_in);
+        EncodeAll(sets.smooth, fast_in);
+        CheckSkipStreams<T, Decoder>(ref_in, fast_in, counts);
+    }
+    ValueSets<T> sets = MakeValueSets<T>(1000, 19);
+    for (const auto& values :
+         {sets.smooth, sets.random, sets.constant, sets.jumps}) {
+        ByteStream ref_in(16, MOD_ENCODER_OBJ);
+        ByteStream fast_in(16, MOD_ENCODER_OBJ);
+        EncodeAll(values, ref_in);
+        EncodeAll(values, fast_in);
+        CheckSkipStreams<T, Decoder>(ref_in, fast_in, counts);
+    }
+}
+
+template <typename T>
+void CheckExactSkip() {
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+    for (int size = 0; size <= 40; ++size) {
+        ValueSets<T> sets = MakeValueSets<T>(size, 29);
+        for (int count = 0; count <= size; ++count) {
+            SCOPED_TRACE(::testing::Message()
+                         << "size " << size << " skip " << count);
+            ByteStream in(16, MOD_ENCODER_OBJ);
+            EncodeAll(sets.smooth, in);
+            Decoder decoder;
+            ASSERT_EQ(E_INVALID_ARG, SkipExact(decoder, -1, in));
+            ASSERT_EQ(E_OK, SkipExact(decoder, count, in));
+            std::vector<T> remaining(size - count + 1);
+            ASSERT_EQ(E_OK,
+                      ReadExact(decoder, remaining.data(), size - count, in));
+            for (int i = count; i < size; ++i) {
+                ExpectSameBits(sets.smooth[i], remaining[i - count],
+                               "exact skip suffix");
+            }
+        }
+    }
+}
+
+template <typename T>
+void CheckTruncatedSkip() {
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+    ByteStream full(1024, MOD_ENCODER_OBJ);
+    EncodeAll(MakeValueSets<T>(40, 23).smooth, full);
+    const std::vector<uint8_t> bytes = CopyStreamBytes(full);
+    for (size_t size = 0; size <= bytes.size(); ++size) {
+        SCOPED_TRACE(::testing::Message() << "prefix " << size);
+        ByteStream ref_in(16, MOD_ENCODER_OBJ);
+        ByteStream fast_in(16, MOD_ENCODER_OBJ);
+        if (size) {
+            ref_in.write_buf(reinterpret_cast<const char*>(bytes.data()),
+                             static_cast<uint32_t>(size));
+            fast_in.write_buf(reinterpret_cast<const char*>(bytes.data()),
+                              static_cast<uint32_t>(size));
+        }
+        CheckSkipStreams<T, Decoder>(ref_in, fast_in, {0, 1, 8, 129, 129});
+    }
+}
+
+TEST_F(SprintzCodecTest, Int32SkipAvoidsScalarReads) {
+    CheckSkipAvoidsScalarReads<int32_t>();
+}
+
+TEST_F(SprintzCodecTest, Int32ExactSkip) { CheckExactSkip<int32_t>(); }
+
+TEST_F(SprintzCodecTest, Int32SkipParity) { CheckSkipParity<int32_t>(); }
+
+TEST_F(SprintzCodecTest, Int32SkipTruncatedStream) {
+    CheckTruncatedSkip<int32_t>();
+}
+
+TEST_F(SprintzCodecTest, Int64SkipAvoidsScalarReads) {
+    CheckSkipAvoidsScalarReads<int64_t>();
+}
+
+TEST_F(SprintzCodecTest, Int64ExactSkip) { CheckExactSkip<int64_t>(); }
+
+TEST_F(SprintzCodecTest, Int64SkipParity) { CheckSkipParity<int64_t>(); }
+
+TEST_F(SprintzCodecTest, Int64SkipTruncatedStream) {
+    CheckTruncatedSkip<int64_t>();
+}
+
+TEST_F(SprintzCodecTest, FloatSkipAvoidsScalarReads) {
+    CheckSkipAvoidsScalarReads<float>();
+}
+
+TEST_F(SprintzCodecTest, FloatExactSkip) { CheckExactSkip<float>(); }
+
+TEST_F(SprintzCodecTest, FloatSkipParity) { CheckSkipParity<float>(); }
+
+TEST_F(SprintzCodecTest, FloatSkipTruncatedStream) {
+    CheckTruncatedSkip<float>();
+}
+
+TEST_F(SprintzCodecTest, DoubleSkipAvoidsScalarReads) {
+    CheckSkipAvoidsScalarReads<double>();
+}
+
+TEST_F(SprintzCodecTest, DoubleExactSkip) { CheckExactSkip<double>(); }
+
+TEST_F(SprintzCodecTest, DoubleSkipParity) { CheckSkipParity<double>(); }
+
+TEST_F(SprintzCodecTest, DoubleSkipTruncatedStream) {
+    CheckTruncatedSkip<double>();
+}
+
 // ── Java-generated golden streams ────────────────────────────────────────
 //
 // These byte streams were produced by the Java implementation
@@ -1295,6 +1569,16 @@ void CheckJavaGolden(const uint8_t* bytes, size_t len, const T* expected,
                            "java golden, read_exact");
         }
         ASSERT_LE(in.remaining_size(), 8u);
+    }
+
+    {
+        ByteStream ref_in(16, MOD_ENCODER_OBJ);
+        ByteStream fast_in(16, MOD_ENCODER_OBJ);
+        ref_in.write_buf(reinterpret_cast<const char*>(bytes),
+                         static_cast<uint32_t>(len));
+        fast_in.write_buf(reinterpret_cast<const char*>(bytes),
+                          static_cast<uint32_t>(len));
+        CheckSkipStreams<T, DecoderT>(ref_in, fast_in, {0, 1, 7, 8, 9, 129});
     }
 
     ByteStream ref_in(1024, MOD_ENCODER_OBJ);
@@ -1691,6 +1975,145 @@ TEST_F(SprintzCodecTest, Int64FireIntMinResidual) {
         E_OK);
     for (size_t i = 0; i < values.size(); ++i) {
         ASSERT_EQ(values[i], out[i]) << "i=" << i;
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatSignChangeInPackedBlock) {
+    const float largest = std::numeric_limits<float>::max();
+    const float smallest = std::numeric_limits<float>::denorm_min();
+    // The first two values of the second packed block differ only in sign.
+    const std::vector<float> values = {
+        -4.5f, -3.5f, -2.5f,    -1.5f,   0.5f,      1.5f,     2.5f,  3.5f, 4.5f,
+        -1,    1,     -largest, largest, -smallest, smallest, -0.0f, 0.0f, 0.0f,
+    };
+    for (const char* method : {"fire", "delta"}) {
+        FloatSprintzEncoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(512, MOD_ENCODER_OBJ);
+        for (float v : values) {
+            ASSERT_EQ(encoder.encode(v, stream), E_OK);
+        }
+        ASSERT_EQ(encoder.flush(stream), E_OK);
+
+        FloatSprintzDecoder decoder;
+        decoder.set_predict_method(method);
+        std::vector<float> out(values.size());
+        ASSERT_EQ(ReadExact(decoder, out.data(),
+                            static_cast<int>(values.size()), stream),
+                  E_OK);
+        for (size_t i = 0; i < values.size(); ++i) {
+            ASSERT_EQ(float_to_int(values[i]), float_to_int(out[i]))
+                << method << " i=" << i;
+        }
+    }
+}
+
+TEST_F(SprintzCodecTest, DoubleSignChangeInPackedBlock) {
+    const double largest = std::numeric_limits<double>::max();
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    // The first two values of the second packed block differ only in sign.
+    const std::vector<double> values = {
+        -4.5, -3.5, -2.5,     -1.5,    0.5,       1.5,      2.5,  3.5, 4.5,
+        -1,   1,    -largest, largest, -smallest, smallest, -0.0, 0.0, 0.0,
+    };
+    for (const char* method : {"fire", "delta"}) {
+        DoubleSprintzEncoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(512, MOD_ENCODER_OBJ);
+        for (double v : values) {
+            ASSERT_EQ(encoder.encode(v, stream), E_OK);
+        }
+        ASSERT_EQ(encoder.flush(stream), E_OK);
+
+        DoubleSprintzDecoder decoder;
+        decoder.set_predict_method(method);
+        std::vector<double> out(values.size());
+        ASSERT_EQ(ReadExact(decoder, out.data(),
+                            static_cast<int>(values.size()), stream),
+                  E_OK);
+        for (size_t i = 0; i < values.size(); ++i) {
+            ASSERT_EQ(double_to_long(values[i]), double_to_long(out[i]))
+                << method << " i=" << i;
+        }
+    }
+}
+
+template <typename T>
+void CheckMaxSignedCode() {
+    const std::vector<T> values = {0, 2, 2, 2, 2, 2, 2, 2, 2};
+    ByteStream stream(128, MOD_ENCODER_OBJ);
+    ASSERT_NO_FATAL_FAILURE(EncodeAll(values, stream));
+    const auto bytes = CopyStreamBytes(stream);
+    const size_t width = sizeof(T) * 8 - 1;
+    ASSERT_EQ(1 + sizeof(T) + width, bytes.size());
+    ASSERT_EQ(width, bytes[0]);
+    // The first code consists of 31 or 63 one bits. The next code is zero.
+    for (size_t i = 0; i < sizeof(T) - 1; ++i) {
+        ASSERT_EQ(0xff, bytes[1 + sizeof(T) + i]);
+    }
+    ASSERT_EQ(0xfe, bytes[2 * sizeof(T)]);
+
+    typename SprintzTypes<T>::Decoder decoder;
+    T out[9];
+    ASSERT_EQ(E_OK, ReadExact(decoder, out, 9, stream));
+    for (size_t i = 0; i < values.size(); ++i) {
+        ExpectSameBits(values[i], out[i], "maximum signed code");
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatMaxSignedCode) { CheckMaxSignedCode<float>(); }
+
+TEST_F(SprintzCodecTest, DoubleMaxSignedCode) { CheckMaxSignedCode<double>(); }
+
+template <typename T, typename UInt>
+void CheckNaNBase(T base, UInt raw_bits) {
+    const std::vector<T> values = {base, 2, 1, -3, 4, 2, -1, 0, 2};
+    for (const char* method : {"fire", "delta"}) {
+        SCOPED_TRACE(method);
+        typename SprintzTypes<T>::Encoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream stream(128, MOD_ENCODER_OBJ);
+        for (T value : values) {
+            ASSERT_EQ(E_OK, encoder.encode(value, stream));
+        }
+        ASSERT_EQ(E_OK, encoder.flush(stream));
+        auto bytes = CopyStreamBytes(stream);
+        ASSERT_GT(bytes.size(), 1 + sizeof(T));
+        // Check the C++ header, then substitute the raw base used by Java.
+        for (bool raw_header : {false, true}) {
+            if (raw_header) {
+                for (size_t i = 0; i < sizeof(T); ++i) {
+                    bytes[sizeof(T) - i] =
+                        static_cast<uint8_t>(raw_bits >> (8 * i));
+                }
+            }
+            ByteStream input;
+            input.wrap_from(reinterpret_cast<char*>(bytes.data()),
+                            bytes.size());
+            typename SprintzTypes<T>::Decoder decoder;
+            decoder.set_predict_method(method);
+            T out[9];
+            ASSERT_EQ(E_OK, ReadExact(decoder, out, 9, input));
+            ExpectSameBits(
+                raw_header ? base : std::numeric_limits<T>::quiet_NaN(), out[0],
+                "block base");
+            for (size_t i = 1; i < values.size(); ++i) {
+                ExpectSameBits(values[i], out[i], "value after NaN base");
+            }
+        }
+    }
+}
+
+TEST_F(SprintzCodecTest, FloatNaNBase) {
+    for (uint32_t bits : {0xffc00000U, 0x7fc00001U}) {
+        CheckNaNBase(int_to_float(static_cast<int32_t>(bits)), bits);
+    }
+}
+
+TEST_F(SprintzCodecTest, DoubleNaNBase) {
+    for (uint64_t bits :
+         {UINT64_C(0xfff8000000000000), UINT64_C(0x7ff8000000000001)}) {
+        CheckNaNBase(long_to_double(static_cast<int64_t>(bits)), bits);
     }
 }
 

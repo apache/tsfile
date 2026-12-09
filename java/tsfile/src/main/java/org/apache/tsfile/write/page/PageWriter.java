@@ -62,6 +62,8 @@ public class PageWriter {
    */
   private Statistics<? extends Serializable> statistics;
 
+  private int lastPageDataSize;
+
   public PageWriter() {
     this((Encoder) null, null);
   }
@@ -91,9 +93,52 @@ public class PageWriter {
     this.compressor = ICompressor.getCompressor(measurementSchema.getCompressor());
   }
 
+  /**
+   * Creates a page writer whose value encoder reserves space for the expected page value count.
+   *
+   * @param measurementSchema schema of this measurement
+   * @param encryptParam encryption parameters
+   * @param initialValueCount expected number of values in a page
+   */
+  public PageWriter(
+      IMeasurementSchema measurementSchema, EncryptParameter encryptParam, int initialValueCount) {
+    this(measurementSchema, encryptParam, initialValueCount, 0);
+  }
+
+  /**
+   * Creates a page writer with encoder and encoded-value-buffer space reserved for a page.
+   *
+   * @param measurementSchema schema of this measurement
+   * @param encryptParam encryption parameters
+   * @param initialValueCount expected number of values in a page
+   * @param valueOutInitialCapacity initial encoded values buffer capacity in bytes
+   */
+  public PageWriter(
+      IMeasurementSchema measurementSchema,
+      EncryptParameter encryptParam,
+      int initialValueCount,
+      int valueOutInitialCapacity) {
+    this(
+        measurementSchema.getTimeEncoder(),
+        measurementSchema.getValueEncoder(initialValueCount),
+        encryptParam,
+        valueOutInitialCapacity);
+    this.statistics = Statistics.getStatsByType(measurementSchema.getType());
+    this.compressor = ICompressor.getCompressor(measurementSchema.getCompressor());
+  }
+
   private PageWriter(Encoder timeEncoder, Encoder valueEncoder, EncryptParameter encryptParam) {
+    this(timeEncoder, valueEncoder, encryptParam, 0);
+  }
+
+  private PageWriter(
+      Encoder timeEncoder,
+      Encoder valueEncoder,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity) {
     this.timeOut = new PublicBAOS();
-    this.valueOut = new PublicBAOS();
+    this.valueOut =
+        valueOutInitialCapacity > 0 ? new PublicBAOS(valueOutInitialCapacity) : new PublicBAOS();
     this.timeEncoder = timeEncoder;
     this.valueEncoder = valueEncoder;
     this.encryptParam = encryptParam;
@@ -233,6 +278,7 @@ public class PageWriter {
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first, int pageIndex)
       throws IOException {
+    lastPageDataSize = 0;
     if (statistics.getCount() == 0) {
       return 0;
     }
@@ -243,6 +289,7 @@ public class PageWriter {
         PageBodyEncoder.encode(
             pageData, uncompressedSize, compressor, encryptParam, pageIndex, chunkOrdinal);
     int pageBodySize = pageBody.remaining();
+    lastPageDataSize = pageBodySize;
 
     // write the page header to IOWriter
     int sizeWithoutStatistic = 0;
@@ -262,6 +309,10 @@ public class PageWriter {
     pageBuffer.write(pageBody.array(), pageBody.arrayOffset() + pageBody.position(), pageBodySize);
     logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
     return sizeWithoutStatistic;
+  }
+
+  public int getLastPageDataSize() {
+    return lastPageDataSize;
   }
 
   /**

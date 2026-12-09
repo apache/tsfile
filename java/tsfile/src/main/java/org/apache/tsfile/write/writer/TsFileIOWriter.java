@@ -108,7 +108,12 @@ public class TsFileIOWriter implements AutoCloseable {
   // all flushed ChunkGroups
   protected List<ChunkGroupMetadata> chunkGroupMetadataList = new ArrayList<>();
 
+  // Tracks flush page data. Raw chunk copies are omitted and the one-argument write may overcount.
+  private long writtenPageDataSize;
+
   private long markedPosition;
+  // Retries truncate bytes after mark, so their page bodies must also be removed from the count.
+  private long markedPageDataSize;
   private IDeviceID currentChunkGroupDeviceId;
 
   // the two longs marks the index range of operations in current MemTable
@@ -374,15 +379,29 @@ public class TsFileIOWriter implements AutoCloseable {
   }
 
   /**
-   * Writes given bytes to output stream. This method is called when total memory size exceeds the
-   * chunk group size threshold.
+   * Writes a packed page buffer to the output stream. This overload counts the whole buffer,
+   * including page headers and statistics, because it does not receive the compressed page-body
+   * size separately. Use the overload with an explicit page-body size for an accurate count.
    *
    * @param bytes - data of several pages which has been packed
    * @throws IOException if an I/O error occurs.
    */
   public void writeBytesToStream(PublicBAOS bytes) throws IOException {
+    writeBytesToStream(bytes, bytes.size());
+  }
+
+  /**
+   * Writes packed page bytes and adds the caller-supplied compressed page-body byte count.
+   *
+   * @param bytes packed pages to write
+   * @param pageDataBytes compressed page-body bytes within {@code bytes}, excluding page headers
+   *     and page statistics
+   * @throws IOException if an I/O error occurs.
+   */
+  public void writeBytesToStream(PublicBAOS bytes, long pageDataBytes) throws IOException {
     writeEncryptionHeaderIfNecessary();
     bytes.writeTo(out.wrapAsStream());
+    writtenPageDataSize += pageDataBytes;
   }
 
   protected void startFile() throws IOException {
@@ -837,6 +856,16 @@ public class TsFileIOWriter implements AutoCloseable {
     return out.getPosition();
   }
 
+  /**
+   * Returns the page-data byte count accumulated for pages encoded by chunk writers during flush.
+   * Chunks copied through {@code writeChunk} are not included. The one-argument {@code
+   * writeBytesToStream} overload counts the complete packed buffer, including page headers and page
+   * statistics, so its contribution is approximate.
+   */
+  public long getWrittenPageDataSize() {
+    return writtenPageDataSize;
+  }
+
   // device -> ChunkMetadataList
   public Map<IDeviceID, List<ChunkMetadata>> getDeviceChunkMetadataMap() {
     Map<IDeviceID, List<ChunkMetadata>> deviceChunkMetadataMap = new HashMap<>();
@@ -855,10 +884,12 @@ public class TsFileIOWriter implements AutoCloseable {
 
   public void mark() throws IOException {
     markedPosition = getPos();
+    markedPageDataSize = writtenPageDataSize;
   }
 
   public void reset() throws IOException {
     out.truncate(markedPosition);
+    writtenPageDataSize = markedPageDataSize;
   }
 
   /**

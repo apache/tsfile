@@ -82,6 +82,10 @@ opts: -f table|ndjson|csv  (default table, including pipes)
       --tag-match all|any when two or more tag filters are present
 ```
 
+TAG regexps match the entire UTF-8 byte string. For example,
+`--tag-filter region regexp "."` matches `A`. To match `西` exactly, use
+`--tag-filter region regexp "西"`.
+
 - Row time bounds are inclusive. Table results include `time`, all TAG columns,
   and then selected FIELD columns; `-m` does not remove TAG columns.
 - `stats` reports `non_null_count,null_count,min_time,max_time,min,max,first,last,sum`

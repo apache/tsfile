@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <type_traits>
 
 #include "common/global.h"
@@ -29,9 +30,22 @@
 #endif
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
+#include "reader/read_chunk_header.h"
 
 using namespace common;
 namespace storage {
+
+ValueColumnState::~ValueColumnState() {
+    if (uncompressed_buf != nullptr && compressor != nullptr) {
+        compressor->after_uncompress(uncompressed_buf);
+    }
+    if (char* buf = in_stream.get_wrapped_buf()) {
+        mem_free(buf);
+        in_stream.clear_wrapped_buf();
+    }
+    DecoderFactory::free(decoder);
+    CompressorFactory::free(compressor);
+}
 
 int AlignedChunkReader::init(RandomAccessReadFile* read_file, String m_name,
                              TSDataType data_type, Filter* time_filter) {
@@ -52,7 +66,6 @@ int AlignedChunkReader::init(RandomAccessReadFile* read_file, String m_name,
 
 void AlignedChunkReader::reset() {
     multi_page_error_ = E_OK;
-    current_page_field_mask_valid_ = false;
     time_chunk_meta_ = nullptr;
     value_chunk_meta_ = nullptr;
     time_chunk_header_.reset();
@@ -132,6 +145,7 @@ void AlignedChunkReader::reset() {
     per_page_times_.clear();
 #ifdef ENABLE_TEST
     bulk_page_count_ = 0;
+    field_mask_evaluations_ = 0;
 #endif
 }
 
@@ -151,9 +165,6 @@ void AlignedChunkReader::destroy() {
         value_compressor_->after_uncompress(value_uncompressed_buf_);
         value_uncompressed_buf_ = nullptr;
     }
-    // Multi-value readers keep the current page's decompressed buffers in
-    // ValueColumnState. Release them while the column compressors are still
-    // alive; the columns are deleted below and cannot release them afterwards.
     release_current_page_state();
     value_page_col_notnull_bitmap_.clear();
     value_page_col_notnull_bitmap_.shrink_to_fit();
@@ -192,28 +203,7 @@ void AlignedChunkReader::destroy() {
     std::string().swap(value_chunk_header_.measurement_name_);
 
     // Multi-value destroy
-    for (size_t ci = 0; ci < value_columns_.size(); ci++) {
-        auto* col = value_columns_[ci];
-        if (col->decoder != nullptr) {
-            DecoderFactory::free(col->decoder);
-            col->decoder = nullptr;
-        }
-        if (col->compressor != nullptr) {
-            CompressorFactory::free(col->compressor);
-            col->compressor = nullptr;
-        }
-        for (auto& pps : col->per_page_state) {
-            pps.predecode_pa.destroy();
-            pps.direct_values = nullptr;
-        }
-        col->per_page_state.clear();
-        col->pending_decoded_values.clear();
-        buf = col->in_stream.get_wrapped_buf();
-        if (buf != nullptr) {
-            mem_free(buf);
-            col->in_stream.clear_wrapped_buf();
-        }
-        col->cur_page_header.reset();
+    for (auto* col : value_columns_) {
         delete col;
     }
     // This reader is placement-new'd and torn down via destroy() + mem_free
@@ -260,74 +250,55 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
     file_data_time_buf_size_ = 1024;
     file_data_value_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    char* time_file_data_buf =
-        (char*)mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER);
-    if (IS_NULL(time_file_data_buf)) {
+    ChunkReadAheadBuffer time_file_data_buf(static_cast<char*>(
+        mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
+    if (!time_file_data_buf) {
         return E_OOM;
     }
-    ret = read_file_->read(time_chunk_meta_->offset_of_chunk_header_,
-                           time_file_data_buf, file_data_time_buf_size_,
-                           ret_read_len);
-    if (IS_SUCC(ret) &&
-        ret_read_len <
-            UTIL_MIN(static_cast<int64_t>(file_data_time_buf_size_),
-                     read_file_->file_size() -
-                         time_chunk_meta_->offset_of_chunk_header_)) {
-        ret = E_FILE_READ_ERR;
-    }
+    ret =
+        read_chunk_header(read_file_, time_chunk_meta_->offset_of_chunk_header_,
+                          time_chunk_header_, time_file_data_buf,
+                          file_data_time_buf_size_, ret_read_len);
     if (!IS_SUCC(ret)) {
-        mem_free(time_file_data_buf);
+        if (ret == E_TSFILE_CORRUPTED || ret == E_PARTIAL_READ) {
+            LOGE("file corrupted, ret="
+                 << ret
+                 << ", offset=" << time_chunk_meta_->offset_of_chunk_header_
+                 << "read_len=" << ret_read_len);
+        }
         return ret;
     }
-    if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        ret = E_TSFILE_CORRUPTED;
-        LOGE("file corrupted, ret=" << ret << ", offset="
-                                    << time_chunk_meta_->offset_of_chunk_header_
-                                    << "read_len=" << ret_read_len);
-        mem_free(time_file_data_buf);
-        return ret;
-    }
-    time_in_stream_.wrap_from(time_file_data_buf, ret_read_len);
-    if (RET_FAIL(time_chunk_header_.deserialize_from(time_in_stream_))) {
-        return ret;
-    }
+    time_in_stream_.wrap_from(time_file_data_buf.release(), ret_read_len);
+    time_in_stream_.wrapped_buf_advance_read_pos(
+        time_chunk_header_.serialized_size_);
     time_chunk_visit_offset_ = time_in_stream_.read_pos();
     /* ================ deserialize value_chunk_header ================*/
     ret_read_len = 0;
-    char* value_file_data_buf =
-        (char*)mem_alloc(file_data_value_buf_size_, MOD_CHUNK_READER);
-    if (IS_NULL(value_file_data_buf)) {
+    ChunkReadAheadBuffer value_file_data_buf(static_cast<char*>(
+        mem_alloc(file_data_value_buf_size_, MOD_CHUNK_READER)));
+    if (!value_file_data_buf) {
         return E_OOM;
     }
-    ret = read_file_->read(value_chunk_meta_->offset_of_chunk_header_,
-                           value_file_data_buf, file_data_value_buf_size_,
-                           ret_read_len);
-    if (IS_SUCC(ret) &&
-        ret_read_len <
-            UTIL_MIN(static_cast<int64_t>(file_data_value_buf_size_),
-                     read_file_->file_size() -
-                         value_chunk_meta_->offset_of_chunk_header_)) {
-        ret = E_FILE_READ_ERR;
-    }
+    ret = read_chunk_header(read_file_,
+                            value_chunk_meta_->offset_of_chunk_header_,
+                            value_chunk_header_, value_file_data_buf,
+                            file_data_value_buf_size_, ret_read_len);
     if (!IS_SUCC(ret)) {
-        mem_free(value_file_data_buf);
+        if (ret == E_TSFILE_CORRUPTED || ret == E_PARTIAL_READ) {
+            LOGE("file corrupted, ret="
+                 << ret
+                 << ", offset=" << value_chunk_meta_->offset_of_chunk_header_
+                 << "read_len=" << ret_read_len);
+        }
         return ret;
     }
-    if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        ret = E_TSFILE_CORRUPTED;
-        LOGE("file corrupted, ret="
-             << ret << ", offset=" << value_chunk_meta_->offset_of_chunk_header_
-             << "read_len=" << ret_read_len);
-        mem_free(value_file_data_buf);
-        return ret;
-    }
-    value_in_stream_.wrap_from(value_file_data_buf, ret_read_len);
-    if (RET_FAIL(value_chunk_header_.deserialize_from(value_in_stream_))) {
-    } else if (RET_FAIL(alloc_compressor_and_decoder(
-                   time_decoder_, time_compressor_,
-                   time_chunk_header_.encoding_type_,
-                   time_chunk_header_.data_type_,
-                   time_chunk_header_.compression_type_))) {
+    value_in_stream_.wrap_from(value_file_data_buf.release(), ret_read_len);
+    value_in_stream_.wrapped_buf_advance_read_pos(
+        value_chunk_header_.serialized_size_);
+    if (RET_FAIL(alloc_compressor_and_decoder(
+            time_decoder_, time_compressor_, time_chunk_header_.encoding_type_,
+            time_chunk_header_.data_type_,
+            time_chunk_header_.compression_type_))) {
     } else if (RET_FAIL(alloc_compressor_and_decoder(
                    value_decoder_, value_compressor_,
                    value_chunk_header_.encoding_type_,
@@ -1243,7 +1214,8 @@ int AlignedChunkReader::get_next_page(TsBlock* ret_tsblock,
 // ══════════════════════════════════════════════════════════════════════════
 
 int AlignedChunkReader::load_by_aligned_meta_multi(
-    ChunkMeta* time_chunk_meta, const std::vector<ChunkMeta*>& value_metas) {
+    ChunkMeta* time_chunk_meta, const std::vector<ChunkMeta*>& value_metas,
+    bool field_all_match) {
     int ret = E_OK;
     multi_value_mode_ = true;
     time_chunk_meta_ = time_chunk_meta;
@@ -1255,36 +1227,25 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
     page_time_count_ = 0;
     page_time_cursor_ = 0;
 
+    chunk_field_all_match_ = field_all_match;
+
     // ── Load time chunk header ──
     file_data_time_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    char* time_file_data_buf =
-        (char*)mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER);
-    if (IS_NULL(time_file_data_buf)) return E_OOM;
+    ChunkReadAheadBuffer time_file_data_buf(static_cast<char*>(
+        mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
+    if (!time_file_data_buf) return E_OOM;
 
-    ret = read_file_->read(time_chunk_meta_->offset_of_chunk_header_,
-                           time_file_data_buf, file_data_time_buf_size_,
-                           ret_read_len);
-    if (IS_SUCC(ret) &&
-        ret_read_len <
-            UTIL_MIN(static_cast<int64_t>(file_data_time_buf_size_),
-                     read_file_->file_size() -
-                         time_chunk_meta_->offset_of_chunk_header_)) {
-        ret = E_FILE_READ_ERR;
-    }
+    ret =
+        read_chunk_header(read_file_, time_chunk_meta_->offset_of_chunk_header_,
+                          time_chunk_header_, time_file_data_buf,
+                          file_data_time_buf_size_, ret_read_len);
     if (!IS_SUCC(ret)) {
-        mem_free(time_file_data_buf);
         return ret;
     }
-    if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        ret = E_TSFILE_CORRUPTED;
-        mem_free(time_file_data_buf);
-        return ret;
-    }
-    time_in_stream_.wrap_from(time_file_data_buf, ret_read_len);
-    if (RET_FAIL(time_chunk_header_.deserialize_from(time_in_stream_))) {
-        return ret;
-    }
+    time_in_stream_.wrap_from(time_file_data_buf.release(), ret_read_len);
+    time_in_stream_.wrapped_buf_advance_read_pos(
+        time_chunk_header_.serialized_size_);
     time_chunk_visit_offset_ = time_in_stream_.read_pos();
 
     // Alloc time decoder/compressor
@@ -1314,32 +1275,19 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
         col->chunk_meta = value_metas[c];
         col->file_data_buf_size = 1024;
         ret_read_len = 0;
-        char* vbuf =
-            (char*)mem_alloc(col->file_data_buf_size, MOD_CHUNK_READER);
-        if (IS_NULL(vbuf)) return E_OOM;
+        ChunkReadAheadBuffer vbuf(static_cast<char*>(
+            mem_alloc(col->file_data_buf_size, MOD_CHUNK_READER)));
+        if (!vbuf) return E_OOM;
 
-        ret = read_file_->read(col->chunk_meta->offset_of_chunk_header_, vbuf,
-                               col->file_data_buf_size, ret_read_len);
-        if (IS_SUCC(ret) &&
-            ret_read_len <
-                UTIL_MIN(static_cast<int64_t>(col->file_data_buf_size),
-                         read_file_->file_size() -
-                             col->chunk_meta->offset_of_chunk_header_)) {
-            ret = E_FILE_READ_ERR;
-        }
+        ret = read_chunk_header(
+            read_file_, col->chunk_meta->offset_of_chunk_header_,
+            col->chunk_header, vbuf, col->file_data_buf_size, ret_read_len);
         if (!IS_SUCC(ret)) {
-            mem_free(vbuf);
             return ret;
         }
-        if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-            ret = E_TSFILE_CORRUPTED;
-            mem_free(vbuf);
-            return ret;
-        }
-        col->in_stream.wrap_from(vbuf, ret_read_len);
-        if (RET_FAIL(col->chunk_header.deserialize_from(col->in_stream))) {
-            break;
-        }
+        col->in_stream.wrap_from(vbuf.release(), ret_read_len);
+        col->in_stream.wrapped_buf_advance_read_pos(
+            col->chunk_header.serialized_size_);
         col->chunk_visit_offset = col->in_stream.read_pos();
         if (RET_FAIL(alloc_compressor_and_decoder(
                 col->decoder, col->compressor, col->chunk_header.encoding_type_,
@@ -1396,6 +1344,21 @@ bool AlignedChunkReader::has_variable_length_value_column() const {
     return false;
 }
 
+namespace {
+
+// Population count of one byte, used by the null-bitmap prefix counter.
+inline int popcount_byte(uint8_t value) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_popcount(static_cast<unsigned>(value));
+#else
+    value = static_cast<uint8_t>(value - ((value >> 1) & 0x55));
+    value = static_cast<uint8_t>((value & 0x33) + ((value >> 2) & 0x33));
+    return (value + (value >> 4)) & 0x0F;
+#endif
+}
+
+}  // namespace
+
 int AlignedChunkReader::count_non_null_prefix(
     const std::vector<uint8_t>& bitmap, int32_t row_limit) const {
     if (row_limit <= 0 || bitmap.empty()) {
@@ -1404,12 +1367,18 @@ int AlignedChunkReader::count_non_null_prefix(
     if (static_cast<uint64_t>(row_limit) >
         static_cast<uint64_t>(bitmap.size()) * 8U)
         return -1;
-    const uint32_t mask_base = 1 << 7;
+    // The bitmap is MSB-first: row i lives in bitmap[i / 8] at bit 7-(i%8).
+    // Count whole bytes with a popcount instead of one branch per row.
+    const int32_t full_bytes = row_limit / 8;
     int count = 0;
-    for (int32_t i = 0; i < row_limit; i++) {
-        if (((bitmap[i / 8] & 0xFF) & (mask_base >> (i % 8))) != 0) {
-            count++;
-        }
+    for (int32_t b = 0; b < full_bytes; b++) {
+        count += popcount_byte(bitmap[static_cast<size_t>(b)]);
+    }
+    const int32_t remainder = row_limit % 8;
+    if (remainder != 0) {
+        const uint8_t mask = static_cast<uint8_t>(0xFF << (8 - remainder));
+        count += popcount_byte(static_cast<uint8_t>(
+            bitmap[static_cast<size_t>(full_bytes)] & mask));
     }
     return count;
 }
@@ -1518,14 +1487,16 @@ void AlignedChunkReader::build_filter_column_mask() {
 }
 
 int AlignedChunkReader::evaluate_page_field_mask(size_t page_idx) {
-    if (field_filter_ == nullptr) return E_OK;
+#ifdef ENABLE_TEST
+    ++field_mask_evaluations_;
+#endif
     const ChunkPageInfo& page_info = chunk_pages_[page_idx];
-    std::vector<AlignedFieldFilter::ColumnView> views;
+    std::vector<FieldFilter::ColumnView> views;
     for (uint32_t c = 0; c < value_columns_.size(); ++c) {
         if (!filter_column_mask_[c]) continue;
         auto* col = value_columns_[c];
         auto& pps = col->per_page_state[page_idx];
-        AlignedFieldFilter::ColumnView view;
+        FieldFilter::ColumnView view;
         view.name = col->chunk_meta->measurement_name_.to_std_string();
         view.type = col->chunk_header.data_type_;
         view.notnull_bitmap =
@@ -1549,12 +1520,8 @@ int AlignedChunkReader::evaluate_page_field_mask(size_t page_idx) {
 
     const uint32_t row_count =
         static_cast<uint32_t>(page_info.row_end - page_info.row_begin);
-    current_page_field_mask_.reset(row_count);
-    int ret = field_filter_->evaluate_columns(views, row_count,
-                                              current_page_field_mask_);
-    if (ret != E_OK) return ret;
-    current_page_field_mask_valid_ = true;
-    return E_OK;
+    return field_filter_->evaluate_columns(views, row_count,
+                                           current_page_field_mask_);
 }
 
 int AlignedChunkReader::decode_output_columns_for_page(size_t page_idx) {
@@ -1573,13 +1540,6 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
     current_page_plan_index_ = 0;
     current_page_loaded_ = false;
     page_plan_built_ = false;
-    // A structurally broken predicate (e.g. an OR missing one operand) must
-    // fail here rather than be classified by page statistics: statistics-based
-    // FULL_PASS would otherwise return rows without ever running evaluation.
-    if (field_filter_ != nullptr && !field_filter_->is_valid()) {
-        return E_INVALID_ARG;
-    }
-
     const uint32_t num_cols = value_columns_.size();
     // For single-page chunks the times decoded while classifying the page are
     // exactly the ones the lazy decode path would decode again; keep them so
@@ -1635,24 +1595,25 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         }
 
         bool field_page_skip = false;
-        bool field_all_match = false;
-        if (field_filter_ != nullptr) {
-            std::map<std::string, Statistic*> field_statistics;
+        page_info.needs_field_mask = field_filter_ && !chunk_field_all_match_;
+        if (page_info.needs_field_mask) {
+            FieldFilter::Statistics field_statistics;
             for (uint32_t c = 0; c < num_cols; ++c) {
                 auto* col = value_columns_[c];
                 field_statistics[col->chunk_meta->measurement_name_
-                                     .to_std_string()] =
-                    col->cur_page_header.statistic_;
+                                     .to_std_string()] = {
+                    col->cur_page_header.statistic_,
+                    col->chunk_header.encoding_type_};
             }
             const int64_t row_count =
                 cur_time_page_header_.statistic_ != nullptr
                     ? cur_time_page_header_.statistic_->count_
                     : 0;
-            field_page_skip =
-                !field_filter_->may_match(field_statistics, row_count);
-            field_all_match =
-                !field_page_skip &&
-                field_filter_->all_match(field_statistics, row_count);
+            const auto match =
+                field_filter_->classify(field_statistics, row_count);
+            field_page_skip = match == FieldFilter::StatisticsMatch::None;
+            page_info.needs_field_mask =
+                match == FieldFilter::StatisticsMatch::Possible;
         }
 
         Statistic* stat = cur_time_page_header_.statistic_;
@@ -1663,8 +1624,7 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         if (field_page_skip ||
             (stat != nullptr && filter != nullptr && !filter->satisfy(stat))) {
             page_info.pass_type = PagePassType::SKIP;
-        } else if (time_full_match &&
-                   (field_filter_ == nullptr || field_all_match)) {
+        } else if (time_full_match && !page_info.needs_field_mask) {
             page_info.pass_type = PagePassType::FULL_PASS;
             page_info.row_begin = 0;
             page_info.row_end = stat != nullptr ? stat->count_ : 0;
@@ -1685,17 +1645,10 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
                 const int32_t n =
                     static_cast<int32_t>(decoded_page_times.size());
                 if (filter->is_unbounded_time_filter()) {
-                    // Every timestamp matches, so the per-row predicate can
-                    // be skipped.  Without a FIELD filter the whole page is
-                    // passed and takes the bulk-copy path; the shared
-                    // FULL_PASS handling below consumes OFFSET.  With a FIELD
-                    // filter the exact rows depend on statistics that are not
-                    // available here, so the page stays a boundary page and
-                    // the mask decides (OFFSET is applied after the mask).
                     if (n > 0) {
                         first = 0;
                         last = n - 1;
-                        if (field_filter_ == nullptr) {
+                        if (!page_info.needs_field_mask) {
                             page_info.pass_type = PagePassType::FULL_PASS;
                         }
                     }
@@ -2169,19 +2122,41 @@ int AlignedChunkReader::decode_all_planned_pages() {
         }
 
         std::vector<std::future<void>> futures;
-        std::vector<int> col_rets(value_columns_.size(), E_OK);
-        for (uint32_t c = 0; c < value_columns_.size(); c++) {
-            if (field_filter_ != nullptr && !filter_column_mask_[c]) continue;
-            int* col_ret = &col_rets[c];
-            futures.push_back(decode_pool_->submit([this, c, col_ret]() {
-                for (size_t p = 0; p < chunk_pages_.size(); p++) {
-                    int r = decode_value_page_for_slot(c, p);
-                    if (IS_FAIL(r)) {
-                        *col_ret = r;
-                        return;
+        // One task per column keeps workers busy but makes the submitting
+        // thread pay a packaged_task allocation, a queue lock and a future per
+        // column per chunk (thousands per query).  Group the columns into a
+        // small multiple of the worker count instead: each task still owns
+        // whole columns, so no two workers touch the same per-column state.
+        std::vector<uint32_t> filter_columns;
+        if (field_filter_ != nullptr) {
+            for (uint32_t c = 0; c < value_columns_.size(); ++c) {
+                if (filter_column_mask_[c]) filter_columns.push_back(c);
+            }
+        }
+        const size_t active_count =
+            field_filter_ ? filter_columns.size() : value_columns_.size();
+        const size_t value_task_count = std::min<size_t>(
+            active_count, std::max<size_t>(1, worker_count * 2));
+        std::vector<int> group_rets(value_task_count, E_OK);
+        for (size_t g = 0; g < value_task_count; g++) {
+            int* group_ret = &group_rets[g];
+            futures.push_back(
+                decode_pool_->submit([this, g, group_ret, value_task_count,
+                                      active_count, &filter_columns]() {
+                    for (size_t i = g; i < active_count;
+                         i += value_task_count) {
+                        const uint32_t c = filter_columns.empty()
+                                               ? static_cast<uint32_t>(i)
+                                               : filter_columns[i];
+                        for (size_t p = 0; p < chunk_pages_.size(); p++) {
+                            int r = decode_value_page_for_slot(c, p);
+                            if (IS_FAIL(r)) {
+                                *group_ret = r;
+                                return;
+                            }
+                        }
                     }
-                }
-            }));
+                }));
         }
         // Time pages dispatched in worker-sized chunks (one task per worker)
         // to amortize submit/wait overhead.  Stride for load balance.
@@ -2222,8 +2197,8 @@ int AlignedChunkReader::decode_all_planned_pages() {
         for (auto r : time_rets) {
             if (IS_FAIL(r)) return r;
         }
-        for (uint32_t c = 0; c < value_columns_.size(); c++) {
-            if (IS_FAIL(col_rets[c])) return col_rets[c];
+        for (auto r : group_rets) {
+            if (IS_FAIL(r)) return r;
         }
         return E_OK;
     }
@@ -2245,38 +2220,11 @@ int AlignedChunkReader::decode_page_lazy(size_t page_idx) {
                                          per_page_times_[page_idx]))) {
         return ret;
     }
-    if (field_filter_ != nullptr &&
-        filter_column_mask_.size() != value_columns_.size()) {
-        build_filter_column_mask();
-    }
-    if (field_filter_ == nullptr) {
-        for (uint32_t c = 0; c < value_columns_.size(); ++c) {
-            if (RET_FAIL(decode_value_page_for_slot(c, page_idx))) return ret;
-        }
-        return E_OK;
-    }
-    if (chunk_pages_[page_idx].pass_type == PagePassType::FULL_PASS) {
-        // Every row matches; no mask evaluation is needed, so decode all
-        // columns once instead of first decoding the filter columns.
-        for (uint32_t c = 0; c < value_columns_.size(); ++c) {
-            if (RET_FAIL(decode_value_page_for_slot(c, page_idx))) return ret;
-        }
-        current_page_field_mask_.reset(static_cast<uint32_t>(
-            chunk_pages_[page_idx].row_end - chunk_pages_[page_idx].row_begin));
-        current_page_field_mask_.set_all();
-        current_page_field_mask_valid_ = true;
-        return E_OK;
-    }
-
-    // BOUNDARY page: decode only the filter columns, evaluate the mask, then
-    // decode output columns only when at least one row survives.
     for (uint32_t c = 0; c < value_columns_.size(); ++c) {
-        if (!filter_column_mask_[c]) continue;
+        if (field_filter_ && !filter_column_mask_[c]) continue;
         if (RET_FAIL(decode_value_page_for_slot(c, page_idx))) return ret;
     }
-    if (RET_FAIL(evaluate_page_field_mask(page_idx))) return ret;
-    if (current_page_field_mask_.empty()) return E_OK;
-    return decode_output_columns_for_page(page_idx);
+    return E_OK;
 }
 
 // Release the decoded buffers of one page slot so they can be reused by the
@@ -2296,18 +2244,17 @@ void AlignedChunkReader::release_page_slot(size_t page_idx) {
     }
 }
 
-int AlignedChunkReader::validate_page_slot(size_t page_idx) const {
+int AlignedChunkReader::validate_page_slot(size_t page_idx,
+                                           bool output_columns_skipped) const {
     const auto& page = chunk_pages_[page_idx];
     const auto& times = per_page_times_[page_idx];
     if (page.row_begin < 0 || page.row_end < page.row_begin ||
         static_cast<size_t>(page.row_end) > times.size()) {
         return E_TSFILE_CORRUPTED;
     }
-    const bool outputs_skipped =
-        field_filter_ != nullptr && current_page_field_mask_.empty();
     for (size_t c = 0; c < value_columns_.size(); ++c) {
         // An empty FIELD mask deliberately leaves output-only columns unread.
-        if (outputs_skipped && !filter_column_mask_[c]) continue;
+        if (output_columns_skipped && !filter_column_mask_[c]) continue;
         const auto& pps = value_columns_[c]->per_page_state[page_idx];
         // A zero-size value page represents an entirely NULL measurement.
         if (page.value_compressed_sizes[c] != 0 &&
@@ -2383,42 +2330,33 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
         const ChunkPageInfo& page_info = chunk_pages_[current_page_plan_index_];
 
         if (!current_page_loaded_) {
-            current_page_field_mask_valid_ = false;
-            if (single_thread_lazy) {
-                if (RET_FAIL(decode_page_lazy(current_page_plan_index_))) {
-                    return ret;
-                }
+            if (single_thread_lazy &&
+                RET_FAIL(decode_page_lazy(current_page_plan_index_))) {
+                return ret;
+            }
+            if (page_info.needs_field_mask &&
+                RET_FAIL(evaluate_page_field_mask(current_page_plan_index_))) {
+                return ret;
+            }
+            const bool skip_outputs =
+                page_info.needs_field_mask && current_page_field_mask_.empty();
+            if (!skip_outputs && RET_FAIL(decode_output_columns_for_page(
+                                     current_page_plan_index_))) {
+                return ret;
+            }
+            if (RET_FAIL(validate_page_slot(current_page_plan_index_,
+                                            skip_outputs))) {
+                return ret;
+            }
+            if (skip_outputs) {
+                if (single_thread_lazy)
+                    release_page_slot(current_page_plan_index_);
+                ++current_page_plan_index_;
+                continue;
             }
             page_time_cursor_ = page_info.row_begin;
             page_time_count_ = page_info.row_end;
             current_page_loaded_ = true;
-        }
-
-        if (field_filter_ != nullptr && !current_page_field_mask_valid_) {
-            if (page_info.pass_type == PagePassType::FULL_PASS) {
-                current_page_field_mask_.reset(static_cast<uint32_t>(
-                    page_info.row_end - page_info.row_begin));
-                current_page_field_mask_.set_all();
-                current_page_field_mask_valid_ = true;
-            } else if (RET_FAIL(evaluate_page_field_mask(
-                           current_page_plan_index_))) {
-                return ret;
-            }
-            if (!single_thread_lazy && !current_page_field_mask_.empty() &&
-                RET_FAIL(
-                    decode_output_columns_for_page(current_page_plan_index_))) {
-                return ret;
-            }
-        }
-        if (RET_FAIL(validate_page_slot(current_page_plan_index_))) return ret;
-        // Lazy decoding may already have produced the mask, including an
-        // empty one that deliberately left output columns undecoded.
-        if (field_filter_ != nullptr && current_page_field_mask_.empty()) {
-            if (single_thread_lazy) release_page_slot(current_page_plan_index_);
-            current_page_plan_index_++;
-            current_page_loaded_ = false;
-            current_page_field_mask_valid_ = false;
-            continue;
         }
 
         const std::vector<int64_t>& times =
@@ -2442,7 +2380,7 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
         // range, so those pages must stay on the row-by-row path.
         const bool boundary_contiguous =
             page_info.pass_type == PagePassType::BOUNDARY &&
-            field_filter_ == nullptr &&
+            !page_info.needs_field_mask &&
             (filter == nullptr || filter->is_contiguous_time_filter());
         bool can_bulk = (page_info.pass_type == PagePassType::FULL_PASS ||
                          boundary_contiguous) &&
@@ -2551,7 +2489,7 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
             int64_t ts = times[page_time_cursor_];
             const uint32_t field_row = page_time_cursor_ - page_info.row_begin;
             const bool field_rejected =
-                field_filter_ != nullptr &&
+                page_info.needs_field_mask &&
                 !current_page_field_mask_.test(field_row);
             if (field_rejected ||
                 (boundary_filter && !filter->satisfy_start_end_time(ts, ts))) {
@@ -2629,7 +2567,6 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
         }
         current_page_plan_index_++;
         current_page_loaded_ = false;
-        current_page_field_mask_valid_ = false;
     }
     return E_NO_MORE_DATA;
 }

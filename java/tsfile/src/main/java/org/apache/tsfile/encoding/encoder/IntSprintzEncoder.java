@@ -72,14 +72,7 @@ public class IntSprintzEncoder extends SprintzEncoder {
       throw new TsFileEncodingException(
           Messages.get("error.encoding.sprintz_encoder_unsupported_predict_method"));
     }
-    if (pred == Integer.MIN_VALUE) {
-      // The classic mapping sends MIN_VALUE to 2^32, which overflows to 0 and
-      // collides with the zero residual. Map it to 0xFFFFFFFF instead so the
-      // mapping stays a bijection over 32 bits (matching the C++ codec).
-      return -1;
-    }
-    // Wraps to the correct 32-bit bit pattern for every other residual.
-    return (pred <= 0) ? -2 * pred : 2 * pred - 1;
+    return encodeResidual(pred);
   }
 
   @Override
@@ -119,7 +112,8 @@ public class IntSprintzEncoder extends SprintzEncoder {
       int size = values.size();
       size |= (1 << 7);
       ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(size, out, 1);
-      IntRleEncoder encoder = new IntRleEncoder();
+      // The remaining values are known at flush, so reserve their reference slots up front.
+      IntRleEncoder encoder = new IntRleEncoder(values.size());
       for (int val : values) {
         encoder.encode(val, out);
       }

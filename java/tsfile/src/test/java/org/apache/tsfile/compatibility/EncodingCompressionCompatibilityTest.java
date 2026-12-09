@@ -173,12 +173,15 @@ public class EncodingCompressionCompatibilityTest {
     DEFAULT,
     TS2DIFF,
     TS2DIFF_MPN0,
+    TS2DIFF_MPN2,
+    TS2DIFF_MPN5,
     RLE_OVERFLOW,
     SPRINTZ,
     SPRINTZ_WIDE,
     RUNS,
     STRINGS,
     DICT_HIGH,
+    UNICODE_TAGS,
     BLOB
   }
 
@@ -901,14 +904,15 @@ public class EncodingCompressionCompatibilityTest {
     0xc05edd2f1a9fbe77L
   };
 
+  // Include +/-1.234567 in the first page to distinguish precisions 0, 2 and 5.
   private static final int[] TS_2DIFF_FLOAT_BITS = {
-    0x00000000, 0x3f800000, 0xbf800000, 0x461c4000, 0xc61c4000, 0x4eb2d05e,
+    0x00000000, 0x3f9e064b, 0xbf9e064b, 0x461c4000, 0xc61c4000, 0x4eb2d05e,
     0x7f800000, 0xff800000, 0x7fc00000, 0x3f800000, 0x00000000, 0x4a742400,
     0xca742400, 0x4e6e6b28, 0x3f800000, 0x00000000
   };
 
   private static final long[] TS_2DIFF_DOUBLE_BITS = {
-    0x0000000000000000L, 0x3ff0000000000000L, 0xbff0000000000000L,
+    0x0000000000000000L, 0x3ff3c0c9539b8887L, 0xbff3c0c9539b8887L,
     0x40c3880000000000L, 0xc0c3880000000000L, 0x43abc16d674ec800L,
     0x7ff0000000000000L, 0xfff0000000000000L, 0x7ff8000000000000L,
     0x3ff0000000000000L, 0x0000000000000000L, 0x41f0000000000000L,
@@ -1058,6 +1062,85 @@ public class EncodingCompressionCompatibilityTest {
     0x3ff8000000000000L
   };
 
+  // Four complete blocks exercise the first prediction after each reset.
+  private static final float[] SPRINTZ_WIDE_FLOAT_VALUES = {
+    -4.5f,
+    -3.5f,
+    -2.5f,
+    -1.5f,
+    0.5f,
+    1.5f,
+    2.5f,
+    3.5f,
+    4.5f,
+    -1,
+    1,
+    -Float.MAX_VALUE,
+    Float.MAX_VALUE,
+    -Float.MIN_VALUE,
+    Float.MIN_VALUE,
+    -0.0f,
+    0.0f,
+    0.0f,
+    Float.intBitsToFloat(0xffc00000),
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    Float.intBitsToFloat(0x7fc00001),
+    1,
+    -3,
+    2,
+    4,
+    -1,
+    1,
+    0,
+    2
+  };
+
+  private static final double[] SPRINTZ_WIDE_DOUBLE_VALUES = {
+    -4.5,
+    -3.5,
+    -2.5,
+    -1.5,
+    0.5,
+    1.5,
+    2.5,
+    3.5,
+    4.5,
+    -1,
+    1,
+    -Double.MAX_VALUE,
+    Double.MAX_VALUE,
+    -Double.MIN_VALUE,
+    Double.MIN_VALUE,
+    -0.0,
+    0.0,
+    0.0,
+    Double.longBitsToDouble(0xfff8000000000000L),
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    Double.longBitsToDouble(0x7ff8000000000001L),
+    1,
+    -3,
+    2,
+    4,
+    -1,
+    1,
+    0,
+    2
+  };
+
   private static final LocalDate[] DATE_VALUES = {
     LocalDate.of(1970, 1, 1),
     LocalDate.of(1999, 12, 31),
@@ -1094,7 +1177,6 @@ public class EncodingCompressionCompatibilityTest {
 
   // The TS_2DIFF builder and the RLE float/double builder both default
   // maxPointNumber to TSFileConfig.floatPrecision, currently 2.
-  private static final int DEFAULT_MAX_POINT_NUMBER = 2;
   private static final double DEFAULT_MAX_POINT_VALUE = 100.0;
 
   private static String repeat(char c, int count) {
@@ -1160,8 +1242,28 @@ public class EncodingCompressionCompatibilityTest {
         && (fixtureCase.dataType == TSDataType.FLOAT || fixtureCase.dataType == TSDataType.DOUBLE);
   }
 
+  private static String explicitMaxPointNumber(ValueProfile profile) {
+    switch (profile) {
+      case TS2DIFF_MPN0:
+        return "0";
+      case TS2DIFF_MPN2:
+        return "2";
+      case TS2DIFF_MPN5:
+        return "5";
+      default:
+        return null;
+    }
+  }
+
   private static double maxPointValue(FixtureCase fixtureCase) {
-    return fixtureCase.profile == ValueProfile.TS2DIFF_MPN0 ? 1.0 : DEFAULT_MAX_POINT_VALUE;
+    switch (fixtureCase.profile) {
+      case TS2DIFF_MPN0:
+        return 1.0;
+      case TS2DIFF_MPN5:
+        return 100000.0;
+      default:
+        return DEFAULT_MAX_POINT_VALUE;
+    }
   }
 
   private static boolean booleanValue(int row) {
@@ -1207,11 +1309,15 @@ public class EncodingCompressionCompatibilityTest {
         return RLE_OVERFLOW_FLOAT_VALUES[rleOverflowIndex(row)];
       case TS2DIFF:
       case TS2DIFF_MPN0:
+      case TS2DIFF_MPN2:
+      case TS2DIFF_MPN5:
         return Float.intBitsToFloat(TS_2DIFF_FLOAT_BITS[row % TS_2DIFF_FLOAT_BITS.length]);
       case RUNS:
         return (float) ((row / 256) % 4 - 1);
       case SPRINTZ:
         return Float.intBitsToFloat(SPRINTZ_FLOAT_BITS[row % SPRINTZ_FLOAT_BITS.length]);
+      case SPRINTZ_WIDE:
+        return SPRINTZ_WIDE_FLOAT_VALUES[row % SPRINTZ_WIDE_FLOAT_VALUES.length];
       default:
         return Float.intBitsToFloat(FLOAT_BITS[row % FLOAT_BITS.length]);
     }
@@ -1223,11 +1329,15 @@ public class EncodingCompressionCompatibilityTest {
         return RLE_OVERFLOW_DOUBLE_VALUES[rleOverflowIndex(row)];
       case TS2DIFF:
       case TS2DIFF_MPN0:
+      case TS2DIFF_MPN2:
+      case TS2DIFF_MPN5:
         return Double.longBitsToDouble(TS_2DIFF_DOUBLE_BITS[row % TS_2DIFF_DOUBLE_BITS.length]);
       case RUNS:
         return (double) ((row / 256) % 4 - 1);
       case SPRINTZ:
         return Double.longBitsToDouble(SPRINTZ_DOUBLE_BITS[row % SPRINTZ_DOUBLE_BITS.length]);
+      case SPRINTZ_WIDE:
+        return SPRINTZ_WIDE_DOUBLE_VALUES[row % SPRINTZ_WIDE_DOUBLE_VALUES.length];
       default:
         return Double.longBitsToDouble(DOUBLE_BITS[row % DOUBLE_BITS.length]);
     }
@@ -1428,11 +1538,24 @@ public class EncodingCompressionCompatibilityTest {
     return DEVICE_PREFIX + device;
   }
 
+  private static String tableTag(FixtureCase fixtureCase, int device) {
+    if (fixtureCase.profile != ValueProfile.UNICODE_TAGS) {
+      return deviceId(device);
+    }
+    // Place U+1F600 before U+FF21 in UTF-16 order, after the ASCII keys.
+    if (device == fixtureCase.devices - 2) {
+      return "😀";
+    }
+    if (device == fixtureCase.devices - 1) {
+      return "Ａ";
+    }
+    return deviceId(1000 + device);
+  }
+
   private static MeasurementSchema valueSchema(FixtureCase fixtureCase) {
+    String precision = explicitMaxPointNumber(fixtureCase.profile);
     Map<String, String> props =
-        fixtureCase.profile == ValueProfile.TS2DIFF_MPN0
-            ? Collections.singletonMap(Encoder.MAX_POINT_NUMBER, "0")
-            : null;
+        precision == null ? null : Collections.singletonMap(Encoder.MAX_POINT_NUMBER, precision);
     return new MeasurementSchema(
         VALUE_COLUMN, fixtureCase.dataType, fixtureCase.encoding, fixtureCase.compression, props);
   }
@@ -1467,7 +1590,7 @@ public class EncodingCompressionCompatibilityTest {
     int index = 0;
     for (int row = start; row < end; row++, index++) {
       tablet.addTimestamp(index, timeOf(fixtureCase, row));
-      tablet.addValue(TAG_COLUMN, index, deviceId(device));
+      tablet.addValue(TAG_COLUMN, index, tableTag(fixtureCase, device));
       if (isNull(fixtureCase, row)) {
         tablet.addValue(VALUE_COLUMN, index, null);
       } else {
@@ -1598,6 +1721,29 @@ public class EncodingCompressionCompatibilityTest {
   }
 
   private static void validateTableFixture(File file, FixtureCase fixtureCase) throws Exception {
+    String precision = explicitMaxPointNumber(fixtureCase.profile);
+    if (precision != null || fixtureCase.profile == ValueProfile.TS2DIFF) {
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        TableSchema table = reader.getTableSchemaMap().get(TABLE_NAME);
+        assertNotNull(fixtureCase.id, table);
+        IMeasurementSchema column = table.findColumnSchema(VALUE_COLUMN);
+        assertNotNull(fixtureCase.id, column);
+        Map<String, String> props = column.getProps();
+        assertEquals(
+            fixtureCase.id, precision, props == null ? null : props.get(Encoder.MAX_POINT_NUMBER));
+      }
+    }
+    if (fixtureCase.profile == ValueProfile.UNICODE_TAGS) {
+      // Table scans can succeed even if a point lookup follows the wrong subtree.
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        for (String tag : Arrays.asList("😀", "Ａ")) {
+          IDeviceID id = IDeviceID.Factory.DEFAULT_FACTORY.create(new String[] {TABLE_NAME, tag});
+          assertTrue(
+              fixtureCase.id + " missing " + tag,
+              reader.readDeviceMetadata(id).containsKey(VALUE_COLUMN));
+        }
+      }
+    }
     boolean nulls = fixtureCase.nullPattern != NullPattern.NONE;
     for (long[] range : queryRanges(fixtureCase)) {
       validateTableRange(file, fixtureCase, (int) range[0], (int) range[1], false);
@@ -1641,7 +1787,8 @@ public class EncodingCompressionCompatibilityTest {
           assertFalse(
               "tag is null at " + fixtureCase.id + " t=" + resultSet.getLong(1),
               resultSet.isNull(2));
-          assertEquals(fixtureCase.id + " tag", deviceId(device), resultSet.getString(2));
+          assertEquals(
+              fixtureCase.id + " tag", tableTag(fixtureCase, device), resultSet.getString(2));
           tagVerified = true;
         }
 

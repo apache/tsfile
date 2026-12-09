@@ -54,11 +54,11 @@ The three forms are tracked per page as a tri-state flag list
 ## Page Layout
 
 ```text
-# Form 1: every value stored in scaled form (no bitmap at all)
+# Form 1: all values scaled, precision fits an ordinary leading tag
 [maxPointNumber varint]
 [TS_2DIFF block 1][TS_2DIFF block 2]...[final block]
 
-# Form 2: at least one value is 'false' (scale overflow), none is 'null'
+# Form 2: scale overflow without raw bits, or C++ all-scaled reserved precision
 [Integer.MAX_VALUE varint]                    # 0xFF 0xFF 0xFF 0xFF 0x07
 [pageValueCount varint]
 [scaled-bitmap, pageValueCount/8+1 bytes]     # marks 'true' entries
@@ -66,13 +66,20 @@ The three forms are tracked per page as a tri-state flag list
 [TS_2DIFF block 1]...[final block]
 
 # Form 3: at least one value is 'null' (raw bits)
-[Integer.MAX_VALUE-1 varint]                  # 0xFF 0xFF 0xFF 0xFF 0x06
+[Integer.MAX_VALUE-1 varint]                  # 0xFE 0xFF 0xFF 0xFF 0x07
 [pageValueCount varint]
 [scaled-bitmap, pageValueCount/8+1 bytes]     # marks 'true' entries
 [raw-bitmap, pageValueCount/8+1 bytes]        # marks 'null' entries
 [maxPointNumber varint]
 [TS_2DIFF block 1]...[final block]
 ```
+
+The two leading tags `2147483646` and `2147483647` are reserved. For an
+all-scaled page at either precision (for example, a page of zeros), C++
+emits Form 2 with every value marked scaled and writes the actual precision
+after the bitmap. The Java writer emits the bare precision on that same
+input. A reader interprets it as a bitmap tag, so the resulting Java page
+is ambiguous.
 
 Key invariants:
 
@@ -86,10 +93,8 @@ Key invariants:
 - Bitmap bit order is LSB-first within each byte: position `p` maps to
   `bits[p / 8] & (1 << (p % 8))`.
 - `pageValueCount` counts all values of the page (across blocks).
-- A first-page byte of `0x00` is the normal encoding of `maxPointNumber = 0`
-  (an explicit `max_point_number=0` property on the Java side; reachable
-  but not the default — see Encoder Construction below). It is not a
-  legacy marker.
+- A leading byte of `0x00` is the normal encoding of `maxPointNumber = 0`
+  (for example, an explicit `max_point_number=0` on an all-scaled page).
 - NaN handling is writer-dependent: Java `floatToIntBits` /
   `doubleToLongBits` canonicalize any NaN to `0x7fc00000` /
   `0x7ff8000000000000`, while the C++ encoder preserves the payload bits.
@@ -119,12 +124,19 @@ The Java `TSEncodingBuilder.Ts2Diff` field initializes `maxPointNumber = 0`,
 but the standard schema write path (`MeasurementSchema.getValueEncoder`)
 always calls `initFromProps()`, which replaces it with the schema's
 `max_point_number` property or, when the property is absent, with
-`TSFileConfig.floatPrecision` (current default `2`). A writer that
-explicitly sets `max_point_number = 0` produces Form 1 pages starting with
-`0x00`. The C++ `FloatTS2DIFFEncoder` / `DoubleTS2DIFFEncoder` default to
-`2`, matching the standard Java schema path. The value stored in the
-stream is self-describing, so files written with other `maxPointNumber`
-values remain readable.
+`TSFileConfig.floatPrecision` (current default `2`). At precision 0, an all-scaled
+page starts with `0x00`. In C++, set `schema.props_["max_point_number"]` on
+the FLOAT or DOUBLE measurement schema before registration. The value encoder uses
+that precision for TS_2DIFF and defaults to `2` when the property is absent.
+Readers obtain the precision from each value page.
+
+After crash recovery, both writers rebuild measurement schemas from chunk
+headers, which omit `max_point_number`. Appends using a recovered schema
+use the C++ default of `2` or the Java writer's current
+`TSFileConfig.floatPrecision` (normally `2`). Earlier pages still decode
+using their own precision. For example, with a default of 2 and an original
+precision of 4, writing `1.23456` before and after recovery yields `1.2346`
+and `1.23`, respectively.
 
 ## Decoder State Machine
 

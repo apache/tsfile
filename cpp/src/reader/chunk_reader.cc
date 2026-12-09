@@ -23,6 +23,7 @@
 
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
+#include "reader/read_chunk_header.h"
 
 using namespace common;
 namespace storage {
@@ -104,48 +105,33 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
     // TODO configurable
     file_data_buf_size_ = 1024;
     int32_t ret_read_len = 0;
-    char* file_data_buf =
-        (char*)mem_alloc(file_data_buf_size_, MOD_CHUNK_READER);
-    if (IS_NULL(file_data_buf)) {
+    ChunkReadAheadBuffer file_data_buf(
+        static_cast<char*>(mem_alloc(file_data_buf_size_, MOD_CHUNK_READER)));
+    if (!file_data_buf) {
         return E_OOM;
     }
-    ret = read_file_->read(chunk_meta_->offset_of_chunk_header_, file_data_buf,
-                           file_data_buf_size_, ret_read_len);
-    if (IS_SUCC(ret) &&
-        ret_read_len < UTIL_MIN(static_cast<int64_t>(file_data_buf_size_),
-                                read_file_->file_size() -
-                                    chunk_meta_->offset_of_chunk_header_)) {
-        ret = E_FILE_READ_ERR;
-    }
+    ret = read_chunk_header(read_file_, chunk_meta_->offset_of_chunk_header_,
+                            chunk_header_, file_data_buf, file_data_buf_size_,
+                            ret_read_len);
     if (!IS_SUCC(ret)) {
-        mem_free(file_data_buf);
+        if (ret == E_TSFILE_CORRUPTED || ret == E_PARTIAL_READ) {
+            LOGE("file corrupted, ret=" << ret << ", offset="
+                                        << chunk_meta_->offset_of_chunk_header_
+                                        << "read_len=" << ret_read_len);
+        }
         return ret;
     }
-    if (ret_read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        ret = E_TSFILE_CORRUPTED;
-        LOGE("file corrupted, ret=" << ret << ", offset="
-                                    << chunk_meta_->offset_of_chunk_header_
-                                    << "read_len=" << ret_read_len);
-        mem_free(file_data_buf);
-    }
-
-    /* ================ Step 2: deserialize chunk_header ================*/
+    in_stream_.wrap_from(file_data_buf.release(), ret_read_len);
+    in_stream_.wrapped_buf_advance_read_pos(chunk_header_.serialized_size_);
+    ret = alloc_compressor_and_value_decoder(chunk_header_.encoding_type_,
+                                             chunk_header_.data_type_,
+                                             chunk_header_.compression_type_);
     if (IS_SUCC(ret)) {
-        in_stream_.wrap_from(file_data_buf, ret_read_len);
-        // std::cout << "in_stream_.wrap_from " << (void*)file_data_buf <<
-        // std::endl;
-        if (RET_FAIL(chunk_header_.deserialize_from(in_stream_))) {
-        } else if (RET_FAIL(alloc_compressor_and_value_decoder(
-                       chunk_header_.encoding_type_, chunk_header_.data_type_,
-                       chunk_header_.compression_type_))) {
-        } else {
-            chunk_visit_offset_ =
-                in_stream_.read_pos();  // point to end of chunk_header_
+        chunk_visit_offset_ = in_stream_.read_pos();
 #if DEBUG_SE
-            std::cout << "ChunkReader::load_by_meta, chunk_header="
-                      << chunk_header_ << std::endl;
+        std::cout << "ChunkReader::load_by_meta, chunk_header=" << chunk_header_
+                  << std::endl;
 #endif
-        }
     }
     return ret;
 }

@@ -344,7 +344,7 @@ int TsFileIOReader::alloc_multi_ssi(
     std::shared_ptr<IDeviceID> device_id,
     const std::vector<std::string>& measurement_names,
     TsFileSeriesScanIterator*& ssi, common::PageArena& pa, Filter* time_filter,
-    AlignedFieldFilter* field_filter) {
+    const FieldFilter* field_filter) {
     int ret = E_OK;
     if (RET_FAIL(load_tsfile_meta_if_necessary())) return ret;
 
@@ -579,8 +579,7 @@ int TsFileIOReader::load_tsfile_meta_if_necessary() {
 int TsFileIOReader::load_tsfile_meta() {
     const int32_t TSFILE_READ_IO_SIZE = 1024;  // TODO make it configurable
     const int32_t TAIL_MAGIC_AND_META_SIZE_SIZE =
-        10;                   // magic(6B) + meta_size(4B)
-    ASSERT(file_size() > 0);  // > 13
+        10;  // magic(6B) + meta_size(4B)
 
     int ret = E_OK;
     uint32_t tsfile_meta_size = 0;
@@ -590,6 +589,9 @@ int TsFileIOReader::load_tsfile_meta() {
     // Step 1: reader the tsfile_meta_size
     // 1.1 prepare reader buffer
     const int64_t fsize = file_size();
+    if (fsize < TAIL_MAGIC_AND_META_SIZE_SIZE) {
+        return E_TSFILE_CORRUPTED;
+    }
     const int32_t alloc_size = static_cast<int32_t>(
         UTIL_MIN(static_cast<int64_t>(TSFILE_READ_IO_SIZE), fsize));
     char* read_buf = (char*)mem_alloc(alloc_size, MOD_TSFILE_READER);
@@ -612,7 +614,12 @@ int TsFileIOReader::load_tsfile_meta() {
         // deserialize tsfile_meta_size
         char* size_buf = read_buf + alloc_size - TAIL_MAGIC_AND_META_SIZE_SIZE;
         tsfile_meta_size = SerializationUtil::read_ui32(size_buf);
-        ASSERT(tsfile_meta_size > 0 && tsfile_meta_size <= (1ll << 20));
+        if (tsfile_meta_size == 0 ||
+            tsfile_meta_size > fsize - TAIL_MAGIC_AND_META_SIZE_SIZE) {
+            ret = E_TSFILE_CORRUPTED;
+        } else if (tsfile_meta_size > std::numeric_limits<int32_t>::max()) {
+            ret = E_OVERFLOW;
+        }
     }
 
     // Step 2: reader TsFileMeta

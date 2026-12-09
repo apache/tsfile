@@ -27,9 +27,20 @@
        width="400"/>
 </p>
 
-[![codecov](https://codecov.io/github/apache/tsfile/graph/badge.svg?token=0Y8MVAB3K1)](https://codecov.io/github/apache/tsfile)
-[![Maven Central](https://img.shields.io/maven-central/v/org.apache.tsfile/tsfile-parent.svg)](https://central.sonatype.com/artifact/org.apache.tsfile/tsfile-parent)
-[![PyPI](https://img.shields.io/pypi/v/tsfile.svg)](https://pypi.org/project/tsfile)
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="Apache License 2.0"/></a>
+  <a href="https://tsfile.apache.org/zh/"><img src="https://img.shields.io/badge/docs-latest-blue.svg" alt="官方文档"/></a>
+  <a href="https://central.sonatype.com/artifact/org.apache.tsfile/tsfile-parent"><img src="https://img.shields.io/maven-central/v/org.apache.tsfile/tsfile-parent.svg" alt="Maven Central"/></a>
+  <a href="https://pypi.org/project/tsfile"><img src="https://img.shields.io/pypi/v/tsfile.svg" alt="PyPI"/></a>
+  <a href="https://tsfile.apache.org/Download/"><img src="https://img.shields.io/badge/C%2FC%2B%2B-download-blue.svg" alt="C/C++ 二进制包下载"/></a>
+  <br/>
+  <a href="https://github.com/apache/tsfile/actions/workflows/compatibility-test.yml"><img src="https://github.com/apache/tsfile/actions/workflows/compatibility-test.yml/badge.svg?branch=develop&amp;event=push" alt="Java 与 C++ 兼容性测试"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?label=coverage" alt="整体覆盖率"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/java"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=java&amp;label=Java" alt="Java 覆盖率"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/cpp"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=cpp&amp;label=C%2B%2B" alt="C++ 覆盖率"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/python/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=python&amp;label=Python" alt="Python 覆盖率"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/go/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=go&amp;label=Go" alt="Go 覆盖率"/></a>
+</p>
 
 ## 简介
 

@@ -99,6 +99,18 @@ public abstract class TSEncodingBuilder {
   public abstract Encoder getEncoder(TSDataType type);
 
   /**
+   * Returns an encoder with storage reserved for the expected number of input values when the
+   * encoding supports value-count-based preallocation.
+   *
+   * @param type data type
+   * @param initialValueCount expected number of input values
+   * @return encoder for the given type
+   */
+  public Encoder getEncoder(TSDataType type, int initialValueCount) {
+    return getEncoder(type);
+  }
+
+  /**
    * for TSEncoding, JSON is a kind of type for initialization. {@code InitFromJsonObject} gets
    * values from JSON object which will be used latter.<br>
    * if this type has extra parameters to construct, override it.
@@ -148,6 +160,13 @@ public abstract class TSEncodingBuilder {
       return EncodingTypeServices.RLE_ENCODER_SERVICE
           .call(Type.fromTsDataType(type))
           .build(maxPointNumber);
+    }
+
+    @Override
+    public Encoder getEncoder(TSDataType type, int initialValueCount) {
+      return EncodingTypeServices.RLE_ENCODER_SERVICE
+          .call(Type.fromTsDataType(type))
+          .build(maxPointNumber, initialValueCount);
     }
 
     /**

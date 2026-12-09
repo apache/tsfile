@@ -49,7 +49,9 @@ writer.close();
 ```
 
 The current method is `write_table(Tablet&)`, not `write_tablet`. Flush
-buffered rows before closing as demonstrated by the maintained examples.
+buffered rows before closing as demonstrated by the maintained examples. Check
+the return value of `close()` before treating the file as complete. It also
+reports errors encountered while writing the Bloom filter and file index.
 
 ## Table-Model Read
 
@@ -68,6 +70,9 @@ while (result->next(has_next) == common::E_OK && has_next) {
 result->close();
 reader.close();
 ```
+
+C++ queries and recovery scans support complete chunks with table FIELD names
+or tree measurement names longer than 1 MiB.
 
 ## Guidance
 
