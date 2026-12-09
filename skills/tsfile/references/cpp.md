@@ -81,6 +81,12 @@ reader.close();
 C++ queries and recovery scans support complete chunks with table FIELD names
 or tree measurement names longer than 1 MiB.
 
+## Tree-Model Paths
+
+A single measurement such as `s1` can use an empty device name (`""`).
+Register and write it with that device name, then query it with `Path("s1")`.
+The writer includes `.s1` in the file's Bloom filter, matching Java.
+
 ## Guidance
 
 - Current readers use `query(..., ResultSet*&)`; do not reuse old

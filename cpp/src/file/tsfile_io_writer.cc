@@ -479,12 +479,10 @@ int TsFileIOWriter::write_file_index() {
 
         if (IS_SUCC(ret)) {
             OFFSET_DEBUG("before ts_index written");
-            common::String tmp_device_name;
-            // Include the time column in the bloom filter as well.
-            if (RET_FAIL(tmp_device_name.dup_from(device_id->get_device_name(),
-                                                  meta_allocator_)) ||
-                RET_FAIL(
-                    filter.add_path_entry(tmp_device_name, measurement_name)) ||
+            const std::string device_name = device_id->get_device_name();
+            // An empty device still contributes ".<measurement>" to the filter.
+            if (RET_FAIL(filter.add_path_entry(String(device_name),
+                                               measurement_name)) ||
                 RET_FAIL(ts_index.serialize_to(write_stream_))) {
                 break;
             }

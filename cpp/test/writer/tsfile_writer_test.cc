@@ -40,6 +40,7 @@
 #include "common/tablet.h"
 #include "common/tsfile_common.h"
 #include "file/memory_random_access_write_file.h"
+#include "file/tsfile_io_reader.h"
 #include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/qds_without_timegenerator.h"
@@ -172,6 +173,29 @@ class TsFileWriterTest : public ::testing::Test {
 };
 
 class TsFileWriterTestSimple : public ::testing::Test {};
+
+TEST_F(TsFileWriterTest, EmptyDeviceMeasurementIsIncludedInBloomFilter) {
+    ASSERT_EQ(tsfile_writer_->register_timeseries(
+                  "", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+              E_OK);
+    TsRecord record(1, "");
+    record.add_point("s1", int64_t{42});
+    ASSERT_EQ(tsfile_writer_->write_record(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    TsFileIOReader reader;
+    ASSERT_EQ(reader.init(file_name_), E_OK);
+    TsFileMeta* meta = nullptr;
+    ASSERT_EQ(reader.get_tsfile_meta(meta), E_OK);
+    ASSERT_NE(meta->bloom_filter_, nullptr);
+    ASSERT_FALSE(meta->bloom_filter_->is_empty());
+    EXPECT_TRUE(meta->bloom_filter_->contains(String("", 0), String("s1", 2)));
+
+    const auto rows = ReadRows(file_name_, {Path("s1")});
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].first, 1);
+    EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
+}
 
 TEST_F(TsFileWriterTest, RetryCloseAfterBloomFilterInsertionFailure) {
     MemoryRandomAccessWriteFile reference_sink;
