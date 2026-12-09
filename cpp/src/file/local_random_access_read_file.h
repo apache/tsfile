@@ -36,13 +36,13 @@ class LocalRandomAccessReadFile : public RandomAccessReadFile {
    public:
     LocalRandomAccessReadFile();
     ~LocalRandomAccessReadFile() override {
-        LocalRandomAccessReadFile::destroy();
+        LocalRandomAccessReadFile::close();
     }
     LocalRandomAccessReadFile(const LocalRandomAccessReadFile&) = delete;
     LocalRandomAccessReadFile& operator=(const LocalRandomAccessReadFile&) =
         delete;
 
-    void destroy() { LocalRandomAccessReadFile::close(); }
+    void destroy() { close(); }
 
     int open(const std::string& file_path);
     FORCE_INLINE bool is_opened() const override {
