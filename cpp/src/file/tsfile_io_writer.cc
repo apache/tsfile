@@ -320,11 +320,22 @@ int TsFileIOWriter::end_file() {
     }
     OFFSET_DEBUG("before end file");
 
+    // Keep any pending chunk-group bytes when discarding a failed index.
+    if (write_stream_.total_size() != 0 && RET_FAIL(flush_stream_to_file())) {
+        return ret;
+    }
     if (RET_FAIL(write_log_index_range())) {
         std::cout << "writer range index error, ret =" << ret << '\n';
     } else if (RET_FAIL(write_file_index())) {
         std::cout << "writer file index error, ret = " << ret << '\n';
-    } else if (RET_FAIL(write_file_footer())) {
+    }
+    if (ret != E_OK) {
+        // The footer is the first operation that sends these bytes to the
+        // file. Drop the partial index before another write or close().
+        write_stream_.reset();
+        return ret;
+    }
+    if (RET_FAIL(write_file_footer())) {
         std::cout << "writer file footer error, ret = " << ret << '\n';
     } else if (g_config_value_.sync_on_close_ && RET_FAIL(sync_file())) {
         std::cout << "sync file error, ret = " << ret << '\n';

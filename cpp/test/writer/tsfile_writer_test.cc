@@ -23,6 +23,7 @@
 #include <atomic>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <tuple>
 
@@ -38,6 +39,7 @@
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "common/tsfile_common.h"
+#include "file/memory_random_access_write_file.h"
 #include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/qds_without_timegenerator.h"
@@ -171,20 +173,48 @@ class TsFileWriterTest : public ::testing::Test {
 
 class TsFileWriterTestSimple : public ::testing::Test {};
 
-TEST_F(TsFileWriterTest, ClosePropagatesBloomFilterInsertionFailure) {
-    ASSERT_EQ(
-        tsfile_writer_->register_timeseries(
-            "device", MeasurementSchema("value", INT64, PLAIN, UNCOMPRESSED)),
-        E_OK);
-    TsRecord record(1, "device");
-    record.add_point("value", int64_t{1});
-    ASSERT_EQ(tsfile_writer_->write_record(record), E_OK);
-    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+TEST_F(TsFileWriterTest, RetryCloseAfterBloomFilterInsertionFailure) {
+    MemoryRandomAccessWriteFile reference_sink;
+    TsFileWriter reference;
+    ASSERT_EQ(reference.init(&reference_sink), E_OK);
+    for (auto* writer : {&reference, tsfile_writer_}) {
+        for (const char* name : {"a", "b"}) {
+            ASSERT_EQ(writer->register_timeseries(
+                          "device",
+                          MeasurementSchema(name, INT64, PLAIN, UNCOMPRESSED)),
+                      E_OK);
+        }
+    }
 
-    common::enable_injection("bloom_filter_add_path_oom", 0);
-    const int ret = tsfile_writer_->close();
-    common::disable_injection("bloom_filter_add_path_oom");
-    EXPECT_EQ(ret, E_OOM);
+    for (int64_t time : {1, 2}) {
+        TsRecord record(time, "device");
+        record.add_point("a", time);
+        record.add_point("b", time + 10);
+        for (auto* writer : {&reference, tsfile_writer_}) {
+            ASSERT_EQ(writer->write_record(record), E_OK);
+            ASSERT_EQ(writer->flush(), E_OK);
+        }
+        // Fail on the second series, after the first index entry was written.
+        common::enable_injection("bloom_filter_add_path_oom", 1);
+        const int ret = tsfile_writer_->close();
+        common::disable_injection("bloom_filter_add_path_oom");
+        ASSERT_EQ(ret, E_OOM);
+    }
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    ASSERT_EQ(reference.close(), E_OK);
+
+    // A sequential scan must see the same chunk groups and separator as a
+    // clean close, even when another group was appended between retries.
+    std::ifstream file(file_name_, std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    std::vector<char> bytes{std::istreambuf_iterator<char>(file), {}};
+    EXPECT_EQ(reference_sink.data(), bytes);
+
+    const auto rows =
+        ReadRows(file_name_, {Path("device.a"), Path("device.b")});
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].second, (std::vector<std::string>{"1", "11"}));
+    EXPECT_EQ(rows[1].second, (std::vector<std::string>{"2", "12"}));
 }
 
 TEST_F(TsFileWriterTest, WriteDiffDataType) {
