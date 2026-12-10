@@ -2197,7 +2197,11 @@ int TsFileWriter::close() {
     if (ret != E_OK) {
         return ret;
     }
-    return io_writer_->end_file();
+    ret = io_writer_->end_file();
+    if (io_writer_->footer_rollback_failed()) {
+        unrecoverable_ = true;
+    }
+    return ret;
 }
 
 int TsFileWriter::add_tsfile_property(const std::string& key,

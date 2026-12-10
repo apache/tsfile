@@ -115,6 +115,7 @@ class TsFileIOWriter {
     int end_flush_chunk(Statistic* chunk_statistic);
     int end_flush_chunk_group(bool is_aligned = false);
     int end_file();
+    bool footer_rollback_failed() const { return footer_rollback_failed_; }
 
     FORCE_INLINE std::string get_file_path() { return file_->file_path(); }
     FORCE_INLINE std::shared_ptr<Schema> get_schema() { return schema_; }
@@ -231,6 +232,7 @@ class TsFileIOWriter {
     common::PageArena meta_allocator_;
     common::ByteStream write_stream_{common::MOD_TSFILE_WRITE_STREAM};
     common::ByteStream::Consumer write_stream_consumer_;
+    bool footer_rollback_failed_ = false;
     ChunkMeta* cur_chunk_meta_;
     ChunkGroupMeta* cur_chunk_group_meta_;
     int32_t chunk_meta_count_;  // for debug
@@ -254,8 +256,7 @@ class TsFileIOWriter {
     std::string encrypt_key_;
     TsFileProperties tsfile_properties_;
     bool is_aligned_;
-    /** Recovery only: absolute file offset at which write_stream_ logically
-     * begins.  Normal (non-recovery) path keeps this at 0. */
+    /** Absolute file offset at which the pending write stream begins. */
     int64_t file_base_offset_ = 0;
 
     friend class RestorableTsFileIOWriter;  // uses push_chunk_group_meta
