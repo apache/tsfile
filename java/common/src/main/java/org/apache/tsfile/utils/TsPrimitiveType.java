@@ -43,6 +43,9 @@ public abstract class TsPrimitiveType implements Serializable {
       case DOUBLE -> new TsDouble();
       case TEXT, BLOB, STRING, OBJECT -> new TsBinary();
       case VECTOR -> new TsVector();
+      case VARIANT ->
+          throw new UnSupportedDataTypeException(
+              Messages.get("error.common.variant_primitive_value"));
       case UNKNOWN ->
           throw new UnSupportedDataTypeException(
               Messages.format("error.common.unsupported_data_type", dataType));
@@ -65,6 +68,9 @@ public abstract class TsPrimitiveType implements Serializable {
       case DOUBLE -> new TsDouble((double) v);
       case TEXT, BLOB, STRING, OBJECT -> new TsBinary((Binary) v);
       case VECTOR -> new TsVector((TsPrimitiveType[]) v);
+      case VARIANT ->
+          throw new UnSupportedDataTypeException(
+              Messages.get("error.common.variant_primitive_value"));
       case UNKNOWN ->
           throw new UnSupportedDataTypeException(
               Messages.format("error.common.unsupported_data_type", dataType));

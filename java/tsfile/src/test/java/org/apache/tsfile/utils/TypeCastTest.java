@@ -168,6 +168,7 @@ public class TypeCastTest {
     Collections.addAll(dataTypes, TSDataType.values());
     dataTypes.remove(TSDataType.VECTOR);
     dataTypes.remove(TSDataType.UNKNOWN);
+    dataTypes.remove(TSDataType.VARIANT);
     dataTypes.remove(TSDataType.OBJECT);
 
     for (TSDataType from : dataTypes) {
@@ -202,6 +203,7 @@ public class TypeCastTest {
     Collections.addAll(dataTypes, TSDataType.values());
     dataTypes.remove(TSDataType.VECTOR);
     dataTypes.remove(TSDataType.UNKNOWN);
+    dataTypes.remove(TSDataType.VARIANT);
     dataTypes.remove(TSDataType.OBJECT);
 
     for (TSDataType from : dataTypes) {

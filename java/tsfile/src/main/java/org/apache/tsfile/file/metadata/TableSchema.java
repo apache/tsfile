@@ -24,6 +24,8 @@ import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.compatibility.DeserializeConfig;
 import org.apache.tsfile.enums.ColumnCategory;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.metadata.enums.CompressionType;
+import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
@@ -78,6 +80,7 @@ public class TableSchema {
                         measurementSchema.getProps()))
             .collect(Collectors.toList());
     this.columnCategories = columnCategories;
+    validateVariantCategories();
     this.updatable = false;
   }
 
@@ -104,6 +107,7 @@ public class TableSchema {
       throw new IllegalArgumentException(Messages.get("error.file.table_schema_duplicate_column"));
     }
     this.columnCategories = columnCategories;
+    validateVariantCategories();
     this.updatable = false;
   }
 
@@ -119,6 +123,7 @@ public class TableSchema {
       throw new IllegalArgumentException(Messages.get("error.file.table_schema_duplicate_column"));
     }
     this.columnCategories = columnCategories;
+    validateVariantCategories();
     this.updatable = false;
   }
 
@@ -132,13 +137,14 @@ public class TableSchema {
     this.columnPosIndex = new HashMap<>(columnNameList.size());
     for (int i = 0; i < columnNameList.size(); i++) {
       String columnName = columnNameList.get(i).toLowerCase();
-      measurementSchemas.add(new MeasurementSchema(columnName, dataTypeList.get(i)));
+      measurementSchemas.add(createColumnSchema(columnName, dataTypeList.get(i)));
       columnPosIndex.put(columnName, i);
     }
     if (columnNameList.size() != columnPosIndex.size()) {
       throw new IllegalArgumentException(Messages.get("error.file.table_schema_duplicate_column"));
     }
     this.columnCategories = categoryList;
+    validateVariantCategories();
     this.updatable = false;
   }
 
@@ -151,14 +157,36 @@ public class TableSchema {
     for (int i = 0; i < columnSchemaList.size(); i++) {
       ColumnSchema columnSchema = columnSchemaList.get(i);
       String columnName = columnSchema.getColumnName().toLowerCase();
-      this.measurementSchemas.add(new MeasurementSchema(columnName, columnSchema.getDataType()));
+      this.measurementSchemas.add(createColumnSchema(columnName, columnSchema.getDataType()));
       this.columnCategories.add(columnSchema.getColumnCategory());
       this.columnPosIndex.put(columnName, i);
     }
     if (columnSchemaList.size() != columnPosIndex.size()) {
       throw new IllegalArgumentException(Messages.get("error.file.table_schema_duplicate_column"));
     }
+    validateVariantCategories();
     this.updatable = false;
+  }
+
+  private void validateVariantCategories() {
+    for (int i = 0; i < measurementSchemas.size(); i++) {
+      IMeasurementSchema column = measurementSchemas.get(i);
+      if (column.getType() == TSDataType.VARIANT
+          && columnCategories.get(i) != ColumnCategory.FIELD) {
+        throw new IllegalArgumentException(
+            Messages.format(
+                "error.file.variant_field_only",
+                column.getMeasurementName(),
+                columnCategories.get(i)));
+      }
+    }
+  }
+
+  private static MeasurementSchema createColumnSchema(String columnName, TSDataType type) {
+    // Table metadata carries encoding and compression fields even for a logical type.
+    return type == TSDataType.VARIANT
+        ? new MeasurementSchema(columnName, type, TSEncoding.PLAIN, CompressionType.UNCOMPRESSED)
+        : new MeasurementSchema(columnName, type);
   }
 
   public Map<String, Integer> getColumnPosIndex() {
@@ -253,7 +281,8 @@ public class TableSchema {
         getColumnPosIndex().put(chunkMetadata.getMeasurementUid(), measurementSchemas.size() - 1);
       } else {
         final IMeasurementSchema originSchema = measurementSchemas.get(columnIndex);
-        if (originSchema.getType() != chunkMetadata.getDataType()) {
+        if (originSchema.getType() != TSDataType.VARIANT
+            && originSchema.getType() != chunkMetadata.getDataType()) {
           originSchema.setDataType(TSDataType.STRING);
         }
       }

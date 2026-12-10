@@ -20,6 +20,7 @@
 package org.apache.tsfile.read.common.block;
 
 import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.TableSchema;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.TimeValuePair;
@@ -35,6 +36,7 @@ import org.apache.tsfile.write.schema.IMeasurementSchema;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 
 import static java.util.Objects.requireNonNull;
@@ -61,6 +63,13 @@ public class TsBlock {
   }
 
   private final Column timeColumn;
+
+  // Column storage can share a representation (e.g. TEXT and BLOB). Keep exact variant types.
+  private TSDataType[] projectedTypes;
+
+  public TSDataType getColumnType(int index) {
+    return projectedTypes == null ? valueColumns[index].getDataType() : projectedTypes[index];
+  }
 
   private final Column[] valueColumns;
 
@@ -570,14 +579,33 @@ public class TsBlock {
   }
 
   public static TsBlock buildTsBlock(List<String> columnNames, TableSchema schema, int blockSize) {
+    return buildTsBlock(columnNames, schema, blockSize, Map.of());
+  }
+
+  public static TsBlock buildTsBlock(
+      List<String> columnNames,
+      TableSchema schema,
+      int blockSize,
+      Map<String, TSDataType> physicalTypes) {
     Column timeColumn = new TimeColumn(blockSize);
     Column[] columns = new Column[columnNames.size()];
+    TSDataType[] types = physicalTypes.isEmpty() ? null : new TSDataType[columnNames.size()];
     for (int i = 0; i < columnNames.size(); i++) {
       final String columnName = columnNames.get(i);
       final IMeasurementSchema columnSchema = schema.findColumnSchema(columnName);
-      columns[i] = ColumnFactory.create(columnSchema.getType(), blockSize);
+      TSDataType type = columnSchema.getType();
+      if (type == TSDataType.VARIANT) {
+        // Without a chunk this device contributes only NULLs to the projected field.
+        type = physicalTypes.getOrDefault(columnName, TSDataType.BOOLEAN);
+      }
+      columns[i] = ColumnFactory.create(type, blockSize);
+      if (types != null) {
+        types[i] = type;
+      }
     }
-    return new TsBlock(timeColumn, columns);
+    TsBlock block = new TsBlock(timeColumn, columns);
+    block.projectedTypes = types;
+    return block;
   }
 
   /**

@@ -40,7 +40,11 @@ public class StringDataPoint extends DataPoint {
 
   /** constructor of StringDataPoint, the value type will be set automatically. */
   public StringDataPoint(String measurementId, Binary v) {
-    super(TSDataType.TEXT, measurementId);
+    this(measurementId, v, TSDataType.TEXT);
+  }
+
+  StringDataPoint(String measurementId, Binary v, TSDataType type) {
+    super(type, measurementId);
     this.value = v;
   }
 

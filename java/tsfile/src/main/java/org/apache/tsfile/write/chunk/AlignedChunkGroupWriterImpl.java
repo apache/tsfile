@@ -92,6 +92,14 @@ public class AlignedChunkGroupWriterImpl implements IChunkGroupWriter {
             timeMeasurementId, compressionType, tsEncoding, encoder, this.encryprParam);
   }
 
+  public boolean hasSeriesWriter(String name) {
+    return valueChunkWriterMap.containsKey(name);
+  }
+
+  public IDeviceID getDeviceId() {
+    return deviceId;
+  }
+
   @Override
   public void tryToAddSeriesWriter(IMeasurementSchema measurementSchema) throws IOException {
     tryToAddSeriesWriterInternal(measurementSchema);

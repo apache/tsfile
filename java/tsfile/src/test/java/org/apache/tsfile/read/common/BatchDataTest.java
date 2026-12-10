@@ -233,7 +233,8 @@ public class BatchDataTest {
       case TEXT, STRING, BLOB, OBJECT ->
           new Binary(Integer.toString(value), StandardCharsets.UTF_8);
       case VECTOR -> new TsPrimitiveType[] {new TsPrimitiveType.TsInt(value)};
-      case UNKNOWN -> throw new AssertionError("Unexpected data type: " + dataType);
+      case UNKNOWN, VARIANT ->
+          throw new AssertionError("Cannot build a batch test value of type " + dataType);
     };
   }
 

@@ -39,7 +39,11 @@ public class LongDataPoint extends DataPoint {
 
   /** constructor of LongDataPoint, the value type will be set automatically. */
   public LongDataPoint(String measurementId, long v) {
-    super(TSDataType.INT64, measurementId);
+    this(measurementId, v, TSDataType.INT64);
+  }
+
+  LongDataPoint(String measurementId, long v, TSDataType type) {
+    super(type, measurementId);
     this.value = v;
   }
 

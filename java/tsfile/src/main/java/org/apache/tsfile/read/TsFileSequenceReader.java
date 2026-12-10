@@ -1670,6 +1670,21 @@ public class TsFileSequenceReader implements AutoCloseable {
               valueTimeseriesMetadataList,
               mergeAlignedSeries);
     }
+    if (mergeAlignedSeries
+        && valueTimeseriesMetadataList != null
+        && valueTimeseriesMetadataList.isEmpty()) {
+      TableSchema schema = this.tsFileMetaData.getTableSchemaMap().get(device.getTableName());
+      if (schema != null) {
+        for (String name : measurements) {
+          IMeasurementSchema column = schema.findColumnSchema(name);
+          if (column != null && column.getType() == TSDataType.VARIANT) {
+            // This aligned device has timestamps but no physical chunk for the projected field.
+            valueTimeseriesMetadataList.add(null);
+            break;
+          }
+        }
+      }
+    }
     if (valueTimeseriesMetadataList != null && !valueTimeseriesMetadataList.isEmpty()) {
       if (this.tsFileMetaData.getTableSchemaMap().containsKey(device.getTableName())) {
         resultTimeseriesMetadataList.add(

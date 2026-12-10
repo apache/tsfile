@@ -92,6 +92,26 @@ public class TableSchemaTest {
   }
 
   @Test
+  public void testVariantSchemaBytes() throws IOException {
+    Assert.assertThrows(
+        IllegalArgumentException.class,
+        () -> new TableSchema("t1", List.of("s1"), List.of(TSDataType.VARIANT), List.of(TAG)));
+    TableSchema schema =
+        new TableSchema("t1", List.of("s1"), List.of(TSDataType.VARIANT), List.of(FIELD));
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    schema.serialize(output);
+    for (TSEncoding encoding : TSEncoding.values()) {
+      Assert.assertFalse(encoding.isSupported(TSDataType.VARIANT));
+    }
+    Assert.assertArrayEquals(
+        new byte[] {1, 0, 0, 0, 2, 's', '1', 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+        output.toByteArray());
+    TableSchema restored =
+        TableSchema.deserialize(ByteBuffer.wrap(output.toByteArray()), new DeserializeConfig());
+    assertEquals(TSDataType.VARIANT, restored.findColumnSchema("s1").getType());
+  }
+
+  @Test
   public void testLogicalTableSchema() throws IOException {
     TableSchema tableSchema = new LogicalTableSchema(tableName);
     for (int i = 0; i < measurementSchemaCnt; i++) {

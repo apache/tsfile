@@ -19,10 +19,16 @@
 
 package org.apache.tsfile.exception.write;
 
+import org.apache.tsfile.i18n.Messages;
+
 /** This exception means it can not find the measurement while writing a TSRecord. */
 public class NoMeasurementException extends WriteProcessException {
 
   private static final long serialVersionUID = -5599767368831572747L;
+
+  public NoMeasurementException(String tableName, String columnName) {
+    super(Messages.format("error.write.table_column_not_found", tableName, columnName));
+  }
 
   public NoMeasurementException(String columnName) {
     super(String.format("No measurement for %s", columnName));
