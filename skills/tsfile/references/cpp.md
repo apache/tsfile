@@ -52,7 +52,8 @@ The current method is `write_table(Tablet&)`, not `write_tablet`. Flush
 buffered rows before closing as demonstrated by the maintained examples. Check
 the return value of `close()` before treating the file as complete. It also
 reports errors encountered while writing the Bloom filter and file index.
-If building the Bloom filter fails, the writer discards the partial index.
+If a Bloom path insertion runs out of memory, `close()` returns `E_OOM` and
+discards the partial index. This also applies to Bloom hook lookup in test builds.
 After the cause is resolved, you can retry `close()` directly or append more
 rows before retrying.
 When adding a DATE by numeric column index, `Tablet::add_value` returns

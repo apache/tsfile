@@ -23,6 +23,8 @@
 #endif
 
 #ifdef ENABLE_TEST
+#include <new>
+
 #include "utils/injection.h"
 #endif
 
@@ -199,7 +201,12 @@ int BloomFilter::add_path_entry(const String& device_name,
     }
 
 #ifdef ENABLE_TEST
-    DBUG_EXECUTE_IF("bloom_filter_add_path_oom", return E_OOM;);
+    // Looking up the hook name can allocate even when the hook is disabled.
+    try {
+        DBUG_EXECUTE_IF("bloom_filter_add_path_oom", throw std::bad_alloc(););
+    } catch (const std::bad_alloc&) {
+        return E_OOM;
+    }
 #endif
     String entry = get_entry_string(device_name, measurement_name);
     if (IS_NULL(entry.buf_)) {

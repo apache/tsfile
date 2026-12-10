@@ -218,9 +218,10 @@ TEST_F(TsFileWriterTest, RetryCloseAfterBloomFilterInsertionFailure) {
             ASSERT_EQ(writer->write_record(record), E_OK);
             ASSERT_EQ(writer->flush(), E_OK);
         }
-        // Fail on the second series, after the first index entry was written.
+        // Throw on the second Bloom hook lookup, with a partial index buffered.
         common::enable_injection("bloom_filter_add_path_oom", 1);
-        const int ret = tsfile_writer_->close();
+        int ret = E_OK;
+        EXPECT_NO_THROW(ret = tsfile_writer_->close());
         common::disable_injection("bloom_filter_add_path_oom");
         ASSERT_EQ(ret, E_OOM);
     }
