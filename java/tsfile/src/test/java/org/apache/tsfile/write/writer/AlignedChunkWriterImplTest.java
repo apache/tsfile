@@ -31,6 +31,7 @@ import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
+import org.apache.tsfile.write.chunk.ValueChunkWriter;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 
 import org.junit.Test;
@@ -146,6 +147,43 @@ public class AlignedChunkWriterImplTest {
   public void testPerColumnEncoderInitialValueCountSizeMustMatchSchemaCount() {
     new AlignedChunkWriterImpl(
         Arrays.asList(new MeasurementSchema("s1", TSDataType.INT32)), null, 0, new int[0]);
+  }
+
+  // A page at time 20 followed by a page at time 10 keeps values 20/10 as first/last while the
+  // timestamp range remains 10-20 when write-order statistics are enabled.
+  @Test
+  public void testFirstAndLastValuesIgnoreTimestampAcrossPages() {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT32);
+    AlignedChunkWriterImpl chunkWriter = new AlignedChunkWriterImpl(Arrays.asList(schema), true);
+    ValueChunkWriter valueChunkWriter = chunkWriter.getValueChunkWriterByIndex(0);
+
+    valueChunkWriter.write(20L, 20, false);
+    valueChunkWriter.writePageToPageBuffer();
+    valueChunkWriter.write(10L, 10, false);
+    valueChunkWriter.writePageToPageBuffer();
+
+    assertEquals(20, valueChunkWriter.getStatistics().getFirstValue());
+    assertEquals(10, valueChunkWriter.getStatistics().getLastValue());
+    assertEquals(10, valueChunkWriter.getStatistics().getStartTime());
+    assertEquals(20, valueChunkWriter.getStatistics().getEndTime());
+  }
+
+  // Without write-order statistics, pages at times 20 then 10 still select first/last by time.
+  @Test
+  public void testFirstAndLastValuesUseTimestampByDefault() {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT32);
+    AlignedChunkWriterImpl chunkWriter = new AlignedChunkWriterImpl(Arrays.asList(schema));
+    ValueChunkWriter valueChunkWriter = chunkWriter.getValueChunkWriterByIndex(0);
+
+    valueChunkWriter.write(20L, 20, false);
+    valueChunkWriter.writePageToPageBuffer();
+    valueChunkWriter.write(10L, 10, false);
+    valueChunkWriter.writePageToPageBuffer();
+
+    assertEquals(10, valueChunkWriter.getStatistics().getFirstValue());
+    assertEquals(20, valueChunkWriter.getStatistics().getLastValue());
+    assertEquals(10, valueChunkWriter.getStatistics().getStartTime());
+    assertEquals(20, valueChunkWriter.getStatistics().getEndTime());
   }
 
   @Test
