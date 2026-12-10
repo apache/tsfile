@@ -32,25 +32,30 @@ class AndFilter : public BinaryFilter {
     ~AndFilter() {}
     AndFilter(Filter* left, Filter* right) : BinaryFilter(left, right) {}
 
-    bool satisfy(Statistic* statistic) {
+    bool satisfy(Statistic* statistic) override {
         return left_->satisfy(statistic) && right_->satisfy(statistic);
     }
 
-    bool satisfy(int64_t time, int64_t value) {
+    bool satisfy(int64_t time, int64_t value) override {
         return left_->satisfy(time, value) && right_->satisfy(time, value);
     }
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) {
+    bool satisfy(int64_t time, common::String value) override {
+        return left_->satisfy(time, value) && right_->satisfy(time, value);
+    }
+
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override {
         return left_->satisfy_start_end_time(start_time, end_time) &&
                right_->satisfy_start_end_time(start_time, end_time);
     }
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time) {
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override {
         return left_->contain_start_end_time(start_time, end_time) &&
                right_->contain_start_end_time(start_time, end_time);
     }
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask) {
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override {
         // Inline buffer covers the common per-page BATCH=129 callers; only
         // out-of-spec larger counts fall back to a heap allocation.
         constexpr int kInlineCap = 256;
@@ -71,7 +76,7 @@ class AndFilter : public BinaryFilter {
         return pass;
     }
 
-    std::vector<TimeRange*>* get_time_ranges() {
+    std::vector<TimeRange*>* get_time_ranges() override {
         OwnedTimeRanges left_time_ranges(left_->get_time_ranges());
         OwnedTimeRanges right_time_ranges(right_->get_time_ranges());
         OwnedTimeRanges result(new std::vector<TimeRange*>());

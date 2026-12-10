@@ -504,6 +504,65 @@ std::string unique_time_operator_file() {
            std::to_string(counter.fetch_add(1)) + ".tsfile";
 }
 
+TEST(TimeOperatorTest, CombinedGlobalTimeFiltersReadStringAndInt64Series) {
+    ASSERT_EQ(libtsfile_init(), E_OK);
+    const std::string file = unique_time_operator_file();
+    const std::string device = "root.combined_time";
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file), E_OK);
+        MeasurementSchema text("s", STRING, PLAIN, UNCOMPRESSED);
+        MeasurementSchema number("n", INT64, PLAIN, UNCOMPRESSED);
+        ASSERT_EQ(writer.register_timeseries(device, text), E_OK);
+        ASSERT_EQ(writer.register_timeseries(device, number), E_OK);
+        for (int64_t t = 0; t <= 7; ++t) {
+            const std::string value = std::to_string(t);
+            TsRecord row(t, device);
+            row.add_point("s", common::String(value));
+            row.add_point("n", t);
+            ASSERT_EQ(writer.write_record(row), E_OK);
+        }
+        ASSERT_EQ(writer.flush(), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file), E_OK);
+    const std::vector<Path> paths{Path(device + ".s"), Path(device + ".n")};
+    for (const auto op : {AND_EXPR, OR_EXPR}) {
+        SCOPED_TRACE(op);
+        auto* predicate = new Expression(
+            op, new Expression(GLOBALTIME_EXPR, new TimeBetween(1, 4, false)),
+            new Expression(GLOBALTIME_EXPR, new TimeBetween(3, 6, false)));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(
+            reader.query(QueryExpression::create(paths, predicate), result),
+            E_OK);
+        ASSERT_NE(result, nullptr);
+        const std::vector<int64_t> expected =
+            op == AND_EXPR ? std::vector<int64_t>{3, 4}
+                           : std::vector<int64_t>{1, 2, 3, 4, 5, 6};
+        bool has_next = false;
+        for (const auto t : expected) {
+            ASSERT_EQ(result->next(has_next), E_OK);
+            ASSERT_TRUE(has_next);
+            RowRecord* row = result->get_row_record();
+            ASSERT_EQ(row->get_timestamp(), t);
+            ASSERT_EQ(row->get_field(1)->type_, STRING);
+            EXPECT_EQ(row->get_field(1)->get_string_value()->to_std_string(),
+                      std::to_string(t));
+            ASSERT_EQ(row->get_field(2)->type_, INT64);
+            EXPECT_EQ(row->get_field(2)->value_.lval_, t);
+        }
+        ASSERT_EQ(result->next(has_next), E_OK);
+        EXPECT_FALSE(has_next);
+        reader.destroy_query_data_set(result);
+    }
+    ASSERT_EQ(reader.close(), E_OK);
+    std::remove(file.c_str());
+    libtsfile_destroy();
+}
+
 // Regression: TimeNotEq::satisfy_start_end_time() used to return false when
 // the excluded value was either end of the block range. Chunk readers skip a
 // block on false, so `time != 3` dropped every row of the block starting at 3.
