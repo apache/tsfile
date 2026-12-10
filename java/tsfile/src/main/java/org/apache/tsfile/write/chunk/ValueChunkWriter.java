@@ -62,6 +62,7 @@ public class ValueChunkWriter {
   private final CompressionType compressionType;
 
   private final EncryptParameter encryptParam;
+  private final boolean ignoreTimeForFirstLastValue;
   private long chunkOrdinal = -1;
 
   /** all pages of this chunk. */
@@ -127,11 +128,32 @@ public class ValueChunkWriter {
       Encoder valueEncoder,
       EncryptParameter encryptParam,
       int valueOutInitialCapacity) {
+    this(
+        measurementId,
+        compressionType,
+        dataType,
+        encodingType,
+        valueEncoder,
+        encryptParam,
+        valueOutInitialCapacity,
+        false);
+  }
+
+  public ValueChunkWriter(
+      String measurementId,
+      CompressionType compressionType,
+      TSDataType dataType,
+      TSEncoding encodingType,
+      Encoder valueEncoder,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      boolean ignoreTimeForFirstLastValue) {
     this.measurementId = measurementId;
     this.encodingType = encodingType;
     this.dataType = dataType;
     this.compressionType = compressionType;
     this.encryptParam = encryptParam;
+    this.ignoreTimeForFirstLastValue = ignoreTimeForFirstLastValue;
     this.chunkOrdinal = nextChunkOrdinal();
     this.pageBuffer = new PublicBAOS();
     this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
@@ -257,7 +279,7 @@ public class ValueChunkWriter {
 
       // update statistics of this chunk
       numOfPages++;
-      this.statistics.mergeStatistics(pageWriter.getStatistics());
+      this.statistics.mergeStatistics(pageWriter.getStatistics(), ignoreTimeForFirstLastValue);
     } catch (IOException e) {
       logger.error(Messages.get("log.write.chunk_writer_page_error"), e);
     } finally {

@@ -104,10 +104,10 @@ public class StringStatistics extends Statistics<Binary> {
     if (this.maxValue.compareTo(maxValue) < 0) {
       this.maxValue = maxValue;
     }
-    if (startTime <= this.getStartTime()) {
+    if (shouldUpdateFirstValue(startTime)) {
       this.firstValue = firstValue;
     }
-    if (endTime >= this.getEndTime()) {
+    if (shouldUpdateLastValue(endTime)) {
       this.lastValue = lastValue;
     }
   }

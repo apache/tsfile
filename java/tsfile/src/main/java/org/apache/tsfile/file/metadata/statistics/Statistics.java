@@ -66,6 +66,9 @@ public abstract class Statistics<T extends Serializable> {
   private long startTime = Long.MAX_VALUE;
   private long endTime = Long.MIN_VALUE;
 
+  // Scoped to mergeStatisticsValue so value ordering can change without altering timestamp bounds.
+  private boolean ignoreTimeForFirstLastValue;
+
   static final String STATS_UNSUPPORTED_MSG = "%s statistics does not support: %s";
 
   private static final Set<Pair<TSDataType, TSDataType>> CAN_NOT_MERGE_PAIRS;
@@ -187,6 +190,13 @@ public abstract class Statistics<T extends Serializable> {
    */
   @SuppressWarnings("unchecked")
   public void mergeStatistics(Statistics<? extends Serializable> stats) {
+    mergeStatistics(stats, false);
+  }
+
+  /** Merges statistics while optionally selecting first and last values in write order. */
+  @SuppressWarnings("unchecked")
+  public void mergeStatistics(
+      Statistics<? extends Serializable> stats, boolean ignoreTimeForFirstLastValue) {
     if (this.getClass() == stats.getClass() || canMerge(stats.getType(), this.getType())) {
       if (!stats.isEmpty) {
         if (stats.startTime < this.startTime) {
@@ -197,7 +207,13 @@ public abstract class Statistics<T extends Serializable> {
         }
         // must be sure no overlap between two statistics
         this.count += stats.count;
-        mergeStatisticsValue(stats);
+        boolean previousIgnoreTimeForFirstLastValue = this.ignoreTimeForFirstLastValue;
+        this.ignoreTimeForFirstLastValue = ignoreTimeForFirstLastValue;
+        try {
+          mergeStatisticsValue(stats);
+        } finally {
+          this.ignoreTimeForFirstLastValue = previousIgnoreTimeForFirstLastValue;
+        }
         isEmpty = false;
       }
     } else {
@@ -207,6 +223,14 @@ public abstract class Statistics<T extends Serializable> {
 
       throw new StatisticsClassException(thisClass, statsClass);
     }
+  }
+
+  protected final boolean shouldUpdateFirstValue(long startTime) {
+    return !ignoreTimeForFirstLastValue && startTime <= this.startTime;
+  }
+
+  protected final boolean shouldUpdateLastValue(long endTime) {
+    return ignoreTimeForFirstLastValue || endTime >= this.endTime;
   }
 
   public static boolean canMerge(TSDataType from, TSDataType to) {

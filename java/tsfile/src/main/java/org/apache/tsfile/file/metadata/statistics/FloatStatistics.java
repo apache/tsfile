@@ -95,10 +95,10 @@ public class FloatStatistics extends Statistics<Float> {
     // only if endTime greater or equals to the current endTime need we update the last value
     // only if startTime less or equals to the current startTime need we update the first value
     // otherwise, just ignore
-    if (startTime <= this.getStartTime()) {
+    if (shouldUpdateFirstValue(startTime)) {
       this.firstValue = first;
     }
-    if (endTime >= this.getEndTime()) {
+    if (shouldUpdateLastValue(endTime)) {
       this.lastValue = last;
     }
   }
