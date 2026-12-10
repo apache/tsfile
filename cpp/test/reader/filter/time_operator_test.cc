@@ -222,6 +222,42 @@ TEST(TimeOperatorTest, TimeInSemantics) {
               (std::vector<bool>{true, false, true, true, true, true}));
 }
 
+TEST(TimeOperatorTest, TimeInEnumeratesSortedDistinctPoints) {
+    TimeIn in({8, 2, 8}, /*not_in=*/false);
+    TimeEq two(2);
+    TimeEq nine(9);
+    AndFilter intersection(&in, &two);
+    OrFilter either(&in, &nine);
+
+    EXPECT_EQ(collect_time_ranges(in), (std::vector<Range>{{2, 2}, {8, 8}}));
+    EXPECT_EQ(collect_time_ranges(intersection), (std::vector<Range>{{2, 2}}));
+    EXPECT_EQ(collect_time_ranges(either),
+              (std::vector<Range>{{2, 2}, {8, 8}, {9, 9}}));
+}
+
+TEST(TimeOperatorTest, TimeNotInEnumeratesComplement) {
+    const int64_t min_time = std::numeric_limits<int64_t>::min();
+    const int64_t max_time = std::numeric_limits<int64_t>::max();
+
+    TimeIn in_empty({}, /*not_in=*/false);
+    TimeIn not_in_empty({}, /*not_in=*/true);
+    EXPECT_TRUE(collect_time_ranges(in_empty).empty());
+    EXPECT_EQ(collect_time_ranges(not_in_empty),
+              (std::vector<Range>{{min_time, max_time}}));
+
+    TimeIn not_four({4}, /*not_in=*/true);
+    TimeBetween window(3, 5, /*not_between=*/false);
+    AndFilter clipped(&not_four, &window);
+    EXPECT_EQ(collect_time_ranges(not_four),
+              (std::vector<Range>{{min_time, 3}, {5, max_time}}));
+    EXPECT_EQ(collect_time_ranges(clipped),
+              (std::vector<Range>{{3, 3}, {5, 5}}));
+
+    TimeIn excluded({max_time, 0, min_time, 1, 0}, /*not_in=*/true);
+    EXPECT_EQ(collect_time_ranges(excluded),
+              (std::vector<Range>{{min_time + 1, -1}, {2, max_time - 1}}));
+}
+
 TEST(TimeOperatorTest, TimeEqSemantics) {
     TimeEq eq(3);
     Statistic containing = make_stat(1, 5);

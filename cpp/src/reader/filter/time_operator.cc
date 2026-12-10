@@ -18,6 +18,7 @@
  */
 #include "time_operator.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "common/statistic.h"
@@ -179,12 +180,31 @@ bool TimeIn::contain_start_end_time(int64_t start_time, int64_t end_time) {
 }
 
 std::vector<TimeRange*>* TimeIn::get_time_ranges() {
-    std::vector<TimeRange*>* result = new std::vector<TimeRange*>();
-    int size = values_.size();
-    for (int i = 0; i < size; ++i) {
-        result->push_back(new TimeRange(values_[i], values_[i]));
+    auto values = values_;
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+
+    OwnedTimeRanges result(new std::vector<TimeRange*>());
+    if (!not_) {
+        for (int64_t value : values) {
+            append_time_range(*result, value, value);
+        }
+        return result.release();
     }
-    return result;
+
+    int64_t start = std::numeric_limits<int64_t>::min();
+    const int64_t max_time = std::numeric_limits<int64_t>::max();
+    for (int64_t excluded : values) {
+        if (start < excluded) {
+            append_time_range(*result, start, excluded - 1);
+        }
+        if (excluded == max_time) {
+            return result.release();
+        }
+        start = excluded + 1;
+    }
+    append_time_range(*result, start, max_time);
+    return result.release();
 }
 
 // TimeEq
