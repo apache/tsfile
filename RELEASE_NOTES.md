@@ -63,9 +63,7 @@
 
 ## Acknowledgments
 
-Thank you to the community members who contributed patches, tests, and documentation to Apache TsFile 2.5.1, including [@Alchuang22-dev](https://github.com/Alchuang22-dev), [@Caideyipi](https://github.com/Caideyipi), [@DaZuiZui](https://github.com/DaZuiZui), [@dragonknightk](https://github.com/dragonknightk), [@PDGGK](https://github.com/PDGGK), [@Rayan-and-beyond](https://github.com/Rayan-and-beyond), [@umrndem](https://github.com/umrndem), and [@zhangxinyao88](https://github.com/zhangxinyao88).
-
-Thank you to [@luoluoyuyu](https://github.com/luoluoyuyu) for reviewing Java I/O changes and [@raboof](https://github.com/raboof) for flagging the need to pin GitHub Actions dependencies to commit SHAs. We also thank everyone who reported issues, verified fixes, and reviewed patches.
+Thank you to everyone who uses Apache TsFile. We’re grateful to contributors from the TsFile project and the wider open-source community who helped make 2.5.1 possible by reporting issues, verifying fixes, reviewing changes, and contributing code, tests, and documentation. Our thanks go to [@Alchuang22-dev](https://github.com/Alchuang22-dev), [@Caideyipi](https://github.com/Caideyipi), [@DaZuiZui](https://github.com/DaZuiZui), [@dragonknightk](https://github.com/dragonknightk), [@luoluoyuyu](https://github.com/luoluoyuyu), [@PDGGK](https://github.com/PDGGK), [@raboof](https://github.com/raboof), [@Rayan-and-beyond](https://github.com/Rayan-and-beyond), [@umrndem](https://github.com/umrndem), [@zhangxinyao88](https://github.com/zhangxinyao88), and everyone who contributed to this release.
 
 # Apache TsFile 2.5.0
 
