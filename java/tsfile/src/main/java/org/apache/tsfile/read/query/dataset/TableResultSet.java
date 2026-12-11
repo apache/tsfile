@@ -129,9 +129,6 @@ public class TableResultSet extends AbstractResultSet {
 
   @Override
   public boolean isNull(int columnIndex) {
-    if (columnIndex == 1) {
-      return currentTsBlock.getTimeColumn().isNull(currentTsBlockIndex);
-    }
     // -2 because the columnIndex starts from 1 and the first column is fixed as the time column
     return currentTsBlock.getValueColumns()[columnIndex - 2].isNull(currentTsBlockIndex);
   }

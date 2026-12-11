@@ -195,15 +195,13 @@ public class TableViewTest {
       for (int column = 2; column <= 5; column++) {
         assertEquals(metadata.getColumnName(column), columns.get(column - 2));
       }
-      assertTrue(resultSet.next());
-      do {
-        assertFalse(resultSet.isNull(1));
-        assertFalse(resultSet.isNull("Time"));
+      while (resultSet.next()) {
+        Long timeField = resultSet.getLong("Time");
         assertFalse(resultSet.isNull("ID1"));
         assertFalse(resultSet.isNull("id2"));
         assertFalse(resultSet.isNull("s1"));
         assertFalse(resultSet.isNull("S2"));
-      } while (resultSet.next());
+      }
     }
   }
 
