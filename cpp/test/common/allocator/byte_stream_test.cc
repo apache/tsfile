@@ -376,6 +376,38 @@ TEST_F(SerializationUtilTest, WriteReadString) {
     EXPECT_EQ(value_to_write, value_read);
 }
 
+// Fixed-width String serialization uses -1 for null, 0 for empty, and positive
+// lengths for data.
+TEST_F(SerializationUtilTest, WriteReadNullableString) {
+    PageArena arena(MOD_DEFAULT);
+    arena.init(16, MOD_DEFAULT);
+    String null_value;
+    String empty_value("", 0);
+    String data_value("value", 5);
+
+    EXPECT_EQ(SerializationUtil::write_str(null_value, *byte_stream_), E_OK);
+    EXPECT_EQ(SerializationUtil::write_str(empty_value, *byte_stream_), E_OK);
+    EXPECT_EQ(SerializationUtil::write_str(data_value, *byte_stream_), E_OK);
+
+    String value("stale", 5);
+    EXPECT_EQ(SerializationUtil::read_str(value, &arena, *byte_stream_), E_OK);
+    EXPECT_TRUE(value.is_null());
+    EXPECT_EQ(SerializationUtil::read_str(value, &arena, *byte_stream_), E_OK);
+    EXPECT_FALSE(value.is_null());
+    EXPECT_EQ(value.len_, 0U);
+    EXPECT_EQ(SerializationUtil::read_str(value, &arena, *byte_stream_), E_OK);
+    EXPECT_EQ(value.to_std_string(), "value");
+}
+
+// Negative String lengths other than the null marker remain corruption errors.
+TEST_F(SerializationUtilTest, ReadNullableStringRejectsOtherNegativeLengths) {
+    ASSERT_EQ(SerializationUtil::write_i32(-2, *byte_stream_), E_OK);
+    String value("stale", 5);
+    EXPECT_EQ(SerializationUtil::read_str(value, nullptr, *byte_stream_),
+              E_TSFILE_CORRUPTED);
+    EXPECT_EQ(value.to_std_string(), "stale");
+}
+
 TEST_F(SerializationUtilTest, WriteReadIntLEPaddedBitWidth_BitWidthTooLarge) {
     int32_t value = 123;
     EXPECT_EQ(SerializationUtil::write_int_little_endian_padded_on_bit_width(

@@ -50,6 +50,8 @@ public class ReadWriteIOUtilsTest {
 
   protected static final int DEFAULT_BUFFER_SIZE = 4096;
 
+  // Binary serialization through OutputStream and DataOutputStream must use the same format for
+  // both null and non-null values.
   @Test
   public void testDataOutputStreamWritesMatchOutputStreamFormat() throws IOException {
     ByteArrayOutputStream reference = new ByteArrayOutputStream();
@@ -97,16 +99,19 @@ public class ReadWriteIOUtilsTest {
         ReadWriteIOUtils.write(value, reference);
         Assert.assertEquals(Double.BYTES, ReadWriteIOUtils.write(value, stream));
       }
-      for (Binary value : new Binary[] {Binary.EMPTY_VALUE, new Binary(new byte[] {0, -1, 1, 0})}) {
+      for (Binary value :
+          new Binary[] {null, Binary.EMPTY_VALUE, new Binary(new byte[] {0, -1, 1, 0})}) {
         ReadWriteIOUtils.write(value, reference);
         Assert.assertEquals(
-            Integer.BYTES + value.getLength(), ReadWriteIOUtils.write(value, stream));
+            ReadWriteIOUtils.sizeToWrite(value), ReadWriteIOUtils.write(value, stream));
       }
       Assert.assertEquals(reference.size(), stream.size());
     }
     Assert.assertArrayEquals(reference.toByteArray(), actual.toByteArray());
   }
 
+  // Standard DataOutputStream writes must stay byte-for-byte compatible for null and non-null
+  // Binary values.
   @Test
   public void testOutputStreamOverloadsUseDataOutputStreamFastPath() throws IOException {
     ByteArrayOutputStream reference = new ByteArrayOutputStream();
@@ -119,6 +124,7 @@ public class ReadWriteIOUtilsTest {
     Assert.assertArrayEquals(reference.toByteArray(), actual.toByteArray());
   }
 
+  // A DataOutputStream subclass must retain its byte-array write behavior for the null marker.
   @Test
   public void testOutputStreamOverloadsPreserveDataOutputStreamSubclassBehavior()
       throws IOException {
@@ -129,7 +135,7 @@ public class ReadWriteIOUtilsTest {
     CountingDataOutputStream dataOutputStream = new CountingDataOutputStream(actual);
     writeOutputStreamValues(dataOutputStream);
 
-    Assert.assertEquals(9, dataOutputStream.byteArrayWriteCount);
+    Assert.assertEquals(10, dataOutputStream.byteArrayWriteCount);
     Assert.assertArrayEquals(reference.toByteArray(), actual.toByteArray());
   }
 
@@ -140,6 +146,7 @@ public class ReadWriteIOUtilsTest {
     ReadWriteIOUtils.write(Float.intBitsToFloat(0x7fa12345), outputStream);
     ReadWriteIOUtils.write(Double.longBitsToDouble(0x7ff123456789abcdL), outputStream);
     ReadWriteIOUtils.write(new Binary(new byte[] {0, -1, 1, 0}), outputStream);
+    ReadWriteIOUtils.write((Binary) null, outputStream);
     ReadWriteIOUtils.write(String.valueOf(42), outputStream);
   }
 
@@ -721,6 +728,38 @@ public class ReadWriteIOUtilsTest {
     }
   }
 
+  // Null Binary references and Binary instances with null bytes use the -1 length marker in both
+  // buffer and stream encodings, while empty binaries remain distinct.
+  @Test
+  public void testNullBinaryBufferAndStreamRoundTrip() throws IOException {
+    for (Binary value : new Binary[] {null, new Binary((byte[]) null)}) {
+      ByteBuffer buffer = ByteBuffer.allocate(Integer.BYTES);
+      Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.write(value, buffer));
+      Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.sizeToWrite(value));
+      Assert.assertEquals(-1, buffer.getInt(0));
+      buffer.flip();
+      Assert.assertNull(ReadWriteIOUtils.readBinary(buffer));
+      Assert.assertFalse(buffer.hasRemaining());
+
+      ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+      Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.write(value, outputStream));
+      Assert.assertEquals(-1, ByteBuffer.wrap(outputStream.toByteArray()).getInt());
+      Assert.assertNull(
+          ReadWriteIOUtils.readBinary(new ByteArrayInputStream(outputStream.toByteArray())));
+
+      ByteArrayOutputStream dataOutputBytes = new ByteArrayOutputStream();
+      try (DataOutputStream dataOutputStream = new DataOutputStream(dataOutputBytes)) {
+        Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.write(value, dataOutputStream));
+      }
+      Assert.assertArrayEquals(outputStream.toByteArray(), dataOutputBytes.toByteArray());
+    }
+
+    ByteBuffer emptyBuffer = ByteBuffer.allocate(Integer.BYTES);
+    ReadWriteIOUtils.write(Binary.EMPTY_VALUE, emptyBuffer);
+    emptyBuffer.flip();
+    Assert.assertEquals(0, ReadWriteIOUtils.readBinary(emptyBuffer).getLength());
+  }
+
   @Test
   public void testReadSelfDescribedBytesPreservesValuesAndPositions() {
     ByteBuffer buffer = ByteBuffer.allocate(16);
@@ -737,11 +776,13 @@ public class ReadWriteIOUtilsTest {
     Assert.assertEquals(77, buffer.getInt());
   }
 
+  // The -1 Binary null marker is accepted, while other negative Binary lengths remain invalid.
   @Test
-  public void testNegativeBinaryLengthsRemainRejected() {
+  public void testNullBinaryLengthAndOtherNegativeLengths() {
+    Assert.assertNull(ReadWriteIOUtils.readBinary(ByteBuffer.allocate(4).putInt(0, -1)));
     Assert.assertThrows(
         NegativeArraySizeException.class,
-        () -> ReadWriteIOUtils.readBinary(ByteBuffer.allocate(4).putInt(0, -1)));
+        () -> ReadWriteIOUtils.readBinary(ByteBuffer.allocate(4).putInt(0, -2)));
     Assert.assertThrows(
         NegativeArraySizeException.class,
         () -> ReadWriteIOUtils.readBytes(ByteBuffer.allocate(0), -1));

@@ -19,12 +19,18 @@
 package org.apache.tsfile.file.metadata.statistics;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.utils.Binary;
 
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 
 public class StringStatisticsTest {
 
@@ -37,6 +43,42 @@ public class StringStatisticsTest {
     assertFalse(binaryStats.isEmpty());
     assertEquals("aaa", binaryStats.getFirstValue().getStringValue(TSFileConfig.STRING_CHARSET));
     assertEquals("bbb", binaryStats.getLastValue().getStringValue(TSFileConfig.STRING_CHARSET));
+  }
+
+  // Null updates initialize first/last values and sort before strings without replacing a larger
+  // max.
+  @Test
+  public void testNullValueSortsBeforeStrings() throws IOException {
+    StringStatistics statistics = new StringStatistics();
+
+    statistics.update(1, null);
+    assertFalse(statistics.isEmpty());
+    assertNull(statistics.getMinValue());
+    assertNull(statistics.getMaxValue());
+    assertNull(statistics.getFirstValue());
+    assertNull(statistics.getLastValue());
+    assertEquals(16, statistics.getStatsSize());
+    statistics.getRetainedSizeInBytes();
+
+    Binary stringValue = new Binary("", TSFileConfig.STRING_CHARSET);
+    statistics.update(2, stringValue);
+    assertNull(statistics.getMinValue());
+    assertEquals(stringValue, statistics.getMaxValue());
+    assertNull(statistics.getFirstValue());
+    assertEquals(stringValue, statistics.getLastValue());
+
+    statistics.update(3, null);
+    assertNull(statistics.getMinValue());
+    assertEquals(stringValue, statistics.getMaxValue());
+    assertNull(statistics.getFirstValue());
+    assertNull(statistics.getLastValue());
+
+    ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+    statistics.serialize(outputStream);
+    Statistics<?> restoredStatistics =
+        Statistics.deserialize(
+            new ByteArrayInputStream(outputStream.toByteArray()), TSDataType.STRING);
+    assertEquals(statistics, restoredStatistics);
   }
 
   @Test

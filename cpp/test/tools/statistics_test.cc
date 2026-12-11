@@ -110,6 +110,30 @@ TEST(StatisticsTest, StringStatisticOmitsOnlySum) {
               std::vector<bool>({false, false, false, false, true}));
 }
 
+// String statistics preserve null values and order null before empty and
+// non-empty strings.
+TEST(StatisticsTest, StringStatisticSupportsNullValues) {
+    storage::StringStatistic st;
+    st.update(1, common::String());
+    st.update(2, common::String("", 0));
+    st.update(3, common::String("beta", 4));
+
+    EXPECT_TRUE(st.min_value_.is_null());
+    EXPECT_FALSE(st.max_value_.is_null());
+    EXPECT_EQ(st.max_value_.to_std_string(), "beta");
+    EXPECT_TRUE(st.first_value_.is_null());
+    EXPECT_EQ(st.last_value_.to_std_string(), "beta");
+
+    common::ByteStream encoded(128, common::MOD_DEFAULT);
+    ASSERT_EQ(st.serialize_to(encoded), common::E_OK);
+    storage::StringStatistic restored;
+    ASSERT_EQ(restored.deserialize_from(encoded), common::E_OK);
+    EXPECT_TRUE(restored.min_value_.is_null());
+    EXPECT_EQ(restored.max_value_.to_std_string(), "beta");
+    EXPECT_TRUE(restored.first_value_.is_null());
+    EXPECT_EQ(restored.last_value_.to_std_string(), "beta");
+}
+
 TEST(StatisticsTest, TextStatisticOnlyProvidesFirstAndLast) {
     storage::TextStatistic st;
     st.update(1, common::String("first"));
