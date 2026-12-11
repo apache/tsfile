@@ -106,38 +106,32 @@ public class ChunkWriterImpl implements IChunkWriter {
    * @param schema schema of this measurement
    */
   public ChunkWriterImpl(IMeasurementSchema schema) {
-    this(schema, EncryptUtils.getEncryptParameter(), 0);
+    this.measurementSchema = schema;
+    this.compressor = ICompressor.getCompressor(schema.getCompressor());
+    this.encryptParam = EncryptUtils.getEncryptParameter();
+    this.chunkOrdinal = nextChunkOrdinal();
+    this.pageBuffer = new PublicBAOS();
+
+    this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
+    this.maxNumberOfPointsInPage =
+        TSFileDescriptor.getInstance().getConfig().getMaxNumberOfPointsInPage();
+    // initial check of memory usage. So that we have enough data to make an initial prediction
+    this.valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
+
+    // init statistics for this chunk and page
+    this.statistics = Statistics.getStatsByType(measurementSchema.getType());
+
+    this.pageWriter = new PageWriter(measurementSchema, encryptParam);
+    this.pageWriter.setChunkOrdinal(chunkOrdinal);
+
+    this.pageWriter.setTimeEncoder(measurementSchema.getTimeEncoder());
+    this.pageWriter.setValueEncoder(measurementSchema.getValueEncoder());
+
+    // check if the measurement schema uses SDT
+    checkSdtEncoding();
   }
 
   public ChunkWriterImpl(IMeasurementSchema schema, EncryptParameter encryptParam) {
-    this(schema, encryptParam, 0);
-  }
-
-  /**
-   * Creates a chunk writer whose value encoder reserves space for the expected page value count.
-   *
-   * @param schema schema of this measurement
-   * @param encryptParam encryption parameters
-   * @param initialValueCount expected number of values in a page
-   */
-  public ChunkWriterImpl(
-      IMeasurementSchema schema, EncryptParameter encryptParam, int initialValueCount) {
-    this(schema, encryptParam, initialValueCount, 0);
-  }
-
-  /**
-   * Creates a chunk writer with initial value encoder and output-buffer capacities.
-   *
-   * @param schema schema of this measurement
-   * @param encryptParam encryption parameters
-   * @param initialValueCount expected number of values in a page
-   * @param valueOutInitialCapacity initial encoded values buffer capacity in bytes
-   */
-  public ChunkWriterImpl(
-      IMeasurementSchema schema,
-      EncryptParameter encryptParam,
-      int initialValueCount,
-      int valueOutInitialCapacity) {
     this.measurementSchema = schema;
     this.compressor = ICompressor.getCompressor(schema.getCompressor());
     this.encryptParam = encryptParam;
@@ -153,10 +147,11 @@ public class ChunkWriterImpl implements IChunkWriter {
     // init statistics for this chunk and page
     this.statistics = Statistics.getStatsByType(measurementSchema.getType());
 
-    this.pageWriter =
-        new PageWriter(
-            measurementSchema, this.encryptParam, initialValueCount, valueOutInitialCapacity);
+    this.pageWriter = new PageWriter(measurementSchema, this.encryptParam);
     this.pageWriter.setChunkOrdinal(chunkOrdinal);
+
+    this.pageWriter.setTimeEncoder(measurementSchema.getTimeEncoder());
+    this.pageWriter.setValueEncoder(measurementSchema.getValueEncoder());
 
     // check if the measurement schema uses SDT
     checkSdtEncoding();

@@ -59,21 +59,16 @@ public class FloatEncoder extends Encoder {
   private final List<Boolean> underflowFlags;
 
   public FloatEncoder(TSEncoding encodingType, TSDataType dataType, int maxPointNumber) {
-    this(encodingType, dataType, maxPointNumber, 0);
-  }
-
-  public FloatEncoder(
-      TSEncoding encodingType, TSDataType dataType, int maxPointNumber, int initialValueCount) {
     super(encodingType);
     this.maxPointNumber = maxPointNumber;
     calculateMaxPointNum();
     isMaxPointNumberSaved = false;
-    underflowFlags = new ArrayList<>(initialValueCount);
+    underflowFlags = new ArrayList<>();
     if (encodingType == TSEncoding.RLE) {
       if (dataType == TSDataType.FLOAT) {
-        encoder = new IntRleEncoder(initialValueCount);
+        encoder = new IntRleEncoder();
       } else if (dataType == TSDataType.DOUBLE) {
-        encoder = new LongRleEncoder(initialValueCount);
+        encoder = new LongRleEncoder();
       } else {
         throw new TsFileEncodingException(
             Messages.format("error.encoding.float_encoder_unsupported_type", dataType));

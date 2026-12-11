@@ -54,11 +54,6 @@ public interface IMeasurementSchema extends Accountable {
 
   Encoder getValueEncoder();
 
-  /** Returns the value encoder with an optional expected value count for its buffers. */
-  default Encoder getValueEncoder(int initialValueCount) {
-    return getValueEncoder();
-  }
-
   Map<String, String> getProps();
 
   List<String> getSubMeasurementsList();
