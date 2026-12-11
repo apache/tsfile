@@ -19,6 +19,54 @@
 
 -->
 
+# Apache TsFile 2.5.1
+
+## New Features
+
+- [C++/C/Python] Writers can opt in to storing records with the same timestamp as separate rows. This process-wide option records the `allowNonDecreasingTimestamps` file property when enabled. Writers require strictly increasing timestamps by default, and Java writers continue to require strict ordering. [#1085](https://github.com/apache/tsfile/pull/1085)
+- [C++/C/Python] Table queries accept separate TAG and FIELD expressions that reference columns by name. A FIELD can be used for filtering even when it is omitted from the result columns. Pagination applies `offset` and `limit` after filtering. Python provides `col()` for building expressions. [#1186](https://github.com/apache/tsfile/pull/1186), [#1195](https://github.com/apache/tsfile/pull/1195)
+- [C++/Python] Added cached range reads for S3-compatible object storage. Python can open `s3://` and `oss://` URIs directly in builds with the native S3 backend enabled. [#1159](https://github.com/apache/tsfile/pull/1159)
+- [C++/C/Python] Added support for writing TsFiles to memory. Python can also write to binary file-like objects, including object-storage output streams. [#1094](https://github.com/apache/tsfile/pull/1094), [#1107](https://github.com/apache/tsfile/pull/1107)
+- [Python] `TsFileDataFrame` can read tables with different FIELD columns across TsFiles. It merges readable FIELD columns in first-seen order and fills missing values with `NaN`. Files can append TAG columns after the existing TAG columns. [#1120](https://github.com/apache/tsfile/pull/1120)
+- [Java] Added pluggable page-level authenticated encryption (AEAD). Readers and writers can use a registered `IEncryptProvider` to encrypt and authenticate page data and verify chunk locations within the file. [#866](https://github.com/apache/tsfile/pull/866)
+- [C++/Python] Added ALP encoding for FLOAT and DOUBLE with automatic acceleration on CPUs that support AVX2. Reading ALP-encoded series requires a native library with ALP support. [#966](https://github.com/apache/tsfile/pull/966), [#1116](https://github.com/apache/tsfile/pull/1116)
+- [C/Python] Added configuration APIs for enabling parallel reads and writes and setting the size of the native thread pool. [#1092](https://github.com/apache/tsfile/pull/1092)
+
+## Improvements
+
+- [C++/Python] Reduced metadata reads by caching device index nodes and batch-loading a device's time-series indexes. Python can reuse prepared series for repeated table queries on the same device when the query has no FIELD filter. [#1091](https://github.com/apache/tsfile/pull/1091), [#1095](https://github.com/apache/tsfile/pull/1095), [#1082](https://github.com/apache/tsfile/pull/1082)
+- [C++] Scans reuse result blocks and LZ4 decompression buffers, fill repeated TAG values in batches, and avoid repeatedly decoding the same time page. Added batch decoding for RLE bit packing, SPRINTZ, and GORILLA_V1, and batch skipping within decoded SPRINTZ blocks. [#1088](https://github.com/apache/tsfile/pull/1088), [#1089](https://github.com/apache/tsfile/pull/1089), [#1093](https://github.com/apache/tsfile/pull/1093), [#1097](https://github.com/apache/tsfile/pull/1097), [#1078](https://github.com/apache/tsfile/pull/1078), [#1110](https://github.com/apache/tsfile/pull/1110), [#1112](https://github.com/apache/tsfile/pull/1112), [#1191](https://github.com/apache/tsfile/pull/1191)
+- [C++] Added Java-compatible floating-point RLE and GORILLA_V1 encodings and expanded the configurable default encodings by data type. Added bidirectional Java and C++ table-model tests for encoding and compression combinations. [#1068](https://github.com/apache/tsfile/pull/1068), [#1070](https://github.com/apache/tsfile/pull/1070)
+- [CLI] `tsfile-cli` stages row-oriented query output on disk and streams exports through temporary files to reduce memory usage on large result sets. CSV imports can specify ALP or GORILLA_V1 for FLOAT and DOUBLE, and RLE for BOOLEAN, FLOAT, and DOUBLE. [#1108](https://github.com/apache/tsfile/pull/1108)
+- [Packaging] Added builds for portable C/C++ SDKs, Linux DEB and RPM packages, prebuilt Homebrew bottles, Windows SDK and CLI archives, and wheels for CPython 3.9–3.14. [#1016](https://github.com/apache/tsfile/pull/1016)
+
+## Bug Fixes
+
+- [Java/C++] Fixed incorrect SPRINTZ readback for wide-range integers and floating-point values with sign changes. Java and C++ now use the same encoding and decoding rules for prediction residuals that require all 32 or 64 bits. [#1158](https://github.com/apache/tsfile/pull/1158), [#1200](https://github.com/apache/tsfile/pull/1200)
+- [C++] Fixed TS_2DIFF arithmetic at integer limits. FLOAT and DOUBLE writers now honor each measurement's `max_point_number` setting. [#1201](https://github.com/apache/tsfile/pull/1201), [#1198](https://github.com/apache/tsfile/pull/1198)
+- [C++] Fixed decoding of Java-written BOOLEAN and INT64 RLE data. Dictionary-encoded strings now preserve embedded NUL bytes. [#1019](https://github.com/apache/tsfile/pull/1019), [#1068](https://github.com/apache/tsfile/pull/1068), [#1022](https://github.com/apache/tsfile/pull/1022)
+- [C++] Aligned queries continue scanning after a page is filtered out entirely. Fixed read errors at the end of multi-column chunks, missed FIELD predicates, and incorrect pruning of qualifying rows from pages that partially overlap a `NOT BETWEEN` range. [#1044](https://github.com/apache/tsfile/pull/1044), [#1098](https://github.com/apache/tsfile/pull/1098), [#1026](https://github.com/apache/tsfile/pull/1026), [#1150](https://github.com/apache/tsfile/pull/1150)
+- [C++] Queries preserve a NULL column for an existing series with no data in the requested time range. Scans decode only as many rows as fit in the remaining result block and return an error when the block cannot hold a single row. [#1146](https://github.com/apache/tsfile/pull/1146), [#1045](https://github.com/apache/tsfile/pull/1045), [#1149](https://github.com/apache/tsfile/pull/1149), [#1154](https://github.com/apache/tsfile/pull/1154), [#1155](https://github.com/apache/tsfile/pull/1155)
+- [C++] Aligned Bloom filter hashing and device index ordering with Java, fixing lookups for non-ASCII device paths and range queries on Unicode TAG values. Reads and recovery also handle long measurement names in chunk headers. [#1079](https://github.com/apache/tsfile/pull/1079), [#1192](https://github.com/apache/tsfile/pull/1192), [#1205](https://github.com/apache/tsfile/pull/1205)
+- [C++] Fixed missing property values when serializing measurement schemas and preserved the column index and other schema state when moving a `TableSchema`. [#1018](https://github.com/apache/tsfile/pull/1018), [#1032](https://github.com/apache/tsfile/pull/1032)
+- [C++/Python] Rejects table batches and non-aligned tree writes with out-of-order timestamps before any data from the operation is written. Callers can continue using the writer after rejection. Tree writes also reject records with duplicate measurement names. [#1152](https://github.com/apache/tsfile/pull/1152), [#1176](https://github.com/apache/tsfile/pull/1176)
+- [C++] Fixed concurrent use of a shared `TsFileWriter`, bounded memory retained by repeated device metadata lookups, and made queries on a closed reader return an error. [#1147](https://github.com/apache/tsfile/pull/1147), [#967](https://github.com/apache/tsfile/pull/967), [#1030](https://github.com/apache/tsfile/pull/1030), [#1151](https://github.com/apache/tsfile/pull/1151)
+- [C++] Rejects malformed data, including invalid string lengths, invalid SPRINTZ block counts and dictionary entry counts, truncated ZigZag data, and mismatched row counts in aligned value pages. [#1126](https://github.com/apache/tsfile/pull/1126), [#1127](https://github.com/apache/tsfile/pull/1127), [#1128](https://github.com/apache/tsfile/pull/1128), [#1129](https://github.com/apache/tsfile/pull/1129), [#1157](https://github.com/apache/tsfile/pull/1157)
+- [Java] Validates declared lengths and entry counts before allocating memory or reading strings, binary values, and maps from a `ByteBuffer`. [#1008](https://github.com/apache/tsfile/pull/1008)
+- [Python] Fixed misaligned Tablet values after adding or removing columns, inconsistent case handling for added column names, and errors reading `NaN` or infinity from FLOAT fields. [#1180](https://github.com/apache/tsfile/pull/1180), [#1182](https://github.com/apache/tsfile/pull/1182), [#1153](https://github.com/apache/tsfile/pull/1153)
+
+## Upgrade Notes
+
+- [Java/C++] If you use SPRINTZ and your data can produce prediction residuals that occupy the full 32-bit or 64-bit width, **upgrade readers before switching writers to 2.5.1**. Older readers may decode those values incorrectly. [#1158](https://github.com/apache/tsfile/pull/1158), [#1200](https://github.com/apache/tsfile/pull/1200)
+- [C++] For table-model calls to `query` or `queryByRow`, replace TAG filters that refer to columns by position with expressions that use column names. When passing a TAG filter and an explicit `batch_size`, pass `nullptr` for the FIELD expression before `batch_size`. [#1186](https://github.com/apache/tsfile/pull/1186)
+- [Java] Removed `IDeviceID.isTableModel()`. To identify a table-model device, use `getTableName()` to look up its registered table schema. [#998](https://github.com/apache/tsfile/pull/998)
+
+## Acknowledgments
+
+Thank you to the community members who contributed patches, tests, and documentation to Apache TsFile 2.5.1, including [@Alchuang22-dev](https://github.com/Alchuang22-dev), [@Caideyipi](https://github.com/Caideyipi), [@DaZuiZui](https://github.com/DaZuiZui), [@dragonknightk](https://github.com/dragonknightk), [@PDGGK](https://github.com/PDGGK), [@Rayan-and-beyond](https://github.com/Rayan-and-beyond), [@umrndem](https://github.com/umrndem), and [@zhangxinyao88](https://github.com/zhangxinyao88).
+
+Thank you to [@luoluoyuyu](https://github.com/luoluoyuyu) for reviewing Java I/O changes and [@raboof](https://github.com/raboof) for flagging the need to pin GitHub Actions dependencies to commit SHAs. We also thank everyone who reported issues, verified fixes, and reviewed patches.
+
 # Apache TsFile 2.5.0
 
 ## New Features
