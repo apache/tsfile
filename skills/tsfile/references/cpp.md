@@ -85,6 +85,9 @@ or tree measurement names longer than 1 MiB.
 
 A single measurement such as `s1` can use an empty device name (`""`).
 Register and write it with that device name, then query it with `Path("s1")`.
+This query also reads an empty device written by Java. If a file contains both
+the C++ zero-segment device ID and Java's single empty-string segment, the
+query selects the zero-segment ID.
 The writer includes `.s1` in the file's Bloom filter, matching Java.
 
 ## Guidance
