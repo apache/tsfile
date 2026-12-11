@@ -82,8 +82,17 @@ tsfile-cli <command> [options] <file.tsfile>
 tsfile-cli --help | --version | help
 ```
 
-Exit codes: `0` success, `1` usage/argument error, `2` file open/corrupt,
-`3` query/runtime error.
+Run `tsfile-cli <command> --help` to see the syntax, defaults, and result
+fields supported by the installed binary.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Complete success |
+| `1` | Usage or argument error, including invalid scope, projection, or TAG regex |
+| `2` | Input error, including a missing or corrupt TsFile or invalid CSV data |
+| `3` | Query or output error, including a target conflict or commit failure |
+
+Check the exit code before using output.
 
 ### Reading
 
@@ -93,14 +102,16 @@ Exit codes: `0` success, `1` usage/argument error, `2` file open/corrupt,
 | `schema` | List schema rows for devices or tables |
 | `meta` | File summary: `size_bytes`, `format_version`, and `model` |
 | `stats` | FIELD statistics with counts, null counts, time range, values, and source |
-| `count` | Object/column counts; no synthetic summary row |
+| `count` | Read-only per-column counts |
 | `sketch` | Print the physical file sketch, optionally to `-o` |
 | `head` | First N rows (default 10; use `-n`) |
-| `cat` | All matching rows, disk-staged before publishing |
+| `cat` | All matching rows, streamed (`table` format buffers to align columns) |
 | `export` | Export one object to `-o`, or multiple objects to `--output-dir`, using `--type` |
 
-Use `ls`, `schema`, and `meta` for metadata-only discovery. `stats` can scan
-when statistics are unavailable, and table-model `count` scans rows.
+`ls`, `schema`, and `meta` read metadata. `stats` can scan when statistics
+are unavailable, and table-model `count` scans rows. The Java
+[`tsfile-table-point-count` tool](../../java/tools/README.md) checks and can
+backfill persisted table-level point counts.
 
 Shared options:
 
@@ -114,17 +125,22 @@ Shared options:
 | `--tag-filter C OP [V]` | Table TAG predicate for row reads; `OP` is `eq`, `neq`, `regexp`, `is-null`, or `not-null` |
 | `--tag-match all\|any` | Required when more than one `--tag-filter` is supplied |
 
-`ndjson` output emits one JSON object per line; INT64/TIMESTAMP values are decimal
-strings, BOOLEAN/INT32/FLOAT/DOUBLE are bare values, nulls are `null`, and
-non-finite floats become `null`. CSV output follows RFC 4180.
+For `head` and `cat`, pass `-d` or `-t` when the selected model has multiple
+objects. Table results include `time`, all TAG columns, and the selected
+FIELD columns. A `regexp` TAG filter matches the entire TAG value. For example,
+`--tag-filter device regexp 'dev_.*'` selects devices with TAG values starting
+with `dev_`.
+
+`ndjson` emits one JSON object per line. INT64 and TIMESTAMP values are
+decimal strings. BOOLEAN, INT32, and finite FLOAT and DOUBLE values are bare.
+NULL and non-finite float values are JSON `null`. CSV follows RFC 4180.
 CSV nulls are unquoted `\N`; empty strings are quoted as `""`. Non-null STRING/TEXT
 values beginning with `\` gain one extra leading `\`, using the same encoding rule
-as CSV input described below. Timestamps are raw int64 values. Row commands use
-bounded output buffers: stdout is staged on disk until reading succeeds, then
-published in 64 KiB blocks. `export` streams directly to its atomic temporary
-target. Reserve temporary disk space for the result; aligned `table` output
-uses an additional spool. Row, time, and TAG bounds reduce the work required;
-piping to `head` does not stop the initial read. `sketch` does not accept `--format`.
+as CSV input described below. Timestamps are raw int64 values. Row commands stage
+stdout on disk until reading succeeds. Aligned `table` output uses an additional
+spool. Reserve temporary disk space for the result and pass row, time, or TAG
+bounds to reduce the work. `sketch` accepts physical-layout output only. With
+`-o`, `--force` permits replacing a regular file.
 
 Text output preserves well-formed UTF-8 and replaces malformed UTF-8 in names
 and text with U+FFFD (`�`). This also applies to sketch output and export
@@ -141,6 +157,12 @@ $BIN cat -t table1 --tag-filter device eq dev_1 -m temp -f csv data.tsfile
 $BIN cat -m temp -m humidity --start 1700000000000 -f csv data.tsfile | head
 $BIN export -t table1 --type csv -o table1.csv data.tsfile
 ```
+
+Use `export` for atomic file output. Pass `--type` and an explicit object
+scope. For a single object, use `-o`. The `--force` option permits replacing
+an existing regular file. For multiple objects, repeat `-d` or repeat `-t`
+and pass a new `--output-dir`. The directory contains numbered files and
+`_manifest.json`.
 
 ### Writing (import)
 
@@ -229,30 +251,19 @@ tsfile-cli count -f csv out.tsfile          # -> model,object,column,category,..
 For tree-model writes, JSON input, or programmatic use, use the C++ SDK directly — see
 `cpp/examples/cpp_examples/demo_write.cpp` (`TsFileTableWriter` / `TsFileWriter` + `Tablet`).
 
-## Using the skill with an AI assistant
+## Using the skill with a coding agent
 
-`cpp/tools/skills/tsfile-cli/SKILL.md` is a machine-readable reference that teaches AI
-coding assistants (e.g. Claude Code) how to drive `tsfile-cli` correctly. Such assistants
-auto-discover skills from a `.claude/skills/` directory at session start, so "installing"
-the skill just means placing it there — either project-level or user-level:
+Point your agent at the [tsfile-cli skill](../../skills/tsfile-cli/SKILL.md)
+to use it directly from this checkout. If your agent discovers project skills
+in `.agents/skills/`, run these commands from the repository root.
 
 ```bash
-# project-level (this repository only)
-mkdir -p .claude/skills
-cp -R cpp/tools/skills/tsfile-cli .claude/skills/
-
-# or user-level (available in all your projects)
-mkdir -p ~/.claude/skills
-cp -R cpp/tools/skills/tsfile-cli ~/.claude/skills/
+mkdir -p .agents/skills/tsfile-cli
+cp skills/tsfile-cli/SKILL.md .agents/skills/tsfile-cli/SKILL.md
 ```
 
-Copy the entire directory: `SKILL.md` loads the bundled `references/` files.
-The current entrypoint already begins with YAML front-matter and keeps its
-Apache license as YAML comments; no header removal is needed.
-
-Start a new assistant session afterward. The skill then activates automatically when you
-ask to inspect or import a `.tsfile`; you can also invoke it explicitly (e.g. "use the
-tsfile-cli skill").
+In a new session, ask your agent to use the `tsfile-cli` skill to inspect,
+export, or import a `.tsfile`. Re-run the copy command to update an installed copy.
 
 ## Source layout
 
@@ -261,6 +272,5 @@ cpp/tools/
 ├── tools_main.cc          # main(): forwards argv to run_cli
 ├── cli/                   # argument parsing, top-level dispatch, exit codes
 ├── format/                # csv/ndjson/table output + CSV input parsing
-├── commands/              # one file per command + shared row-query / statistics helpers
-└── skills/tsfile-cli/     # model-facing skill reference (for AI assistants)
+└── commands/              # commands and shared row-query / statistics helpers
 ```

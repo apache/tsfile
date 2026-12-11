@@ -102,6 +102,10 @@ Key invariants:
 
 ## Integer Block Layout
 
+`TS_2DIFF` encodes and reconstructs integer differences modulo 2^32 or 2^64,
+according to the integer block width. This also applies to integer blocks
+inside floating-point pages.
+
 Identical to the integer TS_2DIFF format (`DeltaBinaryEncoder`):
 
 ```text

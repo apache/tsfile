@@ -397,19 +397,14 @@ TEST(CliRequirements, CommandHelpIsSpecificAndDocumentsSyntaxFieldsExamples) {
         << write_out.str();
 }
 
-TEST(CliRequirements, SkillShipsRequiredReferenceFiles) {
-    const std::string root = std::string(TSFILE_CPP_SOURCE_DIR) +
-                             "/tools/skills/tsfile-cli/references/";
-    const std::vector<std::string> refs = {"commands.md", "errors.md",
-                                           "examples.md"};
-    for (const auto& ref : refs) {
-        std::ifstream in(root + ref);
-        ASSERT_TRUE(in.good()) << ref;
-        std::ostringstream body;
-        body << in.rdbuf();
-        EXPECT_NE(body.str().find("tsfile-cli"), std::string::npos)
-            << root + ref;
-    }
+TEST(CliRequirements, SkillHasInstallableEntryPoint) {
+    const std::string path =
+        std::string(TSFILE_CPP_SOURCE_DIR) + "/../skills/tsfile-cli/SKILL.md";
+    std::ifstream in(path);
+    ASSERT_TRUE(in.good()) << path;
+    std::string opening_line;
+    ASSERT_TRUE(std::getline(in, opening_line)) << path;
+    EXPECT_EQ(opening_line, "---") << path;
 }
 
 TEST(CliRequirements, SampleIsNotACommand) {

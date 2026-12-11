@@ -23,23 +23,6 @@ Use this reference only for Python binding work. The Python package depends on
 the C++ module in this source line; resolve the package version from
 `python/pyproject.toml`.
 
-## Python and Cython coverage
-
-After a normal `./mvnw clean verify -P with-python` with Python 3.11, run these
-commands from `python/` in a disposable checkout. The coverage build replaces
-the in-place extensions, so build the release wheel before tracing or start
-from a clean checkout for packaging.
-
-```bash
-venv/bin/python -m pip install coverage==7.10.7
-TSFILE_CYTHON_COVERAGE=1 venv/bin/python setup.py build_ext --inplace --force
-venv/bin/python -m coverage run -m pytest tests
-venv/bin/python -m coverage xml
-```
-
-The Python report covers `.py` and `.pyx` sources under `tsfile/`, including
-Cython code that releases the GIL. Native library coverage is collected separately.
-
 ## Table-Model Write
 
 ```python
@@ -144,21 +127,11 @@ with TsFileReader("data.tsfile") as reader:
   Compare boolean columns explicitly before combining conditions. Lossy integer conversions
   raise `TypeMismatchError` during binding. See `properties-filters.md` for
   floating-point rounding and expression depth limits.
-- Repeated batch `query_table` calls without a FIELD condition whose TAG filter
-  selects exactly one device
-  reuse prepared series through a per-reader LRU
-  (`TSFILE_QUERY_CACHE_SIZE`, default `1024`, `0` disables). TAG-column
-  selections, row-by-row mode (`batch_size <= 0`) and filters matching zero or
-  several devices keep the regular path, as do projections of 16 or more field
-  columns. For explicit control,
-  `prepare_table_series(table, column, tag_filter)` resolves one column and
-  returns a handle for `query_prepared`; `query_prepared_multi([...])` serves
-  several aligned columns. Both accept `block_rows` to bound each returned
-  TsBlock (it does not limit rows returned).
+- For repeated single-device queries, see the SDK's [point-query guide](../../../python/README.md#repeated-point-queries).
+  When using `query_prepared` or `query_prepared_multi`, `block_rows` bounds each
+  returned block while the query's row limit controls the total.
 - Schema collections may be lists or mappings depending on the binding layer;
   normalize them before reusable iteration.
 - Use context managers for readers, writers, and results.
 - Use `python/examples/example.py` and `python/tests/` as executable API
   documentation.
-- Verify from the repository root with
-  `./mvnw -P with-python clean verify`.
