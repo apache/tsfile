@@ -21,7 +21,7 @@
 
 # AGENTS.md
 
-This file provides repository-wide guidance for coding agents.
+Keep repository-wide coding agent instructions in this file and module-specific instructions in the module's `AGENTS.md`.
 
 ## Project Overview
 
@@ -86,9 +86,9 @@ CI compiles, links, and packages through Maven, so running the C++ test binary a
 ## CLI and Skill Synchronization
 
 - When SDK functionality is added or changed, review the corresponding CLI integration (`cpp/tools/` and `java/tools/`, as applicable) and synchronize commands, options, defaults, supported types/codecs, and errors in the same change. Reuse SDK capability information where available and add regression tests. If no CLI change is applicable, explain why in the change description.
-- When a code change alters behavior, update the affected skill documentation in the same change. This includes API and CLI behavior, defaults, errors, build workflows, and encoding/compression or file-format behavior.
-- Review `skills/tsfile/` for SDK and format changes, and `skills/tsfile-cli/` plus `cpp/tools/skills/tsfile-cli/` for CLI changes. Update the relevant `SKILL.md`, references, examples, and helper scripts as needed, keeping duplicated CLI documentation consistent.
-- A behavior change is incomplete until the skill instructions and examples describe the resulting behavior accurately.
+- Update the relevant skill when a change affects how an assistant chooses a TsFile tool, constructs a call, handles failure, or verifies the result. Correct bundled instructions and examples when they become inaccurate.
+- Keep `skills/tsfile/` and `skills/tsfile-cli/` focused on task routing, operational constraints, and offline examples needed to complete a task. Link to the version-matched SDK documentation, examples, and CLI help for public behavior.
+- Place implementation and performance notes with the relevant module or source. Keep build verification and CI procedures in the contributor documentation or workflow that runs them.
 
 ## Code Formatting
 
@@ -130,6 +130,13 @@ General rules apply to every run:
 - Inspect the applicable workflows in `.github/workflows/` for additional checks triggered by your diff. When a change touches Python binding or ownership code, run the Python binding ASan/LSan procedure documented in `python/SANITIZER.md`; a successful ordinary Maven run does not establish that sanitizer checks passed.
 - Codec and file-format changes keep the obligations in [Codec and File-Format Compatibility](#codec-and-file-format-compatibility); scoping the build checks does not relax the Java ↔ C++ cross-language verification.
 - Check the actual test reports and exit statuses for the checks you ran. Record the commands and results before pushing. If a required check fails, is skipped, or cannot run in the current environment, report the blocker and do not push until it has passed on a supported environment.
+
+### CI and Coverage
+
+To reproduce a CI job, use the workflow from the same checkout for its platform, toolchain, and commands.
+
+- For Java and C++ coverage, run the report-generation step in the [coverage workflow](.github/workflows/code-coverage.yml). It specifies the Maven profiles, lcov commands, and output paths for the Java JaCoCo XML and C++ HTML reports.
+- For Python, follow the [binding workflow](.github/workflows/unit-test-python.yml). If it builds Cython extensions with tracing for line coverage, reproduce those steps in a disposable checkout because the tracing build overwrites the in-place extensions. For memory and ownership checks, follow the [sanitizer guide](python/SANITIZER.md).
 
 ## CI Path Filters
 

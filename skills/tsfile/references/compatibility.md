@@ -19,57 +19,15 @@
 
 # Version and Compatibility
 
-Use this offline reference before selecting an API signature or diagnosing a
-build/runtime mismatch.
+Resolve the target version using the [source policy](source-policy.md).
+Use public signatures and maintained examples from the same checkout as the
+headers, JAR, or binding you will run. Snapshot artifacts must be installed or
+available to the target project before depending on them. The
+[repository verification guide](../../../AGENTS.md#required-checks-before-pushing)
+lists checkout build checks.
 
-## Resolve the Target
-
-- Run `scripts/resolve-version.sh` for the checkout that bundles the skill, or
-  `scripts/resolve-version.sh --root <checkout>` for another TsFile source tree.
-- If no checkout is present, `version_source=skill_baseline` identifies the
-  current TsFile source baseline shipped with this skill.
-- Use its Maven/Java, C++, Python, and Git fields independently; do not assume
-  every language package uses an identical version string.
-- External project: inspect Maven, Python, CMake, package-manager, lockfile, or
-  deployed artifact metadata only when it intentionally targets a different
-  TsFile release.
-
-The offline API references target the current source baseline. Update the
-baseline metadata and re-audit affected references before publishing them with
-a newer TsFile source version.
-
-## Build Baseline for This Source Line
-
-- Java: JDK 17 and Maven 3.6+; prefer the repository `./mvnw`.
-- C++: CMake 3.11+, a C++11 compiler, make, clang-format, and platform UUID
-  headers where required. Optional bundled LZMA2 requires CMake 3.20+; on CMake
-  3.11 through 3.19, use a compatible system liblzma or leave LZMA2 disabled.
-- Python: Python 3.9+ and the C++ module built by the `with-python` profile.
-
-Repository checks:
-
-```bash
-./mvnw -P with-java clean verify
-./mvnw -P with-cpp clean verify
-./mvnw -P with-python clean verify
-```
-
-## Compatibility Guardrails
-
-1. Prefer examples, tests, and public headers from the same commit.
-2. Keep Java, Python, C++, and C signatures separate; similarly named methods
-   may have different arguments, ownership, or return types.
-3. Do not copy a snapshot version into an external project unless the artifact
-   from this baseline is installed or deployed where that project resolves
-   dependencies.
-4. Treat published `latest` documentation and the current source checkout as
-   separate authorities when their versions differ.
-5. Validate cross-language files using every required reader and representative
-   null, time, text, date, and binary values.
-6. Close writers, readers, and result sets to finalize file structures and
-   release native resources.
-7. Java cannot query ALP series. Duplicate timestamps are opt-in; check the
-   file's timestamp-policy property and the consumer's ordering requirements.
+For cross-language files, validate with the consumers that need to read them,
+using representative null, time, text, date, and binary values.
 
 ## Troubleshooting Order
 

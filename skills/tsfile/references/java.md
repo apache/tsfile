@@ -90,8 +90,7 @@ device and removed name. Pass the remaining set directly to the metadata reader.
 - Prefer `Tablet` for batch writes and `TSRecord` for genuinely record-oriented
   flows.
 - Use try-with-resources for writers, readers, and result sets.
-- For work inside the source checkout, use `java/examples/` as executable API
-  documentation and verify with `./mvnw -P with-java clean verify`.
+- Use `java/examples/` from the target checkout as executable API documentation.
 - For external projects, use an available release instead of assuming the
   checkout snapshot is publicly deployed.
 - Confirm Tree versus Table examples before adapting a class with a similar

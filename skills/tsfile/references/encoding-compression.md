@@ -48,22 +48,6 @@ decompressors with `IUnCompressor.getUnCompressor(CompressionType)`. The
 current Java factory set is `UNCOMPRESSED`, `SNAPPY`, `GZIP`, `LZ4`, `ZSTD`,
 and `LZMA2`.
 
-Java and C++ SPRINTZ pack one base value and eight prediction residuals per
-full block. For FLOAT and DOUBLE, both codecs reserve the all-ones code for
-the minimum signed residual and decode the packed codes as unsigned. Older
-readers can misread full-width codes. Older Java and C++ readers can also
-overflow when evaluating `(code + 1) / 2` for `INT_MAX` (`0x7fffffff`, FLOAT) or
-`LONG_MAX` (`0x7fffffffffffffff`, DOUBLE). Updated readers halve the unsigned
-code before adding one and decode both codes correctly even in older files.
-Older writers could encode the minimum residual as zero, losing the
-distinction from a zero residual.
-
-When a packed block starts with NaN, both implementations use the canonical NaN
-bits for the first residual and FIRE training. The Java writer retains the
-original base bits in the header, while the C++ writer stores a canonical NaN.
-Older C++ writers could calculate residuals from a NaN sign or payload that
-the header discarded. Such blocks cannot be reliably recovered.
-
 ## C++
 
 Use `EncoderFactory::alloc_time_encoder`,
@@ -100,15 +84,6 @@ uses precision 2. Recovery rebuilds the measurement schema from chunk headers,
 which omit the original precision property. Earlier value pages still decode
 with the precision they store.
 
-The C++ SPRINTZ decoders implement batched `skip_int32`, `skip_int64`,
-`skip_float`, and `skip_double`. These advance within decoded blocks without
-per-value read calls, retaining the scalar path's return codes, skipped counts,
-and position for subsequent reads. The on-disk representation is unchanged.
-
-`TS_2DIFF` encodes and reconstructs integer differences modulo 2^32 or 2^64,
-according to the integer block width. This also applies to integer blocks
-inside floating-point pages.
-
 `CompressorFactory::alloc_compressor` always supports `UNCOMPRESSED`; `SNAPPY`,
 `GZIP`, `LZO`, `LZ4`, `ZSTD`, and `LZMA2` require their corresponding compile
 definitions. LZMA2 is opt-in (`ENABLE_LZMA2=ON`); check the target build rather
@@ -132,3 +107,6 @@ FLOAT/DOUBLE RLE uses two-decimal scaling by default and may be lossy.
 - C++: `cpp/src/encoding/encoder_factory.h`,
   `cpp/src/encoding/decoder_factory.h`,
   `cpp/src/compress/compressor_factory.h`, and `cpp/src/common/db_common.h`
+
+For format maintenance, see the [SPRINTZ notes](../../../cpp/docs/sprintz-wire-format.md)
+and the [TS_2DIFF wire format](../../../cpp/docs/ts2diff-float-double-wire-format.md).

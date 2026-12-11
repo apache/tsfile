@@ -95,5 +95,3 @@ The writer includes `.s1` in the file's Bloom filter, matching Java.
   close/free requirements. Table result rows reuse string storage; copy values
   needed after advancing the result set.
 - Use `cpp/examples/cpp_examples/` as executable API documentation.
-- Verify with `./mvnw -P with-cpp clean verify` or the checkout's documented
-  `cpp/build.sh` flow.
