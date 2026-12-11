@@ -368,8 +368,8 @@ table_two_pages,table,FLOAT,CHIMP,ALL,250,100,1,1,default,NONE,yes,yes,yes,yes,
 table_multi_chunk,table,INT64,TS_2DIFF,ALL,300,0,3,1,default,NONE,yes,yes,yes,yes,
 table_multi_chunk_group,table,INT32,RLE,ALL,50,0,1,3,runs,NONE,yes,yes,yes,yes,
 table_long_runs,table,INT64,RLE,ALL,1024,0,1,1,runs,NONE,yes,yes,yes,yes,
-table_int32_plain_dups,table,INT32,PLAIN,UNCOMPRESSED,10,4,1,1,default,NONE,yes,yes,yes,yes,,duplicates
-tree_int32_plain_dups,tree,INT32,PLAIN,UNCOMPRESSED,10,4,1,1,default,NONE,yes,yes,yes,yes,,duplicates
+table_int32_plain_dups,table,INT32,PLAIN,UNCOMPRESSED,10,4,1,1,default,NONE,no,yes,yes,yes,Java writers require strictly increasing timestamps,duplicates
+tree_int32_plain_dups,tree,INT32,PLAIN,UNCOMPRESSED,10,4,1,1,default,NONE,no,yes,yes,yes,Java writers require strictly increasing timestamps,duplicates
 # The last two TAGs reverse order between UTF-16 and UTF-8. With degree 256
 # they share a leaf in the first case and straddle a leaf boundary in the second.
 table_unicode_tags_leaf,table,INT64,PLAIN,UNCOMPRESSED,1,0,1,3,unicode_tags,NONE,yes,yes,yes,yes,

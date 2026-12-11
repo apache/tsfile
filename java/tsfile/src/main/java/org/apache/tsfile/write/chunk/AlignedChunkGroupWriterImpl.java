@@ -331,12 +331,7 @@ public class AlignedChunkGroupWriterImpl implements IChunkGroupWriter {
   }
 
   protected void checkIsHistoryData(long time) throws WriteProcessException {
-    final boolean outOfOrder =
-        isInitLastTime
-            && (TSFileDescriptor.getInstance().getConfig().isAllowNonDecreasingTimestamps()
-                ? time < lastTime
-                : time <= lastTime);
-    if (outOfOrder) {
+    if (isInitLastTime && time <= lastTime) {
       throw new WriteProcessException(
           Messages.format(
               "error.write.chunk_group_aligned_out_of_order",

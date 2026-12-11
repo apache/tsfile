@@ -1440,11 +1440,8 @@ public class EncodingCompressionCompatibilityTest {
     TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
     int oldPageRows = config.getMaxNumberOfPointsInPage();
     int oldPageBytes = config.getPageSizeInByte();
-    boolean oldAllowNonDecreasing = config.isAllowNonDecreasingTimestamps();
     try {
       applyPageConfiguration(config, fixtureCase);
-      config.setAllowNonDecreasingTimestamps(
-          fixtureCase.timestampProfile == TimestampProfile.DUPLICATES);
       try (TsFileWriter writer = new TsFileWriter(file)) {
         writer.setGenerateTableSchema(true);
         writer.registerTableSchema(tableSchema);
@@ -1458,7 +1455,6 @@ public class EncodingCompressionCompatibilityTest {
     } finally {
       config.setMaxNumberOfPointsInPage(oldPageRows);
       config.setPageSizeInByte(oldPageBytes);
-      config.setAllowNonDecreasingTimestamps(oldAllowNonDecreasing);
     }
   }
 
@@ -1466,11 +1462,8 @@ public class EncodingCompressionCompatibilityTest {
     TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
     int oldPageRows = config.getMaxNumberOfPointsInPage();
     int oldPageBytes = config.getPageSizeInByte();
-    boolean oldAllowNonDecreasing = config.isAllowNonDecreasingTimestamps();
     try {
       applyPageConfiguration(config, fixtureCase);
-      config.setAllowNonDecreasingTimestamps(
-          fixtureCase.timestampProfile == TimestampProfile.DUPLICATES);
       try (TsFileWriter writer = new TsFileWriter(file)) {
         for (int device = 0; device < fixtureCase.devices; device++) {
           org.apache.tsfile.read.common.Path devicePath =
@@ -1508,7 +1501,6 @@ public class EncodingCompressionCompatibilityTest {
     } finally {
       config.setMaxNumberOfPointsInPage(oldPageRows);
       config.setPageSizeInByte(oldPageBytes);
-      config.setAllowNonDecreasingTimestamps(oldAllowNonDecreasing);
     }
   }
 
