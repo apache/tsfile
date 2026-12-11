@@ -96,17 +96,15 @@ public final class ExtractValueFilterOperators {
       if (this == o) {
         return true;
       }
-      if (!(o instanceof ExtractValueCompareFilter)) {
-        return false;
-      }
-      if (getClass() != o.getClass()) {
+      if (o == null || getClass() != o.getClass()) {
         return false;
       }
       if (!super.equals(o)) {
         return false;
       }
-      ExtractValueCompareFilter that = (ExtractValueCompareFilter) o;
-      return delegate.equals(that.delegate);
+      ExtractTimeFilterOperators.ExtractTimeCompareFilter thatDelegate =
+          ((ExtractValueCompareFilter) o).delegate;
+      return delegate.equals(thatDelegate);
     }
 
     @Override

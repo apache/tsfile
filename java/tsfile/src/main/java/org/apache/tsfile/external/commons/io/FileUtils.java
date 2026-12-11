@@ -784,17 +784,11 @@ public class FileUtils {
     requireDirectory(srcDir, "srcDir");
     requireCanonicalPathsNotEquals(srcDir, destDir);
 
-    // Cater for destination being directory within the source directory (see IO-141).
-    // Compare against a path prefix that ends with the separator, so a sibling
-    // such as "/a/bc" is not mistaken for a child of "/a/b".
+    // Cater for destination being directory within the source directory (see IO-141)
     List<String> exclusionList = null;
     final String srcDirCanonicalPath = srcDir.getCanonicalPath();
     final String destDirCanonicalPath = destDir.getCanonicalPath();
-    final String srcDirPrefix =
-        srcDirCanonicalPath.endsWith(File.separator)
-            ? srcDirCanonicalPath
-            : srcDirCanonicalPath + File.separator;
-    if (destDirCanonicalPath.startsWith(srcDirPrefix)) {
+    if (destDirCanonicalPath.startsWith(srcDirCanonicalPath)) {
       final File[] srcFiles = listFiles(srcDir, fileFilter);
       if (srcFiles.length > 0) {
         exclusionList = new ArrayList<>(srcFiles.length);
