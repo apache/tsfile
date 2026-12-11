@@ -39,8 +39,8 @@ import static org.apache.tsfile.read.common.block.column.ColumnUtil.checkArrayRa
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.checkReadablePosition;
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.checkValidRegion;
 import static org.apache.tsfile.utils.RamUsageEstimator.NUM_BYTES_OBJECT_REF;
+import static org.apache.tsfile.utils.RamUsageEstimator.sizeOf;
 import static org.apache.tsfile.utils.RamUsageEstimator.sizeOfBooleanArray;
-import static org.apache.tsfile.utils.RamUsageEstimator.sizeOfObjectArray;
 
 public class BinaryColumn implements Column {
 
@@ -55,9 +55,7 @@ public class BinaryColumn implements Column {
   private final Binary[] values;
 
   private final long retainedSizeInBytes;
-  // A view uses the same value bytes and row count as the column they were measured on.
-  private long measuredValueSizeInBytes;
-  private int measuredPositionCount;
+  private final long sizeInBytes;
 
   public BinaryColumn(int initialCapacity) {
     this(0, 0, null, new Binary[initialCapacity]);
@@ -68,15 +66,6 @@ public class BinaryColumn implements Column {
   }
 
   public BinaryColumn(int arrayOffset, int positionCount, boolean[] valueIsNull, Binary[] values) {
-    this(arrayOffset, positionCount, valueIsNull, values, null);
-  }
-
-  private BinaryColumn(
-      int arrayOffset,
-      int positionCount,
-      boolean[] valueIsNull,
-      Binary[] values,
-      BinaryColumn parent) {
     if (arrayOffset < 0) {
       throw new IllegalArgumentException(Messages.get("error.read.col_array_offset_negative"));
     }
@@ -95,33 +84,38 @@ public class BinaryColumn implements Column {
       throw new IllegalArgumentException(Messages.get("error.read.col_isnull_length_lt_position"));
     }
     this.valueIsNull = valueIsNull;
-    if (parent == null) {
-      int end = arrayOffset + positionCount;
-      measuredPositionCount = positionCount;
-      long logicalValueSize = 0;
-      long retainedValueSize = sizeOfValues(0, arrayOffset);
-      for (int i = arrayOffset; i < end; i++) {
-        Binary value = values[i];
-        if (value != null) {
-          long valueSize = value.ramBytesUsed();
-          retainedValueSize += valueSize;
-          if (valueIsNull == null || !valueIsNull[i]) {
-            logicalValueSize += valueSize;
-          }
-        }
-      }
-      retainedValueSize += sizeOfValues(end, values.length);
-      measuredValueSizeInBytes = logicalValueSize;
-      retainedSizeInBytes =
-          INSTANCE_SIZE
-              + sizeOfBooleanArray(positionCount)
-              + sizeOfObjectArray(values.length)
-              + retainedValueSize;
-    } else {
-      retainedSizeInBytes = parent.retainedSizeInBytes;
-      measuredPositionCount = parent.measuredPositionCount;
-      measuredValueSizeInBytes = parent.measuredValueSizeInBytes;
+
+    retainedSizeInBytes = INSTANCE_SIZE + sizeOfBooleanArray(positionCount) + sizeOf(values);
+    sizeInBytes = values.length > 0 ? retainedSizeInBytes * positionCount / values.length : 0L;
+  }
+
+  // called by getRegion which already knows the underlying retainedSizeInBytes
+  private BinaryColumn(
+      int arrayOffset,
+      int positionCount,
+      boolean[] valueIsNull,
+      Binary[] values,
+      long retainedSizeInBytes) {
+    if (arrayOffset < 0) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_array_offset_negative"));
     }
+    this.arrayOffset = arrayOffset;
+    if (positionCount < 0) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
+    }
+    this.positionCount = positionCount;
+
+    if (values.length - arrayOffset < positionCount) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_values_length_lt_position"));
+    }
+    this.values = values;
+
+    if (valueIsNull != null && valueIsNull.length - arrayOffset < positionCount) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_isnull_length_lt_position"));
+    }
+    this.valueIsNull = valueIsNull;
+    this.retainedSizeInBytes = retainedSizeInBytes;
+    this.sizeInBytes = values.length > 0 ? retainedSizeInBytes * positionCount / values.length : 0L;
   }
 
   @Override
@@ -237,51 +231,16 @@ public class BinaryColumn implements Column {
     return retainedSizeInBytes;
   }
 
-  /** Shared regions estimate their value bytes using the average over the measured positions. */
   @Override
   public long getSizeInBytes() {
-    long shallowSize =
-        INSTANCE_SIZE + sizeOfBooleanArray(positionCount) + sizeOfObjectArray(positionCount);
-    if (positionCount == 0 || measuredPositionCount == 0) {
-      return shallowSize;
-    }
-    if (positionCount == measuredPositionCount) {
-      return shallowSize + measuredValueSizeInBytes;
-    }
-    // Scale only the values. Dividing first avoids overflowing when the column is large.
-    long bytesPerPosition = measuredValueSizeInBytes / measuredPositionCount;
-    long remainder = measuredValueSizeInBytes % measuredPositionCount;
-    return shallowSize
-        + bytesPerPosition * positionCount
-        + remainder * positionCount / measuredPositionCount;
-  }
-
-  private long sizeOfValues(int from, int end) {
-    long size = 0;
-    for (int i = from; i < end; i++) {
-      Binary value = values[i];
-      if (value != null) {
-        size += value.ramBytesUsed();
-      }
-    }
-    return size;
-  }
-
-  private long sizeOfNonNullValues(int from, int end) {
-    long size = 0;
-    for (int i = from; i < end; i++) {
-      Binary value = values[i];
-      if (value != null && (valueIsNull == null || !valueIsNull[i])) {
-        size += value.ramBytesUsed();
-      }
-    }
-    return size;
+    return sizeInBytes;
   }
 
   @Override
   public Column getRegion(int positionOffset, int length) {
     checkValidRegion(getPositionCount(), positionOffset, length);
-    return new BinaryColumn(positionOffset + arrayOffset, length, valueIsNull, values, this);
+    return new BinaryColumn(
+        positionOffset + arrayOffset, length, valueIsNull, values, getRetainedSizeInBytes());
   }
 
   @Override
@@ -299,10 +258,11 @@ public class BinaryColumn implements Column {
 
   @Override
   public Column subColumn(int fromIndex) {
-    if (fromIndex < 0 || fromIndex > positionCount) {
+    if (fromIndex > positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_from_index_invalid"));
     }
-    return getRegion(fromIndex, positionCount - fromIndex);
+    return new BinaryColumn(
+        arrayOffset + fromIndex, positionCount - fromIndex, valueIsNull, values);
   }
 
   @Override
@@ -371,24 +331,6 @@ public class BinaryColumn implements Column {
 
   @Override
   public void setPositionCount(int count) {
-    int capacity =
-        valueIsNull == null ? values.length : Math.min(values.length, valueIsNull.length);
-    checkValidRegion(capacity - arrayOffset, 0, count);
-    if (count == 0) {
-      measuredValueSizeInBytes = 0;
-      measuredPositionCount = 0;
-    } else if (count > positionCount && positionCount == measuredPositionCount) {
-      // Readers fill the backing array in place and publish only [positionCount, count).
-      // Assumes callers did not overwrite already-published slots [0, positionCount) without
-      // an intervening reset() or setPositionCount(same).
-      measuredValueSizeInBytes +=
-          sizeOfNonNullValues(arrayOffset + positionCount, arrayOffset + count);
-      measuredPositionCount = count;
-    } else {
-      // Shrinking, refilling at the same count, or expanding an estimated view: remeasure.
-      measuredValueSizeInBytes = sizeOfNonNullValues(arrayOffset, arrayOffset + count);
-      measuredPositionCount = count;
-    }
     positionCount = count;
   }
 
@@ -396,27 +338,6 @@ public class BinaryColumn implements Column {
   public void setNull(int start, int end) {
     if (valueIsNull == null) {
       valueIsNull = new boolean[values.length];
-    }
-    if (start >= 0 && start <= end && end <= valueIsNull.length) {
-      int overlapStart = Math.max(start, arrayOffset);
-      int overlapEnd = Math.min(end, arrayOffset + positionCount);
-      if (overlapStart < overlapEnd) {
-        if (positionCount == measuredPositionCount) {
-          long removedSize = 0;
-          for (int i = overlapStart; i < overlapEnd; i++) {
-            if (!valueIsNull[i] && values[i] != null) {
-              removedSize += values[i].ramBytesUsed();
-            }
-          }
-          Arrays.fill(valueIsNull, start, end, true);
-          measuredValueSizeInBytes = Math.max(0L, measuredValueSizeInBytes - removedSize);
-        } else {
-          Arrays.fill(valueIsNull, start, end, true);
-          measuredValueSizeInBytes = sizeOfNonNullValues(arrayOffset, arrayOffset + positionCount);
-          measuredPositionCount = positionCount;
-        }
-        return;
-      }
     }
     Arrays.fill(valueIsNull, start, end, true);
   }
