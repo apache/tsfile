@@ -112,8 +112,7 @@ public class LongSprintzEncoder extends SprintzEncoder {
       int size = values.size();
       size |= (1 << 7);
       ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(size, out, 1);
-      // The remaining values are known at flush, so reserve their reference slots up front.
-      LongRleEncoder encoder = new LongRleEncoder(values.size());
+      LongRleEncoder encoder = new LongRleEncoder();
       for (long val : values) {
         encoder.encode(val, out);
       }

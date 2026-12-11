@@ -34,19 +34,10 @@ public class IntRleEncoder extends RleEncoder<Integer> {
   private IntPacker packer;
 
   public IntRleEncoder() {
-    this(0);
-  }
-
-  /**
-   * Creates an RLE encoder with storage reserved for the expected number of input values.
-   *
-   * @param initialValueCount expected number of values to encode
-   */
-  public IntRleEncoder(int initialValueCount) {
     super();
     bufferedValues = new Integer[TSFileConfig.RLE_MIN_REPEATED_NUM];
     preValue = 0;
-    values = new ArrayList<>(initialValueCount);
+    values = new ArrayList<>();
   }
 
   @Override
