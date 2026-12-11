@@ -44,7 +44,7 @@ from _build_support import (
     verify_sanitizer_instrumentation,
 )
 
-version = "2.5.1.dev"
+version = "2.5.1"
 
 # Comma-separated GCC/Clang sanitizer checks (for example "address"). Empty
 # means a normal build. Maven sets this from -Dtsfile.sanitizer=<checks>.
