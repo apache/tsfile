@@ -53,6 +53,8 @@ buffered rows before closing as demonstrated by the maintained examples. Check
 the return value of `close()` before treating the file as complete. It also
 reports errors encountered while writing the Bloom filter and file index.
 If building the Bloom filter fails, the writer discards the partial index.
+Repeated Bloom insertion failures on the same flushed data reuse the writer's
+retained chunk metadata.
 After the cause is resolved, you can retry `close()` directly or append more
 rows before retrying.
 When adding a DATE by numeric column index, `Tablet::add_value` returns

@@ -297,6 +297,32 @@ TEST_F(TSMIteratorTest, GetNext) {
         common::E_NO_MORE_DATA);
 }
 
+TEST_F(TSMIteratorTest, IndexOrdersChunksByFileOffset) {
+    auto& chunks = chunk_group_meta_list_->front()->chunk_meta_list_;
+    void* buf = arena.alloc(sizeof(ChunkMeta));
+    ASSERT_NE(buf, nullptr);
+    auto* earlier = new (buf) ChunkMeta(*chunks.front());
+    earlier->offset_of_chunk_header_ = 50;
+    ASSERT_EQ(chunks.push_back(earlier), common::E_OK);
+
+    TSMIterator iter(*chunk_group_meta_list_);
+    ASSERT_EQ(iter.init(), common::E_OK);
+    std::shared_ptr<IDeviceID> device;
+    common::String measurement;
+    TimeseriesIndex index;
+    ASSERT_EQ(iter.get_next(device, measurement, index), common::E_OK);
+
+    common::ByteStream out(1024, common::MOD_DEFAULT);
+    ASSERT_EQ(index.serialize_to(out), common::E_OK);
+    TimeseriesIndex decoded;
+    ASSERT_EQ(decoded.deserialize_from(out, &arena), common::E_OK);
+    auto* indexed_chunks = decoded.get_chunk_meta_list();
+    ASSERT_NE(indexed_chunks, nullptr);
+    ASSERT_EQ(indexed_chunks->size(), 2);
+    EXPECT_EQ(indexed_chunks->front()->offset_of_chunk_header_, 50);
+    EXPECT_EQ(indexed_chunks->back()->offset_of_chunk_header_, 100);
+}
+
 class MetaIndexEntryTest : public ::testing::Test {
    protected:
     common::PageArena pa_;
