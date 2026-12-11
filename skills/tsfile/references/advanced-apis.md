@@ -40,9 +40,10 @@ the listed current source.
 
 ## Timestamp Ordering
 
-Strict order is default; equal timestamps can be preserved as separate rows.
-Before writer creation, use Java config `setAllowNonDecreasingTimestamps(true)`,
-C++ `common::set_allow_non_decreasing_timestamps(true)` (C: without `common::`),
+Java writers require strictly increasing timestamps. C++, C, and Python
+writers default to strict order and can preserve equal timestamps as separate
+rows. Before writer creation, use C++
+`common::set_allow_non_decreasing_timestamps(true)` (C: without `common::`),
 or Python writer argument `allow_non_decreasing_timestamps=True` (default `False`).
 This is process-wide, including Python constructor defaults; avoid conflicting
 writers. Decreases remain invalid. See `properties-filters.md` for the persisted

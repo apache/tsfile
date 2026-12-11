@@ -40,6 +40,12 @@ For the current v4 API, the constructor order is
 deprecated `TsFileWriter.registerTimeseries(Path, ...)` examples from older
 source lines.
 
+## Table-Model Read
+
+After a table query's `ResultSet.next()` returns `true`, read the timestamp
+with `getLong(1)`. The requested columns start at index 2. Use `isNull()` on
+a requested field before reading its value.
+
 ## Tree-Model Read
 
 ```java
@@ -59,6 +65,13 @@ try (ITsFileTreeReader reader =
   }
 }
 ```
+
+## Checking multiple measurements of one device
+
+Obtain the file's Bloom filter with `TsFileSequenceReader.readBloomFilter()`.
+If a filter is available, probe each full measurement path with
+`filter.contains(fullPath)`. Check the file metadata for paths that may be
+present. If the filter is `null`, check metadata for every requested path.
 
 ## Guidance
 
