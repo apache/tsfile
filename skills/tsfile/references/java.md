@@ -73,11 +73,6 @@ Use an ordered collection when matching positions back to measurement names.
 An empty measurement name probes the time column. For an empty device ID, the
 lookup checks both supported path forms, for example `s1` and `.s1`.
 
-For a mutable set of candidates, call
-`filter.removeNotExistingMeasurements(device, pending, onAbsent)`.
-It removes each name that the filter rules out and calls `onAbsent` with the
-device and removed name. Pass the remaining set directly to the metadata reader.
-
 ## Guidance
 
 - Prefer `Tablet` for batch writes and `TSRecord` for genuinely record-oriented
