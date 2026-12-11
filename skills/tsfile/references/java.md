@@ -40,6 +40,12 @@ For the current v4 API, the constructor order is
 deprecated `TsFileWriter.registerTimeseries(Path, ...)` examples from older
 source lines.
 
+## Table-Model Read
+
+After a table query's `ResultSet.next()` returns `true`, read the timestamp
+with `getLong(1)`. The requested columns start at index 2. Use `isNull()` on
+a requested field before reading its value.
+
 ## Tree-Model Read
 
 ```java
@@ -62,16 +68,10 @@ try (ITsFileTreeReader reader =
 
 ## Checking multiple measurements of one device
 
-Use `TsFileSequenceReader.readBloomFilter()` to obtain the file's
-`org.apache.tsfile.utils.BloomFilter`. If it returns `null`, check the file's
-metadata for all requested measurements. Otherwise, pass a non-null `IDeviceID`
-and a non-null collection to `filter.mightContainBatch(device, measurements)`.
-An individual `null` name has a clear bit. Bit positions in the returned
-`BitSet` follow the collection's iteration order. A clear bit rules out the
-corresponding measurement. A set bit requires checking the file's metadata.
-Use an ordered collection when matching positions back to measurement names.
-An empty measurement name probes the time column. For an empty device ID, the
-lookup checks both supported path forms, for example `s1` and `.s1`.
+Obtain the file's Bloom filter with `TsFileSequenceReader.readBloomFilter()`.
+If a filter is available, probe each full measurement path with
+`filter.contains(fullPath)`. Check the file metadata for paths that may be
+present. If the filter is `null`, check metadata for every requested path.
 
 ## Guidance
 
