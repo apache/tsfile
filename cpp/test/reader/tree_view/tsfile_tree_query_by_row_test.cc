@@ -1300,6 +1300,32 @@ void write_raw_chunk_group(
 }
 }  // namespace
 
+TEST_F(TreeQueryByRowTest, SingleNodePathPrefersExactEmptyDevice) {
+    {
+        TsFileIOWriter writer;
+        ASSERT_EQ(writer.init(&write_file_), E_OK);
+        ASSERT_EQ(writer.start_file(), E_OK);
+        auto zero_segments = std::make_shared<StringArrayDeviceID>();
+        auto one_empty_segment =
+            std::make_shared<StringArrayDeviceID>(std::vector<std::string>{""});
+        ASSERT_NO_FATAL_FAILURE(
+            write_raw_chunk_group(writer, zero_segments, "s1", 1, 2, 1));
+        ASSERT_NO_FATAL_FAILURE(
+            write_raw_chunk_group(writer, one_empty_segment, "s1", 2, 3, 1));
+        ASSERT_EQ(writer.end_file(), E_OK);
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ASSERT_EQ(reader.get_all_devices().size(), 2u);
+    std::vector<std::string> paths{"s1"};
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.queryByRow(paths, 0, -1, result), E_OK);
+    std::unique_ptr<ResultSet> rows(result);
+    ASSERT_NE(rows, nullptr);
+    EXPECT_EQ(collect_timestamps(rows.get()), std::vector<int64_t>{1});
+}
+
 //
 // TsFile allows multiple flushes for the same path.  A later flush can
 // produce a chunk whose time range is entirely BEFORE the current merge

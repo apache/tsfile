@@ -845,6 +845,16 @@ int TsFileIOReader::load_device_index_entry(
                                         device_index_entry, end_offset);
     }
     if (ret == E_NOT_EXIST) {
+        // Single-node tree paths use zero segments for the empty device.
+        // Java writes one empty segment. Prefer the exact ID if both exist.
+        if (table_name.empty() &&
+            device_id_comparable->device_id_->segment_num() == 0) {
+            auto java_empty_device = std::make_shared<StringArrayDeviceID>(
+                std::vector<std::string>{""});
+            return load_device_index_entry(
+                std::make_shared<DeviceIDComparable>(java_empty_device),
+                device_index_entry, end_offset);
+        }
         ret = E_DEVICE_NOT_EXIST;
     }
 #if DEBUG_SE
