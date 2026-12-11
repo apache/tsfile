@@ -99,6 +99,11 @@ public enum TSEncoding {
     TYPE_SUPPORTED_ENCODINGS.put(TSDataType.BLOB, blobSet);
 
     TYPE_SUPPORTED_ENCODINGS.put(TSDataType.OBJECT, blobSet);
+
+    // A VARIANT value is stored as self-describing bytes, so only PLAIN applies.
+    Set<TSEncoding> variantSet = new HashSet<>();
+    variantSet.add(TSEncoding.PLAIN);
+    TYPE_SUPPORTED_ENCODINGS.put(TSDataType.VARIANT, variantSet);
   }
 
   TSEncoding(byte type) {

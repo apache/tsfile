@@ -57,7 +57,7 @@ public class TsBlockFilterTest {
             case FLOAT -> 3;
             case DOUBLE -> 4;
             case TEXT -> 5;
-            case BLOB, DATE, OBJECT, ROW, STRING, TIMESTAMP, UNKNOWN, VECTOR -> -1;
+            case BLOB, DATE, OBJECT, VARIANT, ROW, STRING, TIMESTAMP, UNKNOWN, VECTOR -> -1;
           };
 
   static {

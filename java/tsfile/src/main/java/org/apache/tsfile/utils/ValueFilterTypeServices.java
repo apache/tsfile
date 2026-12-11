@@ -59,7 +59,7 @@ public final class ValueFilterTypeServices {
                 (index, value) -> new BinaryFilterOperators.ValueGt(index, (Binary) value);
             case STRING ->
                 (index, value) -> new StringFilterOperators.ValueGt(index, (Binary) value);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, value) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, value) -> unsupportedType(type);
           };
 
   public static final TypeService<SingleValueFilterFactory> VALUE_GT_EQ_FILTER_SERVICE =
@@ -83,7 +83,7 @@ public final class ValueFilterTypeServices {
                 (index, value) -> new BinaryFilterOperators.ValueGtEq(index, (Binary) value);
             case STRING ->
                 (index, value) -> new StringFilterOperators.ValueGtEq(index, (Binary) value);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, value) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, value) -> unsupportedType(type);
           };
 
   public static final TypeService<SingleValueFilterFactory> VALUE_LT_FILTER_SERVICE =
@@ -107,7 +107,7 @@ public final class ValueFilterTypeServices {
                 (index, value) -> new BinaryFilterOperators.ValueLt(index, (Binary) value);
             case STRING ->
                 (index, value) -> new StringFilterOperators.ValueLt(index, (Binary) value);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, value) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, value) -> unsupportedType(type);
           };
 
   public static final TypeService<SingleValueFilterFactory> VALUE_LT_EQ_FILTER_SERVICE =
@@ -131,7 +131,7 @@ public final class ValueFilterTypeServices {
                 (index, value) -> new BinaryFilterOperators.ValueLtEq(index, (Binary) value);
             case STRING ->
                 (index, value) -> new StringFilterOperators.ValueLtEq(index, (Binary) value);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, value) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, value) -> unsupportedType(type);
           };
 
   public static final TypeService<SingleValueFilterFactory> VALUE_EQ_FILTER_SERVICE =
@@ -155,7 +155,7 @@ public final class ValueFilterTypeServices {
                 (index, value) -> new BinaryFilterOperators.ValueEq(index, (Binary) value);
             case STRING ->
                 (index, value) -> new StringFilterOperators.ValueEq(index, (Binary) value);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, value) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, value) -> unsupportedType(type);
           };
 
   public static final TypeService<SingleValueFilterFactory> VALUE_NOT_EQ_FILTER_SERVICE =
@@ -179,7 +179,7 @@ public final class ValueFilterTypeServices {
                 (index, value) -> new BinaryFilterOperators.ValueNotEq(index, (Binary) value);
             case STRING ->
                 (index, value) -> new StringFilterOperators.ValueNotEq(index, (Binary) value);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, value) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, value) -> unsupportedType(type);
           };
 
   public static final TypeService<BetweenValueFilterFactory> VALUE_BETWEEN_FILTER_SERVICE =
@@ -213,7 +213,8 @@ public final class ValueFilterTypeServices {
                 (index, value1, value2) ->
                     new StringFilterOperators.ValueBetweenAnd(
                         index, (Binary) value1, (Binary) value2);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, value1, value2) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT ->
+                (index, value1, value2) -> unsupportedType(type);
           };
 
   public static final TypeService<BetweenValueFilterFactory> VALUE_NOT_BETWEEN_FILTER_SERVICE =
@@ -247,7 +248,8 @@ public final class ValueFilterTypeServices {
                 (index, value1, value2) ->
                     new StringFilterOperators.ValueNotBetweenAnd(
                         index, (Binary) value1, (Binary) value2);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, value1, value2) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT ->
+                (index, value1, value2) -> unsupportedType(type);
           };
 
   public static final TypeService<LikeFilterFactory> VALUE_LIKE_FILTER_SERVICE =
@@ -260,7 +262,7 @@ public final class ValueFilterTypeServices {
             case DOUBLE -> DoubleFilterOperators.ValueLike::new;
             case TEXT, BLOB -> BinaryFilterOperators.ValueLike::new;
             case STRING -> StringFilterOperators.ValueLike::new;
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, pattern) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, pattern) -> unsupportedType(type);
           };
 
   public static final TypeService<LikeFilterFactory> VALUE_NOT_LIKE_FILTER_SERVICE =
@@ -273,7 +275,7 @@ public final class ValueFilterTypeServices {
             case DOUBLE -> DoubleFilterOperators.ValueNotLike::new;
             case TEXT, BLOB -> BinaryFilterOperators.ValueNotLike::new;
             case STRING -> StringFilterOperators.ValueNotLike::new;
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, pattern) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, pattern) -> unsupportedType(type);
           };
 
   public static final TypeService<RegexpFilterFactory> VALUE_REGEXP_FILTER_SERVICE =
@@ -286,7 +288,7 @@ public final class ValueFilterTypeServices {
             case DOUBLE -> DoubleFilterOperators.ValueRegexp::new;
             case TEXT, BLOB -> BinaryFilterOperators.ValueRegexp::new;
             case STRING -> StringFilterOperators.ValueRegexp::new;
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, pattern) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, pattern) -> unsupportedType(type);
           };
 
   public static final TypeService<RegexpFilterFactory> VALUE_NOT_REGEXP_FILTER_SERVICE =
@@ -299,7 +301,7 @@ public final class ValueFilterTypeServices {
             case DOUBLE -> DoubleFilterOperators.ValueNotRegexp::new;
             case TEXT, BLOB -> BinaryFilterOperators.ValueNotRegexp::new;
             case STRING -> StringFilterOperators.ValueNotRegexp::new;
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, pattern) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, pattern) -> unsupportedType(type);
           };
 
   public static final TypeService<SetFilterFactory> VALUE_IN_FILTER_SERVICE =
@@ -319,7 +321,7 @@ public final class ValueFilterTypeServices {
                 (index, values) -> new BinaryFilterOperators.ValueIn(index, (Set<Binary>) values);
             case STRING ->
                 (index, values) -> new StringFilterOperators.ValueIn(index, (Set<Binary>) values);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, values) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, values) -> unsupportedType(type);
           };
 
   public static final TypeService<SetFilterFactory> VALUE_NOT_IN_FILTER_SERVICE =
@@ -344,7 +346,7 @@ public final class ValueFilterTypeServices {
             case STRING ->
                 (index, values) ->
                     new StringFilterOperators.ValueNotIn(index, (Set<Binary>) values);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (index, values) -> unsupportedType(type);
+            case OBJECT, ROW, UNKNOWN, VECTOR, VARIANT -> (index, values) -> unsupportedType(type);
           };
 
   static {
