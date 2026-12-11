@@ -18,6 +18,7 @@
  */
 package org.apache.tsfile.read;
 
+import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptionProviderRegistry;
 import org.apache.tsfile.encrypt.TestAeadEncryptionProvider;
@@ -347,7 +348,7 @@ public class PageAeadReaderLifecycleTest {
   }
 
   @Test
-  public void testAlignedRewriteReleasesTemporaryReferencesAndKeepsSources() throws Exception {
+  public void testAlignedRewriteClosesValueSourceAndKeepsTimeSource() throws Exception {
     File file = writeFile(true);
     int closeCount = TestAeadEncryptionProvider.getCloseCount();
     try (TsFileSequenceReader sequence = new TsFileSequenceReader(file.getPath())) {
@@ -357,13 +358,73 @@ public class PageAeadReaderLifecycleTest {
           Chunk value = sequence.readMemChunk(metadata.get("s1").get(0));
           Chunk rewritten = value.rewrite(TSDataType.DOUBLE, time)) {
         assertFalse(time.getEncryptParam().isDestroyed());
-        assertFalse(value.getEncryptParam().isDestroyed());
+        assertTrue(value.getEncryptParam().isDestroyed());
         AlignedChunkReader chunkReader = new AlignedChunkReader(time, Arrays.asList(rewritten));
         TsPrimitiveType[] values = (TsPrimitiveType[]) chunkReader.nextPageData().currentValue();
         assertEquals(10.0, values[0].getDouble(), 0.0);
       }
     }
     assertEquals(closeCount + 1, TestAeadEncryptionProvider.getCloseCount());
+  }
+
+  @Test
+  public void testNonAlignedEncryptedRewriteToPlaintext() throws Exception {
+    File file = writeFile(false);
+    try (TsFileSequenceReader sequence = new TsFileSequenceReader(file.getPath())) {
+      ChunkMetadata metadata = sequence.getChunkMetadataList(new Path("d1", "s1", true)).get(0);
+      try (Chunk source = sequence.readMemChunk(metadata);
+          Chunk rewritten = source.rewrite(TSDataType.INT64, false)) {
+        assertTrue(source.getEncryptParam().isDestroyed());
+        assertFalse(rewritten.getEncryptParam().isTdePageAead());
+        assertEquals(-1L, rewritten.getHeader().getChunkOrdinal());
+        assertEquals(10L, new ChunkReader(rewritten).nextPageData().currentValue());
+      }
+    }
+  }
+
+  @Test
+  public void testNonAlignedEncryptedRewriteToPlaintextWithTypeChange() throws Exception {
+    File file = writeFile(false);
+    try (TsFileSequenceReader sequence = new TsFileSequenceReader(file.getPath())) {
+      ChunkMetadata metadata = sequence.getChunkMetadataList(new Path("d1", "s1", true)).get(0);
+      try (Chunk source = sequence.readMemChunk(metadata);
+          Chunk rewritten = source.rewrite(TSDataType.DOUBLE, false)) {
+        assertTrue(source.getEncryptParam().isDestroyed());
+        assertFalse(rewritten.getEncryptParam().isTdePageAead());
+        assertEquals(-1L, rewritten.getHeader().getChunkOrdinal());
+        assertEquals(10.0, new ChunkReader(rewritten).nextPageData().currentValue());
+      }
+    }
+  }
+
+  @Test
+  public void testAlignedEncryptedRewriteToPlaintext() throws Exception {
+    File file = writeFile(true);
+    try (TsFileSequenceReader sequence = new TsFileSequenceReader(file.getPath())) {
+      Map<String, List<ChunkMetadata>> metadata =
+          sequence.readChunkMetadataInDevice(IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+      try (Chunk time = sequence.readMemChunk(metadata.get("").get(0));
+          Chunk value = sequence.readMemChunk(metadata.get("s1").get(0));
+          Chunk plaintextTime = time.rewrite(null, false);
+          Chunk plaintextValue = value.rewrite(null, plaintextTime, false)) {
+        assertTrue(time.getEncryptParam().isDestroyed());
+        assertTrue(value.getEncryptParam().isDestroyed());
+        assertFalse(plaintextTime.getEncryptParam().isTdePageAead());
+        assertFalse(plaintextValue.getEncryptParam().isTdePageAead());
+        assertEquals(-1L, plaintextTime.getHeader().getChunkOrdinal());
+        assertEquals(-1L, plaintextValue.getHeader().getChunkOrdinal());
+        assertEquals(
+            TsFileConstant.TIME_COLUMN_MASK,
+            plaintextTime.getHeader().getChunkType() & TsFileConstant.TIME_COLUMN_MASK);
+        assertEquals(
+            TsFileConstant.VALUE_COLUMN_MASK,
+            plaintextValue.getHeader().getChunkType() & TsFileConstant.VALUE_COLUMN_MASK);
+        AlignedChunkReader reader =
+            new AlignedChunkReader(plaintextTime, Arrays.asList(plaintextValue));
+        TsPrimitiveType[] values = (TsPrimitiveType[]) reader.nextPageData().currentValue();
+        assertEquals(10L, values[0].getLong());
+      }
+    }
   }
 
   @Test

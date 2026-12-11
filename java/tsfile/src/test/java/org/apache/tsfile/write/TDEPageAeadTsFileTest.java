@@ -154,6 +154,52 @@ public class TDEPageAeadTsFileTest {
   }
 
   @Test
+  public void testWritePlaintextPageToTdeTarget() throws Exception {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
+    ChunkWriterImpl sourceWriter = new ChunkWriterImpl(schema);
+    sourceWriter.write(1L, 42L);
+    sourceWriter.sealCurrentPage();
+
+    ByteBuffer sourceChunkData = sourceWriter.getByteBuffer();
+    ChunkHeader sourceHeader =
+        new ChunkHeader(
+            schema.getMeasurementName(),
+            sourceChunkData.capacity(),
+            schema.getType(),
+            schema.getCompressor(),
+            schema.getEncodingType(),
+            sourceWriter.getNumOfPages());
+    Chunk sourceChunk =
+        new Chunk(sourceHeader, sourceChunkData, null, sourceWriter.getStatistics());
+    ByteBuffer sourcePageData = sourceChunk.getData().duplicate();
+    PageHeader sourcePageHeader =
+        PageHeader.deserializeFrom(sourcePageData, sourceChunk.getChunkStatistic());
+    ByteBuffer compressedPlaintextPage =
+        ChunkReader.readCompressedPageData(sourcePageHeader, sourcePageData);
+
+    try (EncryptParameter parameter =
+            TestAeadEncryptionProvider.createParameter(
+                new byte[16], new byte[EncryptParameter.FILE_CRYPTO_ID_LENGTH]);
+        TsFileIOWriter writer = new TsFileIOWriter(file, parameter)) {
+      writer.startChunkGroup(
+          org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+      ChunkWriterImpl targetWriter = new ChunkWriterImpl(schema, parameter);
+      targetWriter.writePlaintextPageHeaderAndDataIntoBuff(
+          compressedPlaintextPage, sourcePageHeader);
+      targetWriter.writeToFileWriter(writer);
+      writer.endChunkGroup();
+      writer.endFile();
+    }
+
+    try (TsFileReader reader = new TsFileReader(new TsFileSequenceReader(file.getPath()))) {
+      QueryDataSet data =
+          reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
+      assertEquals(42L, data.next().getFields().get(0).getLongV());
+      assertFalse(data.hasNext());
+    }
+  }
+
+  @Test
   public void testIoWriterConstructorDoesNotDestroyCallerParameter() throws Exception {
     try (EncryptParameter parameter =
         TestAeadEncryptionProvider.createParameter(
@@ -581,9 +627,9 @@ public class TDEPageAeadTsFileTest {
       try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
         Chunk source =
             reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0));
+        long sourceChunkOrdinal = source.getHeader().getChunkOrdinal();
         Chunk rewritten = source.rewrite(TSDataType.DOUBLE);
-        assertNotEquals(
-            source.getHeader().getChunkOrdinal(), rewritten.getHeader().getChunkOrdinal());
+        assertNotEquals(sourceChunkOrdinal, rewritten.getHeader().getChunkOrdinal());
         for (IPageReader page : new ChunkReader(rewritten).loadPageReaderList()) {
           BatchData data = page.getAllSatisfiedPageData(true);
           IPointReader points = data.getBatchDataIterator();

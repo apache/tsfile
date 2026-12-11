@@ -32,6 +32,7 @@ import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
+import org.apache.tsfile.write.page.PageBodyEncoder;
 import org.apache.tsfile.write.page.PageWriter;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
@@ -464,6 +465,41 @@ public class ChunkWriterImpl implements IChunkWriter {
       throw new org.apache.tsfile.exception.encrypt.EncryptException(
           Messages.get("error.write.aead_raw_page_copy_unsupported"));
     }
+    writePageHeaderAndDataIntoBuffInternal(data, header);
+  }
+
+  /**
+   * Writes a compressed but unencrypted page body using the target chunk encryption context. The
+   * page body is encrypted by this writer when the chunk uses page AEAD encryption.
+   */
+  public void writePlaintextPageHeaderAndDataIntoBuff(
+      ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
+    if (chunkOrdinal < 0) {
+      writePageHeaderAndDataIntoBuffInternal(compressedPlaintextPageData, plaintextPageHeader);
+      return;
+    }
+    if (plaintextPageHeader.getUncompressedSize() == 0) {
+      writePageHeaderAndDataIntoBuffInternal(ByteBuffer.allocate(0), plaintextPageHeader);
+      return;
+    }
+    ByteBuffer encryptedData =
+        PageBodyEncoder.encryptPageBody(
+            compressedPlaintextPageData,
+            plaintextPageHeader.getUncompressedSize(),
+            encryptParam,
+            numOfPages,
+            chunkOrdinal);
+    PageHeader encryptedHeader =
+        new PageHeader(
+            plaintextPageHeader.getUncompressedSize(),
+            encryptedData.remaining(),
+            plaintextPageHeader.getStatistics());
+    encryptedHeader.setModified(plaintextPageHeader.isModified());
+    writePageHeaderAndDataIntoBuffInternal(encryptedData, encryptedHeader);
+  }
+
+  private void writePageHeaderAndDataIntoBuffInternal(ByteBuffer data, PageHeader header)
+      throws PageException {
     // write the page header to pageBuffer
     try {
       logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());

@@ -20,11 +20,16 @@
 package org.apache.tsfile.read.common;
 
 import org.apache.tsfile.common.conf.TSFileDescriptor;
+import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
+import org.apache.tsfile.encrypt.IDecryptor;
+import org.apache.tsfile.encrypt.PageCryptoContext;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.exception.write.PageException;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.header.ChunkHeader;
+import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.i18n.Messages;
@@ -38,6 +43,7 @@ import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.write.chunk.ChunkWriterImpl;
+import org.apache.tsfile.write.chunk.TimeChunkWriter;
 import org.apache.tsfile.write.chunk.ValueChunkWriter;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
@@ -238,127 +244,336 @@ public class Chunk implements AutoCloseable {
   }
 
   public Chunk rewrite(TSDataType newType, Chunk timeChunk) throws IOException {
-    if (newType == null || newType == chunkHeader.getDataType()) {
-      return this;
-    }
-    if (encryptParam != null && encryptParam.isTdePageAead()) {
-      encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
-      encryptParam.resumeAfterChunkOrdinal(timeChunk.getHeader().getChunkOrdinal());
-    }
-    TSEncoding encoding = TSFileDescriptor.getInstance().getConfig().getValueEncoder(newType);
-    IMeasurementSchema schema =
-        new MeasurementSchema(
-            chunkHeader.getMeasurementID(), newType, encoding, chunkHeader.getCompressionType());
+    return rewrite(newType, timeChunk, true);
+  }
 
-    ValueChunkWriter chunkWriter =
-        new ValueChunkWriter(
-            chunkHeader.getMeasurementID(),
-            chunkHeader.getCompressionType(),
-            newType,
-            encoding,
-            schema.getValueEncoder(),
-            encryptParam);
-    try (Chunk readTimeChunk =
-            new Chunk(
-                timeChunk.getHeader(),
-                timeChunk.getData(),
-                null,
-                timeChunk.getChunkStatistic(),
-                timeChunk.getEncryptParam());
-        Chunk readValueChunk =
-            new Chunk(chunkHeader, chunkData, deleteIntervalList, chunkStatistic, encryptParam)) {
-      List<Chunk> valueChunks = new ArrayList<>();
-      valueChunks.add(readValueChunk);
-      TableChunkReader chunkReader = new TableChunkReader(readTimeChunk, valueChunks, null);
-      List<IPageReader> pages = chunkReader.loadPageReaderList();
-      for (IPageReader page : pages) {
-        IPointReader pointReader = page.getAllSatisfiedPageData().getBatchDataIterator();
-        while (pointReader.hasNextTimeValuePair()) {
-          TimeValuePair point = pointReader.nextTimeValuePair();
-          Object convertedValue = null;
-          if (point.getValue().getVector()[0] != null) {
-            convertedValue =
-                newType.castFromSingleValue(
-                    chunkHeader.getDataType(), point.getValue().getVector()[0].getValue());
-          }
-          long timestamp = point.getTimestamp();
-          Type.fromTsDataType(newType)
-              .write(chunkWriter, timestamp, convertedValue, convertedValue == null);
-        }
-        chunkWriter.sealCurrentPage();
+  /**
+   * Rewrites an aligned value chunk. When {@code encryptRewrittenChunk} is false, the returned
+   * chunk contains unencrypted compressed pages suitable for compaction handoff. The source page
+   * count is preserved. The receiver chunk is consumed and closed when a new chunk is returned. The
+   * {@code timeChunk} argument is read-only and remains owned by the caller; it must stay alive
+   * while the returned value chunk is used. The receiver remains owned by the caller only when this
+   * method returns it unchanged.
+   */
+  public Chunk rewrite(TSDataType newType, Chunk timeChunk, boolean encryptRewrittenChunk)
+      throws IOException {
+    if (newType == null || newType == chunkHeader.getDataType()) {
+      if (encryptRewrittenChunk) {
+        return this;
+      }
+      try {
+        return decryptChunkToPlaintext();
+      } finally {
+        close();
       }
     }
-    ByteBuffer newChunkData = chunkWriter.getByteBuffer();
-    ChunkHeader newChunkHeader =
-        new ChunkHeader(
-            chunkHeader.getChunkType(),
-            chunkHeader.getMeasurementID(),
-            newChunkData.capacity(),
-            newType,
-            chunkHeader.getCompressionType(),
-            encoding,
-            chunkWriter.getChunkOrdinal());
-    chunkData.flip();
-    timeChunk.chunkData.flip();
-    return new Chunk(
-        newChunkHeader,
-        newChunkData,
-        deleteIntervalList,
-        chunkWriter.getStatistics(),
-        encryptParam);
+    try {
+      EncryptParameter outputEncryptParameter = getRewrittenEncryptParameter(encryptRewrittenChunk);
+      if (encryptRewrittenChunk && encryptParam != null && encryptParam.isTdePageAead()) {
+        encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
+        encryptParam.resumeAfterChunkOrdinal(timeChunk.getHeader().getChunkOrdinal());
+      }
+      TSEncoding encoding = TSFileDescriptor.getInstance().getConfig().getValueEncoder(newType);
+      IMeasurementSchema schema =
+          new MeasurementSchema(
+              chunkHeader.getMeasurementID(), newType, encoding, chunkHeader.getCompressionType());
+
+      ValueChunkWriter chunkWriter =
+          new ValueChunkWriter(
+              chunkHeader.getMeasurementID(),
+              chunkHeader.getCompressionType(),
+              newType,
+              encoding,
+              schema.getValueEncoder(),
+              outputEncryptParameter);
+      try (Chunk readTimeChunk =
+              new Chunk(
+                  timeChunk.getHeader(),
+                  timeChunk.getData(),
+                  null,
+                  timeChunk.getChunkStatistic(),
+                  timeChunk.getEncryptParam());
+          Chunk readValueChunk =
+              new Chunk(chunkHeader, chunkData, deleteIntervalList, chunkStatistic, encryptParam)) {
+        List<Chunk> valueChunks = new ArrayList<>();
+        valueChunks.add(readValueChunk);
+        TableChunkReader chunkReader = new TableChunkReader(readTimeChunk, valueChunks, null);
+        List<IPageReader> pages = chunkReader.loadPageReaderList();
+        for (IPageReader page : pages) {
+          IPointReader pointReader = page.getAllSatisfiedPageData().getBatchDataIterator();
+          // Aligned value chunks may contain empty pages; preserve one output page per source page.
+          boolean hasPoint = false;
+          while (pointReader.hasNextTimeValuePair()) {
+            hasPoint = true;
+            TimeValuePair point = pointReader.nextTimeValuePair();
+            Object convertedValue = null;
+            if (point.getValue().getVector()[0] != null) {
+              convertedValue =
+                  newType.castFromSingleValue(
+                      chunkHeader.getDataType(), point.getValue().getVector()[0].getValue());
+            }
+            long timestamp = point.getTimestamp();
+            Type.fromTsDataType(newType)
+                .write(chunkWriter, timestamp, convertedValue, convertedValue == null);
+          }
+          if (hasPoint) {
+            chunkWriter.sealCurrentPage();
+          } else {
+            chunkWriter.writeEmptyPageToPageBuffer();
+          }
+        }
+      }
+      ByteBuffer newChunkData = chunkWriter.getByteBuffer();
+      ChunkHeader newChunkHeader =
+          new ChunkHeader(
+              chunkHeader.getChunkType(),
+              chunkHeader.getMeasurementID(),
+              newChunkData.capacity(),
+              newType,
+              chunkHeader.getCompressionType(),
+              encoding,
+              chunkWriter.getChunkOrdinal());
+      chunkData.flip();
+      timeChunk.chunkData.flip();
+      return new Chunk(
+          newChunkHeader,
+          newChunkData,
+          deleteIntervalList,
+          chunkWriter.getStatistics(),
+          outputEncryptParameter);
+    } finally {
+      close();
+    }
   }
 
   public Chunk rewrite(TSDataType newType) throws IOException {
+    return rewrite(newType, true);
+  }
+
+  /**
+   * Rewrites a non-aligned chunk. When {@code encryptRewrittenChunk} is false, the returned chunk
+   * contains unencrypted compressed pages suitable for compaction handoff. The source chunk is
+   * consumed and closed when a new chunk is returned. The source remains owned by the caller only
+   * when this method returns the source unchanged.
+   */
+  public Chunk rewrite(TSDataType newType, boolean encryptRewrittenChunk) throws IOException {
     if (newType == null || newType == chunkHeader.getDataType()) {
-      return this;
-    }
-    if (encryptParam != null && encryptParam.isTdePageAead()) {
-      encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
-    }
-    TSEncoding encoding = TSFileDescriptor.getInstance().getConfig().getValueEncoder(newType);
-    IMeasurementSchema schema =
-        new MeasurementSchema(
-            chunkHeader.getMeasurementID(), newType, encoding, chunkHeader.getCompressionType());
-    ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema, encryptParam);
-    try (Chunk readChunk =
-        new Chunk(chunkHeader, chunkData, deleteIntervalList, chunkStatistic, encryptParam)) {
-      ChunkReader chunkReader = new ChunkReader(readChunk);
-      List<IPageReader> pages = chunkReader.loadPageReaderList();
-      for (IPageReader page : pages) {
-        BatchData batchData = page.getAllSatisfiedPageData();
-        IPointReader pointReader = batchData.getBatchDataIterator();
-        while (pointReader.hasNextTimeValuePair()) {
-          TimeValuePair point = pointReader.nextTimeValuePair();
-          Object convertedValue =
-              newType.castFromSingleValue(chunkHeader.getDataType(), point.getValue().getValue());
-          long timestamp = point.getTimestamp();
-          if (convertedValue == null) {
-            throw new IOException(Messages.format("error.read.chunk_non_aligned_null", timestamp));
-          }
-          Type.fromTsDataType(newType).write(chunkWriter, timestamp, convertedValue);
-        }
-        chunkWriter.sealCurrentPage();
+      if (encryptRewrittenChunk) {
+        return this;
+      }
+      try {
+        return decryptChunkToPlaintext();
+      } finally {
+        close();
       }
     }
-    ByteBuffer newChunkData = chunkWriter.getByteBuffer();
+    try {
+      EncryptParameter outputEncryptParameter = getRewrittenEncryptParameter(encryptRewrittenChunk);
+      if (encryptRewrittenChunk && encryptParam != null && encryptParam.isTdePageAead()) {
+        encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
+      }
+      TSEncoding encoding = TSFileDescriptor.getInstance().getConfig().getValueEncoder(newType);
+      IMeasurementSchema schema =
+          new MeasurementSchema(
+              chunkHeader.getMeasurementID(), newType, encoding, chunkHeader.getCompressionType());
+      ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema, outputEncryptParameter);
+      try (Chunk readChunk =
+          new Chunk(chunkHeader, chunkData, deleteIntervalList, chunkStatistic, encryptParam)) {
+        ChunkReader chunkReader = new ChunkReader(readChunk);
+        List<IPageReader> pages = chunkReader.loadPageReaderList();
+        for (IPageReader page : pages) {
+          BatchData batchData = page.getAllSatisfiedPageData();
+          IPointReader pointReader = batchData.getBatchDataIterator();
+          while (pointReader.hasNextTimeValuePair()) {
+            TimeValuePair point = pointReader.nextTimeValuePair();
+            Object convertedValue =
+                newType.castFromSingleValue(chunkHeader.getDataType(), point.getValue().getValue());
+            long timestamp = point.getTimestamp();
+            if (convertedValue == null) {
+              throw new IOException(
+                  Messages.format("error.read.chunk_non_aligned_null", timestamp));
+            }
+            Type.fromTsDataType(newType).write(chunkWriter, timestamp, convertedValue);
+          }
+          chunkWriter.sealCurrentPage();
+        }
+      }
+      ByteBuffer newChunkData = chunkWriter.getByteBuffer();
+      // Non-aligned chunks are independent, so derive the marker from the actual output pages.
+      byte newChunkType =
+          chunkWriter.getNumOfPages() > 1
+              ? MetaMarker.CHUNK_HEADER
+              : MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER;
+      newChunkType |=
+          chunkHeader.getChunkType()
+              & (TsFileConstant.TIME_COLUMN_MASK | TsFileConstant.VALUE_COLUMN_MASK);
+      ChunkHeader newChunkHeader =
+          new ChunkHeader(
+              newChunkType,
+              chunkHeader.getMeasurementID(),
+              newChunkData.capacity(),
+              newType,
+              chunkHeader.getCompressionType(),
+              encoding,
+              chunkWriter.getChunkOrdinal());
+      chunkData.flip();
+      return new Chunk(
+          newChunkHeader,
+          newChunkData,
+          deleteIntervalList,
+          chunkWriter.getStatistics(),
+          outputEncryptParameter);
+    } finally {
+      close();
+    }
+  }
+
+  private Chunk decryptChunkToPlaintext() throws IOException {
+    boolean isTimeChunk =
+        (chunkHeader.getChunkType() & TsFileConstant.TIME_COLUMN_MASK)
+            == TsFileConstant.TIME_COLUMN_MASK;
+    boolean isValueChunk =
+        (chunkHeader.getChunkType() & TsFileConstant.VALUE_COLUMN_MASK)
+            == TsFileConstant.VALUE_COLUMN_MASK;
+    TSDataType writerDataType =
+        isTimeChunk
+            ? TSFileDescriptor.getInstance().getConfig().getTimeSeriesDataType()
+            : chunkHeader.getDataType();
+    IMeasurementSchema schema =
+        new MeasurementSchema(
+            chunkHeader.getMeasurementID(),
+            writerDataType,
+            chunkHeader.getEncodingType(),
+            chunkHeader.getCompressionType());
+    EncryptParameter plaintextEncryptParameter = getRewrittenEncryptParameter(false);
+    ChunkWriterImpl chunkWriter =
+        isTimeChunk || isValueChunk ? null : new ChunkWriterImpl(schema, plaintextEncryptParameter);
+    ValueChunkWriter valueChunkWriter =
+        isValueChunk
+            ? new ValueChunkWriter(
+                chunkHeader.getMeasurementID(),
+                chunkHeader.getCompressionType(),
+                writerDataType,
+                chunkHeader.getEncodingType(),
+                schema.getValueEncoder(),
+                plaintextEncryptParameter)
+            : null;
+    TimeChunkWriter timeChunkWriter =
+        isTimeChunk
+            ? new TimeChunkWriter(
+                chunkHeader.getMeasurementID(),
+                chunkHeader.getCompressionType(),
+                chunkHeader.getEncodingType(),
+                schema.getTimeEncoder(),
+                plaintextEncryptParameter)
+            : null;
+    ByteBuffer source = chunkData.duplicate();
+    source.position(0);
+    int pageIndex = 0;
+    while (source.hasRemaining()) {
+      PageHeader pageHeader =
+          ((chunkHeader.getChunkType() & 0x3F) == MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER)
+              ? PageHeader.deserializeFrom(source, chunkStatistic)
+              : PageHeader.deserializeFrom(source, chunkHeader.getDataType());
+      int pageBodySize = pageHeader.getCompressedSize();
+      if (pageHeader.getUncompressedSize() != 0) {
+        byte[] plaintextPageBody = decryptPageBody(source, pageHeader, pageBodySize, pageIndex);
+        PageHeader plaintextPageHeader =
+            new PageHeader(
+                pageHeader.getUncompressedSize(),
+                plaintextPageBody.length,
+                pageHeader.getStatistics());
+        plaintextPageHeader.setModified(pageHeader.isModified());
+        try {
+          if (isTimeChunk) {
+            timeChunkWriter.writePageHeaderAndDataIntoBuff(
+                ByteBuffer.wrap(plaintextPageBody), plaintextPageHeader);
+          } else if (isValueChunk) {
+            valueChunkWriter.writePageHeaderAndDataIntoBuff(
+                ByteBuffer.wrap(plaintextPageBody), plaintextPageHeader);
+          } else {
+            chunkWriter.writePageHeaderAndDataIntoBuff(
+                ByteBuffer.wrap(plaintextPageBody), plaintextPageHeader);
+          }
+        } catch (PageException e) {
+          throw new IOException(e);
+        }
+      } else {
+        source.position(source.position() + pageBodySize);
+        // Only aligned value chunks can contain empty pages. Time chunks and non-aligned chunks
+        // cannot, so no output page is emitted for those cases.
+        if (isValueChunk) {
+          valueChunkWriter.writeEmptyPageToPageBuffer();
+        }
+      }
+      pageIndex++;
+    }
+    ByteBuffer newChunkData =
+        isTimeChunk
+            ? timeChunkWriter.getByteBuffer()
+            : isValueChunk ? valueChunkWriter.getByteBuffer() : chunkWriter.getByteBuffer();
+    int numOfPages =
+        isTimeChunk
+            ? timeChunkWriter.getNumOfPages()
+            : isValueChunk ? valueChunkWriter.getNumOfPages() : chunkWriter.getNumOfPages();
+    byte newChunkType =
+        numOfPages > 1 ? MetaMarker.CHUNK_HEADER : MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER;
+    newChunkType |=
+        chunkHeader.getChunkType()
+            & (TsFileConstant.TIME_COLUMN_MASK | TsFileConstant.VALUE_COLUMN_MASK);
     ChunkHeader newChunkHeader =
         new ChunkHeader(
-            chunkWriter.getNumOfPages() > 1
-                ? MetaMarker.CHUNK_HEADER
-                : MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER,
+            newChunkType,
             chunkHeader.getMeasurementID(),
             newChunkData.capacity(),
-            newType,
+            chunkHeader.getDataType(),
             chunkHeader.getCompressionType(),
-            encoding,
-            chunkWriter.getChunkOrdinal());
-    chunkData.flip();
+            chunkHeader.getEncodingType(),
+            -1L);
     return new Chunk(
         newChunkHeader,
         newChunkData,
         deleteIntervalList,
-        chunkWriter.getStatistics(),
-        encryptParam);
+        isTimeChunk
+            ? timeChunkWriter.getStatistics()
+            : isValueChunk ? valueChunkWriter.getStatistics() : chunkWriter.getStatistics(),
+        plaintextEncryptParameter);
+  }
+
+  private EncryptParameter getRewrittenEncryptParameter(boolean encryptRewrittenChunk) {
+    return encryptRewrittenChunk
+        ? encryptParam
+        : new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+  }
+
+  private byte[] decryptPageBody(
+      ByteBuffer source, PageHeader pageHeader, int pageBodySize, int pageIndex)
+      throws IOException {
+    IDecryptor decryptor = IDecryptor.getDecryptor(encryptParam);
+    PageCryptoContext pageCryptoContext =
+        PageCryptoContext.forDecryption(
+            encryptParam,
+            pageHeader.getUncompressedSize(),
+            source.slice().limit(pageBodySize),
+            pageIndex,
+            chunkHeader.getChunkOrdinal());
+    byte[] plaintext;
+    if (source.hasArray()) {
+      plaintext =
+          decryptor.decryptPage(
+              source.array(),
+              source.arrayOffset() + source.position(),
+              pageBodySize,
+              pageCryptoContext);
+    } else {
+      byte[] encryptedPageBody = new byte[pageBodySize];
+      ByteBuffer encryptedPage = source.slice();
+      encryptedPage.limit(pageBodySize);
+      encryptedPage.get(encryptedPageBody);
+      plaintext = decryptor.decryptPage(encryptedPageBody, 0, pageBodySize, pageCryptoContext);
+    }
+    source.position(source.position() + pageBodySize);
+    return plaintext;
   }
 
   public boolean isSinglePageChunk() {
