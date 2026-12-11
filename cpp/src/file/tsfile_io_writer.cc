@@ -111,6 +111,8 @@ void TsFileIOWriter::destroy() {
     use_prev_alloc_cgm_ = false;
     is_aligned_ = false;
     file_base_offset_ = 0;
+    footer_rollback_failed_ = false;
+    write_stream_consumer_.reset();
     tsfile_properties_.clear();
     destroyed_ = true;
 
@@ -315,6 +317,9 @@ int TsFileIOWriter::end_flush_chunk_group(bool is_aligned) {
 
 int TsFileIOWriter::end_file() {
     int ret = E_OK;
+    if (footer_rollback_failed_) {
+        return E_DATA_INCONSISTENCY;
+    }
     if (file_ == nullptr || !file_->is_opened()) {
         return E_OK;
     }
@@ -660,9 +665,21 @@ int32_t TsFileIOWriter::get_path_count(
 }
 
 int TsFileIOWriter::write_file_footer() {
-    int ret = E_OK;
-    if (RET_FAIL(write_buf(MAGIC_STRING_TSFILE, MAGIC_STRING_TSFILE_LEN))) {
-    } else if (RET_FAIL(flush_stream_to_file())) {
+    int ret = write_buf(MAGIC_STRING_TSFILE, MAGIC_STRING_TSFILE_LEN);
+    if (ret == E_OK) {
+        // file_base_offset_ stays at the end of the chunk data until the
+        // entire footer is flushed. Even the rejected write may have put
+        // some bytes on the sink.
+        ret = flush_stream_to_file();
+        if (ret != E_OK) {
+            footer_rollback_failed_ =
+                file_->truncate(file_base_offset_) != E_OK ||
+                file_->seek_to_end() != E_OK;
+        }
+    }
+    if (ret != E_OK) {
+        write_stream_.reset();
+        write_stream_consumer_.reset();
     }
     return ret;
 }
@@ -943,6 +960,9 @@ int TsFileIOWriter::restore_recovered_file_position(int64_t recovered_size) {
  * when finish flushing stream to file, reclaim memory used by stream
  */
 int TsFileIOWriter::flush_stream_to_file() {
+    if (footer_rollback_failed_) {
+        return E_DATA_INCONSISTENCY;
+    }
     int ret = E_OK;
     while (true) {
         ByteStream::Buffer b =

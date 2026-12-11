@@ -73,6 +73,52 @@ std::unique_ptr<RandomAccessReadFile> as_read_file(
         sink.release_data(), "memory://written.tsfile"));
 }
 
+class FailingFooterSink : public MemoryRandomAccessWriteFile {
+   public:
+    enum class RollbackFailure { None, Truncate, Seek };
+
+    explicit FailingFooterSink(uint32_t partial_bytes,
+                               RollbackFailure failure = RollbackFailure::None)
+        : partial_bytes_(partial_bytes), failure_(failure) {}
+
+    int write(const char* buf, uint32_t len) override {
+        // Only the footer is large enough to contain full stream pages.
+        if (len == TsFileIOWriter::WRITE_STREAM_PAGE_SIZE &&
+            ++full_pages_ == 2) {
+            int ret = MemoryRandomAccessWriteFile::write(buf, partial_bytes_);
+            return ret == E_OK ? E_FILE_WRITE_ERR : ret;
+        }
+        return MemoryRandomAccessWriteFile::write(buf, len);
+    }
+
+    int truncate(int64_t size) override {
+        return failure_ == RollbackFailure::Truncate
+                   ? E_FILE_WRITE_ERR
+                   : MemoryRandomAccessWriteFile::truncate(size);
+    }
+
+    int seek_to_end() override {
+        return failure_ == RollbackFailure::Seek
+                   ? E_FILE_WRITE_ERR
+                   : MemoryRandomAccessWriteFile::seek_to_end();
+    }
+
+   private:
+    uint32_t partial_bytes_;
+    RollbackFailure failure_;
+    int full_pages_ = 0;
+};
+
+void prepare_large_footer(TsFileTableWriter& writer) {
+    ASSERT_EQ(writer.get_error(), E_OK);
+    std::vector<uint8_t> property(2 * TsFileIOWriter::WRITE_STREAM_PAGE_SIZE,
+                                  0xa5);
+    ASSERT_EQ(writer.add_tsfile_property("payload", property), E_OK);
+    Tablet tablet = make_tablet(1);
+    ASSERT_EQ(writer.write_table(tablet), E_OK);
+    ASSERT_EQ(writer.flush(), E_OK);
+}
+
 }  // namespace
 
 class WriteSinkEndToEndTest : public ::testing::Test {
@@ -80,6 +126,51 @@ class WriteSinkEndToEndTest : public ::testing::Test {
     void SetUp() override { libtsfile_init(); }
     void TearDown() override { libtsfile_destroy(); }
 };
+
+TEST_F(WriteSinkEndToEndTest, RetryCloseAfterMultiPageFooterWriteFailure) {
+    TableSchema schema = make_table_schema();
+    for (uint32_t partial_bytes : {0u, 17u}) {
+        SCOPED_TRACE(partial_bytes);
+        FailingFooterSink sink(partial_bytes);
+        MemoryRandomAccessWriteFile reference_sink;
+        TsFileTableWriter writer(&sink, &schema);
+        TsFileTableWriter reference(&reference_sink, &schema);
+        ASSERT_NO_FATAL_FAILURE(prepare_large_footer(writer));
+        ASSERT_NO_FATAL_FAILURE(prepare_large_footer(reference));
+
+        ASSERT_EQ(writer.close(), E_FILE_WRITE_ERR);
+        if (partial_bytes > 0) {
+            Tablet next = make_tablet(1);
+            next.add_timestamp(0, kTimestampBase + 1);
+            ASSERT_EQ(writer.write_table(next), E_OK);
+            ASSERT_EQ(reference.write_table(next), E_OK);
+        }
+        ASSERT_EQ(writer.close(), E_OK);
+        ASSERT_EQ(reference.close(), E_OK);
+        EXPECT_EQ(sink.data(), reference_sink.data());
+    }
+}
+
+TEST_F(WriteSinkEndToEndTest, RetryCloseFailsWhenFooterRollbackFails) {
+    TableSchema schema = make_table_schema();
+    using Failure = FailingFooterSink::RollbackFailure;
+    for (auto failure : {Failure::Truncate, Failure::Seek}) {
+        SCOPED_TRACE(static_cast<int>(failure));
+        FailingFooterSink sink(17, failure);
+        TsFileTableWriter writer(&sink, &schema);
+        ASSERT_NO_FATAL_FAILURE(prepare_large_footer(writer));
+
+        ASSERT_EQ(writer.close(), E_FILE_WRITE_ERR);
+        const auto bytes_after_failure = sink.data();
+        EXPECT_EQ(writer.close(), E_DATA_INCONSISTENCY);
+        Tablet next = make_tablet(1);
+        ASSERT_EQ(next.add_timestamp(0, kTimestampBase + 1), E_OK);
+        EXPECT_EQ(writer.write_table(next), E_DATA_INCONSISTENCY);
+        EXPECT_EQ(writer.flush(), E_DATA_INCONSISTENCY);
+        EXPECT_EQ(writer.close(), E_DATA_INCONSISTENCY);
+        EXPECT_EQ(sink.data(), bytes_after_failure);
+    }
+}
 
 TEST_F(WriteSinkEndToEndTest, TableModelRoundTrip) {
     const int kRows = 200;
