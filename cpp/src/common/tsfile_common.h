@@ -200,9 +200,11 @@ struct ChunkHeader {
 #ifndef NDEBUG
     friend std::ostream& operator<<(std::ostream& os, const ChunkHeader& h) {
         os << "{measurement_name=" << h.measurement_name_
-           << ", data_size=" << h.data_size_ << ", data_type=" << h.data_type_
-           << ", compression_type=" << h.compression_type_
-           << ", encoding_type=" << h.encoding_type_
+           << ", data_size=" << h.data_size_
+           << ", data_type=" << static_cast<unsigned int>(h.data_type_)
+           << ", compression_type="
+           << static_cast<unsigned int>(h.compression_type_)
+           << ", encoding_type=" << static_cast<unsigned int>(h.encoding_type_)
            << ", num_of_pages=" << h.num_of_pages_
            << ", serialized_size=" << h.serialized_size_
            << ", chunk_type=" << (int)h.chunk_type_ << "}";
@@ -320,7 +322,7 @@ struct ChunkMeta {
 #ifndef NDEBUG
     friend std::ostream& operator<<(std::ostream& os, const ChunkMeta& cm) {
         os << "{measurement_name=" << cm.measurement_name_
-           << ", data_type=" << cm.data_type_
+           << ", data_type=" << static_cast<unsigned int>(cm.data_type_)
            << ", offset_of_chunk_header=" << cm.offset_of_chunk_header_
            << ", mask=" << ((int)cm.mask_);
         if (cm.statistic_ == nullptr) {
@@ -341,7 +343,7 @@ struct ChunkGroupMeta {
         : chunk_meta_list_(pa_ptr) {}
 
     FORCE_INLINE int init(std::shared_ptr<IDeviceID> device_id) {
-        device_id_ = device_id;
+        device_id_ = std::move(device_id);
         return 0;
     }
     FORCE_INLINE int push(ChunkMeta* cm) {
@@ -1196,7 +1198,7 @@ struct MetaIndexNode {
 
     FORCE_INLINE bool is_empty() const { return children_.size() == 0; }
 
-    FORCE_INLINE int push_entry(std::shared_ptr<IMetaIndexEntry> entry) {
+    FORCE_INLINE int push_entry(const std::shared_ptr<IMetaIndexEntry>& entry) {
 #if DEBUG_SE
         std::cout << "MetaIndexNode.push_entry(" << *entry << ")" << std::endl;
 #endif

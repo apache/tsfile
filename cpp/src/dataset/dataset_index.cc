@@ -957,7 +957,11 @@ DatasetIndexStatus MappedDatasetIndex::find_device_id(
         return DatasetIndexStatus::NOT_FOUND;
     }
     DatasetIndexSectionView view;
-    section(DatasetIndexSectionType::DEVICE_NAME_INDEX, view);
+    if (section(DatasetIndexSectionType::DEVICE_NAME_INDEX, view) !=
+            DatasetIndexStatus::OK ||
+        view.data == nullptr) {
+        return DatasetIndexStatus::NOT_FOUND;
+    }
     const DeviceNameIndexRecord* records =
         reinterpret_cast<const DeviceNameIndexRecord*>(view.data);
     const uint64_t hash = dataset_index_name_hash(name.data(), name.size());
@@ -990,7 +994,11 @@ DatasetIndexStatus MappedDatasetIndex::find_column_id(
         return DatasetIndexStatus::NOT_FOUND;
     }
     DatasetIndexSectionView view;
-    section(DatasetIndexSectionType::COLUMN_NAME_INDEX, view);
+    if (section(DatasetIndexSectionType::COLUMN_NAME_INDEX, view) !=
+            DatasetIndexStatus::OK ||
+        view.data == nullptr) {
+        return DatasetIndexStatus::NOT_FOUND;
+    }
     const ColumnNameIndexRecord* records =
         reinterpret_cast<const ColumnNameIndexRecord*>(view.data);
     const uint64_t hash = dataset_index_name_hash(name.data(), name.size());
@@ -1023,7 +1031,11 @@ DatasetIndexStatus MappedDatasetIndex::find_series_id(
         return DatasetIndexStatus::NOT_FOUND;
     }
     DatasetIndexSectionView view;
-    section(DatasetIndexSectionType::LOGICAL_SERIES, view);
+    if (section(DatasetIndexSectionType::LOGICAL_SERIES, view) !=
+            DatasetIndexStatus::OK ||
+        view.data == nullptr) {
+        return DatasetIndexStatus::NOT_FOUND;
+    }
     const LogicalSeriesRecord* records =
         reinterpret_cast<const LogicalSeriesRecord*>(view.data);
     uint32_t low = device->first_series_id;

@@ -80,7 +80,9 @@ inline int read_chunk_header(ReadFileT* read_file, int64_t offset,
         std::min<int64_t>(std::min(remaining, name_end + 8), max_read));
     char* resized = static_cast<char*>(common::mem_realloc(buf.get(), target));
     if (resized == nullptr) return common::E_OOM;
-    buf.release();  // realloc consumed the old allocation.
+    // realloc consumed the old allocation.
+    // NOLINTNEXTLINE(bugprone-unused-return-value)
+    (void)buf.release();
     buf.reset(resized);
     buf_size = target;
     int32_t extra = 0;

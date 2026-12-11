@@ -34,8 +34,8 @@ class TableResultSet : public ResultSet {
                             std::vector<common::TSDataType> data_types,
                             int return_mode = RETURN_ROW)
         : tsblock_reader_(std::move(tsblock_reader)),
-          column_names_(column_names),
-          data_types_(data_types),
+          column_names_(std::move(column_names)),
+          data_types_(std::move(data_types)),
           return_mode_(return_mode) {
         init();
     }

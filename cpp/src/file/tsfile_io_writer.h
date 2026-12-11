@@ -159,13 +159,13 @@ class TsFileIOWriter {
                                        std::shared_ptr<MetaIndexNode>& ret_node,
                                        MetaIndexNodeType node_type);
     int add_cur_index_node_to_queue(
-        std::shared_ptr<MetaIndexNode> node,
+        const std::shared_ptr<MetaIndexNode>& node,
         common::SimpleList<std::shared_ptr<MetaIndexNode>>* queue) const;
     int alloc_meta_index_node_queue(
         FileIndexWritingMemManager& wmm,
         common::SimpleList<std::shared_ptr<MetaIndexNode>>*& queue);
     int add_device_node(DeviceNodeMap& device_map,
-                        std::shared_ptr<IDeviceID> device_id,
+                        const std::shared_ptr<IDeviceID>& device_id,
                         common::SimpleList<std::shared_ptr<MetaIndexNode>>*
                             measurement_index_node_queue,
                         FileIndexWritingMemManager& wmm);

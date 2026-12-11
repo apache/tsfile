@@ -35,7 +35,9 @@ namespace storage {
 class LocalRandomAccessReadFile : public RandomAccessReadFile {
    public:
     LocalRandomAccessReadFile();
-    ~LocalRandomAccessReadFile() override { destroy(); }
+    ~LocalRandomAccessReadFile() override {
+        LocalRandomAccessReadFile::close();
+    }
     LocalRandomAccessReadFile(const LocalRandomAccessReadFile&) = delete;
     LocalRandomAccessReadFile& operator=(const LocalRandomAccessReadFile&) =
         delete;

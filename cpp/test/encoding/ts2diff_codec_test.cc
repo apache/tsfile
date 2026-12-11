@@ -1359,6 +1359,32 @@ TEST_F(FloatDoubleTS2DIFFCodecTest, ScalarReadRejectsTruncatedFixedFields) {
     EXPECT_EQ(decoder.read_float(value, dec), common::E_PARTIAL_READ);
 }
 
+TEST_F(TS2DIFFCodecTest, ScalarReadClearsValueOnIncompleteNextBlock) {
+    common::ByteStream ints(128, common::MOD_TS2DIFF_OBJ);
+    common::ByteStream longs(128, common::MOD_TS2DIFF_OBJ);
+    for (int value : {1, 2, 5}) {
+        ASSERT_EQ(encoder_int_->encode(int32_t{value}, ints), common::E_OK);
+        ASSERT_EQ(encoder_long_->encode(int64_t{value}, longs), common::E_OK);
+    }
+    ASSERT_EQ(encoder_int_->flush(ints), common::E_OK);
+    ASSERT_EQ(encoder_long_->flush(longs), common::E_OK);
+    // A partial next header follows a valid block with a nonzero final delta.
+    ASSERT_EQ(ints.write_buf("x", 1), common::E_OK);
+    ASSERT_EQ(longs.write_buf("x", 1), common::E_OK);
+    int32_t i = 0;
+    int64_t l = 0;
+    for (int expected : {1, 2, 5}) {
+        ASSERT_EQ(decoder_int_->read_int32(i, ints), common::E_OK);
+        ASSERT_EQ(decoder_long_->read_int64(l, longs), common::E_OK);
+        EXPECT_EQ(i, expected);
+        EXPECT_EQ(l, expected);
+    }
+    EXPECT_EQ(decoder_int_->read_int32(i, ints), common::E_PARTIAL_READ);
+    EXPECT_EQ(decoder_long_->read_int64(l, longs), common::E_PARTIAL_READ);
+    EXPECT_EQ(i, 0);
+    EXPECT_EQ(l, 0);
+}
+
 // A page whose trailing block header is truncated mid-field: the skip
 // paths must reject it via the grouped header-read check instead of
 // acting on stale stack values.

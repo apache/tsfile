@@ -109,7 +109,7 @@ class SingleDeviceTsBlockReader : public TsBlockReader {
    public:
     explicit SingleDeviceTsBlockReader(TsFileIOReader* tsfile_io_reader)
         : tsfile_io_reader_(tsfile_io_reader) {}
-    ~SingleDeviceTsBlockReader() { close(); }
+    ~SingleDeviceTsBlockReader() { SingleDeviceTsBlockReader::close(); }
     int has_next(bool& has_next) override;
     int next(common::TsBlock*& ret_block) override;
     int init(DeviceQueryTask* device_query_task, uint32_t block_size,
@@ -317,7 +317,7 @@ class IdColumnContext {
     explicit IdColumnContext(const std::vector<int32_t>& pos_in_result,
                              int32_t pos_in_device_id)
         : pos_in_result_(pos_in_result), pos_in_device_id_(pos_in_device_id) {}
-    const std::vector<int32_t> pos_in_result_;
+    std::vector<int32_t> pos_in_result_;
     const int32_t pos_in_device_id_;
 };
 }  // namespace storage

@@ -175,7 +175,7 @@ class TsFileIOReader {
 
     int load_measurement_index_entry(
         const std::string& measurement_name,
-        std::shared_ptr<MetaIndexNode> top_node,
+        const std::shared_ptr<MetaIndexNode>& top_node,
         std::shared_ptr<IMetaIndexEntry>& ret_measurement_index_entry,
         int64_t& ret_end_offset, common::PageArena& result_pa);
 
@@ -184,10 +184,11 @@ class TsFileIOReader {
         std::vector<std::pair<std::shared_ptr<IMetaIndexEntry>, int64_t>>&
             ret_measurement_index_entry);
 
-    bool is_aligned_device(std::shared_ptr<MetaIndexNode> measurement_node);
+    bool is_aligned_device(
+        const std::shared_ptr<MetaIndexNode>& measurement_node);
 
     int get_time_column_metadata(
-        std::shared_ptr<MetaIndexNode> measurement_node,
+        const std::shared_ptr<MetaIndexNode>& measurement_node,
         TimeseriesIndex*& ret_timeseries_index, common::PageArena& pa);
 
     int do_load_timeseries_index(const std::string& measurement_name_str,
@@ -210,18 +211,18 @@ class TsFileIOReader {
         int64_t start_offset, int64_t end_offset, common::PageArena& pa,
         std::vector<ITimeseriesIndex*>& ts_indexs);
 
-    int load_timeseries_index_for_ssi(std::shared_ptr<IDeviceID> device_id,
-                                      const std::string& measurement_name,
-                                      TsFileSeriesScanIterator*& ssi);
+    int load_timeseries_index_for_ssi(
+        const std::shared_ptr<IDeviceID>& device_id,
+        const std::string& measurement_name, TsFileSeriesScanIterator*& ssi);
 
-    int search_from_leaf_node(std::shared_ptr<IComparable> target_name,
-                              std::shared_ptr<MetaIndexNode> index_node,
+    int search_from_leaf_node(const std::shared_ptr<IComparable>& target_name,
+                              const std::shared_ptr<MetaIndexNode>& index_node,
                               std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
                               int64_t& ret_end_offset);
 
     int search_from_internal_node(
-        std::shared_ptr<IComparable> target_name, bool is_device,
-        std::shared_ptr<MetaIndexNode> index_node,
+        const std::shared_ptr<IComparable>& target_name, bool is_device,
+        const std::shared_ptr<MetaIndexNode>& index_node,
         std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
         int64_t& ret_end_offset, common::PageArena* result_pa = nullptr);
 
@@ -237,7 +238,7 @@ class TsFileIOReader {
     // outlive index_node_entry_list. Callers pass the same arena they later
     // hand to do_load_all_timeseries_index().
     int get_all_leaf(
-        std::shared_ptr<MetaIndexNode> index_node,
+        const std::shared_ptr<MetaIndexNode>& index_node,
         std::vector<std::pair<std::shared_ptr<IMetaIndexEntry>, int64_t>>&
             index_node_entry_list,
         common::PageArena& pa);
@@ -329,7 +330,7 @@ class TsFileIOReader {
     // failure (E_DEVICE_NOT_EXIST when the device is absent, the propagated
     // error otherwise).  Copying into out keeps the caller safe from rehash /
     // concurrent eviction of the cache map.
-    int get_cached_device_node(std::shared_ptr<IDeviceID> device_id,
+    int get_cached_device_node(const std::shared_ptr<IDeviceID>& device_id,
                                common::PageArena& pa, CachedDeviceNode& out);
 
 #ifdef ENABLE_TEST

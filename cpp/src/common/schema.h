@@ -274,7 +274,7 @@ class TableSchema {
           max_level_(other.max_level_),
           updatable_(other.updatable_) {}
 
-    TableSchema(const TableSchema& other) noexcept
+    TableSchema(const TableSchema& other)
         : table_name_(other.table_name_),
           column_categories_(other.column_categories_),
           updatable_(false) {
@@ -443,6 +443,7 @@ class TableSchema {
 
     std::vector<common::TSDataType> get_data_types() const {
         std::vector<common::TSDataType> ret;
+        ret.reserve(column_schemas_.size());
         for (const auto& measurement_schema : column_schemas_) {
             ret.emplace_back(measurement_schema->data_type_);
         }

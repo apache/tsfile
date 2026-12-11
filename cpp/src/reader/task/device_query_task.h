@@ -30,11 +30,11 @@ class DeviceQueryTask {
                     std::shared_ptr<ColumnMapping> column_mapping,
                     MetaIndexNode* index_root,
                     std::shared_ptr<TableSchema> table_schema)
-        : device_id_(device_id),
-          column_names_(column_names),
-          column_mapping_(column_mapping),
+        : device_id_(std::move(device_id)),
+          column_names_(std::move(column_names)),
+          column_mapping_(std::move(column_mapping)),
           index_root_(index_root),
-          table_schema_(table_schema) {}
+          table_schema_(std::move(table_schema)) {}
     ~DeviceQueryTask();
 
     static DeviceQueryTask* create_device_query_task(

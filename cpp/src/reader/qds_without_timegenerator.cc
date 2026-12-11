@@ -128,7 +128,6 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
             ret == E_NOT_EXIST) {
             // Java-aligned: silently skip paths whose device or measurement
             // doesn't exist in this file.
-            ret = E_OK;
             continue;
         }
         if (ret == E_NO_MORE_DATA) {
@@ -145,7 +144,6 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
             valid_paths.push_back(paths[i]);
             column_names.push_back(paths[i].full_path_);
             ssi_data_types.push_back(empty_series_type);
-            ret = E_OK;
             continue;
         }
         if (ret != E_OK) {

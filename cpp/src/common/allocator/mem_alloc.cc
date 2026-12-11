@@ -223,17 +223,16 @@ void ModStat::print_stat() {
         }
     }
 
-    std::cout << "=== Memory Statistics ===" << std::endl;
+    std::cout << "=== Memory Statistics ===" << '\n';
     for (int i = 0; i < count; i++) {
         std::cout << "  " << entries[i].name << ": " << entries[i].val
-                  << " bytes" << std::endl;
+                  << " bytes" << '\n';
     }
     double kb = total / 1024.0;
     double mb = kb / 1024.0;
     std::cout << " TOTAL: " << total << " bytes / " << std::fixed
-              << std::setprecision(2) << kb << " KB / " << mb << " MB"
-              << std::endl;
-    std::cout << "=========================" << std::endl;
+              << std::setprecision(2) << kb << " KB / " << mb << " MB" << '\n';
+    std::cout << "=========================" << '\n';
 }
 
 BaseAllocator g_base_allocator;

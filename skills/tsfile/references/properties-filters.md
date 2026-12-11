@@ -54,8 +54,8 @@ values. Both conditions must hold. Pass the time range separately.
   `betweenAnd`, `notBetweenAnd`, `regExp`, `notRegExp`, `like`, `notLike`, plus
   `and`, `or`, and `not`. Pass the result to the five-argument
   `ITsFileReader.query(..., Filter tagFilter)` overload.
-- Python `query_table` and `query_table_by_row` accept `tag_filter` and
-  `field_filter` as expressions. Use `col("device") == "dev_a"` or the
+- Python `query_table` and `query_table_by_row` take a list of column names.
+  Pass `tag_filter` and `field_filter` as expressions. Use `col("device") == "dev_a"` or the
   equivalent `tag_eq("device", "dev_a")`. All existing `tag_*` helpers remain
   available. Combine comparisons with `&`, `|` and `~` and parenthesize each
   comparison. Use `is_null()`, `is_not_null()`, `between(lo, hi)` and

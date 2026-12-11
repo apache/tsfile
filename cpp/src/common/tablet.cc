@@ -135,7 +135,7 @@ void Tablet::destroy() {
 
     if (value_matrix_ != nullptr) {
         for (size_t c = 0; c < schema_vec_->size(); c++) {
-            const MeasurementSchema& schema = schema_vec_->at(c);
+            const MeasurementSchema& schema = (*schema_vec_)[c];
             switch (schema.data_type_) {
                 case DATE:
                 case INT32:
@@ -490,16 +490,15 @@ int Tablet::add_value(uint32_t row_index, uint32_t schema_index, std::tm val) {
     if (err_code_ != E_OK) {
         return err_code_;
     }
-    int ret = common::E_OK;
     if (UNLIKELY(schema_index >= schema_vec_->size())) {
-        ASSERT(false);
-        ret = common::E_OUT_OF_RANGE;
+        return common::E_OUT_OF_RANGE;
     }
     int32_t date_int;
-    if (RET_SUCC(common::DateConverter::date_to_int(val, date_int))) {
-        ret = process_val(row_index, schema_index, date_int);
+    int ret = common::DateConverter::date_to_int(val, date_int);
+    if (ret != common::E_OK) {
+        return ret;
     }
-    return ret;
+    return process_val(row_index, schema_index, date_int);
 }
 
 template <>
@@ -531,8 +530,10 @@ int Tablet::add_value(uint32_t row_index, const std::string& measurement_name,
 }
 
 template <>
-int Tablet::add_value(uint32_t row_index, const std::string& measurement_name,
-                      std::string val) {
+int Tablet::add_value(
+    uint32_t row_index, const std::string& measurement_name,
+    // Signature must match the primary template (T val).
+    std::string val) {  // NOLINT(performance-unnecessary-value-param)
     return add_value(row_index, measurement_name, String(val));
 }
 
