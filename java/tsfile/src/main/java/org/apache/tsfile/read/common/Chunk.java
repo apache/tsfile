@@ -390,7 +390,8 @@ public class Chunk implements AutoCloseable {
                 newType.castFromSingleValue(chunkHeader.getDataType(), point.getValue().getValue());
             long timestamp = point.getTimestamp();
             if (convertedValue == null) {
-              throw new IOException(Messages.format("error.read.chunk_non_aligned_null", timestamp));
+              throw new IOException(
+                  Messages.format("error.read.chunk_non_aligned_null", timestamp));
             }
             Type.fromTsDataType(newType).write(chunkWriter, timestamp, convertedValue);
           }
@@ -446,9 +447,7 @@ public class Chunk implements AutoCloseable {
             chunkHeader.getCompressionType());
     EncryptParameter plaintextEncryptParameter = getRewrittenEncryptParameter(false);
     ChunkWriterImpl chunkWriter =
-        isTimeChunk || isValueChunk
-            ? null
-            : new ChunkWriterImpl(schema, plaintextEncryptParameter);
+        isTimeChunk || isValueChunk ? null : new ChunkWriterImpl(schema, plaintextEncryptParameter);
     ValueChunkWriter valueChunkWriter =
         isValueChunk
             ? new ValueChunkWriter(

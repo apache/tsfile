@@ -30,7 +30,7 @@ import org.apache.tsfile.i18n.Messages;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
-class PageBodyEncoder {
+public final class PageBodyEncoder {
 
   private PageBodyEncoder() {}
 
@@ -80,6 +80,47 @@ class PageBodyEncoder {
       return ByteBuffer.wrap(plaintext, plaintextOffset, compressedSize);
     } else {
       encryptedPageBody = encryptor.encrypt(plaintext, plaintextOffset, compressedSize);
+    }
+    return ByteBuffer.wrap(encryptedPageBody);
+  }
+
+  /**
+   * Encrypts a compressed but unencrypted page body for a target page-AEAD context. Unlike {@link
+   * #encode}, this method does not compress the input.
+   */
+  public static ByteBuffer encryptPageBody(
+      ByteBuffer compressedPlaintextPageBody,
+      int uncompressedSize,
+      EncryptParameter targetEncryptParameter,
+      int targetPageIndex,
+      long targetChunkOrdinal) {
+    int compressedPlaintextSize = compressedPlaintextPageBody.remaining();
+    byte[] plaintext;
+    int offset = 0;
+    if (compressedPlaintextPageBody.hasArray()) {
+      plaintext = compressedPlaintextPageBody.array();
+      offset = compressedPlaintextPageBody.arrayOffset() + compressedPlaintextPageBody.position();
+    } else {
+      plaintext = new byte[compressedPlaintextSize];
+      compressedPlaintextPageBody.duplicate().get(plaintext);
+    }
+
+    PageCryptoContext pageCryptoContext =
+        PageCryptoContext.forEncryption(
+            targetEncryptParameter,
+            uncompressedSize,
+            compressedPlaintextSize,
+            targetPageIndex,
+            targetChunkOrdinal);
+    byte[] encryptedPageBody =
+        IEncryptor.getEncryptor(targetEncryptParameter)
+            .encryptPage(plaintext, offset, compressedPlaintextSize, pageCryptoContext);
+    if (encryptedPageBody.length != pageCryptoContext.getEncryptedPageBodySize()) {
+      throw new EncryptException(
+          Messages.format(
+              "error.encrypt.page_output_size_mismatch",
+              pageCryptoContext.getEncryptedPageBodySize(),
+              encryptedPageBody.length));
     }
     return ByteBuffer.wrap(encryptedPageBody);
   }
