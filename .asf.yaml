@@ -46,7 +46,7 @@ github:
 
 notifications:
   commits: commits@tsfile.apache.org
-  issues: dev@tsfile.apache.org
+  issues: notifications@tsfile.apache.org
   discussions: dev@tsfile.apache.org
   pullrequests_status: notifications@tsfile.apache.org
   pullrequests_comment: notifications@tsfile.apache.org
