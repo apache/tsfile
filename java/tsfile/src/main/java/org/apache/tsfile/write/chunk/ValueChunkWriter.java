@@ -68,8 +68,6 @@ public class ValueChunkWriter {
 
   private int numOfPages;
 
-  private long pageDataSize;
-
   /** write data into current page */
   private ValuePageWriter pageWriter;
 
@@ -98,14 +96,25 @@ public class ValueChunkWriter {
       TSDataType dataType,
       TSEncoding encodingType,
       Encoder valueEncoder) {
-    this(
-        measurementId,
-        compressionType,
-        dataType,
-        encodingType,
-        valueEncoder,
-        EncryptUtils.getEncryptParameter(),
-        0);
+    this.measurementId = measurementId;
+    this.encodingType = encodingType;
+    this.dataType = dataType;
+    this.compressionType = compressionType;
+    this.encryptParam = EncryptUtils.getEncryptParameter();
+    this.chunkOrdinal = nextChunkOrdinal();
+    this.pageBuffer = new PublicBAOS();
+    this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
+    this.maxNumberOfPointsInPage =
+        TSFileDescriptor.getInstance().getConfig().getMaxNumberOfPointsInPage();
+    this.valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
+
+    // init statistics for this chunk and page
+    this.statistics = Statistics.getStatsByType(dataType);
+
+    this.pageWriter =
+        new ValuePageWriter(
+            valueEncoder, ICompressor.getCompressor(compressionType), dataType, this.encryptParam);
+    this.pageWriter.setChunkOrdinal(chunkOrdinal);
   }
 
   public ValueChunkWriter(
@@ -115,17 +124,6 @@ public class ValueChunkWriter {
       TSEncoding encodingType,
       Encoder valueEncoder,
       EncryptParameter encryptParam) {
-    this(measurementId, compressionType, dataType, encodingType, valueEncoder, encryptParam, 0);
-  }
-
-  public ValueChunkWriter(
-      String measurementId,
-      CompressionType compressionType,
-      TSDataType dataType,
-      TSEncoding encodingType,
-      Encoder valueEncoder,
-      EncryptParameter encryptParam,
-      int valueOutInitialCapacity) {
     this.measurementId = measurementId;
     this.encodingType = encodingType;
     this.dataType = dataType;
@@ -142,18 +140,8 @@ public class ValueChunkWriter {
     this.statistics = Statistics.getStatsByType(dataType);
 
     this.pageWriter =
-        valueOutInitialCapacity > 0
-            ? new ValuePageWriter(
-                valueEncoder,
-                ICompressor.getCompressor(compressionType),
-                dataType,
-                this.encryptParam,
-                valueOutInitialCapacity)
-            : new ValuePageWriter(
-                valueEncoder,
-                ICompressor.getCompressor(compressionType),
-                dataType,
-                this.encryptParam);
+        new ValuePageWriter(
+            valueEncoder, ICompressor.getCompressor(compressionType), dataType, this.encryptParam);
     this.pageWriter.setChunkOrdinal(chunkOrdinal);
   }
 
@@ -252,7 +240,6 @@ public class ValueChunkWriter {
       } else {
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
       }
-      pageDataSize += pageWriter.getLastPageDataSize();
 
       // update statistics of this chunk
       numOfPages++;
@@ -320,7 +307,6 @@ public class ValueChunkWriter {
     }
     numOfPages++;
     // write page content to temp PBAOS
-    pageDataSize += data.remaining();
     try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
       channel.write(data);
     } catch (IOException e) {
@@ -340,7 +326,6 @@ public class ValueChunkWriter {
 
     // reinit this chunk writer
     pageBuffer.reset();
-    pageDataSize = 0;
     numOfPages = 0;
     sizeWithoutStatistic = 0;
     firstPageStatistics = null;
@@ -487,7 +472,7 @@ public class ValueChunkWriter {
     long dataOffset = writer.getPos();
 
     // write all pages of this column
-    writer.writeBytesToStream(pageBuffer, pageDataSize);
+    writer.writeBytesToStream(pageBuffer);
 
     int dataSize = (int) (writer.getPos() - dataOffset);
     if (dataSize != pageBuffer.size()) {

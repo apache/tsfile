@@ -22,12 +22,8 @@ import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encoding.encoder.PlainEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.MetaMarker;
-import org.apache.tsfile.file.header.ChunkHeader;
-import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
-import org.apache.tsfile.file.metadata.statistics.Statistics;
-import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
@@ -39,73 +35,10 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class ValueChunkWriterTest {
 
-  // An explicit page-data byte count excludes page framing and chunk-group headers.
-  @Test
-  public void testWriterCountsSerializedPageDataBytes() throws IOException {
-    TestTsFileOutput output = new TestTsFileOutput();
-    try (TsFileIOWriter writer = new TsFileIOWriter(output, true)) {
-      writer.startChunkGroup(IDeviceID.Factory.DEFAULT_FACTORY.create("root.sg.d1"));
-      PublicBAOS pageBuffer = new PublicBAOS();
-      pageBuffer.write(new byte[] {1, 2, 3, 4}, 0, 4);
-
-      writer.writeBytesToStream(pageBuffer, 3);
-
-      assertEquals(3, writer.getWrittenPageDataSize());
-      assertTrue(writer.getPos() > pageBuffer.size());
-    }
-  }
-
-  // A chunk copied through writeChunk is excluded from the flush page-data counter.
-  @Test
-  public void testWriterDoesNotCountCopiedChunks() throws IOException {
-    PublicBAOS pageBuffer = new PublicBAOS();
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(4, pageBuffer);
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(3, pageBuffer);
-    pageBuffer.write(new byte[] {1, 2, 3}, 0, 3);
-    Statistics<?> statistics = Statistics.getStatsByType(TSDataType.FLOAT);
-    statistics.update(1, 42.0f);
-    ChunkHeader chunkHeader =
-        new ChunkHeader(
-            "s1",
-            pageBuffer.size(),
-            TSDataType.FLOAT,
-            CompressionType.UNCOMPRESSED,
-            TSEncoding.PLAIN,
-            1);
-    Chunk chunk =
-        new Chunk(chunkHeader, ByteBuffer.wrap(pageBuffer.toByteArray()), null, statistics);
-    TestTsFileOutput output = new TestTsFileOutput();
-
-    try (TsFileIOWriter writer = new TsFileIOWriter(output, true)) {
-      writer.startChunkGroup(IDeviceID.Factory.DEFAULT_FACTORY.create("root.sg.d1"));
-      writer.writeChunk(chunk);
-
-      assertEquals(0, writer.getWrittenPageDataSize());
-    }
-  }
-
-  // Resetting after a failed write truncates its bytes and removes them from the page-data count.
-  @Test
-  public void testWriterResetRestoresPageDataCount() throws IOException {
-    TestTsFileOutput output = new TestTsFileOutput();
-    try (TsFileIOWriter writer = new TsFileIOWriter(output, true)) {
-      writer.mark();
-      PublicBAOS pageBuffer = new PublicBAOS();
-      pageBuffer.write(new byte[] {1, 2, 3, 4}, 0, 4);
-      writer.writeBytesToStream(pageBuffer, 3);
-
-      writer.reset();
-
-      assertEquals(0, writer.getWrittenPageDataSize());
-    }
-  }
-
-  // A single-page value chunk contributes its compressed page body but not its page header.
   @Test
   public void testWrite1() {
     Encoder valueEncoder = new PlainEncoder(TSDataType.FLOAT, 0);
@@ -123,12 +56,6 @@ public class ValueChunkWriterTest {
       TestTsFileOutput testTsFileOutput = new TestTsFileOutput();
       TsFileIOWriter writer = new TsFileIOWriter(testTsFileOutput, true);
       chunkWriter.writeAllPagesOfChunkToTsFile(writer);
-      ByteBuffer serializedPages =
-          ByteBuffer.wrap(
-              chunkWriter.getPageBuffer().getBuf(), 0, chunkWriter.getPageBuffer().size());
-      ReadWriteForEncodingUtils.readUnsignedVarInt(serializedPages);
-      ReadWriteForEncodingUtils.readUnsignedVarInt(serializedPages);
-      assertEquals(serializedPages.remaining(), writer.getWrittenPageDataSize());
       PublicBAOS publicBAOS = testTsFileOutput.publicBAOS;
       ByteBuffer buffer = ByteBuffer.wrap(publicBAOS.getBuf(), 0, publicBAOS.size());
       assertEquals(MetaMarker.ONLY_ONE_PAGE_VALUE_CHUNK_HEADER, ReadWriteIOUtils.readByte(buffer));

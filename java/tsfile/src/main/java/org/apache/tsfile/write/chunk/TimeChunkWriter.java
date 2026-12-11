@@ -64,8 +64,6 @@ public class TimeChunkWriter {
 
   private int numOfPages;
 
-  private long pageDataSize;
-
   /** write data into current page */
   private TimePageWriter pageWriter;
 
@@ -210,7 +208,6 @@ public class TimeChunkWriter {
       } else {
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
       }
-      pageDataSize += pageWriter.getLastPageDataSize();
 
       // update statistics of this chunk
       numOfPages++;
@@ -264,7 +261,6 @@ public class TimeChunkWriter {
     }
     numOfPages++;
     // write page content to temp PBAOS
-    pageDataSize += data.remaining();
     try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
       channel.write(data);
     } catch (IOException e) {
@@ -278,7 +274,6 @@ public class TimeChunkWriter {
 
     // reinit this chunk writer
     pageBuffer.reset();
-    pageDataSize = 0;
     numOfPages = 0;
     sizeWithoutStatistic = 0;
     firstPageStatistics = null;
@@ -357,7 +352,7 @@ public class TimeChunkWriter {
     long dataOffset = writer.getPos();
 
     // write all pages of this column
-    writer.writeBytesToStream(pageBuffer, pageDataSize);
+    writer.writeBytesToStream(pageBuffer);
 
     int dataSize = (int) (writer.getPos() - dataOffset);
     if (dataSize != pageBuffer.size()) {

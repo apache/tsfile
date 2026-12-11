@@ -62,8 +62,6 @@ public class PageWriter {
    */
   private Statistics<? extends Serializable> statistics;
 
-  private int lastPageDataSize;
-
   public PageWriter() {
     this((Encoder) null, null);
   }
@@ -235,7 +233,6 @@ public class PageWriter {
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first, int pageIndex)
       throws IOException {
-    lastPageDataSize = 0;
     if (statistics.getCount() == 0) {
       return 0;
     }
@@ -246,7 +243,6 @@ public class PageWriter {
         PageBodyEncoder.encode(
             pageData, uncompressedSize, compressor, encryptParam, pageIndex, chunkOrdinal);
     int pageBodySize = pageBody.remaining();
-    lastPageDataSize = pageBodySize;
 
     // write the page header to IOWriter
     int sizeWithoutStatistic = 0;
@@ -266,10 +262,6 @@ public class PageWriter {
     pageBuffer.write(pageBody.array(), pageBody.arrayOffset() + pageBody.position(), pageBodySize);
     logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
     return sizeWithoutStatistic;
-  }
-
-  public int getLastPageDataSize() {
-    return lastPageDataSize;
   }
 
   /**
