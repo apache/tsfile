@@ -43,6 +43,7 @@ public class TSEncodingBuilderTest {
         Arrays.stream(TSDataType.values()).collect(Collectors.toSet());
     supportedDataTypes.remove(TSDataType.VECTOR);
     supportedDataTypes.remove(TSDataType.UNKNOWN);
+    supportedDataTypes.remove(TSDataType.VARIANT);
 
     for (TSDataType dataType : supportedDataTypes) {
       for (TSEncoding encoding : TSEncoding.values()) {

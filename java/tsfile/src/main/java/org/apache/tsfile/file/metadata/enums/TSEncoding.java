@@ -22,6 +22,7 @@ package org.apache.tsfile.file.metadata.enums;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
 
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -99,6 +100,7 @@ public enum TSEncoding {
     TYPE_SUPPORTED_ENCODINGS.put(TSDataType.BLOB, blobSet);
 
     TYPE_SUPPORTED_ENCODINGS.put(TSDataType.OBJECT, blobSet);
+    TYPE_SUPPORTED_ENCODINGS.put(TSDataType.VARIANT, Collections.emptySet());
   }
 
   TSEncoding(byte type) {

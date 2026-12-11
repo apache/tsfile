@@ -167,6 +167,7 @@ public class StatisticsTest {
     Collections.addAll(dataTypes, TSDataType.values());
     dataTypes.remove(TSDataType.VECTOR);
     dataTypes.remove(TSDataType.UNKNOWN);
+    dataTypes.remove(TSDataType.VARIANT);
 
     for (TSDataType from : dataTypes) {
       for (TSDataType to : dataTypes) {

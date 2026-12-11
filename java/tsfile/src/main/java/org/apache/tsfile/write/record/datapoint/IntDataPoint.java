@@ -39,7 +39,11 @@ public class IntDataPoint extends DataPoint {
 
   /** constructor of IntDataPoint, the value type will be set automatically. */
   public IntDataPoint(String measurementId, int v) {
-    super(TSDataType.INT32, measurementId);
+    this(measurementId, v, TSDataType.INT32);
+  }
+
+  IntDataPoint(String measurementId, int v, TSDataType type) {
+    super(type, measurementId);
     this.value = v;
   }
 

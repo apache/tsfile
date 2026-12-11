@@ -32,6 +32,7 @@ import org.apache.tsfile.utils.TypeServices;
 import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.record.datapoint.DataPoint;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
+import org.apache.tsfile.write.schema.MeasurementSchema;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 
 import org.slf4j.Logger;
@@ -53,6 +54,7 @@ public class NonAlignedChunkGroupWriterImpl implements IChunkGroupWriter {
   /** Map(measurementID, ChunkWriterImpl). Aligned measurementId is empty. */
   private final Map<String, ChunkWriterImpl> chunkWriters = new LinkedHashMap<>();
 
+  private boolean tableModel;
   private EncryptParameter encryptParam;
 
   // measurementId -> lastTime
@@ -66,6 +68,12 @@ public class NonAlignedChunkGroupWriterImpl implements IChunkGroupWriter {
   public NonAlignedChunkGroupWriterImpl(IDeviceID deviceId, EncryptParameter encryptParam) {
     this.deviceId = deviceId;
     this.encryptParam = encryptParam;
+  }
+
+  public NonAlignedChunkGroupWriterImpl(
+      IDeviceID deviceId, EncryptParameter encryptParam, boolean tableModel) {
+    this(deviceId, encryptParam);
+    this.tableModel = tableModel;
   }
 
   @Override
@@ -116,7 +124,9 @@ public class NonAlignedChunkGroupWriterImpl implements IChunkGroupWriter {
           && tablet.getColumnTypes().get(column) != ColumnCategory.FIELD) {
         continue;
       }
-      String measurementId = timeseries.get(column).getMeasurementName();
+      IMeasurementSchema schema = timeseries.get(column);
+      String measurementId =
+          tableModel ? schema.getMeasurementName().toLowerCase() : schema.getMeasurementName();
       Type type = Type.fromTsDataType(timeseries.get(column).getType());
       ChunkWriterImpl chunkWriter = chunkWriters.get(measurementId);
       BitMap nulls = tablet.getBitMaps() == null ? null : tablet.getBitMaps()[column];
@@ -127,6 +137,18 @@ public class NonAlignedChunkGroupWriterImpl implements IChunkGroupWriter {
       // An empty column must not inspect its value array or invoke a value writer.
       if (firstRow >= endRowIndex) {
         continue;
+      }
+      if (tableModel && chunkWriter == null) {
+        chunkWriter =
+            new ChunkWriterImpl(
+                new MeasurementSchema(
+                    measurementId,
+                    schema.getType(),
+                    schema.getEncodingType(),
+                    schema.getCompressor(),
+                    schema.getProps()),
+                encryptParam);
+        chunkWriters.put(measurementId, chunkWriter);
       }
       TabletWriteContext context =
           new TabletWriteContext(deviceId, measurementId, lastTimeMap.get(measurementId));

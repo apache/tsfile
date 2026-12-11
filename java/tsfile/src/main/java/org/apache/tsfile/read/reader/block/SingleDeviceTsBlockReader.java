@@ -20,6 +20,7 @@
 package org.apache.tsfile.read.reader.block;
 
 import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.AbstractAlignedChunkMetadata;
 import org.apache.tsfile.file.metadata.IChunkMetadata;
 import org.apache.tsfile.i18n.Messages;
@@ -74,8 +75,6 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     this.blockSize = blockSize;
     this.measurementExpression = measurementFilter;
 
-    this.currentBlock =
-        TsBlock.buildTsBlock(task.getColumnNames(), task.getTableSchema(), blockSize);
     this.measureColumnContextMap = new HashMap<>();
     this.idColumnContextMap = new HashMap<>();
 
@@ -86,6 +85,15 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
               task.getColumnMapping().getMeasurementColumns(),
               task.getIndexRoot());
 
+      Map<String, TSDataType> types = Map.of();
+      for (String name : task.getColumnNames()) {
+        if (task.getTableSchema().findColumnSchema(name).getType() == TSDataType.VARIANT) {
+          types = physicalTypes(chunkMetadataLists);
+          break;
+        }
+      }
+      this.currentBlock =
+          TsBlock.buildTsBlock(task.getColumnNames(), task.getTableSchema(), blockSize, types);
       Filter timeFilter = timeExpression == null ? null : timeExpression.toFilter();
       for (List<IChunkMetadata> chunkMetadataList : chunkMetadataLists) {
         constructColumnContext(chunkMetadataList, chunkLoader, timeFilter);
@@ -103,6 +111,38 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     }
   }
 
+  private static Map<String, TSDataType> physicalTypes(List<List<IChunkMetadata>> lists) {
+    Map<String, TSDataType> types = new HashMap<>();
+    for (List<IChunkMetadata> chunks : lists) {
+      if (chunks.isEmpty()) {
+        continue;
+      }
+      IChunkMetadata first = chunks.get(0);
+      if (first instanceof AbstractAlignedChunkMetadata aligned) {
+        for (int i = 0; i < aligned.getValueChunkMetadataList().size(); i++) {
+          IChunkMetadata value = firstValueChunk(chunks, i);
+          if (value != null) {
+            types.put(value.getMeasurementUid(), value.getDataType());
+          }
+        }
+      } else {
+        types.put(first.getMeasurementUid(), first.getDataType());
+      }
+    }
+    return types;
+  }
+
+  private static IChunkMetadata firstValueChunk(List<IChunkMetadata> chunks, int column) {
+    for (IChunkMetadata chunk : chunks) {
+      IChunkMetadata value =
+          ((AbstractAlignedChunkMetadata) chunk).getValueChunkMetadataList().get(column);
+      if (value != null) {
+        return value;
+      }
+    }
+    return null;
+  }
+
   private void constructColumnContext(
       List<IChunkMetadata> chunkMetadataList, IChunkLoader chunkLoader, Filter timeFilter)
       throws IOException {
@@ -118,8 +158,13 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
           final List<String> currentChunkMeasurementNames =
               seriesReader.getCurrentChunkMeasurementNames();
           List<List<Integer>> posInResult = new ArrayList<>();
-          for (String currentChunkMeasurementName : currentChunkMeasurementNames) {
-            posInResult.add(task.getColumnMapping().getColumnPos(currentChunkMeasurementName));
+          for (int i = 0; i < currentChunkMeasurementNames.size(); i++) {
+            String name = currentChunkMeasurementNames.get(i);
+            if (name == null) {
+              IChunkMetadata value = firstValueChunk(chunkMetadataList, i);
+              name = value == null ? null : value.getMeasurementUid();
+            }
+            posInResult.add(task.getColumnMapping().getColumnPos(name));
           }
           measureColumnContextMap.put(
               "",
@@ -268,6 +313,10 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
 
   private static void fillSingleMeasurementColumn(
       Column column, BatchData batchData, Type type, int pos) {
+    int filled = column.getPositionCount();
+    if (filled < pos) {
+      column.setNull(filled, pos);
+    }
     type.setTo(batchData, column, pos);
     column.setPositionCount(pos + 1);
   }

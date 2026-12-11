@@ -19,17 +19,22 @@
 
 package org.apache.tsfile.write.record.datapoint;
 
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.DateUtils;
 import org.apache.tsfile.utils.StringContainer;
 import org.apache.tsfile.write.UnSupportedDataTypeException;
 import org.apache.tsfile.write.chunk.ChunkWriterImpl;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
+import org.apache.tsfile.write.schema.MeasurementSchema;
 
 import java.io.IOException;
 import java.time.LocalDate;
+import java.util.HashMap;
 
 /**
  * This is a abstract class representing a data point. DataPoint consists of a measurement id and a
@@ -45,6 +50,7 @@ public abstract class DataPoint {
   protected final String measurementId;
 
   protected IMeasurementSchema measurementSchema;
+  private IMeasurementSchema boundMeasurementSchema;
 
   /**
    * constructor of DataPoint.
@@ -67,12 +73,36 @@ public abstract class DataPoint {
    */
   public static DataPoint getDataPoint(TSDataType dataType, String measurementId, String value) {
     try {
-      return Type.fromTsDataType(dataType).getDataPoint(measurementId, value);
+      return switch (dataType) {
+        case TIMESTAMP -> new LongDataPoint(measurementId, Long.parseLong(value), dataType);
+        case DATE ->
+            new IntDataPoint(measurementId, DateUtils.parseDateExpressionToInt(value), dataType);
+        case STRING, BLOB, OBJECT ->
+            new StringDataPoint(
+                measurementId, new Binary(value, TSFileConfig.STRING_CHARSET), dataType);
+        default -> Type.fromTsDataType(dataType).getDataPoint(measurementId, value);
+      };
     } catch (Exception e) {
       throw new UnSupportedDataTypeException(
           Messages.format(
               "error.write.datapoint_type_value_mismatch", measurementId, dataType, value));
     }
+  }
+
+  /** Read a non-null value while preserving its concrete table field type. */
+  public static DataPoint fromColumn(String name, TSDataType type, Column column, int row) {
+    return switch (type) {
+      case BOOLEAN -> new BooleanDataPoint(name, column.getBoolean(row));
+      case INT32 -> new IntDataPoint(name, column.getInt(row));
+      case INT64, TIMESTAMP -> new LongDataPoint(name, column.getLong(row), type);
+      case FLOAT -> new FloatDataPoint(name, column.getFloat(row));
+      case DOUBLE -> new DoubleDataPoint(name, column.getDouble(row));
+      case DATE -> new DateDataPoint(name, DateUtils.parseIntToLocalDate(column.getInt(row)));
+      case TEXT, STRING, BLOB, OBJECT -> new StringDataPoint(name, column.getBinary(row), type);
+      default ->
+          throw new UnSupportedDataTypeException(
+              Messages.format("error.read.record_field_type", name, row, type));
+    };
   }
 
   /**
@@ -137,10 +167,27 @@ public abstract class DataPoint {
   }
 
   public IMeasurementSchema getMeasurementSchema() {
+    if (boundMeasurementSchema != null) {
+      IMeasurementSchema bound = boundMeasurementSchema;
+      setMeasurementSchema(
+          new MeasurementSchema(
+              bound.getMeasurementName(),
+              bound.getType(),
+              bound.getEncodingType(),
+              bound.getCompressor(),
+              bound.getProps() == null ? null : new HashMap<>(bound.getProps())));
+    }
     return measurementSchema;
   }
 
   public void setMeasurementSchema(IMeasurementSchema measurementSchema) {
     this.measurementSchema = measurementSchema;
+    this.boundMeasurementSchema = null;
+  }
+
+  /** Keep the writer's binding private. Materialize a mutable schema only when requested. */
+  public final void setBoundMeasurementSchema(IMeasurementSchema bound) {
+    this.measurementSchema = null;
+    this.boundMeasurementSchema = bound;
   }
 }

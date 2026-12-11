@@ -118,7 +118,16 @@ public enum TSDataType {
       false,
       false,
       TSDataType::castIdenticalSingleValue,
-      TSDataType::castIdenticalArray);
+      TSDataType::castIdenticalArray),
+
+  /** Table schema declaration for a field whose physical type varies by device. */
+  VARIANT(
+      (byte) 13,
+      TSDataType.UNSUPPORTED_DATA_TYPE_SIZE,
+      false,
+      false,
+      TSDataType::unsupportedSingleValueCast,
+      TSDataType::unsupportedArrayCast);
 
   private static final int UNSUPPORTED_DATA_TYPE_SIZE = -1;
   private static final Object UNSUPPORTED_CAST = new Object();
@@ -198,6 +207,7 @@ public enum TSDataType {
     compatibleTypes.put(STRING, stringCompatibleTypes);
 
     compatibleTypes.put(OBJECT, Collections.emptySet());
+    compatibleTypes.put(VARIANT, Collections.emptySet());
   }
 
   TSDataType(
@@ -257,6 +267,8 @@ public enum TSDataType {
         return TSDataType.STRING;
       case 12:
         return TSDataType.OBJECT;
+      case 13:
+        return TSDataType.VARIANT;
       default:
         throw new IllegalArgumentException(Messages.format("error.common.invalid_input", type));
     }

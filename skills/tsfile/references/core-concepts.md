@@ -38,6 +38,15 @@ reference separately only after selecting the binding.
   device, location, or sensor type.
 - Use FIELD columns for observations such as temperature, pressure, status, or
   counters.
+- In Java table schemas, `VARIANT` declares a FIELD whose physical type is
+  fixed per device. Supply that concrete type in each tablet. For a Java
+  `TSRecord`, use `DataPoint.getDataPoint(type, name, value)` to specify the
+  field type explicitly, for example `TIMESTAMP` for a timestamp field. For aligned
+  data, supply the type before the device's first flush if the field will
+  receive values. Java queries preserve the device's concrete values. Use the
+  record iterator to read a projection spanning different physical types.
+  Files that declare a VARIANT field require a reader that recognizes table
+  schema type 13. This declaration is currently supported by the Java SDK.
 - Choose the narrowest type that preserves the input domain:
   - `BOOLEAN` for flags.
   - `INT32` or `INT64` for integral values and counters.

@@ -49,7 +49,9 @@ public class TabletColumnWriteTest {
       // Force multiple pages and exercise both bitmap boundaries and a nonzero source offset.
       TSFileDescriptor.getInstance().getConfig().setMaxNumberOfPointsInPage(7);
       for (TSDataType dataType : TSDataType.values()) {
-        if (dataType == TSDataType.UNKNOWN || dataType == TSDataType.VECTOR) {
+        if (dataType == TSDataType.VARIANT
+            || dataType == TSDataType.UNKNOWN
+            || dataType == TSDataType.VECTOR) {
           continue;
         }
         Type type = Type.fromTsDataType(dataType);
@@ -158,7 +160,8 @@ public class TabletColumnWriteTest {
       case FLOAT -> row * 1.5f;
       case DOUBLE -> row * 1.5;
       case TEXT, STRING, BLOB, OBJECT -> new Binary("v" + row, StandardCharsets.UTF_8);
-      case VECTOR, UNKNOWN -> throw new AssertionError(type);
+      case VECTOR, UNKNOWN, VARIANT ->
+          throw new AssertionError("Cannot build a tablet test value of type " + type);
     };
   }
 }

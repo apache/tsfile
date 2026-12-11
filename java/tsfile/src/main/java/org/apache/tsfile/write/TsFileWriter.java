@@ -24,8 +24,6 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.encrypt.IEncryptor;
-import org.apache.tsfile.enums.ColumnCategory;
-import org.apache.tsfile.exception.write.ConflictDataTypeException;
 import org.apache.tsfile.exception.write.NoDeviceException;
 import org.apache.tsfile.exception.write.NoMeasurementException;
 import org.apache.tsfile.exception.write.NoTableException;
@@ -46,6 +44,7 @@ import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.record.datapoint.DataPoint;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.Schema;
+import org.apache.tsfile.write.schema.TableWriteSchema;
 import org.apache.tsfile.write.writer.RestorableTsFileIOWriter;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 import org.apache.tsfile.write.writer.TsFileOutput;
@@ -72,6 +71,7 @@ import java.util.TreeMap;
 public class TsFileWriter implements AutoCloseable {
 
   protected static final TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+  private final TableWriteSchema tableWriteSchema;
   private static final Logger LOG = LoggerFactory.getLogger(TsFileWriter.class);
 
   /** IO writer of this TsFile. */
@@ -223,6 +223,8 @@ public class TsFileWriter implements AutoCloseable {
     if (fileWriter instanceof RestorableTsFileIOWriter) {
       schema = ((RestorableTsFileIOWriter) fileWriter).getKnownSchema();
     }
+    tableWriteSchema =
+        new TableWriteSchema(fileWriter instanceof RestorableTsFileIOWriter ? schema : null);
     fileWriter.setSchema(schema);
 
     this.pageSize = conf.getPageSizeInByte();
@@ -440,7 +442,7 @@ public class TsFileWriter implements AutoCloseable {
     return true;
   }
 
-  private void checkIsTableExistAndSetColumnCategoryList(Tablet tablet)
+  private Map<String, IMeasurementSchema> validateTableTablet(Tablet tablet)
       throws WriteProcessException {
     String tableName = tablet.getTableName();
     final TableSchema tableSchema = getSchema().getTableSchemaMap().get(tableName);
@@ -448,21 +450,7 @@ public class TsFileWriter implements AutoCloseable {
       throw new NoTableException(tableName);
     }
 
-    List<ColumnCategory> columnCategoryListForTablet = new ArrayList<>(tablet.getSchemas().size());
-    for (IMeasurementSchema writingColumnSchema : tablet.getSchemas()) {
-      final int columnIndex = tableSchema.findColumnIndex(writingColumnSchema.getMeasurementName());
-      if (columnIndex < 0) {
-        throw new NoMeasurementException(writingColumnSchema.getMeasurementName());
-      }
-      final IMeasurementSchema registeredColumnSchema =
-          tableSchema.getColumnSchemas().get(columnIndex);
-      if (!writingColumnSchema.getType().equals(registeredColumnSchema.getType())) {
-        throw new ConflictDataTypeException(
-            writingColumnSchema.getType(), registeredColumnSchema.getType());
-      }
-      columnCategoryListForTablet.add(tableSchema.getColumnTypes().get(columnIndex));
-    }
-    tablet.setColumnCategories(columnCategoryListForTablet);
+    return tableWriteSchema.validateTablet(tableSchema, tablet);
   }
 
   private void checkIsTimeseriesExist(Tablet tablet, boolean isAligned)
@@ -565,7 +553,8 @@ public class TsFileWriter implements AutoCloseable {
               .setLastTime(alignedDeviceLastTimeMap.get(deviceId));
         }
       } else {
-        groupWriter = new NonAlignedChunkGroupWriterImpl(deviceId, secondEncryptParam);
+        groupWriter =
+            new NonAlignedChunkGroupWriterImpl(deviceId, secondEncryptParam, isTableModel);
         if (!isUnseq) { // Sequence File
           ((NonAlignedChunkGroupWriterImpl) groupWriter)
               .setLastTimeMap(
@@ -582,8 +571,10 @@ public class TsFileWriter implements AutoCloseable {
       throws IOException {
     Schema schema = getSchema();
     if (isTableModel) {
-      alignedChunkGroupWriter.tryToAddSeriesWriter(
-          schema.getTableSchemaMap().get(deviceID.getTableName()).getColumnSchemas());
+      tableWriteSchema.initialize(
+          alignedChunkGroupWriter,
+          schema.getTableSchemaMap().get(deviceID.getTableName()),
+          deviceID);
     } else {
       MeasurementGroup deviceSchema = schema.getSeriesSchema(deviceID);
       for (IMeasurementSchema measurementSchema : deviceSchema.getMeasurementSchemaMap().values()) {
@@ -805,18 +796,22 @@ public class TsFileWriter implements AutoCloseable {
   public boolean writeTable(Tablet tablet, List<Pair<IDeviceID, Integer>> deviceIdEndIndexPairs)
       throws IOException, WriteProcessException {
     // make sure the ChunkGroupWriter for this Tablet exist and there is no type conflict
-    checkIsTableExistAndSetColumnCategoryList(tablet);
+    Map<String, IMeasurementSchema> variantColumns = validateTableTablet(tablet);
     // spilt the tablet by deviceId
     if (deviceIdEndIndexPairs == null) {
       deviceIdEndIndexPairs = WriteUtils.splitTabletByDevice(tablet);
     }
 
+    tableWriteSchema.validateDevices(
+        deviceIdEndIndexPairs, variantColumns, flushedMeasurementsInDeviceMap);
     int startIndex = 0;
     for (Pair<IDeviceID, Integer> pair : deviceIdEndIndexPairs) {
-      // get corresponding ChunkGroupWriter and write this Tablet
-      recordCount +=
-          tryToInitialGroupWriter(pair.left, isTableWriteAligned, true)
-              .write(tablet, startIndex, pair.right);
+      IChunkGroupWriter group = tryToInitialGroupWriter(pair.left, isTableWriteAligned, true);
+      try {
+        recordCount += group.write(tablet, startIndex, pair.right);
+      } finally {
+        tableWriteSchema.bindWrittenColumns(pair.left, variantColumns, group);
+      }
       startIndex = pair.right;
     }
     return checkMemorySizeAndMayFlushChunks();

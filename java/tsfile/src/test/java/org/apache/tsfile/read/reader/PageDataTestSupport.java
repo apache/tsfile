@@ -133,7 +133,8 @@ public class PageDataTestSupport {
       case DOUBLE -> encoder.encode(i * 0.125, out);
       case TEXT, STRING, BLOB, OBJECT ->
           encoder.encode(new Binary("value-" + i, StandardCharsets.UTF_8), out);
-      case VECTOR, UNKNOWN -> throw new AssertionError(type);
+      case VECTOR, UNKNOWN, VARIANT ->
+          throw new AssertionError("Cannot encode a page test value of type " + type);
     }
   }
 }

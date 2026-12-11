@@ -26,6 +26,7 @@ import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.reader.block.TsBlockReader;
 import org.apache.tsfile.utils.DateUtils;
 import org.apache.tsfile.write.record.TSRecord;
+import org.apache.tsfile.write.record.datapoint.DataPoint;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -186,6 +187,15 @@ public class TableResultSet extends AbstractResultSet {
         String columnName = columnNameList.get(i);
         if (isNull(columnName)) {
           cachedRecord.dataPointList.add(null);
+          continue;
+        }
+        if (dataType == TSDataType.VARIANT) {
+          cachedRecord.addTuple(
+              DataPoint.fromColumn(
+                  columnName,
+                  currentTsBlock.getColumnType(i),
+                  currentTsBlock.getColumn(i),
+                  currentTsBlockIndex));
           continue;
         }
         Type.fromTsDataType(dataType).addPoint(cachedRecord, columnName, TableResultSet.this);

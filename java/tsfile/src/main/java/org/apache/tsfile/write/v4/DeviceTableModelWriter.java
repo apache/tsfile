@@ -21,7 +21,7 @@ package org.apache.tsfile.write.v4;
 
 import org.apache.tsfile.annotations.TsFileApi;
 import org.apache.tsfile.enums.ColumnCategory;
-import org.apache.tsfile.exception.write.ConflictDataTypeException;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.NoMeasurementException;
 import org.apache.tsfile.exception.write.NoTableException;
 import org.apache.tsfile.exception.write.WriteProcessException;
@@ -31,19 +31,27 @@ import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.WriteUtils;
 import org.apache.tsfile.write.chunk.AlignedChunkGroupWriterImpl;
+import org.apache.tsfile.write.chunk.IChunkGroupWriter;
 import org.apache.tsfile.write.record.TSRecord;
 import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.record.datapoint.DataPoint;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
+import org.apache.tsfile.write.schema.MeasurementSchema;
+import org.apache.tsfile.write.schema.TableWriteSchema;
 import org.apache.tsfile.write.writer.TsFileOutput;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class DeviceTableModelWriter extends AbstractTableModelTsFileWriter {
 
+  private final TableWriteSchema tableWriteSchema = new TableWriteSchema(null);
+  private final BitSet recordVariantFields = new BitSet();
   private String tableName;
   private TableSchema tableSchema;
   private boolean isTableWriteAligned = true;
@@ -71,16 +79,20 @@ public class DeviceTableModelWriter extends AbstractTableModelTsFileWriter {
   @TsFileApi
   public void write(Tablet table) throws IOException, WriteProcessException {
     // make sure the ChunkGroupWriter for this Tablet exist and there is no type conflict
-    checkIsTableExistAndSetColumnCategoryList(table);
+    Map<String, IMeasurementSchema> variantColumns = validateTableTablet(table);
     // spilt the tablet by deviceId
     List<Pair<IDeviceID, Integer>> deviceIdEndIndexPairs = WriteUtils.splitTabletByDevice(table);
 
+    tableWriteSchema.validateDevices(
+        deviceIdEndIndexPairs, variantColumns, flushedMeasurementsInDeviceMap);
     int startIndex = 0;
     for (Pair<IDeviceID, Integer> pair : deviceIdEndIndexPairs) {
-      // get corresponding ChunkGroupWriter and write this Tablet
-      recordCount +=
-          tryToInitialGroupWriter(pair.left, isTableWriteAligned, true)
-              .write(table, startIndex, pair.right);
+      IChunkGroupWriter group = tryToInitialGroupWriter(pair.left, isTableWriteAligned, true);
+      try {
+        recordCount += group.write(table, startIndex, pair.right);
+      } finally {
+        tableWriteSchema.bindWrittenColumns(pair.left, variantColumns, group);
+      }
       startIndex = pair.right;
     }
     checkMemorySizeAndMayFlushChunks();
@@ -104,30 +116,61 @@ public class DeviceTableModelWriter extends AbstractTableModelTsFileWriter {
 
     IDeviceID deviceId = record.getDeviceId(tableSchema);
     List<DataPoint> fieldDataPoints = new ArrayList<>(record.dataPointList.size());
+    Map<String, IMeasurementSchema> newColumns = null;
+    recordVariantFields.clear();
     for (DataPoint dataPoint : record.dataPointList) {
       int columnIndex = tableSchema.findColumnIndex(dataPoint.getMeasurementId());
       if (columnIndex < 0) {
-        throw new NoMeasurementException(dataPoint.getMeasurementId());
+        throw new NoMeasurementException(tableName, dataPoint.getMeasurementId());
       }
       ColumnCategory columnCategory = tableSchema.getColumnTypes().get(columnIndex);
       if (columnCategory == ColumnCategory.FIELD) {
         fieldDataPoints.add(dataPoint);
-        dataPoint.setMeasurementSchema(tableSchema.getColumnSchemas().get(columnIndex));
+        IMeasurementSchema column = tableSchema.getColumnSchemas().get(columnIndex);
+        if (column.getType() == TSDataType.VARIANT) {
+          String name = column.getMeasurementName();
+          if (recordVariantFields.get(columnIndex)) {
+            throw new WriteProcessException(
+                Messages.format("error.write.duplicate_variant_field", name));
+          }
+          recordVariantFields.set(columnIndex);
+          IMeasurementSchema bound =
+              tableWriteSchema.boundRecordColumn(deviceId, name, dataPoint.getType());
+          if (bound != null) {
+            dataPoint.setBoundMeasurementSchema(bound);
+            continue;
+          }
+          column = new MeasurementSchema(name, dataPoint.getType());
+          if (newColumns == null) {
+            newColumns = new HashMap<>();
+          }
+          TableWriteSchema.addVariantColumn(newColumns, column);
+        }
+        dataPoint.setMeasurementSchema(column);
       }
     }
-    recordCount +=
-        tryToInitialGroupWriter(deviceId, isTableWriteAligned, true)
-            .write(record.time, fieldDataPoints);
+    if (newColumns != null) {
+      tableWriteSchema.validateDevice(deviceId, newColumns, flushedMeasurementsInDeviceMap);
+    }
+    IChunkGroupWriter group = tryToInitialGroupWriter(deviceId, isTableWriteAligned, true);
+    try {
+      recordCount += group.write(record.time, fieldDataPoints);
+    } finally {
+      if (newColumns != null) {
+        tableWriteSchema.bindWrittenColumns(deviceId, newColumns, group);
+      }
+    }
     checkMemorySizeAndMayFlushChunks();
   }
 
   @Override
   protected void initAllSeriesWriterForAlignedSeries(
       AlignedChunkGroupWriterImpl alignedChunkGroupWriter) throws IOException {
-    alignedChunkGroupWriter.tryToAddSeriesWriter(tableSchema.getColumnSchemas());
+    tableWriteSchema.initialize(
+        alignedChunkGroupWriter, tableSchema, alignedChunkGroupWriter.getDeviceId());
   }
 
-  private void checkIsTableExistAndSetColumnCategoryList(Tablet tablet)
+  private Map<String, IMeasurementSchema> validateTableTablet(Tablet tablet)
       throws WriteProcessException {
     String tabletTableName = tablet.getTableName();
     if (tabletTableName != null && !this.tableName.equals(tabletTableName)) {
@@ -139,21 +182,7 @@ public class DeviceTableModelWriter extends AbstractTableModelTsFileWriter {
       throw new NoTableException(tabletTableName);
     }
 
-    List<ColumnCategory> columnCategoryListForTablet = new ArrayList<>(tablet.getSchemas().size());
-    for (IMeasurementSchema writingColumnSchema : tablet.getSchemas()) {
-      final int columnIndex = tableSchema.findColumnIndex(writingColumnSchema.getMeasurementName());
-      if (columnIndex < 0) {
-        throw new NoMeasurementException(writingColumnSchema.getMeasurementName());
-      }
-      final IMeasurementSchema registeredColumnSchema =
-          tableSchema.getColumnSchemas().get(columnIndex);
-      if (!writingColumnSchema.getType().equals(registeredColumnSchema.getType())) {
-        throw new ConflictDataTypeException(
-            writingColumnSchema.getType(), registeredColumnSchema.getType());
-      }
-      columnCategoryListForTablet.add(tableSchema.getColumnTypes().get(columnIndex));
-    }
-    tablet.setColumnCategories(columnCategoryListForTablet);
+    return tableWriteSchema.validateTablet(tableSchema, tablet);
   }
 
   private void registerTableSchema(TableSchema tableSchema) {

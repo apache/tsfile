@@ -80,7 +80,12 @@ public class TabletBuilderTest {
                     case DATE -> "2024-02-29";
                     case INT32, INT64, TIMESTAMP, FLOAT, DOUBLE -> row;
                     case TEXT, STRING, BLOB, OBJECT -> "v" + row;
-                    case VECTOR, UNKNOWN -> throw new AssertionError();
+                    case VECTOR, UNKNOWN, VARIANT ->
+                        throw new AssertionError(
+                            "Cannot build a source value for column "
+                                + names[col + 1]
+                                + " of type "
+                                + types[col]);
                   };
         }
       }

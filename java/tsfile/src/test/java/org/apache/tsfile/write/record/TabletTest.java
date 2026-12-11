@@ -466,7 +466,7 @@ public class TabletTest {
   }
 
   private static final Set<TSDataType> NON_SERIALIZABLE_DATA_TYPES =
-      EnumSet.of(TSDataType.VECTOR, TSDataType.UNKNOWN);
+      EnumSet.of(TSDataType.VECTOR, TSDataType.UNKNOWN, TSDataType.VARIANT);
 
   private static final List<TSDataType> SERIALIZABLE_DATA_TYPES =
       Arrays.stream(TSDataType.values())
