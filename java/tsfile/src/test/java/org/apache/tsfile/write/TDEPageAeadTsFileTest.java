@@ -581,9 +581,10 @@ public class TDEPageAeadTsFileTest {
       try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
         Chunk source =
             reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0));
+        long sourceChunkOrdinal = source.getHeader().getChunkOrdinal();
         Chunk rewritten = source.rewrite(TSDataType.DOUBLE);
         assertNotEquals(
-            source.getHeader().getChunkOrdinal(), rewritten.getHeader().getChunkOrdinal());
+            sourceChunkOrdinal, rewritten.getHeader().getChunkOrdinal());
         for (IPageReader page : new ChunkReader(rewritten).loadPageReaderList()) {
           BatchData data = page.getAllSatisfiedPageData(true);
           IPointReader points = data.getBatchDataIterator();

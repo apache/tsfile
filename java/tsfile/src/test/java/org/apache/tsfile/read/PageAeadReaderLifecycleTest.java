@@ -348,7 +348,7 @@ public class PageAeadReaderLifecycleTest {
   }
 
   @Test
-  public void testAlignedRewriteReleasesTemporaryReferencesAndKeepsSources() throws Exception {
+  public void testAlignedRewriteClosesValueSourceAndKeepsTimeSource() throws Exception {
     File file = writeFile(true);
     int closeCount = TestAeadEncryptionProvider.getCloseCount();
     try (TsFileSequenceReader sequence = new TsFileSequenceReader(file.getPath())) {
@@ -358,7 +358,7 @@ public class PageAeadReaderLifecycleTest {
           Chunk value = sequence.readMemChunk(metadata.get("s1").get(0));
           Chunk rewritten = value.rewrite(TSDataType.DOUBLE, time)) {
         assertFalse(time.getEncryptParam().isDestroyed());
-        assertFalse(value.getEncryptParam().isDestroyed());
+        assertTrue(value.getEncryptParam().isDestroyed());
         AlignedChunkReader chunkReader = new AlignedChunkReader(time, Arrays.asList(rewritten));
         TsPrimitiveType[] values = (TsPrimitiveType[]) chunkReader.nextPageData().currentValue();
         assertEquals(10.0, values[0].getDouble(), 0.0);
@@ -374,6 +374,7 @@ public class PageAeadReaderLifecycleTest {
       ChunkMetadata metadata = sequence.getChunkMetadataList(new Path("d1", "s1", true)).get(0);
       try (Chunk source = sequence.readMemChunk(metadata);
           Chunk rewritten = source.rewrite(TSDataType.INT64, false)) {
+        assertTrue(source.getEncryptParam().isDestroyed());
         assertFalse(rewritten.getEncryptParam().isTdePageAead());
         assertEquals(-1L, rewritten.getHeader().getChunkOrdinal());
         assertEquals(10L, new ChunkReader(rewritten).nextPageData().currentValue());
@@ -388,6 +389,7 @@ public class PageAeadReaderLifecycleTest {
       ChunkMetadata metadata = sequence.getChunkMetadataList(new Path("d1", "s1", true)).get(0);
       try (Chunk source = sequence.readMemChunk(metadata);
           Chunk rewritten = source.rewrite(TSDataType.DOUBLE, false)) {
+        assertTrue(source.getEncryptParam().isDestroyed());
         assertFalse(rewritten.getEncryptParam().isTdePageAead());
         assertEquals(-1L, rewritten.getHeader().getChunkOrdinal());
         assertEquals(10.0, new ChunkReader(rewritten).nextPageData().currentValue());
@@ -404,7 +406,9 @@ public class PageAeadReaderLifecycleTest {
       try (Chunk time = sequence.readMemChunk(metadata.get("").get(0));
           Chunk value = sequence.readMemChunk(metadata.get("s1").get(0));
           Chunk plaintextTime = time.rewrite(null, false);
-          Chunk plaintextValue = value.rewrite(null, time, false)) {
+          Chunk plaintextValue = value.rewrite(null, plaintextTime, false)) {
+        assertTrue(time.getEncryptParam().isDestroyed());
+        assertTrue(value.getEncryptParam().isDestroyed());
         assertFalse(plaintextTime.getEncryptParam().isTdePageAead());
         assertFalse(plaintextValue.getEncryptParam().isTdePageAead());
         assertEquals(-1L, plaintextTime.getHeader().getChunkOrdinal());

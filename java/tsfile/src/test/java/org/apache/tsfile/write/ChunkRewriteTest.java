@@ -19,6 +19,7 @@
 package org.apache.tsfile.write;
 
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.header.ChunkHeader;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.read.TimeValuePair;
@@ -363,6 +364,62 @@ public class ChunkRewriteTest {
   }
 
   @Test
+  public void AlignedChunkTypeChangePreservesPageCountWithEmptyPage() throws IOException {
+    String[] measurements = new String[] {"s1", "s2"};
+    TSDataType[] types = new TSDataType[] {TSDataType.INT32, TSDataType.INT32};
+    VectorMeasurementSchema measurementSchema =
+        new VectorMeasurementSchema("root.sg.d1", measurements, types);
+    AlignedChunkWriterImpl chunkWriter = new AlignedChunkWriterImpl(measurementSchema);
+
+    for (int time = 1; time <= 3; time++) {
+      chunkWriter.write(time, time, false);
+      chunkWriter.write(time, time, false);
+      chunkWriter.write(time);
+    }
+    chunkWriter.sealCurrentPage();
+
+    for (int time = 4; time <= 6; time++) {
+      chunkWriter.write(time, time, false);
+      chunkWriter.write(time);
+    }
+    chunkWriter.getValueChunkWriterByIndex(1).writeEmptyPageToPageBuffer();
+    chunkWriter.sealCurrentPage();
+
+    TimeChunkWriter timeChunkWriter = chunkWriter.getTimeChunkWriter();
+    List<ValueChunkWriter> valueChunkWriters = chunkWriter.getValueChunkWriterList();
+    Chunk timeChunk = getTimeChunk(measurementSchema, timeChunkWriter);
+    List<Chunk> valueChunks = getValueChunks(valueChunkWriters);
+
+    timeChunk.getData().flip();
+    for (Chunk valueChunk : valueChunks) {
+      valueChunk.getData().flip();
+    }
+    assertEquals(2, valueChunks.get(1).getHeader().getNumOfPages());
+
+    Chunk rewritten = valueChunks.get(1).rewrite(TSDataType.DOUBLE, timeChunk);
+    assertEquals(2, rewritten.getHeader().getNumOfPages());
+    valueChunks.set(1, rewritten);
+
+    TableChunkReader reader = new TableChunkReader(timeChunk, valueChunks, null);
+    List<IPageReader> pages = reader.loadPageReaderList();
+    assertEquals(2, pages.size());
+    int row = 0;
+    for (IPageReader page : pages) {
+      IPointReader pointReader = page.getAllSatisfiedPageData().getBatchDataIterator();
+      while (pointReader.hasNextTimeValuePair()) {
+        TimeValuePair point = pointReader.nextTimeValuePair();
+        row++;
+        if (row <= 3) {
+          assertEquals((double) row, point.getValue().getVector()[1].getValue());
+        } else {
+          assertNull(point.getValue().getVector()[1]);
+        }
+      }
+    }
+    assertEquals(6, row);
+  }
+
+  @Test
   public void NonAlignedChunkMultiPagesTest() throws IOException {
     IMeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT32, TSEncoding.PLAIN);
     ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema);
@@ -392,6 +449,7 @@ public class ChunkRewriteTest {
     newChunk.getData().flip();
     // rewrite INT32->DOUBLE
     Chunk newChunk2 = newChunk.rewrite(TSDataType.DOUBLE);
+    assertChunkTypeMatchesPageCount(newChunk2);
     ChunkReader chunkReader2 = new ChunkReader(newChunk2);
     List<IPageReader> pageReaders2 = chunkReader2.loadPageReaderList();
     i = 1;
@@ -434,6 +492,7 @@ public class ChunkRewriteTest {
     newChunk.getData().flip();
     // rewrite FLOAT->DOUBLE
     Chunk newChunk2 = newChunk.rewrite(TSDataType.DOUBLE);
+    assertChunkTypeMatchesPageCount(newChunk2);
     ChunkReader chunkReader2 = new ChunkReader(newChunk2);
     List<IPageReader> pageReaders2 = chunkReader2.loadPageReaderList();
     for (IPageReader page : pageReaders2) {
@@ -493,5 +552,11 @@ public class ChunkRewriteTest {
             schema.getEncodingType(),
             chunkWriter.getNumOfPages());
     return new Chunk(newChunkHeader, newChunkData, null, chunkWriter.getStatistics());
+  }
+
+  private static void assertChunkTypeMatchesPageCount(Chunk chunk) {
+    assertEquals(
+        chunk.getHeader().getNumOfPages() > 1,
+        (chunk.getHeader().getChunkType() & 0x3F) == MetaMarker.CHUNK_HEADER);
   }
 }
