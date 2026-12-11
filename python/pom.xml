@@ -22,7 +22,7 @@
     <parent>
         <groupId>org.apache.tsfile</groupId>
         <artifactId>tsfile-parent</artifactId>
-        <version>2.5.2-SNAPSHOT</version>
+        <version>2.5.1</version>
     </parent>
     <artifactId>tsfile-python</artifactId>
     <packaging>pom</packaging>
@@ -42,7 +42,7 @@
             -Dtsfile.sanitizer=<checks>. A sanitizer reactor never packages a
             wheel, so sanitizer artifacts cannot be mistaken for releases.
         -->
-        <tsfile.python.sanitizer />
+        <tsfile.python.sanitizer/>
         <tsfile.python.wheel.skip>false</tsfile.python.wheel.skip>
         <!-- Tell Sonar where to find the sources -->
         <sonar.sources>tsfile</sonar.sources>
