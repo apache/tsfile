@@ -88,6 +88,18 @@ whose data all fall outside the requested range.
 For C++ `TsFileReader::query(QueryExpression*, ResultSet*&)` with a series
 predicate, selecting a missing measurement makes the query fail. A missing
 measurement used only in the predicate contributes no matching timestamps.
+Global time predicates combined with `AND` or `OR` select rows by timestamp
+for both numeric and string measurements. Keep the result set open while
+reading rows and release it with `reader.destroy_query_data_set(result)`.
+
+C++ time filters enumerate closed intervals in ascending order with
+`get_time_ranges()`. `IN` returns one point per distinct timestamp. `NOT IN`
+returns the gaps between excluded timestamps, including any leading or trailing
+interval within the signed 64-bit time domain. An empty `IN` list matches
+nothing, and an empty `NOT IN` list matches the entire time domain.
+`AndFilter` intersects its operands' intervals and `OrFilter` merges overlapping
+intervals. Two empty operands yield an empty list for either operator. The
+caller owns the returned vector and each `TimeRange` in it.
 
 ## Cross-Language Files
 

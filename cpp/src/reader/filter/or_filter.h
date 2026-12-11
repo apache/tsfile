@@ -32,25 +32,30 @@ class OrFilter : public BinaryFilter {
     OrFilter(Filter* left, Filter* right) : BinaryFilter(left, right) {}
     ~OrFilter() {}
 
-    bool satisfy(Statistic* statistic) {
+    bool satisfy(Statistic* statistic) override {
         return left_->satisfy(statistic) || right_->satisfy(statistic);
     }
 
-    bool satisfy(int64_t time, int64_t value) {
+    bool satisfy(int64_t time, int64_t value) override {
         return left_->satisfy(time, value) || right_->satisfy(time, value);
     }
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) {
+    bool satisfy(int64_t time, common::String value) override {
+        return left_->satisfy(time, value) || right_->satisfy(time, value);
+    }
+
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override {
         return left_->satisfy_start_end_time(start_time, end_time) ||
                right_->satisfy_start_end_time(start_time, end_time);
     }
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time) {
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override {
         return left_->contain_start_end_time(start_time, end_time) ||
                right_->contain_start_end_time(start_time, end_time);
     }
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask) {
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override {
         // Inline buffer covers the common per-page BATCH=129 callers; only
         // out-of-spec larger counts fall back to a heap allocation.
         constexpr int kInlineCap = 256;
@@ -71,54 +76,33 @@ class OrFilter : public BinaryFilter {
         return pass;
     }
 
-    std::vector<TimeRange*>* get_time_ranges() {
-        std::vector<TimeRange*>* result = new std::vector<TimeRange*>();
-        std::vector<TimeRange*>* left_time_ranges = left_->get_time_ranges();
-        std::vector<TimeRange*>* right_time_ranges = right_->get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override {
+        OwnedTimeRanges left_time_ranges(left_->get_time_ranges());
+        OwnedTimeRanges right_time_ranges(right_->get_time_ranges());
+        OwnedTimeRanges result(new std::vector<TimeRange*>());
 
-        int left_index = 0, right_index = 0;
-        int left_size = left_time_ranges->size();
-        int right_size = right_time_ranges->size();
-        TimeRange* range = choose_next_range(
-            left_time_ranges, right_time_ranges, left_index, right_index);
-        while (left_index < left_size || right_index < right_size) {
-            TimeRange* choosen_range = choose_next_range(
-                left_time_ranges, right_time_ranges, left_index, right_index);
-            if (choosen_range->start_time_ > range->end_time_) {
-                result->push_back(
-                    new TimeRange(range->start_time_, range->end_time_));
-                range = choosen_range;
+        size_t left_index = 0, right_index = 0;
+        while (left_index < left_time_ranges->size() ||
+               right_index < right_time_ranges->size()) {
+            const TimeRange* next;
+            if (right_index == right_time_ranges->size() ||
+                (left_index < left_time_ranges->size() &&
+                 (*left_time_ranges)[left_index]->start_time_ <=
+                     (*right_time_ranges)[right_index]->start_time_)) {
+                next = (*left_time_ranges)[left_index++];
             } else {
-                range->end_time_ =
-                    std::max(range->end_time_, choosen_range->end_time_);
+                next = (*right_time_ranges)[right_index++];
+            }
+
+            if (result->empty() ||
+                result->back()->end_time_ < next->start_time_) {
+                append_time_range(*result, next->start_time_, next->end_time_);
+            } else {
+                auto* last = result->back();
+                last->end_time_ = std::max(last->end_time_, next->end_time_);
             }
         }
-        result->push_back(new TimeRange(range->start_time_, range->end_time_));
-        return result;
-    }
-
-   private:
-    TimeRange* choose_next_range(std::vector<TimeRange*>* left_time_ranges,
-                                 std::vector<TimeRange*>* right_time_ranges,
-                                 int& left_index, int& right_index) {
-        int left_size = left_time_ranges->size();
-        int right_size = right_time_ranges->size();
-        if (left_index < left_size && right_index < right_size) {
-            TimeRange* left_range = left_time_ranges->at(left_index);
-            TimeRange* right_range = right_time_ranges->at(right_index);
-            // Choose the range with the smaller minimum start time
-            if (left_range->start_time_ <= right_range->start_time_) {
-                left_index++;
-                return left_range;
-            } else {
-                right_index++;
-                return right_range;
-            }
-        } else if (left_index < left_size) {
-            return left_time_ranges->at(left_index++);
-        } else {
-            return right_time_ranges->at(right_index++);
-        }
+        return result.release();
     }
 };
 

@@ -166,25 +166,6 @@ void QueryExpression::add_time_filter_to_query_filter(Filter* time_filter,
     }
 }
 
-Expression* QueryExpression::combine_two_global_time_filter(
-    Expression* left, Expression* right, ExpressionType type) {
-    if (type == AND_EXPR) {
-        Filter* filter = new AndFilter(left->filter_, right->filter_);
-        Expression* expr = new Expression(GLOBALTIME_EXPR, filter);
-        my_filters_.push_back(filter);
-        my_exprs_.push_back(expr);
-        return expr;
-    } else if (type == OR_EXPR) {
-        Filter* filter = new OrFilter(left->filter_, right->filter_);
-        Expression* expr = new Expression(GLOBALTIME_EXPR, filter);
-        my_filters_.push_back(filter);
-        my_exprs_.push_back(expr);
-        return expr;
-    }
-    std::cout << "unrecognized QueryFilterOperatorType :" << type << '\n';
-    return nullptr;
-}
-
 bool QueryExpression::update_filter_with_or(Expression* expression,
                                             Filter* filter, Path& path) {
     if (expression->type_ == SERIES_EXPR && expression->series_path_ == path) {
@@ -247,74 +228,60 @@ Expression* QueryExpression::push_global_time_filter_to_all_series(
 }
 
 Expression* QueryExpression::handle_one_global_time_filter(
-    Expression* left, Expression* expression,
+    Expression* time_expression, Expression* series_expression,
     std::vector<Path>& selected_series, ExpressionType type) {
-    Expression* expr = optimize(expression, selected_series);
-    if (expr == nullptr) {
+    if (type == AND_EXPR) {
+        add_time_filter_to_query_filter(time_expression->filter_,
+                                        series_expression);
+        return series_expression;
+    }
+    Expression* expanded =
+        push_global_time_filter_to_all_series(time_expression, selected_series);
+    if (expanded == nullptr) {
         return nullptr;
     }
-
-    if (expr->type_ == GLOBALTIME_EXPR) {
-        return combine_two_global_time_filter(left, expr, type);
-    }
-
-    if (type == AND_EXPR) {
-        add_time_filter_to_query_filter(left->filter_, expr);
-        return expr;
-    } else if (type == OR_EXPR) {
-        Expression* after_transform =
-            push_global_time_filter_to_all_series(left, selected_series);
-        if (after_transform == nullptr) {
-            return nullptr;
-        }
-        return merge_second_tree_to_first_tree(after_transform, expr);
-    }
-    std::cout << "unknown relation in Expression:" << type << '\n';
-    return nullptr;
+    return merge_second_tree_to_first_tree(expanded, series_expression);
 }
 
 Expression* QueryExpression::optimize(Expression* expression,
                                       std::vector<Path>& series_paths) {
-    ExpressionType type = expression->type_;
+    if (expression == nullptr) {
+        return nullptr;
+    }
+    const ExpressionType type = expression->type_;
     if (type == GLOBALTIME_EXPR || type == SERIES_EXPR) {
         return expression;
-    } else if (type == AND_EXPR || type == OR_EXPR) {
-        Expression* left = expression->left_;
-        Expression* right = expression->right_;
-        if (left->type_ == GLOBALTIME_EXPR && right->type_ == GLOBALTIME_EXPR) {
-            return combine_two_global_time_filter(left, right, type);
-        } else if (left->type_ == GLOBALTIME_EXPR &&
-                   right->type_ != GLOBALTIME_EXPR) {
-            return handle_one_global_time_filter(left, right, series_paths,
-                                                 type);
-        } else if (left->type_ != GLOBALTIME_EXPR &&
-                   right->type_ == GLOBALTIME_EXPR) {
-            return handle_one_global_time_filter(right, left, series_paths,
-                                                 type);
-        } else if (left->type_ != GLOBALTIME_EXPR &&
-                   right->type_ != GLOBALTIME_EXPR) {
-            Expression* regular_left = optimize(left, series_paths);
-            Expression* regular_right = optimize(right, series_paths);
-            if (regular_left == nullptr || regular_right == nullptr) {
-                return nullptr;
-            }
-            // Reuse the node being optimized instead of allocating a second
-            // node wrapping the same children: the result becomes
-            // QueryExpression::expression_ and must be owned exactly once.
-            expression->left_ = regular_left;
-            expression->right_ = regular_right;
-
-            if (regular_left->type_ == GLOBALTIME_EXPR ||
-                regular_right->type_ == GLOBALTIME_EXPR) {
-                return optimize(expression, series_paths);
-            } else {
-                return expression;
-            }
-        }
-    } else {
-        std::cout << "unknown Expression type:" << type << '\n';
     }
-    return nullptr;
+    if (type != AND_EXPR && type != OR_EXPR) {
+        std::cout << "unknown Expression type:" << type << '\n';
+        return nullptr;
+    }
+
+    Expression* left = optimize(expression->left_, series_paths);
+    Expression* right = optimize(expression->right_, series_paths);
+    if (left == nullptr || right == nullptr) {
+        return nullptr;
+    }
+    if (left->type_ == GLOBALTIME_EXPR && right->type_ == GLOBALTIME_EXPR) {
+        // Fold the original node in place. Its children still own the filters
+        // borrowed by the new binary filter, including nested time predicates.
+        if (type == AND_EXPR) {
+            expression->filter_ = new AndFilter(left->filter_, right->filter_);
+        } else {
+            expression->filter_ = new OrFilter(left->filter_, right->filter_);
+        }
+        expression->type_ = GLOBALTIME_EXPR;
+        return expression;
+    }
+    if (left->type_ == GLOBALTIME_EXPR) {
+        return handle_one_global_time_filter(left, right, series_paths, type);
+    }
+    if (right->type_ == GLOBALTIME_EXPR) {
+        return handle_one_global_time_filter(right, left, series_paths, type);
+    }
+    expression->left_ = left;
+    expression->right_ = right;
+    return expression;
 }
 
 void QueryExpression::destory() {
