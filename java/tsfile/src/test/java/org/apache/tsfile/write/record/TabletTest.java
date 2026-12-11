@@ -81,7 +81,7 @@ public class TabletTest {
             case DATE ->
                 (row, col, variableBinaryLength) ->
                     LocalDate.of(2000 + (row % 20), (col % 12) + 1, (row % 28) + 1);
-            case OBJECT, ROW, UNKNOWN, VECTOR ->
+            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 (row, col, variableBinaryLength) -> {
                   throw new IllegalArgumentException(
                       "Unsupported type in test: " + type.getTypeEnum());
@@ -104,7 +104,7 @@ public class TabletTest {
                     tablet.addValue(row, col, value % 2 == 0, value, new byte[] {(byte) row});
             case DATE ->
                 (tablet, row, col, value) -> tablet.addValue(row, col, LocalDate.of(value, 1, 1));
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 (tablet, row, col, value) -> {
                   throw new IllegalArgumentException(
                       "Unsupported type in test: " + type.getTypeEnum());
@@ -142,7 +142,7 @@ public class TabletTest {
             case DATE ->
                 (tablet, row, col) ->
                     assertEquals(LocalDate.of(row, 1, 1), tablet.getValue(row, col));
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 (tablet, row, col) -> {
                   throw new IllegalArgumentException(
                       "Unsupported type in test: " + type.getTypeEnum());
@@ -466,7 +466,7 @@ public class TabletTest {
   }
 
   private static final Set<TSDataType> NON_SERIALIZABLE_DATA_TYPES =
-      EnumSet.of(TSDataType.VECTOR, TSDataType.UNKNOWN);
+      EnumSet.of(TSDataType.VECTOR, TSDataType.UNKNOWN, TSDataType.VARIANT);
 
   private static final List<TSDataType> SERIALIZABLE_DATA_TYPES =
       Arrays.stream(TSDataType.values())

@@ -40,7 +40,7 @@ public class DataGenerator {
             case DATE -> index -> LocalDate.of(2024, 1, index % 30 + 1);
             case TEXT, STRING, BLOB ->
                 index -> new Binary(String.valueOf(index), TSFileConfig.STRING_CHARSET);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> index -> null;
+            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR -> index -> null;
           };
 
   static {

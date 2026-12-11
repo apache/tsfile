@@ -60,7 +60,7 @@ public class BatchDataTest {
             case DOUBLE ->
                 (inputStream, expectedValue) ->
                     assertEquals((double) expectedValue, inputStream.readDouble(), 0);
-            case TEXT, STRING, BLOB, OBJECT ->
+            case TEXT, STRING, BLOB, OBJECT, VARIANT ->
                 (inputStream, expectedValue) -> {
                   Binary binary = (Binary) expectedValue;
                   assertArrayEquals(
@@ -230,7 +230,7 @@ public class BatchDataTest {
       case INT64, TIMESTAMP -> (long) value;
       case FLOAT -> (float) value;
       case DOUBLE -> (double) value;
-      case TEXT, STRING, BLOB, OBJECT ->
+      case TEXT, STRING, BLOB, OBJECT, VARIANT ->
           new Binary(Integer.toString(value), StandardCharsets.UTF_8);
       case VECTOR -> new TsPrimitiveType[] {new TsPrimitiveType.TsInt(value)};
       case UNKNOWN -> throw new AssertionError("Unexpected data type: " + dataType);

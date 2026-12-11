@@ -41,7 +41,7 @@ public abstract class TsPrimitiveType implements Serializable {
       case INT64, TIMESTAMP -> new TsLong();
       case FLOAT -> new TsFloat();
       case DOUBLE -> new TsDouble();
-      case TEXT, BLOB, STRING, OBJECT -> new TsBinary();
+      case TEXT, BLOB, STRING, OBJECT, VARIANT -> new TsBinary();
       case VECTOR -> new TsVector();
       case UNKNOWN ->
           throw new UnSupportedDataTypeException(
@@ -63,7 +63,7 @@ public abstract class TsPrimitiveType implements Serializable {
       case INT64, TIMESTAMP -> new TsLong((long) v);
       case FLOAT -> new TsFloat((float) v);
       case DOUBLE -> new TsDouble((double) v);
-      case TEXT, BLOB, STRING, OBJECT -> new TsBinary((Binary) v);
+      case TEXT, BLOB, STRING, OBJECT, VARIANT -> new TsBinary((Binary) v);
       case VECTOR -> new TsVector((TsPrimitiveType[]) v);
       case UNKNOWN ->
           throw new UnSupportedDataTypeException(
@@ -419,6 +419,8 @@ public abstract class TsPrimitiveType implements Serializable {
 
   public static class TsLong extends TsPrimitiveType {
 
+    private TSDataType dataType = TSDataType.INT64;
+
     private long value;
 
     public TsLong() {}
@@ -427,8 +429,14 @@ public abstract class TsPrimitiveType implements Serializable {
       this.value = value;
     }
 
+    public TsLong(long value, TSDataType dataType) {
+      this.value = value;
+      this.dataType = dataType;
+    }
+
     public TsLong(TsLong other) {
       this.value = other.value;
+      this.dataType = other.dataType;
     }
 
     @Override
@@ -468,6 +476,7 @@ public abstract class TsPrimitiveType implements Serializable {
         return;
       }
       setLong(value.getLong());
+      this.dataType = value.getDataType();
     }
 
     @Override
@@ -487,7 +496,7 @@ public abstract class TsPrimitiveType implements Serializable {
 
     @Override
     public TSDataType getDataType() {
-      return TSDataType.INT64;
+      return dataType;
     }
 
     @Override
@@ -702,6 +711,8 @@ public abstract class TsPrimitiveType implements Serializable {
 
   public static class TsBinary extends TsPrimitiveType {
 
+    private TSDataType dataType = TSDataType.TEXT;
+
     private Binary value;
 
     public TsBinary() {}
@@ -710,8 +721,14 @@ public abstract class TsPrimitiveType implements Serializable {
       this.value = value;
     }
 
+    public TsBinary(Binary value, TSDataType dataType) {
+      this.value = value;
+      this.dataType = dataType;
+    }
+
     public TsBinary(TsBinary other) {
       this.value = copyBinary(other.value);
+      this.dataType = other.dataType;
     }
 
     private static Binary copyBinary(Binary value) {
@@ -749,6 +766,7 @@ public abstract class TsPrimitiveType implements Serializable {
         return;
       }
       setBinary(copyBinary(value.getBinary()));
+      this.dataType = value.getDataType();
     }
 
     @Override
@@ -773,7 +791,7 @@ public abstract class TsPrimitiveType implements Serializable {
 
     @Override
     public TSDataType getDataType() {
-      return TSDataType.TEXT;
+      return dataType;
     }
 
     @Override

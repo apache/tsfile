@@ -54,7 +54,7 @@ public class TypeCastTest {
                 (from, to, array) ->
                     assertArrayEquals(
                         (boolean[]) genValueArray(to), (boolean[]) to.castFromArray(from, array));
-            case BLOB, STRING, TEXT ->
+            case BLOB, STRING, TEXT, VARIANT ->
                 (from, to, array) ->
                     assertArrayEquals(
                         TypeCastTest.EXPECTED_BINARY_ARRAY_SERVICE
@@ -109,7 +109,7 @@ public class TypeCastTest {
                   boolean[] values = (boolean[]) array;
                   return toBinaryArray(values.length, i -> String.valueOf(values[i]));
                 };
-            case BLOB, STRING, TEXT -> array -> (Binary[]) array;
+            case BLOB, STRING, TEXT, VARIANT -> array -> (Binary[]) array;
             case OBJECT, ROW, UNKNOWN, VECTOR ->
                 array -> {
                   throw new IllegalArgumentException(
@@ -125,7 +125,8 @@ public class TypeCastTest {
             case BOOLEAN -> () -> false;
             case FLOAT -> () -> 1.0f;
             case DOUBLE -> () -> 1.0;
-            case BLOB, OBJECT, STRING, TEXT -> () -> new Binary("1", StandardCharsets.UTF_8);
+            case BLOB, OBJECT, VARIANT, STRING, TEXT ->
+                () -> new Binary("1", StandardCharsets.UTF_8);
             case ROW, UNKNOWN, VECTOR ->
                 () -> {
                   throw new IllegalArgumentException(
@@ -141,7 +142,7 @@ public class TypeCastTest {
             case BOOLEAN -> () -> new boolean[] {true, false};
             case FLOAT -> () -> new float[] {1.0f, 2.0f, 3.0f};
             case DOUBLE -> () -> new double[] {1.0, 2.0, 3.0};
-            case BLOB, OBJECT, STRING, TEXT ->
+            case BLOB, OBJECT, VARIANT, STRING, TEXT ->
                 () ->
                     new Binary[] {
                       new Binary("1", StandardCharsets.UTF_8),
@@ -169,6 +170,7 @@ public class TypeCastTest {
     dataTypes.remove(TSDataType.VECTOR);
     dataTypes.remove(TSDataType.UNKNOWN);
     dataTypes.remove(TSDataType.OBJECT);
+    dataTypes.remove(TSDataType.VARIANT);
 
     for (TSDataType from : dataTypes) {
       for (TSDataType to : dataTypes) {
@@ -203,6 +205,7 @@ public class TypeCastTest {
     dataTypes.remove(TSDataType.VECTOR);
     dataTypes.remove(TSDataType.UNKNOWN);
     dataTypes.remove(TSDataType.OBJECT);
+    dataTypes.remove(TSDataType.VARIANT);
 
     for (TSDataType from : dataTypes) {
       for (TSDataType to : dataTypes) {

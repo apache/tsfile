@@ -40,5 +40,6 @@ public enum TypeEnum {
   BLOB,
   STRING,
   OBJECT,
-  VECTOR
+  VECTOR,
+  VARIANT
 }

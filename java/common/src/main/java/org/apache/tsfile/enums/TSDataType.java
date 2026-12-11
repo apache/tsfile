@@ -118,7 +118,16 @@ public enum TSDataType {
       false,
       false,
       TSDataType::castIdenticalSingleValue,
-      TSDataType::castIdenticalArray);
+      TSDataType::castIdenticalArray),
+
+  /** VARIANT. */
+  VARIANT(
+      (byte) 13,
+      8,
+      false,
+      true,
+      TSDataType::castToVariantSingleValue,
+      TSDataType::castToVariantArray);
 
   private static final int UNSUPPORTED_DATA_TYPE_SIZE = -1;
   private static final Object UNSUPPORTED_CAST = new Object();
@@ -198,6 +207,20 @@ public enum TSDataType {
     compatibleTypes.put(STRING, stringCompatibleTypes);
 
     compatibleTypes.put(OBJECT, Collections.emptySet());
+
+    // A VARIANT value is self-describing, so every scalar type can be converted to VARIANT.
+    Set<TSDataType> variantCompatibleTypes = new HashSet<>();
+    variantCompatibleTypes.add(BOOLEAN);
+    variantCompatibleTypes.add(INT32);
+    variantCompatibleTypes.add(INT64);
+    variantCompatibleTypes.add(FLOAT);
+    variantCompatibleTypes.add(DOUBLE);
+    variantCompatibleTypes.add(TEXT);
+    variantCompatibleTypes.add(TIMESTAMP);
+    variantCompatibleTypes.add(DATE);
+    variantCompatibleTypes.add(BLOB);
+    variantCompatibleTypes.add(STRING);
+    compatibleTypes.put(VARIANT, variantCompatibleTypes);
   }
 
   TSDataType(
@@ -257,6 +280,8 @@ public enum TSDataType {
         return TSDataType.STRING;
       case 12:
         return TSDataType.OBJECT;
+      case 13:
+        return TSDataType.VARIANT;
       default:
         throw new IllegalArgumentException(Messages.format("error.common.invalid_input", type));
     }
@@ -352,6 +377,17 @@ public enum TSDataType {
     return sourceType == BLOB || sourceType == STRING || sourceType == TEXT
         ? value
         : UNSUPPORTED_CAST;
+  }
+
+  // The value is carried as-is; the type tag is attached when it is encoded into a variant value.
+  private static Object castToVariantSingleValue(
+      TSDataType targetType, TSDataType sourceType, Object value) {
+    return value;
+  }
+
+  private static Object castToVariantArray(
+      TSDataType targetType, TSDataType sourceType, Object array) {
+    return array;
   }
 
   private static Object unsupportedSingleValueCast(
@@ -566,7 +602,7 @@ public enum TSDataType {
   }
 
   public boolean isBinary() {
-    return this == TEXT || this == STRING || this == BLOB || this == OBJECT;
+    return this == TEXT || this == STRING || this == BLOB || this == OBJECT || this == VARIANT;
   }
 
   public boolean isTextStringOrBlob() {

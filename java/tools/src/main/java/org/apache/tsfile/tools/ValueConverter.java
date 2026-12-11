@@ -50,7 +50,8 @@ public class ValueConverter {
             case DATE -> (value, isMeasurement, timePrecision) -> parseDate(value);
             case TIMESTAMP ->
                 (value, isMeasurement, timePrecision) -> parseTimestamp(value, timePrecision);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (value, isMeasurement, timePrecision) -> value;
+            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
+                (value, isMeasurement, timePrecision) -> value;
           };
 
   private static final TypeService<ObjectConverter> FROM_OBJECT_SERVICE =
@@ -121,7 +122,8 @@ public class ValueConverter {
             case DATE -> (value, isMeasurement, timePrecision) -> toLocalDate(value);
             case TIMESTAMP ->
                 (value, isMeasurement, timePrecision) -> toEpochLong(value, timePrecision);
-            case OBJECT, ROW, UNKNOWN, VECTOR -> (value, isMeasurement, timePrecision) -> value;
+            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
+                (value, isMeasurement, timePrecision) -> value;
           };
 
   static {
