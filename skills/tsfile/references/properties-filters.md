@@ -59,7 +59,8 @@ values. Both conditions must hold. Pass the time range separately.
   equivalent `tag_eq("device", "dev_a")`. All existing `tag_*` helpers remain
   available. Combine comparisons with `&`, `|` and `~` and parenthesize each
   comparison. Use `is_null()`, `is_not_null()`, `between(lo, hi)` and
-  `not_between(lo, hi)`. Only TAG supports `regexp()` and `not_regexp()`.
+  `not_between(lo, hi)`. Use `regexp()` and `not_regexp()` on string TAG and
+  FIELD columns.
   For example, `field_filter=(col("x") > 0) & col("y").is_not_null()` can
   filter on `y` even when only `x` is projected. Python accepts bool, signed
   64-bit integer, float and string literals. Compare boolean columns explicitly,
@@ -123,8 +124,8 @@ int ret = reader.queryByRow("weather", {"temperature"}, 0, 100, rows,
 ```
 
 TAG expressions match device ID segments for TAG columns declared as STRING or
-TEXT. A missing trailing TAG satisfies `is_null` and `NOT(tag = x)`. A TAG
-regular expression compiles once and can be reused across queries. Matching operates
+TEXT. A missing trailing TAG satisfies `is_null` and `NOT(tag = x)`. Regular
+expressions compile once and can be reused across queries. Matching operates
 on UTF-8 bytes. For example, `^.$` matches `A`, and `^西$` matches `西`.
 Malformed patterns such as `[` return `RET_INVALID_ARG` from C expression
 construction and raise `InvalidArgumentError` when Python starts the query.
@@ -136,7 +137,9 @@ before `Ａ` (U+FF21). Equality is exact, with no Unicode normalization.
 FIELD expressions bind to the same
 `FieldFilter` for aligned and non-aligned series. It evaluates typed values
 at each candidate timestamp. A NULL value is excluded by both a comparison
-and its negation. FIELD `NOT BETWEEN` tests `value < lower || value > upper`,
+and its negation. FIELD `REGEXP` and `NOT_REGEXP` bind to STRING, TEXT and
+BLOB columns, search UTF-8 bytes and exclude NULL values (including under
+`NOT`). FIELD `NOT BETWEEN` tests `value < lower || value > upper`,
 so a NaN value fails both comparisons. An explicit `NOT(BETWEEN(...))` negates
 the inclusive range test and selects a non-NULL NaN.
 

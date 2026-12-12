@@ -143,6 +143,11 @@ int bind_value_leaf(Expression& node, common::TSDataType type) {
         case IS_NULL:
         case IS_NOT_NULL:
             return common::E_OK;
+        case REGEXP:
+        case NOT_REGEXP:
+            if (!operand.pattern) return common::E_INVALID_ARG;
+            return common::is_string_type(type) ? common::E_OK
+                                                : common::E_NOT_SUPPORT;
         case BETWEEN:
         case NOT_BETWEEN: {
             const int ret = detail::bind_literal(operand.upper, type);

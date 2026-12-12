@@ -136,6 +136,9 @@ def test_unicode_expression_column_names(tmp_path):
         (col("temp").is_not_null(), [6, 7, 8, 9]),
         (~(col("temp") == 2), [6, 8, 9]),
         ((col("active") == True) & ((col("name") == "读数2") | (col("n") > 7)), [7, 9]),
+        (col("name").regexp("读数[13]"), [6, 8]),
+        (col("name").not_regexp("读数[13]"), [5, 7, 9]),
+        (~col("name").regexp("读数[13]"), [5, 7, 9]),
     ],
 )
 def test_table_expressions(table, expr, expected, batch_size, by_row):
@@ -188,6 +191,7 @@ def test_bind_errors_and_recovery(table):
             (col("site") == "west", InvalidArgumentError),
             (col("name") > 0, NotSupportedError),
             (col("n").regexp(".*"), NotSupportedError),
+            (col("n").not_regexp(".*"), NotSupportedError),
             ((col("n") > 0) & object(), TypeError),
         ]:
             with pytest.raises(error):
@@ -202,6 +206,10 @@ def test_bind_errors_and_recovery(table):
             for bad in (col("site").regexp("["), col("site").not_regexp("[")):
                 with pytest.raises(InvalidArgumentError):
                     query("readings", ["n"], tag_filter=tag_eq("site", "east") | bad)
+                assert not reader.get_active_query_result()
+            for bad in (col("name").regexp("["), col("name").not_regexp("[")):
+                with pytest.raises(InvalidArgumentError):
+                    query("readings", ["n"], field_filter=bad)
                 assert not reader.get_active_query_result()
         deep = col("n") > 0
         for _ in range(512):
@@ -323,3 +331,126 @@ def test_expression_construction():
         col("n") == 2**63
     with pytest.raises(TypeError):
         col("n") == col("other")
+
+
+# Regression test for issue 1204 acceptance criteria: REGEXP and NOT_REGEXP on
+# string-valued FIELD columns (STRING, TEXT, BLOB) across time-range and
+# row-window queries, excluding NULL rows and supporting unprojected filter
+# columns.
+@pytest.mark.parametrize("batch_size", [0, 2])
+@pytest.mark.parametrize("by_row", [False, True])
+def test_field_regexp_with_nulls_and_unprojected_filter(tmp_path, batch_size, by_row):
+    path = str(tmp_path / "field_regexp.tsfile")
+    columns = [
+        ColumnSchema("site", TSDataType.STRING, ColumnCategory.TAG),
+        ColumnSchema("v", TSDataType.INT32, ColumnCategory.FIELD),
+        ColumnSchema("status", TSDataType.STRING, ColumnCategory.FIELD),
+        ColumnSchema("note", TSDataType.TEXT, ColumnCategory.FIELD),
+        ColumnSchema("raw", TSDataType.BLOB, ColumnCategory.FIELD),
+    ]
+    with TsFileTableWriter(path, TableSchema("readings", columns)) as writer:
+        tablet = Tablet(
+            [c.column_name for c in columns], [c.data_type for c in columns], 3
+        )
+        for i, status in enumerate(["sensor-42", "offline", None]):
+            tablet.add_timestamp(i, i)
+            tablet.add_value_by_name("site", i, "west")
+            tablet.add_value_by_name("v", i, i * 10)
+            if status is not None:
+                tablet.add_value_by_name("status", i, status)
+                tablet.add_value_by_name("note", i, status)
+                tablet.add_value_by_name("raw", i, status.encode("utf-8"))
+        writer.write_table(tablet)
+
+    with TsFileReader(path) as reader:
+        query = reader.query_table_by_row if by_row else reader.query_table
+        for projected in (["status"], ["v"]):
+            for field_name in ("status", "note", "raw"):
+                assert times(
+                    query(
+                        "readings",
+                        projected,
+                        field_filter=col(field_name).regexp("sor-4"),
+                        batch_size=batch_size,
+                    ),
+                    batch_size,
+                ) == [0]
+                assert times(
+                    query(
+                        "readings",
+                        projected,
+                        field_filter=col(field_name).not_regexp("sor-4"),
+                        batch_size=batch_size,
+                    ),
+                    batch_size,
+                ) == [1]
+                assert times(
+                    query(
+                        "readings",
+                        projected,
+                        field_filter=~col(field_name).regexp("sor-4"),
+                        batch_size=batch_size,
+                    ),
+                    batch_size,
+                ) == [1]
+                assert times(
+                    query(
+                        "readings",
+                        projected,
+                        field_filter=~col(field_name).not_regexp("sor-4"),
+                        batch_size=batch_size,
+                    ),
+                    batch_size,
+                ) == [0]
+        if by_row:
+            assert times(
+                reader.query_table_by_row(
+                    "readings",
+                    ["v"],
+                    offset=1,
+                    limit=1,
+                    field_filter=col("status").not_regexp("missing"),
+                    batch_size=batch_size,
+                ),
+                batch_size,
+            ) == [1]
+            assert (
+                times(
+                    reader.query_table_by_row(
+                        "readings",
+                        ["v"],
+                        offset=1,
+                        limit=1,
+                        field_filter=col("status").regexp("sor-4"),
+                        batch_size=batch_size,
+                    ),
+                    batch_size,
+                )
+                == []
+            )
+        else:
+            assert times(
+                reader.query_table(
+                    "readings",
+                    ["v"],
+                    start_time=1,
+                    end_time=2,
+                    field_filter=col("status").not_regexp("missing"),
+                    batch_size=batch_size,
+                ),
+                batch_size,
+            ) == [1]
+            assert (
+                times(
+                    reader.query_table(
+                        "readings",
+                        ["v"],
+                        start_time=1,
+                        end_time=2,
+                        field_filter=col("status").regexp("sor-4"),
+                        batch_size=batch_size,
+                    ),
+                    batch_size,
+                )
+                == []
+            )
