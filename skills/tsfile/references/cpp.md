@@ -86,6 +86,8 @@ or tree measurement names longer than 1 MiB.
 A single measurement such as `s1` can use an empty device name (`""`).
 Register and write it with that device name, then query it with `Path("s1")`.
 The writer includes `.s1` in the file's Bloom filter, matching Java.
+`TsFileReader::query_table_on_tree` can also read this measurement. An empty
+device name contributes zero device-path columns to the result.
 
 ## Guidance
 
