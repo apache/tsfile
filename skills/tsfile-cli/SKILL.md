@@ -31,26 +31,38 @@ Run `tsfile-cli <command> --help` for flags and result fields supported by the
 installed binary. In a checkout, see `cpp/tools/README.md` relative to the
 repository root.
 
+Use results only after exit code 0. On failure, check stderr. Code 1 indicates
+invalid arguments, 2 covers input, query setup and read failures, and 3 covers
+runtime and output failures.
+
 ## Inspect and read
 
 - Use `ls` and `schema` to discover objects and columns. Use `head` with a limit
   for a preview, and `cat` for matching rows. Set `-t <table>` or `-d <device>`
   explicitly for multi-object input. For `head`, `cat`, and `export`, pass one
   `-m` per selected FIELD. Table results always include time and all TAGs.
+- TAG regexes match the entire UTF-8 byte string. A single `.` matches
+  `A` but cannot match `西`. Use `eq` for literal values. With two or more
+  `--tag-filter` options, specify `--tag-match all` or `--tag-match any`.
 - Use CSV to distinguish NaN, infinities, and NULL. NDJSON maps all three
   to `null` and writes INT64 and TIMESTAMP values as decimal strings.
 - `head` and `cat` stage stdout on disk. Bound the read with `-n` or filters
-  and check exit status before using the result. Keep diagnostics on stderr.
+  and keep diagnostics on stderr.
 - The CLI's `count` is a read-only per-column report. For the Java tool that
   verifies or backfills persisted table point counts, see the sibling
   `../tsfile/SKILL.md` if installed.
 
 ## Export and import
 
-- Use `export` for committed output files. Select the output format with
-  `--type` and use a new path. Multi-object export takes a new `--output-dir`.
+- Always pass `--type` and an explicit `-t` or `-d` to `export`. Use `-o` for
+  atomic single-file output. For multiple objects, repeat `-t` or `-d` and use
+  a new `--output-dir`. A failure can leave earlier files in place. Accept the
+  batch only on exit code 0 and `"complete": true` in `_manifest.json`.
 - Use `write` for strict CSV with a `time` header and explicit TAG/FIELD
   declarations. Create a new output file and use strictly increasing
   timestamps per device. Use command help for the CSV NULL and escaping rules.
+- Avoid `RLE` and `TS_2DIFF` for FLOAT or DOUBLE when precision matters.
+  The CLI scales these values to two decimal places. Avoid `ALP` when Java
+  must read the series.
 - Use the SDK to write Tree-model files or to write programmatically. Use the
   Java tools for directory imports, schema inference, Parquet, or Arrow input.

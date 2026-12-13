@@ -140,6 +140,8 @@ To reproduce a CI job, use the workflow from the same checkout for its platform,
 
 ## CI Path Filters
 
+Run `ruby skills/check_front_matter.rb` from the repository root after changing either skill entry point. The [skill workflow](.github/workflows/skills.yml) runs this check independently of the language builds.
+
 The GitHub Actions workflows under `.github/workflows/` use per-language `paths` whitelists so that documentation-only changes and unrelated language directories do not trigger builds. When adding a directory or shared build input that a workflow consumes, update that workflow's `paths` list in the same change. Markdown (`**.md`), `docs/**`, `skills/**`, `cpp/docs/**`, and other languages' source directories are intentionally excluded from the language test workflows.
 
 ## Internationalization

@@ -36,10 +36,6 @@
 #include "file/local_random_access_read_file.h"
 #include "reader/tsfile_reader.h"
 
-#ifndef TSFILE_CPP_SOURCE_DIR
-#define TSFILE_CPP_SOURCE_DIR "."
-#endif
-
 namespace {
 
 struct TableFixture {
@@ -395,37 +391,6 @@ TEST(CliRequirements, CommandHelpIsSpecificAndDocumentsSyntaxFieldsExamples) {
         << write_out.str();
     EXPECT_EQ(write_out.str().find("Commands:"), std::string::npos)
         << write_out.str();
-}
-
-TEST(CliRequirements, SkillHasInstallableEntryPoint) {
-    const std::string path =
-        std::string(TSFILE_CPP_SOURCE_DIR) + "/../skills/tsfile-cli/SKILL.md";
-    std::ifstream in(path);
-    ASSERT_TRUE(in.good()) << path;
-    std::string line;
-    ASSERT_TRUE(std::getline(in, line)) << path;
-    ASSERT_EQ(line, "---") << path;
-
-    bool has_name = false;
-    bool has_description = false;
-    const std::string description_key = "description:";
-    while (std::getline(in, line) && line != "---") {
-        if (line == "name: tsfile-cli") has_name = true;
-        if (line.find(description_key) != 0) continue;
-        // The description can be inline or folded onto indented lines.
-        if (line.find_first_not_of(" \t>|+-", description_key.size()) !=
-            std::string::npos) {
-            has_description = true;
-        } else if (in.peek() == ' ') {
-            ASSERT_TRUE(std::getline(in, line)) << path;
-            has_description =
-                line.find_first_not_of(" \t") != std::string::npos;
-        }
-    }
-    EXPECT_EQ(line, "---") << "Missing closing front matter delimiter in "
-                           << path;
-    EXPECT_TRUE(has_name) << "Expected name: tsfile-cli in " << path;
-    EXPECT_TRUE(has_description) << "Missing description in " << path;
 }
 
 TEST(CliRequirements, SampleIsNotACommand) {

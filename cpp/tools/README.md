@@ -89,8 +89,8 @@ fields supported by the installed binary.
 |---|---|
 | `0` | Complete success |
 | `1` | Usage or argument error, including invalid scope, projection, or TAG regex |
-| `2` | Input error, including a missing or corrupt TsFile or invalid CSV data |
-| `3` | Query or output error, including a target conflict or commit failure |
+| `2` | Input, query setup, or read error, including a missing or corrupt TsFile, failed row decoding, or invalid CSV data |
+| `3` | Runtime or output error, including a target conflict, write failure, or commit failure |
 
 Check the exit code before using output.
 
@@ -127,9 +127,10 @@ Shared options:
 
 For `head` and `cat`, pass `-d` or `-t` when the selected model has multiple
 objects. Table results include `time`, all TAG columns, and the selected
-FIELD columns. A `regexp` TAG filter matches the entire TAG value. For example,
-`--tag-filter device regexp 'dev_.*'` selects devices with TAG values starting
-with `dev_`.
+FIELD columns. A `regexp` TAG filter matches the entire UTF-8 byte string.
+For example, `--tag-filter device regexp 'dev_.*'` selects devices with TAG
+values starting with `dev_`. A single `.` matches `A` but cannot match the
+three bytes of `西`. Use `--tag-filter region eq '西'` for an exact match.
 
 `ndjson` emits one JSON object per line. INT64 and TIMESTAMP values are
 decimal strings. BOOLEAN, INT32, and finite FLOAT and DOUBLE values are bare.
@@ -162,11 +163,15 @@ $BIN cat -t table1 -m temp -m humidity --start 1700000000000 -n 10 -f csv data.t
 $BIN export -t table1 --type csv -o table1.csv data.tsfile
 ```
 
-Use `export` for atomic file output. Pass `--type` and an explicit object
-scope. For a single object, use `-o`. The `--force` option permits replacing
-an existing regular file. For multiple objects, repeat `-d` or repeat `-t`
-and pass a new `--output-dir`. The directory contains numbered files and
-`_manifest.json`.
+`export` requires `--type` and an explicit object scope. For a single object,
+use `-o` to commit the file atomically. The `--force` option permits replacing
+an existing regular file.
+
+For multiple objects, repeat `-d` or repeat `-t` and pass a new `--output-dir`.
+Each numbered file is committed separately. If a later object fails, earlier
+files can remain in the directory. Treat the export as complete only when the
+command exits with code 0 and `_manifest.json` contains `"complete": true`.
+Use a new directory for a retry.
 
 ### Writing (import)
 
@@ -198,7 +203,9 @@ Encoding overrides are validated against the SDK encoder/decoder factories,
 including ALP and GORILLA_V1 for FLOAT/DOUBLE, and RLE for BOOLEAN/FLOAT/DOUBLE.
 GORILLA_V1 reserves NaN as its end marker: CSV NaN values are rejected with the
 column and line number, without committing output; NULL and infinities remain valid.
-FLOAT/DOUBLE RLE follows the SDK's two-decimal scaling and may be lossy.
+For FLOAT and DOUBLE, `RLE` and `TS_2DIFF` use two-decimal scaling and may
+lose precision. For example, a DOUBLE value of `1.23456` reads back as `1.23`
+with either encoding.
 `schema` and verbose write summaries report ALP by name. ALP is C++/Python-only;
 Java cannot query ALP series. Native build options control compression
 availability; LZMA2 is opt-in.
