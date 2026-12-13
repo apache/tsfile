@@ -249,4 +249,21 @@ TEST(TimeStatisticTest, BasicFunctionality) {
     EXPECT_EQ(stat.end_time_, 2000);
 }
 
+TEST(StatisticFactoryTest, UnsupportedDataTypeReturnsNullptr) {
+    common::PageArena pa;
+    pa.init(1024, common::MOD_STATISTIC_OBJ);
+    const common::TSDataType unsupported[] = {
+        common::UNKNOWN,
+        common::NULL_TYPE,
+        common::INVALID_DATATYPE,
+        static_cast<common::TSDataType>(99),
+    };
+    for (common::TSDataType dt : unsupported) {
+        EXPECT_FALSE(StatisticFactory::is_supported_data_type(dt));
+        EXPECT_EQ(StatisticFactory::alloc_statistic(dt), nullptr);
+        EXPECT_EQ(StatisticFactory::alloc_statistic_with_pa(dt, &pa), nullptr);
+    }
+    StatisticFactory::free(nullptr);
+}
+
 }  // namespace storage

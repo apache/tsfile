@@ -585,4 +585,48 @@ TEST_F(Int32RleEncoderTest, ResetDropsBorrowedPatternView) {
     EXPECT_EQ(decoded, second);
 }
 
+TEST_F(Int32RleEncoderTest, RejectsOversizedLengthBeforeAllocation) {
+    // 5-byte varint encoding INT32_MAX (0x7FFFFFFF) followed by a single byte:
+    // must fail immediately with E_PARTIAL_READ without allocating ~2 GiB.
+    std::vector<uint8_t> raw;
+    append_var_uint(raw, static_cast<uint32_t>(INT32_MAX));
+    raw.push_back(8);
+    std::vector<char> bytes(raw.begin(), raw.end());
+
+    // Wrapped stream
+    EXPECT_EQ(decode_int32_expect_error(bytes), common::E_PARTIAL_READ);
+    EXPECT_EQ(decode_int32_batch_expect_error(bytes), common::E_PARTIAL_READ);
+
+    // Paged (non-wrapped) stream
+    common::ByteStream paged(64, common::MOD_DECODER_OBJ);
+    paged.write_buf(raw.data(), static_cast<uint32_t>(raw.size()));
+    Int32RleDecoder decoder;
+    int32_t value = 0;
+    EXPECT_EQ(decoder.read_int32(value, paged), common::E_PARTIAL_READ);
+
+    // Zero-length pattern is rejected as corrupted.
+    std::vector<char> zero_len(1, '\0');
+    EXPECT_EQ(decode_int32_expect_error(zero_len), common::E_TSFILE_CORRUPTED);
+}
+
+TEST_F(Int32RleEncoderTest, DecodeNegativeRleRunNoSignedShiftUB) {
+    for (int32_t expected : {std::numeric_limits<int32_t>::min(), -1,
+                             -123456789}) {
+        common::ByteStream stream(64, common::MOD_ENCODER_OBJ);
+        write_rle_segment(stream, /*bit_width=*/32, /*run_count=*/16, expected);
+
+        Int32RleDecoder decoder;
+        std::vector<int32_t> decoded;
+        while (decoder.has_next(stream)) {
+            int32_t v = 0;
+            ASSERT_EQ(decoder.read_int32(v, stream), common::E_OK);
+            decoded.push_back(v);
+        }
+        ASSERT_EQ(decoded.size(), 16u);
+        for (int32_t v : decoded) {
+            EXPECT_EQ(v, expected);
+        }
+    }
+}
+
 }  // namespace storage

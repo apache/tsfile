@@ -84,6 +84,40 @@ TEST(PageHeaderTest, DeserializeEmptyPageWithStatisticConsumesSingleVarint) {
     EXPECT_EQ(1U, in.read_pos());
 }
 
+TEST(PageHeaderTest, DeserializeRejectsUnsupportedDataType) {
+    for (common::TSDataType dt :
+         {common::UNKNOWN, common::INVALID_DATATYPE,
+          static_cast<common::TSDataType>(99)}) {
+        common::ByteStream in(1024, common::MOD_DEFAULT);
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(16, in));
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(8, in));
+
+        PageHeader header;
+        EXPECT_EQ(header.deserialize_from(in, true, dt),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(header.statistic_, nullptr);
+
+        common::PageArena arena;
+        arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+        TimeseriesIndex ts_index;
+        ts_index.set_data_type(dt);
+        EXPECT_EQ(ts_index.init_statistic(dt), common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(ts_index.deserialize_statistic(in, &arena),
+                  common::E_TYPE_NOT_SUPPORTED);
+
+        ChunkMeta chunk_meta;
+        chunk_meta.data_type_ = dt;
+        common::ByteStream cm_in(64, common::MOD_DEFAULT);
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_i64(100, cm_in));
+        EXPECT_EQ(chunk_meta.deserialize_from(cm_in, true, &arena),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(chunk_meta.statistic_, nullptr);
+    }
+}
+
 TEST(ChunkHeaderTest, DefaultConstructor) {
     ChunkHeader header;
     EXPECT_EQ(header.measurement_name_, "");

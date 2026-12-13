@@ -48,10 +48,12 @@ class ZigzagDecoder : public Decoder {
         num_of_sorts_of_zigzag_ = 0;
         first_read_ = true;
         zigzag_decode_arr_ = nullptr;
+        read_pos_ = 0;
+        list_transit_in_zd_.clear();
     }
 
     bool has_remaining(const common::ByteStream& buffer) override {
-        return buffer.has_remaining() || !list_transit_in_zd_.empty();
+        return buffer.has_remaining() || read_pos_ < list_transit_in_zd_.size();
     }
     int read_boolean(bool& ret_value, common::ByteStream& in) override {
         return common::E_TYPE_NOT_MATCH;
@@ -101,6 +103,8 @@ class ZigzagDecoder : public Decoder {
         first_bit_of_byte_ = 0;
         num_of_sorts_of_zigzag_ = 0;
         first_read_ = true;
+        read_pos_ = 0;
+        list_transit_in_zd_.clear();
         destroy();
     }
 
@@ -143,8 +147,7 @@ class ZigzagDecoder : public Decoder {
     }
 
     void read_byte_from_list() {
-        buffer_ = (uint8_t)(list_transit_in_zd_[0]);
-        list_transit_in_zd_.erase(list_transit_in_zd_.begin());
+        buffer_ = list_transit_in_zd_[read_pos_++];
     }
 
     bool fill_in_arr() {
@@ -198,6 +201,7 @@ class ZigzagDecoder : public Decoder {
     uint32_t zigzag_length_;
     uint32_t int_length_;
     std::vector<uint8_t> list_transit_in_zd_;
+    size_t read_pos_;
 };
 
 template <typename T>
@@ -223,21 +227,23 @@ inline int ZigzagDecoder<T>::decode(common::ByteStream& in,
             }
         }
         buffer_ = 0;
+        bits_left_ = 0;
         first_read_ = false;
         list_transit_in_zd_.clear();
-        for (uint32_t i = 0; i < zigzag_length_; i++) {
+        read_pos_ = 0;
+        list_transit_in_zd_.resize(zigzag_length_);
+        if (zigzag_length_ > 0) {
             uint32_t read_len = 0;
-            ret = in.read_buf(&buffer_, 1, read_len);
-            if (UNLIKELY(ret != common::E_OK || read_len != 1)) {
+            ret = in.read_buf(list_transit_in_zd_.data(), zigzag_length_,
+                              read_len);
+            if (UNLIKELY(ret != common::E_OK || read_len != zigzag_length_)) {
+                list_transit_in_zd_.clear();
                 return common::E_PARTIAL_READ;
             }
-            list_transit_in_zd_.push_back(buffer_);
-            buffer_ = 0;
-            bits_left_ = 0;
         }
     }
 
-    if (UNLIKELY(list_transit_in_zd_.empty())) {
+    if (UNLIKELY(read_pos_ >= list_transit_in_zd_.size())) {
         // A value whose continuation bit asks for another byte, after the
         // page's declared bytes are exhausted.
         return common::E_TSFILE_CORRUPTED;
@@ -248,7 +254,7 @@ inline int ZigzagDecoder<T>::decode(common::ByteStream& in,
         if (UNLIKELY(!fill_in_arr())) {
             return common::E_TSFILE_CORRUPTED;
         }
-        if (UNLIKELY(list_transit_in_zd_.empty())) {
+        if (UNLIKELY(read_pos_ >= list_transit_in_zd_.size())) {
             return common::E_TSFILE_CORRUPTED;
         }
         read_byte_from_list();

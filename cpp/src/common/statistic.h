@@ -1590,6 +1590,24 @@ FORCE_INLINE void clone_statistic(Statistic* from, Statistic* to,
 
 class StatisticFactory {
    public:
+    static bool is_supported_data_type(common::TSDataType data_type) {
+        switch (data_type) {
+            case common::BOOLEAN:
+            case common::DATE:
+            case common::INT32:
+            case common::INT64:
+            case common::FLOAT:
+            case common::DOUBLE:
+            case common::STRING:
+            case common::TEXT:
+            case common::BLOB:
+            case common::TIMESTAMP:
+            case common::VECTOR:
+                return true;
+            default:
+                return false;
+        }
+    }
     static Statistic* alloc_statistic(common::TSDataType data_type) {
         void* buf = nullptr;
         Statistic* stat = nullptr;
@@ -1628,8 +1646,7 @@ class StatisticFactory {
                 ALLOC_STATISTIC(TimeStatistic);
                 break;
             default:
-                abort();
-                ASSERT(false);
+                return nullptr;
         }
         return stat;
     }
@@ -1672,11 +1689,14 @@ class StatisticFactory {
                 ALLOC_STATISTIC_WITH_PA(DateStatistic);
                 break;
             default:
-                ASSERT(false);
+                return nullptr;
         }
         return stat;
     }
     static void free(Statistic* stat) {
+        if (stat == nullptr) {
+            return;
+        }
         stat->destroy();
         common::mem_free(stat);
     }

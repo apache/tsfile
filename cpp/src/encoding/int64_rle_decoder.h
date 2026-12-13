@@ -313,19 +313,23 @@ class Int64RleDecoder : public Decoder {
                 common::SerializationUtil::read_var_uint(length_, buffer))) {
             return common::E_PARTIAL_READ;
         }
-        if (length_ > static_cast<uint32_t>(INT32_MAX)) {
+        if (length_ == 0 || length_ > static_cast<uint32_t>(INT32_MAX)) {
             return common::E_TSFILE_CORRUPTED;
+        }
+        if (length_ > buffer.remaining_size()) {
+            return common::E_PARTIAL_READ;
         }
         // Prefer a read-only view over the caller's buffer instead of copying
         // the whole pattern into tmp_buf_. `buffer` is the current value
         // page's ByteStream and outlives the pattern decode; byte_cache_ only
         // reads from it and is cleared by reset()/destroy(). Fall back to the
-        // copy when the stream is paged or shorter than the pattern.
-        if (buffer.is_wrapped() && buffer.remaining_size() >= length_) {
+        // copy when the stream is paged.
+        if (buffer.is_wrapped()) {
             byte_cache_.wrap_from(buffer.get_wrapped_buf() + buffer.read_pos(),
                                   static_cast<int32_t>(length_));
             buffer.wrapped_buf_advance_read_pos(length_);
         } else {
+            byte_cache_.reset();
             if (tmp_buf_ != nullptr) {
                 common::mem_free(tmp_buf_);
                 tmp_buf_ = nullptr;

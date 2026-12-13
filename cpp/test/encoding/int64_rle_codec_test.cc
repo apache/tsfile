@@ -385,4 +385,26 @@ TEST_F(Int64RleCodecTest, MalformedBitPackedInputIsRejected) {
     }
 }
 
+TEST_F(Int64RleCodecTest, RejectsOversizedLengthBeforeAllocation) {
+    std::vector<uint8_t> raw;
+    append_var_uint(raw, static_cast<uint32_t>(INT32_MAX));
+    raw.push_back(8);
+    std::vector<char> bytes(raw.begin(), raw.end());
+
+    // Wrapped stream
+    EXPECT_EQ(decode_int64_expect_error(bytes), common::E_PARTIAL_READ);
+    EXPECT_EQ(decode_int64_batch_expect_error(bytes), common::E_PARTIAL_READ);
+
+    // Paged (non-wrapped) stream
+    common::ByteStream paged(64, common::MOD_DECODER_OBJ);
+    paged.write_buf(raw.data(), static_cast<uint32_t>(raw.size()));
+    Int64RleDecoder decoder;
+    int64_t value = 0;
+    EXPECT_EQ(decoder.read_int64(value, paged), common::E_PARTIAL_READ);
+
+    // Zero-length pattern is rejected as corrupted.
+    std::vector<char> zero_len(1, '\0');
+    EXPECT_EQ(decode_int64_expect_error(zero_len), common::E_TSFILE_CORRUPTED);
+}
+
 }  // namespace storage

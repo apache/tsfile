@@ -88,6 +88,13 @@ struct PageHeader {
         } else if (RET_FAIL(common::SerializationUtil::read_var_uint(
                        compressed_size_, in))) {
         } else if (deserialize_stat) {
+            if (!StatisticFactory::is_supported_data_type(data_type)) {
+                return common::E_TYPE_NOT_SUPPORTED;
+            }
+            if (statistic_ != nullptr) {
+                StatisticFactory::free(statistic_);
+                statistic_ = nullptr;
+            }
             statistic_ = StatisticFactory::alloc_statistic(data_type);
             if (IS_NULL(statistic_)) {
                 return common::E_OOM;
@@ -309,6 +316,9 @@ struct ChunkMeta {
         if (RET_FAIL(common::SerializationUtil::read_i64(
                 offset_of_chunk_header_, in))) {
         } else if (deserialize_stat) {
+            if (!StatisticFactory::is_supported_data_type(data_type_)) {
+                return common::E_TYPE_NOT_SUPPORTED;
+            }
             statistic_ =
                 StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
             if (IS_NULL(statistic_)) {
@@ -464,6 +474,9 @@ class TimeseriesIndex : public ITimeseriesIndex {
         return metadata_length_;
     }
     int init_statistic(common::TSDataType data_type) {
+        if (!StatisticFactory::is_supported_data_type(data_type)) {
+            return common::E_TYPE_NOT_SUPPORTED;
+        }
         replace_statistic(StatisticFactory::alloc_statistic(data_type), false);
         if (IS_NULL(statistic_)) {
             return common::E_OOM;
@@ -537,6 +550,9 @@ class TimeseriesIndex : public ITimeseriesIndex {
     }
 
     int deserialize_statistic(common::ByteStream& in, common::PageArena* pa) {
+        if (!StatisticFactory::is_supported_data_type(data_type_)) {
+            return common::E_TYPE_NOT_SUPPORTED;
+        }
         replace_statistic(
             StatisticFactory::alloc_statistic_with_pa(data_type_, pa), true);
         if (IS_NULL(statistic_)) {
