@@ -31,8 +31,12 @@
 #include "cli/run_cli.h"
 #include "cli_test_util.h"
 #include "commands/commands.h"
+#include "commands/sketch_layout.h"
 #include "commands/statistics.h"
+#include "common/allocator/byte_stream.h"
 #include "common/config/config.h"
+#include "common/device_id.h"
+#include "common/tsfile_common.h"
 #include "file/local_random_access_read_file.h"
 #include "reader/tsfile_reader.h"
 
@@ -1230,4 +1234,195 @@ TEST(CliRequirements, ModelDetectionPrefersTableSchemaAndFallsBackToTree) {
         << tree_err.str();
     EXPECT_EQ(tree_out.str(), "model,object\ntree,root.test.d1\n");
     std::remove(tree_path.c_str());
+}
+
+namespace {
+
+std::string drain_byte_stream(common::ByteStream& bs) {
+    std::string out(bs.total_size(), '\0');
+    uint32_t read_len = 0;
+    if (!out.empty()) {
+        bs.read_buf(&out[0], static_cast<uint32_t>(out.size()), read_len);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST(CliRequirements, SketchLayoutHandles64BitChunkAdvanceWithoutWraparound) {
+    // Construct a sparse TsFile where chunk.header_size + chunk.header.data_size_
+    // equals 2^32 (wraps to 0 in uint32_t arithmetic). SketchLayout::scan_data_area
+    // must advance in 64-bit arithmetic instead of looping indefinitely.
+    const std::string path =
+        tsfile_cli_test::unique_temp_path("tsfile_sketch_wrap", ".tsfile");
+
+    common::ByteStream group_bs(64, common::MOD_DEFAULT);
+    ASSERT_EQ(common::SerializationUtil::write_char(
+                  storage::CHUNK_GROUP_HEADER_MARKER, group_bs),
+              common::E_OK);
+    storage::StringArrayDeviceID dev("d1");
+    ASSERT_EQ(dev.serialize(group_bs), common::E_OK);
+    const std::string group_bytes = drain_byte_stream(group_bs);
+
+    storage::ChunkHeader header;
+    header.chunk_type_ = storage::ONLY_ONE_PAGE_CHUNK_HEADER_MARKER;
+    header.measurement_name_ = "s1";
+    header.data_size_ = 0xFFFFFFFFu;
+    header.data_type_ = common::INT32;
+    header.compression_type_ = common::UNCOMPRESSED;
+    header.encoding_type_ = common::PLAIN;
+
+    common::ByteStream probe_bs(64, common::MOD_DEFAULT);
+    ASSERT_EQ(header.serialize_to(probe_bs), common::E_OK);
+    const uint32_t header_size = probe_bs.total_size();
+    ASSERT_GT(header_size, 0u);
+    header.data_size_ = static_cast<uint32_t>(0x100000000ULL - header_size);
+
+    common::ByteStream header_bs(64, common::MOD_DEFAULT);
+    ASSERT_EQ(header.serialize_to(header_bs), common::E_OK);
+    ASSERT_EQ(header_bs.total_size(), header_size);
+    const std::string header_bytes = drain_byte_stream(header_bs);
+
+    common::ByteStream meta_bs(64, common::MOD_DEFAULT);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(0, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(0, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_i64(0, meta_bs), common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(0, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_int(0, meta_bs),
+              common::E_OK);
+    const std::string meta_bytes = drain_byte_stream(meta_bs);
+
+    common::ByteStream tail_bs(16, common::MOD_DEFAULT);
+    ASSERT_EQ(common::SerializationUtil::write_ui32(
+                  static_cast<uint32_t>(meta_bytes.size()), tail_bs),
+              common::E_OK);
+    const std::string tail_size_bytes = drain_byte_stream(tail_bs);
+
+    const int64_t chunk_offset =
+        tsfile_cli::kSketchFileHeaderSize +
+        static_cast<int64_t>(group_bytes.size());
+    const int64_t sep_offset =
+        chunk_offset + static_cast<int64_t>(header_size) +
+        static_cast<int64_t>(header.data_size_);
+
+    {
+        std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.good());
+        out.write(storage::MAGIC_STRING_TSFILE,
+                  storage::MAGIC_STRING_TSFILE_LEN);
+        const char version = storage::VERSION_NUM_BYTE;
+        out.write(&version, 1);
+        out.write(group_bytes.data(),
+                  static_cast<std::streamsize>(group_bytes.size()));
+        out.write(header_bytes.data(),
+                  static_cast<std::streamsize>(header_bytes.size()));
+        out.seekp(static_cast<std::streamoff>(sep_offset));
+        ASSERT_TRUE(out.good());
+        const char sep = storage::SEPARATOR_MARKER;
+        out.write(&sep, 1);
+        out.write(meta_bytes.data(),
+                  static_cast<std::streamsize>(meta_bytes.size()));
+        out.write(tail_size_bytes.data(),
+                  static_cast<std::streamsize>(tail_size_bytes.size()));
+        out.write(storage::MAGIC_STRING_TSFILE,
+                  storage::MAGIC_STRING_TSFILE_LEN);
+        ASSERT_TRUE(out.good());
+    }
+
+    tsfile_cli::SketchLayout layout;
+    ASSERT_EQ(layout.load_file(path), common::E_OK);
+    EXPECT_EQ(layout.scan_data_area(), common::E_OK);
+    ASSERT_EQ(layout.groups_.size(), 1u);
+    EXPECT_EQ(layout.groups_[0].chunks.size(), 1u);
+    EXPECT_EQ(layout.separator_offset_, sep_offset);
+    EXPECT_FALSE(layout.blockers_.empty());
+    layout.close();
+    std::remove(path.c_str());
+}
+
+TEST(CliRequirements, SketchLayoutRejectsCyclicMetadataIndexNode) {
+    // Construct a TsFile whose root INTERNAL_DEVICE MetaIndexNode points to a
+    // child INTERNAL_DEVICE node whose own child offset points back to itself.
+    const std::string path =
+        tsfile_cli_test::unique_temp_path("tsfile_sketch_cycle", ".tsfile");
+
+    common::PageArena pa;
+    pa.init(1024, common::MOD_DEFAULT);
+    const int64_t node_offset = tsfile_cli::kSketchFileHeaderSize + 1;
+
+    auto make_internal_node_bytes = [&](int64_t child_offset,
+                                        int64_t end_offset) {
+        storage::MetaIndexNode node(&pa);
+        node.node_type_ = storage::INTERNAL_DEVICE;
+        node.end_offset_ = end_offset;
+        std::shared_ptr<storage::IDeviceID> dev =
+            std::make_shared<storage::StringArrayDeviceID>("d1");
+        node.children_.push_back(
+            std::make_shared<storage::DeviceMetaIndexEntry>(dev, child_offset));
+        common::ByteStream bs(128, common::MOD_DEFAULT);
+        EXPECT_EQ(node.serialize_to(bs), common::E_OK);
+        return drain_byte_stream(bs);
+    };
+
+    const std::string probe_node =
+        make_internal_node_bytes(node_offset, node_offset + 64);
+    const int64_t node_end =
+        node_offset + static_cast<int64_t>(probe_node.size());
+    const std::string cyclic_node =
+        make_internal_node_bytes(node_offset, node_end);
+    ASSERT_EQ(cyclic_node.size(), probe_node.size());
+
+    common::ByteStream meta_bs(256, common::MOD_DEFAULT);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(1, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_str(std::string("t1"),
+                                                       meta_bs),
+              common::E_OK);
+    ASSERT_EQ(meta_bs.write_buf(cyclic_node.data(),
+                                static_cast<uint32_t>(cyclic_node.size())),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(0, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_i64(node_offset, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(0, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_int(0, meta_bs),
+              common::E_OK);
+    const std::string meta_bytes = drain_byte_stream(meta_bs);
+
+    common::ByteStream tail_bs(16, common::MOD_DEFAULT);
+    ASSERT_EQ(common::SerializationUtil::write_ui32(
+                  static_cast<uint32_t>(meta_bytes.size()), tail_bs),
+              common::E_OK);
+    const std::string tail_size_bytes = drain_byte_stream(tail_bs);
+
+    {
+        std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.good());
+        out.write(storage::MAGIC_STRING_TSFILE,
+                  storage::MAGIC_STRING_TSFILE_LEN);
+        const char version = storage::VERSION_NUM_BYTE;
+        out.write(&version, 1);
+        const char sep = storage::SEPARATOR_MARKER;
+        out.write(&sep, 1);
+        out.write(cyclic_node.data(),
+                  static_cast<std::streamsize>(cyclic_node.size()));
+        out.write(meta_bytes.data(),
+                  static_cast<std::streamsize>(meta_bytes.size()));
+        out.write(tail_size_bytes.data(),
+                  static_cast<std::streamsize>(tail_size_bytes.size()));
+        out.write(storage::MAGIC_STRING_TSFILE,
+                  storage::MAGIC_STRING_TSFILE_LEN);
+        ASSERT_TRUE(out.good());
+    }
+
+    tsfile_cli::SketchLayout layout;
+    ASSERT_EQ(layout.load_file(path), common::E_OK);
+    EXPECT_EQ(layout.collect_metadata_layout(), common::E_TSFILE_CORRUPTED);
+    layout.close();
+    std::remove(path.c_str());
 }

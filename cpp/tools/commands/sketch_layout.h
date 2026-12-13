@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "common/allocator/page_arena.h"
@@ -183,7 +184,9 @@ class SketchLayout {
     int traverse_index_node(const std::string& table,
                             const std::shared_ptr<storage::MetaIndexNode>& node,
                             bool device_entries,
-                            std::shared_ptr<storage::IDeviceID> device_id);
+                            std::shared_ptr<storage::IDeviceID> device_id,
+                            int depth,
+                            std::unordered_set<int64_t>* active_offsets);
     int read_index_node(int64_t offset, int64_t end_offset, bool device_entries,
                         std::shared_ptr<storage::MetaIndexNode>* out);
     int collect_timeseries_index(
