@@ -107,6 +107,5 @@ FLOAT/DOUBLE RLE uses two-decimal scaling by default and may be lossy.
 - C++: `cpp/src/encoding/encoder_factory.h`,
   `cpp/src/encoding/decoder_factory.h`,
   `cpp/src/compress/compressor_factory.h`, and `cpp/src/common/db_common.h`
-
-For format maintenance, see the [SPRINTZ notes](../../../cpp/docs/sprintz-wire-format.md)
-and the [TS_2DIFF wire format](../../../cpp/docs/ts2diff-float-double-wire-format.md).
+- For wire formats, see `cpp/docs/sprintz-wire-format.md` and
+  `cpp/docs/ts2diff-float-double-wire-format.md` in the target checkout.

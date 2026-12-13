@@ -127,9 +127,11 @@ with TsFileReader("data.tsfile") as reader:
   Compare boolean columns explicitly before combining conditions. Lossy integer conversions
   raise `TypeMismatchError` during binding. See `properties-filters.md` for
   floating-point rounding and expression depth limits.
-- For repeated single-device queries, see the SDK's [point-query guide](../../../python/README.md#repeated-point-queries).
-  When using `query_prepared` or `query_prepared_multi`, `block_rows` bounds each
-  returned block while the query's row limit controls the total.
+- For repeated reads, `prepare_table_series(table_name, column_name, tag_filter)`
+  requires exactly one matching device. Pass the handle to `query_prepared`
+  or a list of aligned handles to `query_prepared_multi`. Close handles after
+  use. Set `block_rows` for the block size and `limit` for the total rows.
+  For automatic caching, see “Repeated point queries” in `python/README.md`.
 - Schema collections may be lists or mappings depending on the binding layer;
   normalize them before reusable iteration.
 - Use context managers for readers, writers, and results.

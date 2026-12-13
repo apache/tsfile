@@ -22,12 +22,13 @@
 Resolve the target version using the [source policy](source-policy.md).
 Use public signatures and maintained examples from the same checkout as the
 headers, JAR, or binding you will run. Snapshot artifacts must be installed or
-available to the target project before depending on them. The
-[repository verification guide](../../../AGENTS.md#required-checks-before-pushing)
-lists checkout build checks.
+available to the target project before depending on them. For source builds,
+see “Required Checks Before Pushing” in the checkout's `AGENTS.md`.
 
 For cross-language files, validate with the consumers that need to read them,
-using representative null, time, text, date, and binary values.
+using representative null, time, text, date, and binary values. Avoid ALP
+when Java must read the series. Check the file's
+[timestamp policy](properties-filters.md) if timestamps can repeat.
 
 ## Troubleshooting Order
 

@@ -105,7 +105,7 @@ Check the exit code before using output.
 | `count` | Read-only per-column counts |
 | `sketch` | Print the physical file sketch, optionally to `-o` |
 | `head` | First N rows (default 10; use `-n`) |
-| `cat` | All matching rows, streamed (`table` format buffers to align columns) |
+| `cat` | All matching rows, staged on disk before writing to stdout |
 | `export` | Export one object to `-o`, or multiple objects to `--output-dir`, using `--type` |
 
 `ls`, `schema`, and `meta` read metadata. `stats` can scan when statistics
@@ -119,7 +119,7 @@ Shared options:
 |---|---|
 | `-f, --format table\|ndjson\|csv` | Output format; defaults to `table` |
 | `-d, --device <id>` / `-t, --table <name>` | Scope to one device / table (mutually exclusive) |
-| `-m, --measurements <name>` | Column projection; repeat once per column. For `stats`, only FIELD columns are valid |
+| `-m, --measurements <name>` | Repeat once per column. Only FIELD columns are valid for `head`, `cat`, `export`, and `stats` |
 | `-n, --limit N` / `--offset N` | Max rows / rows to skip (`head`, `cat`, `export`) |
 | `--start <time>` / `--end <time>` | Inclusive raw int64 timestamp range (`head`, `cat`, `export`) |
 | `--tag-filter C OP [V]` | Table TAG predicate for row reads; `OP` is `eq`, `neq`, `regexp`, `is-null`, or `not-null` |
@@ -136,11 +136,15 @@ decimal strings. BOOLEAN, INT32, and finite FLOAT and DOUBLE values are bare.
 NULL and non-finite float values are JSON `null`. CSV follows RFC 4180.
 CSV nulls are unquoted `\N`; empty strings are quoted as `""`. Non-null STRING/TEXT
 values beginning with `\` gain one extra leading `\`, using the same encoding rule
-as CSV input described below. Timestamps are raw int64 values. Row commands stage
-stdout on disk until reading succeeds. Aligned `table` output uses an additional
-spool. Reserve temporary disk space for the result and pass row, time, or TAG
-bounds to reduce the work. `sketch` accepts physical-layout output only. With
-`-o`, `--force` permits replacing a regular file.
+as CSV input described below. Timestamps are raw int64 values.
+
+`head` and `cat` stage all output formats on disk until reading succeeds.
+Aligned `table` output uses an additional spool. Reserve temporary disk space
+for the result. Use `-n` to limit the read, since piping to `head` only limits
+what the next process sees.
+
+`sketch` accepts physical-layout output only. With `-o`, `--force` permits
+replacing a regular file.
 
 Text output preserves well-formed UTF-8 and replaces malformed UTF-8 in names
 and text with U+FFFD (`�`). This also applies to sketch output and export
@@ -154,7 +158,7 @@ $BIN ls -f csv data.tsfile                          # list tables / devices
 $BIN meta data.tsfile                               # quick file overview
 $BIN count -t table1 -f csv data.tsfile             # exact row/column counts
 $BIN cat -t table1 --tag-filter device eq dev_1 -m temp -f csv data.tsfile
-$BIN cat -m temp -m humidity --start 1700000000000 -f csv data.tsfile | head
+$BIN cat -t table1 -m temp -m humidity --start 1700000000000 -n 10 -f csv data.tsfile
 $BIN export -t table1 --type csv -o table1.csv data.tsfile
 ```
 

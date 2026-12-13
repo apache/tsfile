@@ -19,15 +19,14 @@
 
 # C++ Build and Parallel I/O
 
-Use the checkout's [C++ build and runtime guide](../../../cpp/README.md)
-and [installed SDK guide](../../../packaging/README.md#test-an-installed-cc-sdk)
-for commands and platform requirements.
-
-- Shared builds are the default. Select a static build with CMake
-  `-DTSFILE_BUILD_SHARED=OFF`, Maven `-Dtsfile.build.shared=OFF`, or
-  `cpp/build.sh --build-static`. Use a separate build directory and define
-  `TSFILE_STATIC` when linking the MSVC static archive directly. The exported
-  `TsFile::tsfile` target supplies that definition.
+- For an installed SDK, set `CMAKE_PREFIX_PATH` to its prefix, call
+  `find_package(TsFile CONFIG REQUIRED)`, and link `TsFile::tsfile`. This
+  target supplies `TSFILE_STATIC` for static builds. Define it yourself when
+  linking the MSVC static archive directly.
+- Source builds default to shared. For a static build, use CMake
+  `-DTSFILE_BUILD_SHARED=OFF`, Maven `-Dtsfile.build.shared=OFF`, or run
+  `(cd cpp && bash build.sh --build-static)` from the repository root.
+  Use separate build directories for shared and static libraries.
 - Set `common::set_parallel_read_enabled`, `common::set_parallel_write_enabled`,
   and `common::set_thread_count` in `common/global.h` before starting I/O.
   Both flags default to enabled. Check the status when resizing the shared

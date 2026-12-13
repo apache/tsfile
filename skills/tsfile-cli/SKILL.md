@@ -35,13 +35,15 @@ repository root.
 
 - Use `ls` and `schema` to discover objects and columns. Use `head` with a limit
   for a preview, and `cat` for matching rows. Set `-t <table>` or `-d <device>`
-  explicitly for multi-object input. Use one `-m` per selected column.
-- Use CSV or NDJSON for pipelines. Keep diagnostics on stderr and check exit
-  status before consuming the result. Use the CLI's limit and filters to
-  bound the read.
-- The CLI's `count` is a read-only per-column report. Use the sibling
-  [TsFile skill](../tsfile/SKILL.md), when installed, for the Java tool that
-  verifies or backfills persisted table point counts.
+  explicitly for multi-object input. For `head`, `cat`, and `export`, pass one
+  `-m` per selected FIELD. Table results always include time and all TAGs.
+- Use CSV to distinguish NaN, infinities, and NULL. NDJSON maps all three
+  to `null` and writes INT64 and TIMESTAMP values as decimal strings.
+- `head` and `cat` stage stdout on disk. Bound the read with `-n` or filters
+  and check exit status before using the result. Keep diagnostics on stderr.
+- The CLI's `count` is a read-only per-column report. For the Java tool that
+  verifies or backfills persisted table point counts, see the sibling
+  `../tsfile/SKILL.md` if installed.
 
 ## Export and import
 

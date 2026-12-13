@@ -29,10 +29,13 @@ Choose the Tree or Table model, then load the reference for the target binding.
 Close writers to finalize the file and close readers and result sets to release
 resources. Reopen generated files with the readers that need to consume them.
 
-Run `scripts/resolve-version.sh [--root <checkout>]` before selecting dependency
-versions or version-sensitive calls. It reports the bundled baseline when no
-checkout is available. Prefer public APIs, maintained examples, and tests from
-the target source or release. Read [source policy](references/source-policy.md)
+Run `scripts/resolve-version.sh` before selecting dependency versions or
+version-sensitive calls. Pass `--root <checkout>` for a separate source tree.
+Resolve repository paths such as `cpp/README.md` from the reported `tsfile_root`.
+If it is `not-present`, use the bundled baseline, references, and examples.
+
+Prefer public APIs, maintained examples, and tests from the target source or
+release. Read [source policy](references/source-policy.md)
 for conflicting versions or published-release claims and use
 [the URL registry](references/docs-map.yaml) to locate official pages.
 
@@ -55,9 +58,9 @@ for conflicting versions or published-release claims and use
   imports that need schema inference or directory processing, and for checking
   or backfilling table point-count metadata. A backfill may replace the input
   file, so follow the mutation checks before running it.
-- Use the [tsfile-cli skill](../tsfile-cli/SKILL.md), when installed, for shell
-  inspection, preview, export, and explicit single-table CSV import. Its
-  `count` command reports per-column counts.
+- For shell inspection, preview, export, and explicit single-table CSV import,
+  use the sibling `../tsfile-cli/SKILL.md` if installed. The CLI's `count`
+  command reports per-column counts.
 
 ## Examples
 

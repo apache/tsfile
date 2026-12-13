@@ -135,7 +135,7 @@ General rules apply to every run:
 
 To reproduce a CI job, use the workflow from the same checkout for its platform, toolchain, and commands.
 
-- For Java and C++ coverage, run the report-generation step in the [coverage workflow](.github/workflows/code-coverage.yml). It specifies the Maven profiles, lcov commands, and output paths for the Java JaCoCo XML and C++ HTML reports.
+- For Java and C++ coverage, follow the [coverage workflow](.github/workflows/code-coverage.yml). The report-generation step produces Java JaCoCo XML files and a C++ LCOV trace file at `cpp/target/coverage_filtered.info`. The upload steps list the paths for each language.
 - For Python, follow the [binding workflow](.github/workflows/unit-test-python.yml). If it builds Cython extensions with tracing for line coverage, reproduce those steps in a disposable checkout because the tracing build overwrites the in-place extensions. For memory and ownership checks, follow the [sanitizer guide](python/SANITIZER.md).
 
 ## CI Path Filters
