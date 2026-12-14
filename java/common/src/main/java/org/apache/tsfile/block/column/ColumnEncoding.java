@@ -37,7 +37,8 @@ public enum ColumnEncoding {
   /** All data types. */
   RLE((byte) 4),
   /** All data types. */
-  DICTIONARY((byte) 5);
+  DICTIONARY((byte) 5),
+  VARIANT((byte) 6);
 
   private final byte value;
 
@@ -67,6 +68,8 @@ public enum ColumnEncoding {
         return RLE;
       case 5:
         return DICTIONARY;
+      case 6:
+        return VARIANT;
       default:
         throw new IllegalArgumentException(
             Messages.format("error.common.invalid_column_encoding_value", value));

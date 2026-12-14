@@ -26,6 +26,7 @@ import org.apache.tsfile.file.metadata.IChunkMetadata;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.controller.IChunkLoader;
 import org.apache.tsfile.read.controller.IMetadataQuerier;
@@ -317,7 +318,7 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     if (filled < pos) {
       column.setNull(filled, pos);
     }
-    type.setTo(batchData, column, pos);
+    type.setTo(batchData, VariantColumn.unwrap(column), pos);
     column.setPositionCount(pos + 1);
   }
 
@@ -449,7 +450,7 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
         final Type type = value == null ? null : Type.fromTsDataType(value.getDataType());
         for (Integer pos : columnPositions) {
           if (value != null) {
-            type.setTo(value, block.getColumn(pos), blockRowNum);
+            type.setTo(value, VariantColumn.unwrap(block.getColumn(pos)), blockRowNum);
           } else {
             block.getColumn(pos).setNull(blockRowNum, blockRowNum + 1);
           }

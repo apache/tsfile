@@ -27,6 +27,7 @@ import org.apache.tsfile.read.TimeValuePair;
 import org.apache.tsfile.read.common.IBatchDataIterator;
 import org.apache.tsfile.read.common.block.column.ColumnFactory;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.reader.IPointReader;
 import org.apache.tsfile.utils.RamUsageEstimator;
@@ -63,13 +64,6 @@ public class TsBlock {
   }
 
   private final Column timeColumn;
-
-  // Column storage can share a representation (e.g. TEXT and BLOB). Keep exact variant types.
-  private TSDataType[] projectedTypes;
-
-  public TSDataType getColumnType(int index) {
-    return projectedTypes == null ? valueColumns[index].getDataType() : projectedTypes[index];
-  }
 
   private final Column[] valueColumns;
 
@@ -589,23 +583,19 @@ public class TsBlock {
       Map<String, TSDataType> physicalTypes) {
     Column timeColumn = new TimeColumn(blockSize);
     Column[] columns = new Column[columnNames.size()];
-    TSDataType[] types = physicalTypes.isEmpty() ? null : new TSDataType[columnNames.size()];
     for (int i = 0; i < columnNames.size(); i++) {
       final String columnName = columnNames.get(i);
       final IMeasurementSchema columnSchema = schema.findColumnSchema(columnName);
       TSDataType type = columnSchema.getType();
       if (type == TSDataType.VARIANT) {
-        // Without a chunk this device contributes only NULLs to the projected field.
-        type = physicalTypes.getOrDefault(columnName, TSDataType.BOOLEAN);
-      }
-      columns[i] = ColumnFactory.create(type, blockSize);
-      if (types != null) {
-        types[i] = type;
+        TSDataType physical = physicalTypes.getOrDefault(columnName, TSDataType.BOOLEAN);
+        // A missing measurement will receive only NULLs.
+        columns[i] = VariantColumn.wrap(physical, ColumnFactory.create(physical, blockSize));
+      } else {
+        columns[i] = ColumnFactory.create(type, blockSize);
       }
     }
-    TsBlock block = new TsBlock(timeColumn, columns);
-    block.projectedTypes = types;
-    return block;
+    return new TsBlock(timeColumn, columns);
   }
 
   /**
@@ -616,6 +606,9 @@ public class TsBlock {
     for (Column valueColumn : valueColumns) {
       if (valueColumn.getPositionCount() < this.positionCount) {
         valueColumn.setNull(valueColumn.getPositionCount(), this.positionCount);
+        if (valueColumn instanceof VariantColumn) {
+          valueColumn.setPositionCount(this.positionCount);
+        }
       }
     }
   }

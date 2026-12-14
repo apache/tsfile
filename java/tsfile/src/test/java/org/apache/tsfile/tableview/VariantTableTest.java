@@ -23,8 +23,14 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.ConflictDataTypeException;
 import org.apache.tsfile.file.metadata.TableSchema;
 import org.apache.tsfile.read.TsFileSequenceReader;
+import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.column.TsBlockSerde;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
+import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.v4.TsFileReaderBuilder;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.write.TsFileWriter;
 import org.apache.tsfile.write.record.TSRecord;
 import org.apache.tsfile.write.record.Tablet;
@@ -295,6 +301,76 @@ public class VariantTableTest {
       assertEquals(TSDataType.STRING, point.getType());
       assertEquals("hello", point.getValue().toString());
       Assert.assertFalse(records.hasNext());
+    }
+  }
+
+  @Test
+  public void testNativeScanColumnsMergeWithoutLosingPhysicalTypes() throws Exception {
+    var merged = new TsBlockBuilder(List.of(TSDataType.VARIANT));
+    var output = merged.getColumnBuilder(0);
+    int time = 0;
+    for (var reading : DEVICE_READINGS.values()) {
+      var scan =
+          TsBlock.buildTsBlock(List.of("s1"), variantSchema(), 2, Map.of("s1", reading.type()));
+      var column = (VariantColumn) scan.getColumn(0);
+      assertEquals(TSDataType.VARIANT, column.getDataType());
+
+      Object value = reading.type() == TSDataType.DATE ? 20240229 : reading.value();
+      var physicalBuilder = Type.fromTsDataType(reading.type()).createColumnBuilder(1);
+      physicalBuilder.writeTsPrimitiveType(TsPrimitiveType.getByType(reading.type(), value));
+      var nativeColumn = VariantColumn.wrap(reading.type(), physicalBuilder.build());
+      output.write(nativeColumn, 0);
+      merged.getTimeColumnBuilder().writeLong(time++);
+      merged.declarePosition();
+      scan.setPositionCount(2);
+      scan.fillTrailingNulls();
+      assertEquals(2, column.getPositionCount());
+      Assert.assertTrue(column.getRegion(1, 1).isNull(0));
+    }
+    var serde = new TsBlockSerde();
+    var result = serde.deserialize(serde.serialize(merged.build())).getColumn(0);
+    int i = 0;
+    for (var reading : DEVICE_READINGS.values()) {
+      var scalar = result.getTsPrimitiveType(i++);
+      assertEquals(reading.type(), scalar.getDataType());
+      assertEquals(
+          reading.type() == TSDataType.DATE ? 20240229 : reading.value(), scalar.getValue());
+    }
+  }
+
+  @Test
+  public void testMergedVariantBlock() throws Exception {
+    var builder = new TsBlockBuilder(List.of(TSDataType.VARIANT));
+    var values = builder.getColumnBuilder(0);
+    values.writeTsPrimitiveType(new TsPrimitiveType.TsInt(10));
+    values.writeTsPrimitiveType(
+        new TsPrimitiveType.TsBinary(new Binary("x", StandardCharsets.UTF_8), TSDataType.STRING));
+    values.appendNull();
+    values.writeTsPrimitiveType(new TsPrimitiveType.TsLong(25L, TSDataType.TIMESTAMP));
+    values.writeTsPrimitiveType(new TsPrimitiveType.TsInt(45));
+    for (int i = 0; i < 5; i++) {
+      builder.getTimeColumnBuilder().writeLong(i);
+      builder.declarePosition();
+    }
+    var serde = new TsBlockSerde();
+    var block = builder.build();
+    for (var result : List.of(block, serde.deserialize(serde.serialize(block)))) {
+      var column = (VariantColumn) result.getColumn(0);
+      assertEquals(TSDataType.VARIANT, column.getDataType());
+      assertEquals(10, column.getInt(0));
+      assertEquals(TSDataType.STRING, column.getTsPrimitiveType(1).getDataType());
+      assertEquals("x", column.getBinary(1).toString());
+      Assert.assertTrue(column.isNull(2));
+      assertEquals(TSDataType.TIMESTAMP, column.getTsPrimitiveType(3).getDataType());
+      assertEquals(25L, column.getLong(3));
+      assertEquals(45, column.getInt(4));
+      var copy = column.copyPositions(new int[] {4, 0, 1, 2}, 0, 4);
+      assertEquals(45, copy.getInt(0));
+      assertEquals(10, copy.getInt(1));
+      assertEquals(TSDataType.STRING, copy.getRegion(2, 1).getTsPrimitiveType(0).getDataType());
+      assertEquals(TSDataType.VARIANT, copy.getRegionCopy(3, 1).getDataType());
+      copy.reverse();
+      Assert.assertTrue(copy.isNull(0));
     }
   }
 

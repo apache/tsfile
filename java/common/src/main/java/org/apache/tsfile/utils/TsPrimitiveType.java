@@ -426,6 +426,12 @@ public abstract class TsPrimitiveType implements Serializable {
   public static class TsLong extends TsPrimitiveType {
 
     private long value;
+    private TSDataType dataType = TSDataType.INT64;
+
+    public TsLong(long value, TSDataType dataType) {
+      this.value = value;
+      this.dataType = dataType;
+    }
 
     public TsLong() {}
 
@@ -434,6 +440,7 @@ public abstract class TsPrimitiveType implements Serializable {
     }
 
     public TsLong(TsLong other) {
+      this.dataType = other.dataType;
       this.value = other.value;
     }
 
@@ -474,6 +481,7 @@ public abstract class TsPrimitiveType implements Serializable {
         return;
       }
       setLong(value.getLong());
+      dataType = value.getDataType();
     }
 
     @Override
@@ -493,7 +501,7 @@ public abstract class TsPrimitiveType implements Serializable {
 
     @Override
     public TSDataType getDataType() {
-      return TSDataType.INT64;
+      return dataType;
     }
 
     @Override
@@ -709,6 +717,12 @@ public abstract class TsPrimitiveType implements Serializable {
   public static class TsBinary extends TsPrimitiveType {
 
     private Binary value;
+    private TSDataType dataType = TSDataType.TEXT;
+
+    public TsBinary(Binary value, TSDataType dataType) {
+      this.value = value;
+      this.dataType = dataType;
+    }
 
     public TsBinary() {}
 
@@ -717,6 +731,7 @@ public abstract class TsPrimitiveType implements Serializable {
     }
 
     public TsBinary(TsBinary other) {
+      this.dataType = other.dataType;
       this.value = copyBinary(other.value);
     }
 
@@ -755,6 +770,7 @@ public abstract class TsPrimitiveType implements Serializable {
         return;
       }
       setBinary(copyBinary(value.getBinary()));
+      dataType = value.getDataType();
     }
 
     @Override
@@ -779,7 +795,7 @@ public abstract class TsPrimitiveType implements Serializable {
 
     @Override
     public TSDataType getDataType() {
-      return TSDataType.TEXT;
+      return dataType;
     }
 
     @Override

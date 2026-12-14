@@ -105,3 +105,15 @@ measurement used only in the predicate contributes no matching timestamps.
 - Verify nulls, timestamps, textual values, `DATE`, and `BLOB` explicitly;
   language representations may differ even when the file type is compatible.
 - Keep the writer and readers on compatible TsFile format/library versions.
+
+## Java table VARIANT fields
+
+Declare a FIELD as VARIANT when devices can supply different scalar types.
+Use concrete types in each Tablet or TSRecord. A device binds each field on
+its first non-null value, even after earlier aligned groups were flushed.
+Earlier rows read as null. Subsequent non-null writes must match the binding.
+Use separate tablets when the same field has different types on two devices.
+
+The Java reader accepts existing files. New tables with VARIANT use footer
+type 13 and native typed chunks. Older readers may reject such a footer.
+Query blocks expose VARIANT and retain each non-null value's physical type.

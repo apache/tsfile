@@ -22,6 +22,7 @@ package org.apache.tsfile.read.query.dataset;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.reader.block.TsBlockReader;
 import org.apache.tsfile.utils.DateUtils;
@@ -193,7 +194,7 @@ public class TableResultSet extends AbstractResultSet {
           cachedRecord.addTuple(
               DataPoint.fromColumn(
                   columnName,
-                  currentTsBlock.getColumnType(i),
+                  ((VariantColumn) currentTsBlock.getColumn(i)).getValueType(currentTsBlockIndex),
                   currentTsBlock.getColumn(i),
                   currentTsBlockIndex));
           continue;

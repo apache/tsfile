@@ -28,6 +28,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
+import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Binary;
 
@@ -96,14 +97,7 @@ public class TsBlockBuilder {
     timeColumnBuilder =
         new TimeColumnBuilder(
             tsBlockBuilderStatus.createColumnBuilderStatus(), initialExpectedEntries);
-    valueColumnBuilders = new ColumnBuilder[types.size()];
-
-    for (int i = 0; i < valueColumnBuilders.length; i++) {
-      valueColumnBuilders[i] =
-          Type.fromTsDataType(types.get(i))
-              .createColumnBuilder(
-                  tsBlockBuilderStatus.createColumnBuilderStatus(), initialExpectedEntries);
-    }
+    buildValueColumnBuilders(types, initialExpectedEntries);
   }
 
   private TsBlockBuilder(
@@ -131,14 +125,20 @@ public class TsBlockBuilder {
   }
 
   public void buildValueColumnBuilders(List<TSDataType> types) {
+    buildValueColumnBuilders(types, timeColumnBuilder.getPositionCount());
+  }
+
+  private void buildValueColumnBuilders(List<TSDataType> types, int initialExpectedEntries) {
     this.types = requireNonNull(types, "types is null");
     valueColumnBuilders = new ColumnBuilder[types.size()];
-    int initialExpectedEntries = timeColumnBuilder.getPositionCount();
     for (int i = 0; i < valueColumnBuilders.length; i++) {
       valueColumnBuilders[i] =
-          Type.fromTsDataType(types.get(i))
-              .createColumnBuilder(
-                  tsBlockBuilderStatus.createColumnBuilderStatus(), initialExpectedEntries);
+          types.get(i) == TSDataType.VARIANT
+              ? new VariantColumnBuilder(
+                  tsBlockBuilderStatus.createColumnBuilderStatus(), initialExpectedEntries)
+              : Type.fromTsDataType(types.get(i))
+                  .createColumnBuilder(
+                      tsBlockBuilderStatus.createColumnBuilderStatus(), initialExpectedEntries);
     }
   }
 
