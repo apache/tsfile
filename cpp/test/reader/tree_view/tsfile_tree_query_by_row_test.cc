@@ -1298,22 +1298,26 @@ void write_raw_chunk_group(
               E_OK);
     ASSERT_EQ(io_writer.end_flush_chunk_group(false), E_OK);
 }
+
+void write_empty_device_pair(WriteFile& file,
+                             const std::string& exact_measurement,
+                             const std::string& java_measurement) {
+    TsFileIOWriter writer;
+    ASSERT_EQ(writer.init(&file), E_OK);
+    ASSERT_EQ(writer.start_file(), E_OK);
+    auto zero_segments = std::make_shared<StringArrayDeviceID>();
+    auto one_empty_segment =
+        std::make_shared<StringArrayDeviceID>(std::vector<std::string>{""});
+    ASSERT_NO_FATAL_FAILURE(write_raw_chunk_group(writer, zero_segments,
+                                                  exact_measurement, 1, 2, 1));
+    ASSERT_NO_FATAL_FAILURE(write_raw_chunk_group(writer, one_empty_segment,
+                                                  java_measurement, 2, 3, 1));
+    ASSERT_EQ(writer.end_file(), E_OK);
+}
 }  // namespace
 
 TEST_F(TreeQueryByRowTest, SingleNodePathPrefersExactEmptyDevice) {
-    {
-        TsFileIOWriter writer;
-        ASSERT_EQ(writer.init(&write_file_), E_OK);
-        ASSERT_EQ(writer.start_file(), E_OK);
-        auto zero_segments = std::make_shared<StringArrayDeviceID>();
-        auto one_empty_segment =
-            std::make_shared<StringArrayDeviceID>(std::vector<std::string>{""});
-        ASSERT_NO_FATAL_FAILURE(
-            write_raw_chunk_group(writer, zero_segments, "s1", 1, 2, 1));
-        ASSERT_NO_FATAL_FAILURE(
-            write_raw_chunk_group(writer, one_empty_segment, "s1", 2, 3, 1));
-        ASSERT_EQ(writer.end_file(), E_OK);
-    }
+    ASSERT_NO_FATAL_FAILURE(write_empty_device_pair(write_file_, "s1", "s1"));
 
     TsFileReader reader;
     ASSERT_EQ(reader.open(file_name_), E_OK);
@@ -1324,6 +1328,33 @@ TEST_F(TreeQueryByRowTest, SingleNodePathPrefersExactEmptyDevice) {
     std::unique_ptr<ResultSet> rows(result);
     ASSERT_NE(rows, nullptr);
     EXPECT_EQ(collect_timestamps(rows.get()), std::vector<int64_t>{1});
+}
+
+TEST_F(TreeQueryByRowTest, SingleNodePathDoesNotFallBackForMissingMeasurement) {
+    ASSERT_NO_FATAL_FAILURE(write_empty_device_pair(write_file_, "s1", "s2"));
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    Path path("s2");
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(QueryExpression::create({path}, nullptr), result),
+              E_OK);
+    std::unique_ptr<ResultSet> rows(result);
+    ASSERT_NE(rows, nullptr);
+    bool has_next = true;
+    ASSERT_EQ(rows->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+
+    // Only the explicit Java device ID can read s2.
+    path.device_id_ =
+        std::make_shared<StringArrayDeviceID>(std::vector<std::string>{""});
+    ASSERT_EQ(reader.query(QueryExpression::create({path}, nullptr), result),
+              E_OK);
+    rows.reset(result);
+    ASSERT_NE(rows, nullptr);
+    ASSERT_EQ(rows->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(rows->get_row_record()->get_timestamp(), 2);
 }
 
 //
