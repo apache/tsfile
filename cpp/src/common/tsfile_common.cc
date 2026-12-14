@@ -52,48 +52,6 @@ int TimeseriesIndex::add_chunk_meta(ChunkMeta* chunk_meta,
 
 /* ================ TSMIterator ================ */
 int TSMIterator::init() {
-    // sort chunk_group_meta_list_ ： {[measurementA, offsetA1], [measurementB,
-    // offsetB1], [measurementA, offsetA2], [measurementB, offsetB2]} ->
-    // {[measurementA, offsetA1], [measurementA, offsetA2], [measurementB,
-    // offsetB1], [measurementB, offsetB2]}
-    for (auto chunk_group_meta_iter = chunk_group_meta_list_.begin();
-         chunk_group_meta_iter != chunk_group_meta_list_.end();
-         chunk_group_meta_iter++) {
-        auto chunk_meta_list = chunk_group_meta_iter.get()->chunk_meta_list_;
-        // Use a map to group chunks by measurement_name_
-        std::map<common::String, std::vector<ChunkMeta*>> groups;
-        std::vector<common::String> order;
-        for (auto it = chunk_meta_list.begin(); it != chunk_meta_list.end();
-             it++) {
-            auto* chunk_meta = it.get();
-            if (groups.find(chunk_meta->measurement_name_) == groups.end()) {
-                order.push_back(chunk_meta->measurement_name_);
-            }
-            groups[chunk_meta->measurement_name_].push_back(chunk_meta);
-        }
-
-        // Sort each group of chunk metas by offset
-        for (auto it = groups.begin(); it != groups.end(); ++it) {
-            std::vector<ChunkMeta*>& group = it->second;
-            // The comparator orders chunks by file offset.
-            // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
-            std::sort(group.begin(), group.end(),
-                      [](ChunkMeta* a, ChunkMeta* b) {
-                          return a->offset_of_chunk_header_ <
-                                 b->offset_of_chunk_header_;
-                      });
-        }
-        // Clear and refill chunk_group_meta_list
-        chunk_group_meta_iter.get()->chunk_meta_list_.clear();
-        for (const auto& measurement_name : order) {
-            for (auto chunk_meta : groups[measurement_name]) {
-                chunk_group_meta_iter.get()->chunk_meta_list_.push_back(
-                    chunk_meta);
-            }
-        }
-    }
-
-    // FIXME empty list
     chunk_group_meta_iter_ = chunk_group_meta_list_.begin();
     while (chunk_group_meta_iter_ != chunk_group_meta_list_.end()) {
         chunk_meta_iter_ =
@@ -109,9 +67,17 @@ int TSMIterator::init() {
             auto& merged =
                 tsm_chunk_meta_info_[chunk_group_meta_iter_.get()->device_id_];
             for (auto& m_entry : tmp) {
+                // Sort this chunk group's view without replacing nodes in the
+                // writer's metadata arena on each index build.
+                auto& chunks = m_entry.second;
+                // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
+                std::sort(chunks.begin(), chunks.end(),
+                          [](const ChunkMeta* a, const ChunkMeta* b) {
+                              return a->offset_of_chunk_header_ <
+                                     b->offset_of_chunk_header_;
+                          });
                 auto& vec = merged[m_entry.first];
-                vec.insert(vec.end(), m_entry.second.begin(),
-                           m_entry.second.end());
+                vec.insert(vec.end(), chunks.begin(), chunks.end());
             }
         }
 

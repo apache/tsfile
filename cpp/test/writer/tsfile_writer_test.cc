@@ -241,6 +241,36 @@ TEST_F(TsFileWriterTest, RetryCloseAfterBloomFilterInsertionFailure) {
     EXPECT_EQ(rows[1].second, (std::vector<std::string>{"2", "12"}));
 }
 
+TEST_F(TsFileWriterTest, FailedIndexBuildsKeepMetadataMemoryStable) {
+    std::vector<std::string> measurements;
+    for (int i = 0; i < 128; ++i) {
+        measurements.push_back("s" + std::to_string(i));
+        ASSERT_EQ(tsfile_writer_->register_timeseries(
+                      "device", MeasurementSchema(measurements.back(), INT64,
+                                                  PLAIN, UNCOMPRESSED)),
+                  E_OK);
+    }
+    for (int64_t time = 1; time <= 4; ++time) {
+        TsRecord record(time, "device");
+        for (const auto& name : measurements) {
+            ASSERT_EQ(record.add_point(name, time), E_OK);
+        }
+        ASSERT_EQ(tsfile_writer_->write_record(record), E_OK);
+        ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    }
+
+    const int64_t baseline = tsfile_writer_->calculate_meta_mem_size();
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        common::enable_injection("bloom_filter_add_path_oom", 0);
+        const int ret = tsfile_writer_->close();
+        common::disable_injection("bloom_filter_add_path_oom");
+        ASSERT_EQ(ret, E_OOM);
+        EXPECT_EQ(tsfile_writer_->calculate_meta_mem_size(), baseline)
+            << "after failed close attempt " << attempt + 1;
+    }
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
 TEST_F(TsFileWriterTest, WriteDiffDataType) {
     std::string device_name = "test_table";
     common::TSEncoding encoding = common::TSEncoding::PLAIN;
