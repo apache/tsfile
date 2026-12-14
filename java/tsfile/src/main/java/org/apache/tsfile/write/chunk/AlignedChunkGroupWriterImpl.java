@@ -235,6 +235,19 @@ public class AlignedChunkGroupWriterImpl implements IChunkGroupWriter {
                 && tablet.getBitMaps()[columnIndex].isMarked(row);
         // check isNull by bitMap in tablet
         ValueChunkWriter valueChunkWriter = writers[columnIndex];
+        if (isNull && this instanceof TableChunkGroupWriterImpl) {
+          // A missing writer catches up from the time column on the first non-null value.
+          // An existing writer must not read a differently typed all-null input array.
+          if (valueChunkWriter == null) {
+            valueChunkWriter =
+                valueChunkWriterMap.get(
+                    measurementSchemas.get(columnIndex).getMeasurementName().toLowerCase());
+          }
+          if (valueChunkWriter != null) {
+            valueChunkWriter.writeNull(1);
+          }
+          continue;
+        }
         if (valueChunkWriter == null) {
           valueChunkWriter = tryToAddSeriesWriterInternal(measurementSchemas.get(columnIndex));
           writers[columnIndex] = valueChunkWriter;

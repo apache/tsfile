@@ -83,8 +83,7 @@ public class DeviceTableModelWriter extends AbstractTableModelTsFileWriter {
     // spilt the tablet by deviceId
     List<Pair<IDeviceID, Integer>> deviceIdEndIndexPairs = WriteUtils.splitTabletByDevice(table);
 
-    tableWriteSchema.validateDevices(
-        deviceIdEndIndexPairs, variantColumns, flushedMeasurementsInDeviceMap);
+    tableWriteSchema.validateDevices(deviceIdEndIndexPairs, variantColumns, table);
     int startIndex = 0;
     for (Pair<IDeviceID, Integer> pair : deviceIdEndIndexPairs) {
       IChunkGroupWriter group = tryToInitialGroupWriter(pair.left, isTableWriteAligned, true);
@@ -125,7 +124,7 @@ public class DeviceTableModelWriter extends AbstractTableModelTsFileWriter {
       }
       ColumnCategory columnCategory = tableSchema.getColumnTypes().get(columnIndex);
       if (columnCategory == ColumnCategory.FIELD) {
-        fieldDataPoints.add(dataPoint);
+
         IMeasurementSchema column = tableSchema.getColumnSchemas().get(columnIndex);
         if (column.getType() == TSDataType.VARIANT) {
           String name = column.getMeasurementName();
@@ -134,6 +133,10 @@ public class DeviceTableModelWriter extends AbstractTableModelTsFileWriter {
                 Messages.format("error.write.duplicate_variant_field", name));
           }
           recordVariantFields.set(columnIndex);
+          if (dataPoint.getValue() == null) {
+            continue;
+          }
+          fieldDataPoints.add(dataPoint);
           IMeasurementSchema bound =
               tableWriteSchema.boundRecordColumn(deviceId, name, dataPoint.getType());
           if (bound != null) {
@@ -145,12 +148,11 @@ public class DeviceTableModelWriter extends AbstractTableModelTsFileWriter {
             newColumns = new HashMap<>();
           }
           TableWriteSchema.addVariantColumn(newColumns, column);
+        } else {
+          fieldDataPoints.add(dataPoint);
         }
         dataPoint.setMeasurementSchema(column);
       }
-    }
-    if (newColumns != null) {
-      tableWriteSchema.validateDevice(deviceId, newColumns, flushedMeasurementsInDeviceMap);
     }
     IChunkGroupWriter group = tryToInitialGroupWriter(deviceId, isTableWriteAligned, true);
     try {

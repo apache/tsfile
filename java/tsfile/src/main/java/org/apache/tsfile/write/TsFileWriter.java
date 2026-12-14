@@ -802,8 +802,7 @@ public class TsFileWriter implements AutoCloseable {
       deviceIdEndIndexPairs = WriteUtils.splitTabletByDevice(tablet);
     }
 
-    tableWriteSchema.validateDevices(
-        deviceIdEndIndexPairs, variantColumns, flushedMeasurementsInDeviceMap);
+    tableWriteSchema.validateDevices(deviceIdEndIndexPairs, variantColumns, tablet);
     int startIndex = 0;
     for (Pair<IDeviceID, Integer> pair : deviceIdEndIndexPairs) {
       IChunkGroupWriter group = tryToInitialGroupWriter(pair.left, isTableWriteAligned, true);

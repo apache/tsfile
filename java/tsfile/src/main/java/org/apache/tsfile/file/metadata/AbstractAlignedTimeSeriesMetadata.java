@@ -147,6 +147,14 @@ public abstract class AbstractAlignedTimeSeriesMetadata implements ITimeSeriesMe
   /** Notice: if all the value chunks is empty chunk, then return empty list. */
   private List<AbstractAlignedChunkMetadata> getAlignedChunkMetadata(
       List<IChunkMetadata> timeChunkMetadata, List<List<IChunkMetadata>> valueChunkMetadataList) {
+    int[] cursors = null;
+    for (int column = 0; column < valueChunkMetadataList.size(); column++) {
+      List<IChunkMetadata> values = valueChunkMetadataList.get(column);
+      if (values != null && values.size() < timeChunkMetadata.size()) {
+        cursors = new int[valueChunkMetadataList.size()];
+        break;
+      }
+    }
     List<AbstractAlignedChunkMetadata> res = new ArrayList<>();
     for (int i = 0; i < timeChunkMetadata.size(); i++) {
       // only need time column
@@ -156,12 +164,18 @@ public abstract class AbstractAlignedTimeSeriesMetadata implements ITimeSeriesMe
         List<IChunkMetadata> chunkMetadataList = new ArrayList<>();
         // only at least one sensor exits, we add the AlignedChunkMetadata to the list
         boolean exits = false;
-        for (List<IChunkMetadata> chunkMetadata : valueChunkMetadataList) {
-          IChunkMetadata v =
-              chunkMetadata == null
-                      || chunkMetadata.get(i).getStatistics().getCount() == 0 // empty chunk
-                  ? null
-                  : chunkMetadata.get(i);
+        for (int column = 0; column < valueChunkMetadataList.size(); column++) {
+          List<IChunkMetadata> values = valueChunkMetadataList.get(column);
+          IChunkMetadata v = null;
+          if (values != null) {
+            v =
+                values.size() >= timeChunkMetadata.size()
+                    ? values.get(i)
+                    : nextSparseChunk(timeChunkMetadata, i, values, cursors, column);
+            if (v != null && v.getStatistics().getCount() == 0) {
+              v = null;
+            }
+          }
           exits = (exits || v != null);
           chunkMetadataList.add(v);
         }
@@ -169,6 +183,27 @@ public abstract class AbstractAlignedTimeSeriesMetadata implements ITimeSeriesMe
       }
     }
     return res;
+  }
+
+  // A field may first appear after earlier groups were flushed. Each value chunk
+  // follows its time chunk on disk. A missing chunk does not consume a value.
+  private static IChunkMetadata nextSparseChunk(
+      List<IChunkMetadata> times,
+      int group,
+      List<IChunkMetadata> values,
+      int[] cursors,
+      int column) {
+    int next = cursors[column];
+    if (next == values.size()) {
+      return null;
+    }
+    IChunkMetadata value = values.get(next);
+    if (group + 1 < times.size()
+        && value.getOffsetOfChunkHeader() >= times.get(group + 1).getOffsetOfChunkHeader()) {
+      return null;
+    }
+    cursors[column]++;
+    return value;
   }
 
   abstract void constructAlignedChunkMetadata(

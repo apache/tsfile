@@ -21,7 +21,6 @@ package org.apache.tsfile.tableview;
 
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.ConflictDataTypeException;
-import org.apache.tsfile.exception.write.WriteProcessException;
 import org.apache.tsfile.file.metadata.TableSchema;
 import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.read.v4.TsFileReaderBuilder;
@@ -30,6 +29,7 @@ import org.apache.tsfile.write.TsFileWriter;
 import org.apache.tsfile.write.record.TSRecord;
 import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.record.datapoint.DataPoint;
+import org.apache.tsfile.write.record.datapoint.StringDataPoint;
 import org.apache.tsfile.write.v4.TsFileWriterBuilder;
 import org.apache.tsfile.write.writer.RestorableTsFileIOWriter;
 
@@ -125,29 +125,33 @@ public class VariantTableTest {
       writer.registerTableSchema(variantSchema());
       writer.writeTable(singleField("a", 1, "s1", TSDataType.DOUBLE, null));
       writer.flush();
-      Tablet late = singleField("a", 2, "later", TSDataType.INT32, 7);
-      Assert.assertThrows(WriteProcessException.class, () -> writer.writeTable(late));
-      writer.writeTable(singleField("a", 2, "s1", TSDataType.DOUBLE, 12.5d));
+      writer.flush();
+      writer.writeTable(singleField("a", 2, "s1", TSDataType.INT32, 42));
+      writer.flush();
+      writer.writeTable(singleField("a", 3, "later", TSDataType.DOUBLE, 7.5));
+      writer.flush();
+      writer.writeTable(singleField("a", 4, "s1", TSDataType.BOOLEAN, null));
+      writer.writeTable(singleField("a", 5, "s1", TSDataType.INT32, 43));
+      Assert.assertThrows(
+          ConflictDataTypeException.class,
+          () -> writer.writeTable(singleField("a", 6, "s1", TSDataType.DOUBLE, 1.0)));
     }
     try (var reader = new TsFileReaderBuilder().file(file).build();
-        var result = reader.query("t1", List.of("s1", "later"), 0, 10)) {
+        var result = reader.query("t1", List.of("id", "s1", "later"), 0, 10)) {
       var records = result.iterator();
-      var first = records.next();
-      assertEquals(1L, first.time);
-      Assert.assertNull(first.dataPointList.get(0));
-      var second = records.next();
-      assertEquals(2L, second.time);
-      assertEquals(TSDataType.DOUBLE, second.dataPointList.get(0).getType());
-      assertEquals(12.5, second.dataPointList.get(0).getValue());
-      Assert.assertNull(second.dataPointList.get(1));
+      assertRow(records, "a", 1, null, null);
+      assertRow(records, "a", 2, 42, null);
+      assertRow(records, "a", 3, null, 7.5);
+      assertRow(records, "a", 4, null, null);
+      assertRow(records, "a", 5, 43, null);
       Assert.assertFalse(records.hasNext());
     }
     try (var reader = new TsFileReaderBuilder().file(file).build();
         var result = reader.query("t1", List.of("later"), 0, 10)) {
-      for (long time : List.of(1L, 2L)) {
+      for (int i = 1; i <= 5; i++) {
         Assert.assertTrue(result.next());
-        assertEquals(time, result.getLong(1));
-        Assert.assertTrue(result.isNull("later"));
+        assertEquals(i, result.getLong(1));
+        assertEquals(i != 3, result.isNull("later"));
       }
       Assert.assertFalse(result.next());
     }
@@ -214,11 +218,7 @@ public class VariantTableTest {
       Assert.assertThrows(ConflictDataTypeException.class, () -> writer.writeTable(conflict));
       writer.writeTable(singleField("a", 2, "s1", TSDataType.INT32, 23));
       Tablet late = singleField("a", 3, "later", TSDataType.DOUBLE, 4.5d);
-      if (aligned) {
-        Assert.assertThrows(WriteProcessException.class, () -> writer.writeTable(late));
-      } else {
-        writer.writeTable(late);
-      }
+      writer.writeTable(late);
       writer.writeTable(singleField("b", 1, "s1", TSDataType.BOOLEAN, true));
     }
     try (var reader = new TsFileReaderBuilder().file(file).build();
@@ -226,9 +226,7 @@ public class VariantTableTest {
       var records = rows.iterator();
       assertRow(records, "a", 1, 17, null);
       assertRow(records, "a", 2, 23, null);
-      if (!aligned) {
-        assertRow(records, "a", 3, null, 4.5);
-      }
+      assertRow(records, "a", 3, null, 4.5);
       assertRow(records, "b", 1, true, null);
       Assert.assertFalse(records.hasNext());
     }
@@ -260,6 +258,44 @@ public class VariantTableTest {
       }
     }
     Assert.assertTrue("Missing devices: " + remaining.keySet(), remaining.isEmpty());
+  }
+
+  @Test
+  public void testOnlyNonNullDeviceRangesBind() throws Exception {
+    File file = folder.newFile("ranges.tsfile");
+    try (var writer = new TsFileWriterBuilder().file(file).tableSchema(variantSchema()).build()) {
+      writer.write(
+          new TSRecord("t1", 1).addPoint("id", "a").addTuple(new StringDataPoint("s1", null)));
+      writer.write(new TSRecord("t1", 2).addPoint("id", "a").addPoint("s1", 42));
+      Tablet mixed =
+          new Tablet(
+              "t1",
+              List.of("id", "s1"),
+              List.of(TSDataType.STRING, TSDataType.STRING),
+              List.of(TAG, FIELD),
+              2);
+      mixed.addTimestamp(0, 3);
+      mixed.addValue(0, 0, "a");
+      mixed.addValue("s1", 0, null);
+      mixed.addTimestamp(1, 3);
+      mixed.addValue(1, 0, "b");
+      mixed.addValue(1, 1, "hello");
+      writer.write(mixed);
+      Assert.assertThrows(
+          ConflictDataTypeException.class,
+          () -> writer.write(new TSRecord("t1", 4).addPoint("id", "b").addPoint("s1", 42)));
+    }
+    try (var reader = new TsFileReaderBuilder().file(file).build();
+        var rows = reader.query("t1", List.of("id", "s1"), 0, 10)) {
+      var records = rows.iterator();
+      Assert.assertNull(records.next().dataPointList.get(1));
+      assertEquals(TSDataType.INT32, records.next().dataPointList.get(1).getType());
+      Assert.assertNull(records.next().dataPointList.get(1));
+      var point = records.next().dataPointList.get(1);
+      assertEquals(TSDataType.STRING, point.getType());
+      assertEquals("hello", point.getValue().toString());
+      Assert.assertFalse(records.hasNext());
+    }
   }
 
   private static TableSchema variantSchema() {

@@ -18,7 +18,6 @@
  */
 package org.apache.tsfile.write.schema;
 
-import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.enums.ColumnCategory;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.ConflictDataTypeException;
@@ -101,45 +100,43 @@ public final class TableWriteSchema {
   public void validateDevices(
       List<Pair<IDeviceID, Integer>> devices,
       Map<String, IMeasurementSchema> columns,
-      Map<IDeviceID, List<String>> flushed)
-      throws WriteProcessException {
-    if (!columns.isEmpty()) {
-      for (Pair<IDeviceID, Integer> device : devices) {
-        validateDevice(device.left, columns, flushed);
-      }
+      Tablet tablet)
+      throws ConflictDataTypeException {
+    if (columns.isEmpty()) {
+      return;
     }
-  }
-
-  /**
-   * Checks proposed field types against this device's bindings, including those recovered from
-   * disk. An aligned device can first bind a field only before its first chunk group is flushed.
-   */
-  public void validateDevice(
-      IDeviceID device,
-      Map<String, IMeasurementSchema> columns,
-      Map<IDeviceID, List<String>> flushed)
-      throws WriteProcessException {
-    Map<String, IMeasurementSchema> bound = variants.getOrDefault(device, Map.of());
-    Map<String, IMeasurementSchema> recovered = recoveredColumns(device);
-    for (Map.Entry<String, IMeasurementSchema> entry : columns.entrySet()) {
-      String name = entry.getKey();
-      IMeasurementSchema column = entry.getValue();
-      IMeasurementSchema previous = bound.getOrDefault(name, recovered.get(name));
-      // A recovered time column also identifies an aligned group flushed by a previous writer.
-      if (previous == null
-          && (flushed.containsKey(device)
-              || recovered.containsKey(TsFileConstant.TIME_COLUMN_ID))) {
-        throw new WriteProcessException(
-            Messages.format("error.write.variant_first_write_after_flush", name, device));
+    int start = 0;
+    for (Pair<IDeviceID, Integer> range : devices) {
+      IDeviceID device = range.left;
+      Map<String, IMeasurementSchema> bound = variants.getOrDefault(device, Map.of());
+      Map<String, IMeasurementSchema> recovered = recoveredColumns(device);
+      for (int i = 0; i < tablet.getSchemas().size(); i++) {
+        IMeasurementSchema column = tablet.getSchemas().get(i);
+        String name = column.getMeasurementName().toLowerCase();
+        if (!columns.containsKey(name)) {
+          continue;
+        }
+        IMeasurementSchema previous = bound.getOrDefault(name, recovered.get(name));
+        if (previous != null && previous.getType() != column.getType()) {
+          // A different device in this tablet may use this type. NULLs do not bind it here.
+          for (int row = start; row < range.right; row++) {
+            if (!tablet.isNull(row, i)) {
+              checkBoundType(device, name, previous, column.getType());
+            }
+          }
+        }
       }
-      checkBoundType(device, name, previous, column.getType());
+      start = range.right;
     }
   }
 
   /** Returns the device binding for a record field and checks the incoming physical type. */
   public IMeasurementSchema boundRecordColumn(IDeviceID device, String name, TSDataType type)
       throws ConflictDataTypeException {
-    IMeasurementSchema previous = variants.getOrDefault(device, Map.of()).get(name);
+    IMeasurementSchema previous =
+        variants
+            .getOrDefault(device, Map.of())
+            .getOrDefault(name, recoveredColumns(device).get(name));
     checkBoundType(device, name, previous, type);
     return previous;
   }
