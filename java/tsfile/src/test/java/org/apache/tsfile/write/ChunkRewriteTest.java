@@ -49,6 +49,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
 public class ChunkRewriteTest {
@@ -390,25 +391,21 @@ public class ChunkRewriteTest {
     Chunk timeChunk = getTimeChunk(measurementSchema, timeChunkWriter);
     List<Chunk> valueChunks = getValueChunks(valueChunkWriters);
 
-    timeChunk.getData().flip();
-    for (Chunk valueChunk : valueChunks) {
-      valueChunk.getData().flip();
-    }
-    assertEquals(2, valueChunks.get(1).getHeader().getNumOfPages());
-
     Chunk rewritten = valueChunks.get(1).rewrite(TSDataType.DOUBLE, timeChunk);
-    assertEquals(2, rewritten.getHeader().getNumOfPages());
     valueChunks.set(1, rewritten);
 
     TableChunkReader reader = new TableChunkReader(timeChunk, valueChunks, null);
     List<IPageReader> pages = reader.loadPageReaderList();
     assertEquals(2, pages.size());
+    // The time column drives page iteration. No extra value pages should remain.
+    assertFalse(rewritten.getData().hasRemaining());
     int row = 0;
     for (IPageReader page : pages) {
       IPointReader pointReader = page.getAllSatisfiedPageData().getBatchDataIterator();
       while (pointReader.hasNextTimeValuePair()) {
         TimeValuePair point = pointReader.nextTimeValuePair();
         row++;
+        assertEquals(row, point.getTimestamp());
         if (row <= 3) {
           assertEquals((double) row, point.getValue().getVector()[1].getValue());
         } else {
@@ -449,9 +446,9 @@ public class ChunkRewriteTest {
     newChunk.getData().flip();
     // rewrite INT32->DOUBLE
     Chunk newChunk2 = newChunk.rewrite(TSDataType.DOUBLE);
-    assertChunkTypeMatchesPageCount(newChunk2);
     ChunkReader chunkReader2 = new ChunkReader(newChunk2);
     List<IPageReader> pageReaders2 = chunkReader2.loadPageReaderList();
+    assertChunkTypeMatchesPageCount(newChunk2, pageReaders2.size());
     i = 1;
     for (IPageReader page : pageReaders2) {
       BatchData data = page.getAllSatisfiedPageData(true);
@@ -463,6 +460,7 @@ public class ChunkRewriteTest {
         i++;
       }
     }
+    assertEquals(40, i - 1);
   }
 
   @Test
@@ -492,13 +490,13 @@ public class ChunkRewriteTest {
     newChunk.getData().flip();
     // rewrite FLOAT->DOUBLE
     Chunk newChunk2 = newChunk.rewrite(TSDataType.DOUBLE);
-    assertChunkTypeMatchesPageCount(newChunk2);
     ChunkReader chunkReader2 = new ChunkReader(newChunk2);
     List<IPageReader> pageReaders2 = chunkReader2.loadPageReaderList();
+    assertChunkTypeMatchesPageCount(newChunk2, pageReaders2.size());
+    int i = 1;
     for (IPageReader page : pageReaders2) {
       BatchData data = page.getAllSatisfiedPageData(true);
       IPointReader pointReader = data.getBatchDataIterator();
-      int i = 1;
       while (pointReader.hasNextTimeValuePair()) {
         TimeValuePair point = pointReader.nextTimeValuePair();
         assertEquals((long) i, point.getTimestamp());
@@ -506,6 +504,7 @@ public class ChunkRewriteTest {
         i++;
       }
     }
+    assertEquals(20, i - 1);
   }
 
   public Chunk getTimeChunk(
@@ -554,9 +553,9 @@ public class ChunkRewriteTest {
     return new Chunk(newChunkHeader, newChunkData, null, chunkWriter.getStatistics());
   }
 
-  private static void assertChunkTypeMatchesPageCount(Chunk chunk) {
+  private static void assertChunkTypeMatchesPageCount(Chunk chunk, int pageCount) {
     assertEquals(
-        chunk.getHeader().getNumOfPages() > 1,
-        (chunk.getHeader().getChunkType() & 0x3F) == MetaMarker.CHUNK_HEADER);
+        pageCount == 1 ? MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER : MetaMarker.CHUNK_HEADER,
+        chunk.getHeader().getChunkType());
   }
 }
