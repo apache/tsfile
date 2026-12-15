@@ -34,7 +34,12 @@ API; a separate API cleanup will narrow it in a future version.
 `Build native release artifacts` (`.github/workflows/native-packages.yml`) is
 the authoritative native packaging workflow. In the Apache TsFile repository's GitHub Actions tab,
 select this workflow, choose **Run workflow**, select the branch containing the
-commit to build, and dispatch it manually. It runs only on `workflow_dispatch`,
+workflow to run, and dispatch it manually. Leave `source_commit` empty to
+package the selected branch's commit. To rebuild a release with updated CI
+or installation tests, enter the release's full 40-character commit SHA.
+The workflow takes the package sources, version metadata, CLI data, and
+assembly scripts from that commit. Installed-package tests use the workflow
+branch's test fixtures. It runs only on `workflow_dispatch`,
 with read-only repository permissions; pushes and pull requests do not trigger
 native packaging.
 
@@ -189,7 +194,7 @@ compile TsFile or the CLI. Final assembly waits for all installation checks.
 
 Homebrew is the native macOS distribution path. The workflow renders the
 release Formula `tsfile` from `packaging/homebrew/tsfile.rb.in`, using the exact
-source repository and full workflow commit. It hashes that source archive,
+source repository and full source commit. It hashes that source archive,
 uses the C++ release version, and builds and tests the installed C++ consumer
 and CLI before bottling. Its bundled build has no third-party runtime Formula
 dependencies. The generated Formula is shipped as `homebrew/Formula/tsfile.rb`
@@ -203,6 +208,8 @@ to `PATH`. The temporary `apache/tsfile` tap used by CI is local to each job;
 a public Git tap is a separate distribution step.
 
 The ARM64 job runs on `macos-latest` and the Intel job on `macos-15-intel`.
+The Intel job installs CMake from source before building the TsFile bottle
+because Homebrew no longer publishes new CMake bottles for Intel macOS.
 Their `native-homebrew-macos-arm64` and `native-homebrew-macos-x86_64`
 intermediate artifacts remain separate until merge. Each job also archives its
 installed Formula prefix as a standalone SDK artifact,

@@ -32,6 +32,19 @@ def run_text(job)
   job.fetch("steps").filter_map { |step| step["run"] }.join("\n")
 end
 
+source_input = triggers.fetch("workflow_dispatch").fetch("inputs").fetch("source_commit")
+raise "Source commit must be optional" if source_input["required"]
+raise "Missing source commit fallback" unless workflow.fetch("env").fetch("SOURCE_GIT_SHA") == "${{ inputs.source_commit || github.sha }}"
+jobs.each do |name, job|
+  next unless name == "prepare" || name == "assemble" || name.start_with?("build-", "test-")
+
+  checkout = job.fetch("steps").find { |step| step["uses"].to_s.start_with?("actions/checkout@") }
+  ref = checkout.fetch("with").fetch("ref", nil)
+  expected = name.start_with?("test-") ? nil : "${{ env.SOURCE_GIT_SHA }}"
+  raise "#{name} must use the correct source or test revision" unless ref == expected
+end
+raise "Manifest must record the packaged commit" unless run_text(jobs.fetch("assemble")).include?('--source-commit "$SOURCE_GIT_SHA"')
+
 %w[build-deb build-deb-arm64 build-rpm build-rpm-aarch64 build-windows build-windows-arm64].each do |name|
   text = run_text(jobs.fetch(name))
   raise "#{name} must build C++ through Maven" unless text.include?("-Pwith-cpp package")
@@ -144,6 +157,9 @@ end
 homebrew = jobs.fetch("build-homebrew")
 raise "Homebrew must use the current repository" unless homebrew.fetch("env").fetch("SOURCE_REPOSITORY") == "${{ github.repository }}"
 homebrew_text = run_text(homebrew)
+cmake_step = homebrew.fetch("steps").find { |step| step["run"].to_s.include?("brew install --build-from-source cmake") }
+raise "Only Intel macOS needs CMake from source" unless cmake_step && cmake_step["if"] == "matrix.name == 'macos-x86_64'"
+raise "Install CMake before bottling" unless homebrew_text.index("brew install --build-from-source cmake") < homebrew_text.index("brew install --build-bottle")
 raise "Homebrew must build the release Formula" unless homebrew_text.include?("packaging/homebrew/tsfile.rb.in") && !homebrew_text.include?("tsfile-dev")
 expected_bottle_root = "https://packages.apache.org/artifactory/tsfile/homebrew/release/versions/${{ needs.prepare.outputs.homebrew_version }}/bottles"
 %w[build-homebrew merge-homebrew].each do |name|

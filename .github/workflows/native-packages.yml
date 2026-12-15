@@ -20,9 +20,18 @@ name: Build native release artifacts
 
 on:
   workflow_dispatch:
+    inputs:
+      source_commit:
+        description: "Full source commit SHA to package (defaults to the workflow commit)"
+        required: false
+        type: string
 
 permissions:
   contents: read
+
+# Keep the release sources fixed while installation tests use the workflow revision.
+env:
+  SOURCE_GIT_SHA: ${{ inputs.source_commit || github.sha }}
 
 jobs:
   prepare:
@@ -41,7 +50,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
           fetch-depth: 0
+
+      - name: Verify the source commit
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_GIT_SHA"
 
       - name: Check packaging helpers and workflow contracts
         run: |
@@ -80,6 +93,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Set up Java 17
         uses: actions/setup-java@v6.3.0
@@ -313,6 +328,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Set up Java 17
         uses: actions/setup-java@v6.3.0
@@ -545,6 +562,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Build C++ core and CPack metadata with Maven
         env:
@@ -776,6 +795,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Build C++ core and CPack metadata with Maven
         env:
@@ -966,6 +987,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Set up Java 17
         uses: actions/setup-java@v6.3.0
@@ -1125,6 +1148,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Select the native ARM64 Java runtime
         shell: pwsh
@@ -1301,6 +1326,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
           fetch-depth: 0
 
       - name: Set up Python
@@ -1375,6 +1401,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -1436,7 +1464,7 @@ jobs:
     name: Build Homebrew bottle on ${{ matrix.name }}
     needs: prepare
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.name == 'macos-x86_64' && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1451,11 +1479,12 @@ jobs:
       ARCHIVE_VERSION: ${{ needs.prepare.outputs.archive_version }}
       TSFILE_HOMEBREW_VERSION: ${{ needs.prepare.outputs.homebrew_version }}
       SOURCE_REPOSITORY: ${{ github.repository }}
-      SOURCE_GIT_SHA: ${{ github.sha }}
       BOTTLE_ROOT_URL: https://packages.apache.org/artifactory/tsfile/homebrew/release/versions/${{ needs.prepare.outputs.homebrew_version }}/bottles
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Render immutable source Formula in a temporary local tap
         shell: bash
@@ -1476,6 +1505,12 @@ jobs:
           brew tap-new apache/tsfile
           tap_path="$(brew --repository apache/tsfile)"
           cp homebrew/Formula/tsfile.rb "$tap_path/Formula/tsfile.rb"
+
+      # Homebrew no longer publishes Intel macOS bottles for CMake.
+      # Resolve it first because --build-bottle requires installed or bottled dependencies.
+      - name: Install CMake from source on Intel macOS
+        if: matrix.name == 'macos-x86_64'
+        run: brew install --build-from-source cmake
 
       - name: Build, test, and bottle the release Formula
         shell: bash
@@ -2151,6 +2186,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_GIT_SHA }}
 
       - name: Download package versions
         uses: actions/download-artifact@v8
@@ -2312,7 +2349,7 @@ jobs:
             --output-dir "tsfile-native-packages-$LOGICAL_VERSION" \
             --versions-json versions/versions.json \
             --source-repository "${{ github.repository }}" \
-            --source-commit "${{ github.sha }}"
+            --source-commit "$SOURCE_GIT_SHA"
 
       - name: Verify assembled manifest checksums
         env:
