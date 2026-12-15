@@ -1250,9 +1250,10 @@ std::string drain_byte_stream(common::ByteStream& bs) {
 }  // namespace
 
 TEST(CliRequirements, SketchLayoutHandles64BitChunkAdvanceWithoutWraparound) {
-    // Construct a sparse TsFile where chunk.header_size + chunk.header.data_size_
-    // equals 2^32 (wraps to 0 in uint32_t arithmetic). SketchLayout::scan_data_area
-    // must advance in 64-bit arithmetic instead of looping indefinitely.
+    // Construct a sparse TsFile where chunk.header_size +
+    // chunk.header.data_size_ equals 2^32 (wraps to 0 in uint32_t arithmetic).
+    // SketchLayout::scan_data_area must advance in 64-bit arithmetic instead of
+    // looping indefinitely.
     const std::string path =
         tsfile_cli_test::unique_temp_path("tsfile_sketch_wrap", ".tsfile");
 
@@ -1301,12 +1302,11 @@ TEST(CliRequirements, SketchLayoutHandles64BitChunkAdvanceWithoutWraparound) {
               common::E_OK);
     const std::string tail_size_bytes = drain_byte_stream(tail_bs);
 
-    const int64_t chunk_offset =
-        tsfile_cli::kSketchFileHeaderSize +
-        static_cast<int64_t>(group_bytes.size());
-    const int64_t sep_offset =
-        chunk_offset + static_cast<int64_t>(header_size) +
-        static_cast<int64_t>(header.data_size_);
+    const int64_t chunk_offset = tsfile_cli::kSketchFileHeaderSize +
+                                 static_cast<int64_t>(group_bytes.size());
+    const int64_t sep_offset = chunk_offset +
+                               static_cast<int64_t>(header_size) +
+                               static_cast<int64_t>(header.data_size_);
 
     {
         std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
@@ -1378,9 +1378,9 @@ TEST(CliRequirements, SketchLayoutRejectsCyclicMetadataIndexNode) {
     common::ByteStream meta_bs(256, common::MOD_DEFAULT);
     ASSERT_EQ(common::SerializationUtil::write_var_uint(1, meta_bs),
               common::E_OK);
-    ASSERT_EQ(common::SerializationUtil::write_var_str(std::string("t1"),
-                                                       meta_bs),
-              common::E_OK);
+    ASSERT_EQ(
+        common::SerializationUtil::write_var_str(std::string("t1"), meta_bs),
+        common::E_OK);
     ASSERT_EQ(meta_bs.write_buf(cyclic_node.data(),
                                 static_cast<uint32_t>(cyclic_node.size())),
               common::E_OK);
