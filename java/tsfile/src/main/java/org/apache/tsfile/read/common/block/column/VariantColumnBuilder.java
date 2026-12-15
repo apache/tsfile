@@ -29,8 +29,6 @@ import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.utils.VariantArray;
 
-import java.util.Arrays;
-
 import static java.lang.Math.max;
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.calculateBlockResetSize;
 
@@ -42,7 +40,6 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   private final ColumnBuilderStatus columnBuilderStatus;
   private final VariantArray array;
-  private boolean[] valueIsNull;
 
   public VariantColumnBuilder(ColumnBuilderStatus columnBuilderStatus, int expectedEntries) {
     this.columnBuilderStatus = columnBuilderStatus;
@@ -86,7 +83,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   @Override
   public ColumnBuilder writeTsPrimitiveType(TsPrimitiveType value) {
-    array.appendTsPrimitiveType(value);
+    array.setValue(array.getPositionCount(), value);
     accountBytes(value.getDataType());
     return this;
   }
@@ -126,14 +123,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   @Override
   public ColumnBuilder appendNull() {
-    int position = getPositionCount();
-    if (valueIsNull == null) {
-      valueIsNull = new boolean[position + 1];
-    } else if (position >= valueIsNull.length) {
-      valueIsNull = Arrays.copyOf(valueIsNull, Math.max(position + 1, valueIsNull.length * 2));
-    }
-    valueIsNull[position] = true;
-    array.appendNull();
+    array.setNull(array.getPositionCount());
     if (columnBuilderStatus != null) {
       columnBuilderStatus.addBytes(Byte.BYTES + Integer.BYTES);
     }
@@ -142,8 +132,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   @Override
   public Column build() {
-    boolean[] nulls = valueIsNull == null ? null : Arrays.copyOf(valueIsNull, getPositionCount());
-    return new VariantColumn(array.snapshot(), nulls);
+    return new VariantColumn(array, array.getPositionCount());
   }
 
   @Override
@@ -155,7 +144,6 @@ public class VariantColumnBuilder implements ColumnBuilder {
   public long getRetainedSizeInBytes() {
     return INSTANCE_SIZE
         + array.getRetainedSizeInBytes()
-        + RamUsageEstimator.sizeOf(valueIsNull)
         + (columnBuilderStatus != null ? ColumnBuilderStatus.INSTANCE_SIZE : 0);
   }
 

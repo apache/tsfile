@@ -28,9 +28,13 @@ import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.utils.VariantArray;
 
-import java.util.Arrays;
+import java.io.DataOutputStream;
+import java.io.IOException;
 
-/** A TsBlock column backed by a {@link VariantArray}. */
+/**
+ * A TsBlock column backed by a {@link VariantArray}. A position is null when its array position is
+ * unset ({@link VariantArray#isUnset(int)}), so the type array is the single source of nullness.
+ */
 public class VariantColumn implements Column {
 
   private static final int INSTANCE_SIZE =
@@ -39,17 +43,14 @@ public class VariantColumn implements Column {
   private final VariantArray array;
   private final int arrayOffset;
   private int positionCount;
-  private boolean[] valueIsNull;
 
-  VariantColumn(VariantArray array, boolean[] valueIsNull) {
-    this(array, valueIsNull, 0, array.getPositionCount());
+  public VariantColumn(VariantArray array, int positionCount) {
+    this(array, 0, positionCount);
   }
 
-  private VariantColumn(
-      VariantArray array, boolean[] valueIsNull, int arrayOffset, int positionCount) {
+  private VariantColumn(VariantArray array, int arrayOffset, int positionCount) {
     this.positionCount = positionCount;
     this.array = array;
-    this.valueIsNull = valueIsNull;
     this.arrayOffset = arrayOffset;
   }
 
@@ -140,33 +141,32 @@ public class VariantColumn implements Column {
 
   @Override
   public boolean mayHaveNull() {
-    return valueIsNull != null;
+    for (int i = arrayOffset; i < arrayOffset + positionCount; i++) {
+      if (array.isUnset(i)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override
   public boolean isNull(int position) {
-    int index = arrayIndex(position);
-    return valueIsNull != null && valueIsNull[index];
+    return array.isUnset(arrayIndex(position));
   }
 
   @Override
   public boolean[] isNull() {
-    return copyNulls(0, getPositionCount());
-  }
-
-  private boolean[] copyNulls(int start, int length) {
-    return valueIsNull == null
-        ? new boolean[length]
-        : Arrays.copyOfRange(valueIsNull, arrayOffset + start, arrayOffset + start + length);
+    boolean[] nulls = new boolean[positionCount];
+    for (int i = 0; i < positionCount; i++) {
+      nulls[i] = array.isUnset(arrayOffset + i);
+    }
+    return nulls;
   }
 
   @Override
   public void setNull(int start, int end) {
     ColumnUtil.checkValidRegion(positionCount, start, end - start);
-    if (valueIsNull == null) {
-      valueIsNull = new boolean[array.getPositionCount()];
-    }
-    Arrays.fill(valueIsNull, arrayOffset + start, arrayOffset + end, true);
+    array.setNull(arrayOffset + start, arrayOffset + end);
   }
 
   @Override
@@ -176,14 +176,13 @@ public class VariantColumn implements Column {
 
   @Override
   public long getRetainedSizeInBytes() {
-    return INSTANCE_SIZE + array.getRetainedSizeInBytes() + RamUsageEstimator.sizeOf(valueIsNull);
+    return INSTANCE_SIZE + array.getRetainedSizeInBytes();
   }
 
   @Override
   public long getSizeInBytes() {
     ColumnUtil.checkValidRegion(array.getPositionCount(), arrayOffset, positionCount);
-    return array.getSizeInBytes(arrayOffset, positionCount)
-        + (mayHaveNull() ? getPositionCount() : 0);
+    return array.getSizeInBytes(arrayOffset, positionCount);
   }
 
   @Override
@@ -191,15 +190,13 @@ public class VariantColumn implements Column {
     ColumnUtil.checkValidRegion(positionCount, positionOffset, length);
     return length == positionCount
         ? this
-        : new VariantColumn(array, valueIsNull, arrayOffset + positionOffset, length);
+        : new VariantColumn(array, arrayOffset + positionOffset, length);
   }
 
   @Override
   public Column getRegionCopy(int positionOffset, int length) {
     ColumnUtil.checkValidRegion(positionCount, positionOffset, length);
-    return new VariantColumn(
-        array.copyRegion(arrayOffset + positionOffset, length),
-        mayHaveNull() ? copyNulls(positionOffset, length) : null);
+    return new VariantColumn(array.copyRegion(arrayOffset + positionOffset, length), length);
   }
 
   @Override
@@ -231,14 +228,10 @@ public class VariantColumn implements Column {
   private Column selectPositions(int[] positions, int offset, int length, boolean copy) {
     ColumnUtil.checkArrayRange(positions, offset, length);
     int[] indexes = arrayOffset == 0 ? positions : new int[length];
-    boolean[] nulls = mayHaveNull() ? new boolean[length] : null;
     for (int index = 0; index < length; index++) {
       int absolute = arrayIndex(positions[offset + index]);
       if (arrayOffset != 0) {
         indexes[index] = absolute;
-      }
-      if (nulls != null) {
-        nulls[index] = valueIsNull[absolute];
       }
     }
     int start = arrayOffset == 0 ? offset : 0;
@@ -246,22 +239,18 @@ public class VariantColumn implements Column {
         copy
             ? array.copyPositions(indexes, start, length)
             : array.getPositions(indexes, start, length);
-    return new VariantColumn(selected, nulls);
+    return new VariantColumn(selected, length);
   }
 
   @Override
   public void reverse() {
     ColumnUtil.checkValidRegion(array.getPositionCount(), arrayOffset, positionCount);
     array.reverse(arrayOffset, positionCount);
-    if (valueIsNull != null) {
-      int left = arrayOffset;
-      int right = arrayOffset + getPositionCount() - 1;
-      while (left < right) {
-        boolean previous = valueIsNull[left];
-        valueIsNull[left++] = valueIsNull[right];
-        valueIsNull[right--] = previous;
-      }
-    }
+  }
+
+  /** Serializes this column using the columnar format of {@link VariantArray}. */
+  public void serialize(DataOutputStream output) throws IOException {
+    array.serialize(output, arrayOffset, positionCount);
   }
 
   @Override

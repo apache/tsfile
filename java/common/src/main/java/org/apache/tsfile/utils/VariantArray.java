@@ -139,7 +139,7 @@ public class VariantArray {
   }
 
   public boolean isUnset(int position) {
-    return position >= positionCount || types[position] == UNSET_TYPE;
+    return types[position] == UNSET_TYPE;
   }
 
   /** Returns the actual type of the value at {@code position}. */
@@ -484,11 +484,6 @@ public class VariantArray {
     return compactCopy(null, positionOffset, length);
   }
 
-  /** Returns a compact copy of the visible positions, used as the column builder snapshot. */
-  public VariantArray snapshot() {
-    return copyRegion(0, positionCount);
-  }
-
   /** Copies this array, truncating or padding to {@code newLength} positions. */
   public VariantArray copyOf(int newLength) {
     if (newLength < 0) {
@@ -743,7 +738,14 @@ public class VariantArray {
 
   /** Serializes the first {@code rowSize} positions to {@code stream}. */
   public void serialize(DataOutputStream stream, int rowSize) throws IOException {
-    for (int i = 0; i < rowSize; i++) {
+    serialize(stream, 0, rowSize);
+  }
+
+  /** Serializes positions {@code [arrayOffset, arrayOffset + positionCount)} to {@code stream}. */
+  public void serialize(DataOutputStream stream, int arrayOffset, int positionCount)
+      throws IOException {
+    int end = arrayOffset + positionCount;
+    for (int i = arrayOffset; i < end; i++) {
       if (isUnset(i)) {
         stream.writeByte(0);
         continue;
@@ -1015,5 +1017,19 @@ public class VariantArray {
           Messages.format("error.read.col_util_cannot_grow", MAX_ARRAY_SIZE));
     }
     return (int) newCapacity;
+  }
+
+  /**
+   * Marks positions {@code [start, end)} as having no value.
+   */
+  public void setNull(int start, int end) {
+    for (int i = start; i < end; i++) {
+      types[i] = UNSET_TYPE;
+    }
+  }
+
+  /** Marks {@code position} as having no value. */
+  public void setNull(int position) {
+    setNull(position, position + 1);
   }
 }

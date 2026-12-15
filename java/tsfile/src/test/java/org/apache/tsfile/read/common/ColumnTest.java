@@ -132,7 +132,7 @@ public class ColumnTest {
     builder.writeInt(11);
     builder.writeInt(22);
     Column column = builder.build();
-    Column original = builder.build();
+    Column original = column.getRegionCopy(0, 2);
     column.setNull(0, 1);
     Assert.assertFalse(column.arePositionsEqual(0, original, 0));
     Column copy = column.getRegionCopy(0, 2);
