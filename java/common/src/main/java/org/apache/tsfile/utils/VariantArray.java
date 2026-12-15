@@ -22,9 +22,15 @@ package org.apache.tsfile.utils;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
 
-import java.lang.reflect.Array;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 
 /**
  * Mutable random-access storage for typed scalar values. Owners (Tablet and Column) keep their own
@@ -37,12 +43,21 @@ public final class VariantArray implements Accountable {
   private static final int UNALLOCATED = -1;
   private static final long INSTANCE_SIZE =
       RamUsageEstimator.shallowSizeOfInstance(VariantArray.class);
-  private byte[] tags;
+  private byte[] types;
   private int[] offsets;
-  private final Pool[] pools = new Pool[6];
+  private boolean[] booleanValues = new boolean[0];
+  private int[] intValues = new int[0];
+  private long[] longValues = new long[0];
+  private float[] floatValues = new float[0];
+  private double[] doubleValues = new double[0];
+  private Binary[] binaryValues = new Binary[0];
+  // Physical array order: boolean, int, long, float, double, binary.
+  private final int[] sizes = new int[6];
+  private final int[][] free = new int[6][];
+  private final int[] freeCount = new int[6];
 
   public VariantArray(int capacity) {
-    tags = new byte[capacity];
+    types = new byte[capacity];
     offsets = new int[capacity];
     Arrays.fill(offsets, UNALLOCATED);
   }
@@ -65,72 +80,22 @@ public final class VariantArray implements Accountable {
         Messages.format("error.common.unsupported_data_type", type));
   }
 
-  private static final Class<?>[] COMPONENTS = {
-    boolean.class, int.class, long.class, float.class, double.class, Binary.class
-  };
-
-  // Append-only builders pay no free-list cost. Random overwrites reuse released slots.
-  private static final class Pool {
-    private static final long POOL_SIZE = RamUsageEstimator.shallowSizeOfInstance(Pool.class);
-    private Object data;
-    private int capacity;
-    private int size;
-    private int[] free;
-    private int available;
-    private long binaryBytes;
-
-    Pool(Class<?> component, int capacity) {
-      this.capacity = capacity;
-      data = Array.newInstance(component, capacity);
-    }
-
-    int allocate() {
-      if (available > 0) return free[--available];
-      if (size == capacity) grow();
-      return size++;
-    }
-
-    private void grow() {
-      capacity = Math.multiplyExact(size, 2);
-      Object larger = Array.newInstance(data.getClass().getComponentType(), capacity);
-      System.arraycopy(data, 0, larger, 0, size);
-      data = larger;
-    }
-
-    void release(int index) {
-      if (data instanceof Binary[] binaries) {
-        binaryBytes -= binaries[index].ramBytesUsed();
-        binaries[index] = null;
-      }
-      if (index == size - 1) {
-        size--;
-        return;
-      }
-      if (free == null) free = new int[4];
-      if (available == free.length) free = Arrays.copyOf(free, available * 2);
-      free[available++] = index;
-    }
-
-    long retainedBytes() {
-      return POOL_SIZE
-          + RamUsageEstimator.shallowSizeOf(data)
-          + binaryBytes
-          + (free == null ? 0 : RamUsageEstimator.sizeOf(free));
-    }
+  private static int grow(int length) {
+    return Math.max(4, Math.multiplyExact(length, 2));
   }
 
   public void ensureCapacity(int required) {
-    if (required <= tags.length) return;
-    int old = tags.length;
+    if (required <= types.length) return;
+    int old = types.length;
     int capacity = Math.max(required, old + (old >>> 1) + 1);
-    tags = Arrays.copyOf(tags, capacity);
+    types = Arrays.copyOf(types, capacity);
     offsets = Arrays.copyOf(offsets, capacity);
     Arrays.fill(offsets, old, capacity, UNALLOCATED);
   }
 
   /** Returns the stored logical type, or null for an unallocated slot. */
   public TSDataType getValueType(int row) {
-    return offsets[row] == UNALLOCATED ? null : TSDataType.getTsDataType(tags[row]);
+    return offsets[row] == UNALLOCATED ? null : TSDataType.getTsDataType(types[row]);
   }
 
   public int capacity() {
@@ -138,32 +103,35 @@ public final class VariantArray implements Accountable {
   }
 
   public void clear(int row) {
-    TSDataType previous = getValueType(row);
-    if (previous != null) {
-      pools[group(previous)].release(offsets[row]);
-      offsets[row] = UNALLOCATED;
+    int slot = offsets[row];
+    if (slot == UNALLOCATED) return;
+    int g = group(getValueType(row));
+    if (g == 5) binaryValues[slot] = null;
+    if (slot == sizes[g] - 1) {
+      sizes[g]--;
+    } else {
+      if (free[g] == null) free[g] = new int[4];
+      if (freeCount[g] == free[g].length) free[g] = Arrays.copyOf(free[g], grow(freeCount[g]));
+      free[g][freeCount[g]++] = slot;
     }
+    offsets[row] = UNALLOCATED;
+    types[row] = 0;
   }
 
-  private Pool reserve(int row, TSDataType type, int target) {
-    Objects.checkIndex(row, capacity());
-    if (group(type) != target) throw unsupported(type);
-    Pool pool = pools[target];
-    if (pool == null) pools[target] = pool = new Pool(COMPONENTS[target], 4);
-    // The append path only touches a fresh row. Overwrites may have to release a slot.
+  private int reserve(int row, TSDataType type, int g) {
+    if (group(type) != g) throw unsupported(type);
+    if (offsets[row] != UNALLOCATED && group(getValueType(row)) != g) clear(row);
     if (offsets[row] == UNALLOCATED) {
-      offsets[row] = pool.allocate();
-    } else if (group(getValueType(row)) != target) {
-      clear(row);
-      offsets[row] = pool.allocate();
+      offsets[row] = freeCount[g] == 0 ? sizes[g]++ : free[g][--freeCount[g]];
     }
-    tags[row] = type.getType();
-    return pool;
+    types[row] = type.getType();
+    return offsets[row];
   }
 
   public void setBoolean(int row, boolean value) {
-    boolean[] data = (boolean[]) reserve(row, TSDataType.BOOLEAN, 0).data;
-    data[offsets[row]] = value;
+    int slot = reserve(row, TSDataType.BOOLEAN, 0);
+    if (slot == booleanValues.length) booleanValues = Arrays.copyOf(booleanValues, grow(slot));
+    booleanValues[slot] = value;
   }
 
   public void setInt(int row, int value) {
@@ -171,8 +139,9 @@ public final class VariantArray implements Accountable {
   }
 
   public void setInt(int row, int value, TSDataType type) {
-    int[] data = (int[]) reserve(row, type, 1).data;
-    data[offsets[row]] = value;
+    int slot = reserve(row, type, 1);
+    if (slot == intValues.length) intValues = Arrays.copyOf(intValues, grow(slot));
+    intValues[slot] = value;
   }
 
   public void setLong(int row, long value) {
@@ -180,28 +149,28 @@ public final class VariantArray implements Accountable {
   }
 
   public void setLong(int row, long value, TSDataType type) {
-    long[] data = (long[]) reserve(row, type, 2).data;
-    data[offsets[row]] = value;
+    int slot = reserve(row, type, 2);
+    if (slot == longValues.length) longValues = Arrays.copyOf(longValues, grow(slot));
+    longValues[slot] = value;
   }
 
   public void setFloat(int row, float value) {
-    float[] data = (float[]) reserve(row, TSDataType.FLOAT, 3).data;
-    data[offsets[row]] = value;
+    int slot = reserve(row, TSDataType.FLOAT, 3);
+    if (slot == floatValues.length) floatValues = Arrays.copyOf(floatValues, grow(slot));
+    floatValues[slot] = value;
   }
 
   public void setDouble(int row, double value) {
-    double[] data = (double[]) reserve(row, TSDataType.DOUBLE, 4).data;
-    data[offsets[row]] = value;
+    int slot = reserve(row, TSDataType.DOUBLE, 4);
+    if (slot == doubleValues.length) doubleValues = Arrays.copyOf(doubleValues, grow(slot));
+    doubleValues[slot] = value;
   }
 
   public void setBinary(int row, Binary value, TSDataType type) {
     Objects.requireNonNull(value.getValues());
-    Pool pool = reserve(row, type, 5);
-    Binary[] data = (Binary[]) pool.data;
-    int index = offsets[row];
-    if (data[index] != null) pool.binaryBytes -= data[index].ramBytesUsed();
-    data[index] = value;
-    pool.binaryBytes += value.ramBytesUsed();
+    int slot = reserve(row, type, 5);
+    if (slot == binaryValues.length) binaryValues = Arrays.copyOf(binaryValues, grow(slot));
+    binaryValues[slot] = value;
   }
 
   public void setValue(int row, TsPrimitiveType value) {
@@ -221,47 +190,57 @@ public final class VariantArray implements Accountable {
     }
   }
 
-  private Object data(int row, int expected) {
+  private int offset(int row, int expected) {
     TSDataType type = getValueType(row);
     if (type == null || group(type) != expected) throw unsupported(type);
-    return pools[expected].data;
+    return offsets[row];
   }
 
   public boolean getBoolean(int row) {
-    return ((boolean[]) data(row, 0))[offsets[row]];
+    return booleanValues[offset(row, 0)];
   }
 
   public int getInt(int row) {
-    return ((int[]) data(row, 1))[offsets[row]];
+    return intValues[offset(row, 1)];
   }
 
   public long getLong(int row) {
-    return ((long[]) data(row, 2))[offsets[row]];
+    return longValues[offset(row, 2)];
   }
 
   public float getFloat(int row) {
-    return ((float[]) data(row, 3))[offsets[row]];
+    return floatValues[offset(row, 3)];
   }
 
   public double getDouble(int row) {
-    return ((double[]) data(row, 4))[offsets[row]];
+    return doubleValues[offset(row, 4)];
   }
 
   public Binary getBinary(int row) {
-    return ((Binary[]) data(row, 5))[offsets[row]];
+    return binaryValues[offset(row, 5)];
   }
 
   public Object getObject(int row) {
     TSDataType type = getValueType(row);
-    return type == null ? null : Array.get(pools[group(type)].data, offsets[row]);
+    if (type == null) return null;
+    int slot = offsets[row];
+    return switch (group(type)) {
+      case 0 -> booleanValues[slot];
+      case 1 -> intValues[slot];
+      case 2 -> longValues[slot];
+      case 3 -> floatValues[slot];
+      case 4 -> doubleValues[slot];
+      case 5 -> binaryValues[slot];
+      default -> throw unsupported(type);
+    };
   }
 
   public void swap(int left, int right) {
-    byte tag = tags[left];
+    byte tag = types[left];
     int index = offsets[left];
-    tags[left] = tags[right];
+    types[left] = types[right];
     offsets[left] = offsets[right];
-    tags[right] = tag;
+    types[right] = tag;
     offsets[right] = index;
   }
 
@@ -275,10 +254,18 @@ public final class VariantArray implements Accountable {
   public long ramBytesUsed() {
     long size =
         INSTANCE_SIZE
-            + RamUsageEstimator.sizeOf(tags)
+            + RamUsageEstimator.sizeOf(types)
             + RamUsageEstimator.sizeOf(offsets)
-            + RamUsageEstimator.shallowSizeOf(pools);
-    for (Pool pool : pools) if (pool != null) size += pool.retainedBytes();
+            + RamUsageEstimator.sizeOf(sizes)
+            + RamUsageEstimator.sizeOf(freeCount)
+            + RamUsageEstimator.shallowSizeOf(free)
+            + RamUsageEstimator.sizeOf(booleanValues)
+            + RamUsageEstimator.sizeOf(intValues)
+            + RamUsageEstimator.sizeOf(longValues)
+            + RamUsageEstimator.sizeOf(floatValues)
+            + RamUsageEstimator.sizeOf(doubleValues)
+            + RamUsageEstimator.sizeOf(binaryValues);
+    for (int[] slots : free) size += RamUsageEstimator.sizeOf(slots);
     return size;
   }
 
@@ -336,13 +323,139 @@ public final class VariantArray implements Accountable {
   }
 
   public void reset() {
+    Arrays.fill(types, (byte) 0);
     Arrays.fill(offsets, UNALLOCATED);
-    for (Pool pool : pools) {
-      if (pool == null) continue;
-      if (pool.data instanceof Binary[] binaries) Arrays.fill(binaries, 0, pool.size, null);
-      pool.size = 0;
-      pool.available = 0;
-      pool.binaryBytes = 0;
+    Arrays.fill(binaryValues, 0, sizes[5], null);
+    Arrays.fill(sizes, 0);
+    Arrays.fill(freeCount, 0);
+  }
+
+  /** The outer container supplies the row count and its own null mask. */
+  public int serializedSize(int start, int count, IntPredicate isNull) {
+    Objects.checkFromIndexSize(start, count, capacity());
+    long bytes = 5L * count;
+    for (int i = 0; i < count; i++) {
+      if (isNull.test(i)) continue;
+      int row = start + i;
+      if (offsets[row] == UNALLOCATED) throw invalid(i);
+      bytes += valueSize(row);
+      if (group(getValueType(row)) == 5) bytes += Integer.BYTES;
     }
+    return Math.toIntExact(bytes);
+  }
+
+  // Preserve physical order for a complete array, including after swaps. Only slices,
+  // masked live values and holes left by overwrites need a compact copy.
+  private VariantArray forWrite(int start, int count, IntPredicate isNull) {
+    Objects.checkFromIndexSize(start, count, capacity());
+    int live = 0;
+    for (int i = 0; i < count; i++) {
+      if (isNull.test(i)) continue;
+      if (offsets[start + i] == UNALLOCATED) throw invalid(i);
+      live++;
+    }
+    int slots = 0;
+    for (int size : sizes) slots += size;
+    if (slots == live) return this;
+    VariantArray copy = new VariantArray(count);
+    for (int i = 0; i < count; i++) {
+      if (!isNull.test(i)) copy.copyRow(this, start + i, i);
+    }
+    return copy;
+  }
+
+  /** Layout: types, offsets, then the six dense value arrays in physical group order. */
+  public void serialize(int start, int count, IntPredicate isNull, DataOutputStream out)
+      throws IOException {
+    VariantArray a = forWrite(start, count, isNull);
+    int base = a == this ? start : 0;
+    out.write(a.types, base, count);
+    for (int i = 0; i < count; i++) out.writeInt(a.offsets[base + i]);
+    for (int i = 0; i < a.sizes[0]; i++) out.writeBoolean(a.booleanValues[i]);
+    for (int i = 0; i < a.sizes[1]; i++) out.writeInt(a.intValues[i]);
+    for (int i = 0; i < a.sizes[2]; i++) out.writeLong(a.longValues[i]);
+    for (int i = 0; i < a.sizes[3]; i++) out.writeInt(Float.floatToRawIntBits(a.floatValues[i]));
+    for (int i = 0; i < a.sizes[4]; i++)
+      out.writeLong(Double.doubleToRawLongBits(a.doubleValues[i]));
+    for (int i = 0; i < a.sizes[5]; i++) {
+      byte[] bytes = a.binaryValues[i].getValues();
+      out.writeInt(bytes.length);
+      out.write(bytes);
+    }
+  }
+
+  public void serialize(int start, int count, IntPredicate isNull, ByteBuffer buffer) {
+    OutputStream sink =
+        new OutputStream() {
+          @Override
+          public void write(int b) {
+            buffer.put((byte) b);
+          }
+
+          @Override
+          public void write(byte[] b, int off, int len) {
+            buffer.put(b, off, len);
+          }
+        };
+    try {
+      serialize(start, count, isNull, new DataOutputStream(sink));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  private static IllegalArgumentException invalid(int value) {
+    return new IllegalArgumentException(Messages.format("error.common.invalid_input", value));
+  }
+
+  public static VariantArray deserialize(ByteBuffer buffer, int count, IntPredicate isNull) {
+    ByteBuffer in = buffer.duplicate().order(ByteOrder.BIG_ENDIAN);
+    if (count < 0 || count > in.remaining() / 5) throw invalid(count);
+    VariantArray a = new VariantArray(count);
+    in.get(a.types);
+    for (int i = 0; i < count; i++) {
+      int slot = in.getInt();
+      if (isNull.test(i)) {
+        if (slot != UNALLOCATED) throw invalid(slot);
+        continue;
+      }
+      if (slot < 0) throw invalid(slot);
+      a.offsets[i] = slot;
+      a.sizes[group(a.getValueType(i))]++;
+    }
+    // Each slot must be owned by exactly one row, even after a row permutation.
+    boolean[][] seen = new boolean[a.sizes.length][];
+    for (int g = 0; g < seen.length; g++) seen[g] = new boolean[a.sizes[g]];
+    for (int i = 0; i < count; i++) {
+      int slot = a.offsets[i];
+      if (slot == UNALLOCATED) continue;
+      boolean[] used = seen[group(a.getValueType(i))];
+      if (slot >= used.length || used[slot]) throw invalid(slot);
+      used[slot] = true;
+    }
+    a.booleanValues = new boolean[a.sizes[0]];
+    for (int i = 0; i < a.sizes[0]; i++) {
+      byte b = in.get();
+      if (b != 0 && b != 1) throw invalid(b);
+      a.booleanValues[i] = b != 0;
+    }
+    a.intValues = new int[a.sizes[1]];
+    for (int i = 0; i < a.sizes[1]; i++) a.intValues[i] = in.getInt();
+    a.longValues = new long[a.sizes[2]];
+    for (int i = 0; i < a.sizes[2]; i++) a.longValues[i] = in.getLong();
+    a.floatValues = new float[a.sizes[3]];
+    for (int i = 0; i < a.sizes[3]; i++) a.floatValues[i] = in.getFloat();
+    a.doubleValues = new double[a.sizes[4]];
+    for (int i = 0; i < a.sizes[4]; i++) a.doubleValues[i] = in.getDouble();
+    a.binaryValues = new Binary[a.sizes[5]];
+    for (int i = 0; i < a.sizes[5]; i++) {
+      int length = in.getInt();
+      if (length < 0 || length > in.remaining()) throw invalid(length);
+      byte[] bytes = new byte[length];
+      in.get(bytes);
+      a.binaryValues[i] = new Binary(bytes);
+    }
+    buffer.position(in.position());
+    return a;
   }
 }

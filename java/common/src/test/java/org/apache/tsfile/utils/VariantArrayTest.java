@@ -77,27 +77,27 @@ public class VariantArrayTest {
     boolean[] nulls = {false, true, false, false, true};
     IntPredicate mask = i -> nulls[1 + i];
     checkRoundTrip(a, 1, 4, mask);
-    assertEquals(10, VariantArrayCodec.serializedSize(a, 1, 4, mask));
+    assertEquals(28, a.serializedSize(1, 4, mask));
     checkRoundTrip(a, 0, 8, i -> true);
     checkRoundTrip(a, 8, 0, i -> false);
-    assertEquals(1, VariantArrayCodec.serializedSize(a, 0, 8, i -> true));
+    assertEquals(40, a.serializedSize(0, 8, i -> true));
   }
 
   private static void checkRoundTrip(VariantArray a, int start, int length, IntPredicate mask)
       throws Exception {
-    int size = VariantArrayCodec.serializedSize(a, start, length, mask);
+    int size = a.serializedSize(start, length, mask);
     ByteBuffer buffer = ByteBuffer.allocate(size + 2).order(ByteOrder.LITTLE_ENDIAN);
     buffer.position(1);
-    VariantArrayCodec.serialize(a, start, length, mask, buffer);
+    a.serialize(start, length, mask, buffer);
     assertEquals(size + 1, buffer.position());
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-    VariantArrayCodec.serialize(a, start, length, mask, new DataOutputStream(bytes));
+    a.serialize(start, length, mask, new DataOutputStream(bytes));
     byte[] actual = new byte[size];
     buffer.position(1);
     buffer.get(actual);
     assertArrayEquals(bytes.toByteArray(), actual);
     buffer.position(1);
-    VariantArray b = VariantArrayCodec.deserialize(buffer, length, mask);
+    VariantArray b = VariantArray.deserialize(buffer, length, mask);
     assertEquals(size + 1, buffer.position());
     assertEquals(ByteOrder.LITTLE_ENDIAN, buffer.order());
     for (int i = 0; i < length; i++) {
@@ -183,19 +183,41 @@ public class VariantArrayTest {
   }
 
   @Test
+  public void testPhysicalArrayOrder() throws Exception {
+    VariantArray a = new VariantArray(8);
+    a.setInt(0, 100);
+    a.setDouble(1, 2.5);
+    a.setInt(2, 200, DATE);
+    a.swap(0, 2);
+    ByteBuffer data = ByteBuffer.allocate(31);
+    a.serialize(0, 3, i -> false, data);
+    ByteBuffer expected = ByteBuffer.allocate(31);
+    expected
+        .put(DATE.getType())
+        .put(DOUBLE.getType())
+        .put(org.apache.tsfile.enums.TSDataType.INT32.getType());
+    expected.putInt(1).putInt(0).putInt(0);
+    expected.putInt(100).putInt(200).putDouble(2.5);
+    assertArrayEquals(expected.array(), data.array());
+    checkRoundTrip(a, 0, 3, i -> false);
+    data.flip();
+    data.putInt(3, 0);
+    assertThrows(
+        IllegalArgumentException.class, () -> VariantArray.deserialize(data, 3, i -> false));
+  }
+
+  @Test
   public void testRejectedInputs() {
     VariantArray a = new VariantArray(2);
     a.setInt(0, 7);
     assertThrows(IllegalArgumentException.class, () -> a.setInt(0, 5, DOUBLE));
     assertThrows(IllegalArgumentException.class, () -> a.getLong(0));
     assertThrows(IndexOutOfBoundsException.class, () -> a.copyFrom(a, 0, 1, 2));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> VariantArrayCodec.serializedSize(a, 0, 2, i -> false));
+    assertThrows(IllegalArgumentException.class, () -> a.serializedSize(0, 2, i -> false));
     assertEquals(7, a.getInt(0));
-    ByteBuffer input = ByteBuffer.wrap(new byte[] {1, STRING.getType(), 127, -1, -1, -1});
+    ByteBuffer input = ByteBuffer.wrap(new byte[] {STRING.getType(), 0, 0, 0, 0, 127, -1, -1, -1});
     assertThrows(
-        IllegalArgumentException.class, () -> VariantArrayCodec.deserialize(input, 1, i -> false));
+        IllegalArgumentException.class, () -> VariantArray.deserialize(input, 1, i -> false));
     assertEquals(0, input.position());
   }
 }
