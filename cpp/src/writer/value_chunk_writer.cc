@@ -39,6 +39,9 @@ int ValueChunkWriter::init(const std::string& measurement_name,
 }
 
 int ValueChunkWriter::init(const MeasurementSchema& schema) {
+    if (!StatisticFactory::is_supported_data_type(schema.data_type_)) {
+        return E_TYPE_NOT_SUPPORTED;
+    }
     int ret = E_OK;
     chunk_statistic_ = StatisticFactory::alloc_statistic(schema.data_type_);
     if (chunk_statistic_ == nullptr) {

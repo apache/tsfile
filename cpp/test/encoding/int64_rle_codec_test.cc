@@ -385,6 +385,48 @@ TEST_F(Int64RleCodecTest, MalformedBitPackedInputIsRejected) {
     }
 }
 
+TEST_F(Int64RleCodecTest, LengthPrefixErrorsArePreserved) {
+    struct Case {
+        std::vector<uint8_t> bytes;
+        int expected;
+    };
+    Case cases[] = {
+        {{0xff, 0xff, 0xff, 0xff, 0x10}, common::E_TSFILE_CORRUPTED},
+        {{0x80}, common::E_PARTIAL_READ},
+        {{0x03, 0x08}, common::E_PARTIAL_READ},
+    };
+    for (auto& test_case : cases) {
+        SCOPED_TRACE(test_case.bytes.size());
+        for (bool wrapped : {false, true}) {
+            SCOPED_TRACE(wrapped);
+            for (bool batch : {false, true}) {
+                SCOPED_TRACE(batch);
+                common::ByteStream stream(2, common::MOD_DECODER_OBJ);
+                if (wrapped) {
+                    stream.wrap_from(
+                        reinterpret_cast<char*>(test_case.bytes.data()),
+                        static_cast<int32_t>(test_case.bytes.size()));
+                } else {
+                    ASSERT_EQ(stream.write_buf(test_case.bytes.data(),
+                                               test_case.bytes.size()),
+                              common::E_OK);
+                }
+                Int64RleDecoder decoder;
+                int64_t values[8] = {};
+                int actual = -1;
+                const int ret =
+                    batch ? decoder.read_batch_int64(values, 8, actual, stream)
+                          : decoder.read_int64(values[0], stream);
+                EXPECT_EQ(ret, test_case.expected);
+                EXPECT_EQ(values[0], 0);
+                if (batch) {
+                    EXPECT_EQ(actual, 0);
+                }
+            }
+        }
+    }
+}
+
 TEST_F(Int64RleCodecTest, RejectsOversizedLengthBeforeAllocation) {
     std::vector<uint8_t> raw;
     append_var_uint(raw, static_cast<uint32_t>(INT32_MAX));

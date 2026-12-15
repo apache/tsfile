@@ -38,6 +38,9 @@ int ChunkWriter::init(const std::string& measurement_name, TSDataType data_type,
 }
 
 int ChunkWriter::init(const MeasurementSchema& schema) {
+    if (!StatisticFactory::is_supported_data_type(schema.data_type_)) {
+        return E_TYPE_NOT_SUPPORTED;
+    }
     int ret = E_OK;
     has_last_timestamp_ = false;
     chunk_statistic_ = StatisticFactory::alloc_statistic(schema.data_type_);

@@ -136,7 +136,9 @@ int TSMIterator::get_next(std::shared_ptr<IDeviceID>& ret_device_id,
     ret_ts_index.set_ts_meta_type(meta_type);
     ret_ts_index.set_measurement_name(ret_measurement_name);
     ret_ts_index.set_data_type(data_type);
-    ret_ts_index.init_statistic(data_type);
+    if (RET_FAIL(ret_ts_index.init_statistic(data_type))) {
+        return ret;
+    }
 
     SimpleList<ChunkMeta*>::Iterator ts_chunk_meta_iter =
         chunk_meta_list_of_this_ts.begin();

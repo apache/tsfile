@@ -581,33 +581,26 @@ int TsFileWriter::do_check_schema(
             // Because checks are performed at the chunk layer and page layer
             MeasurementSchema* ms = ms_iter->second;
             if (IS_NULL(ms->chunk_writer_)) {
-                ms->chunk_writer_ = new ChunkWriter;
-                ret = ms->chunk_writer_->init(*ms);
-                if (IS_SUCC(ret)) {
-                    if (enforce_recovered_last_time_order_) {
-                        auto& ends = device_schema->recovered_series_end_times_;
-                        auto it = ends.find(ms->measurement_name_);
-                        if (it != ends.end()) {
-                            ms->chunk_writer_->last_timestamp_ = it->second;
-                            ms->chunk_writer_->has_last_timestamp_ = true;
-                            ends.erase(it);
-                        }
-                    }
-                    chunk_writers.push_back(ms->chunk_writer_);
-                } else {
-                    for (size_t chunk_writer_idx = 0;
-                         chunk_writer_idx < chunk_writers.size();
-                         chunk_writer_idx++) {
-                        if (!chunk_writers[chunk_writer_idx]) {
-                            delete chunk_writers[chunk_writer_idx];
-                        }
-                    }
-                    ret = common::E_INVALID_ARG;
+                std::unique_ptr<ChunkWriter> chunk_writer(new (std::nothrow)
+                                                              ChunkWriter);
+                if (IS_NULL(chunk_writer)) {
+                    return E_OOM;
+                }
+                if (RET_FAIL(chunk_writer->init(*ms))) {
                     return ret;
                 }
-            } else {
-                chunk_writers.push_back(ms->chunk_writer_);
+                ms->chunk_writer_ = chunk_writer.release();
+                if (enforce_recovered_last_time_order_) {
+                    auto& ends = device_schema->recovered_series_end_times_;
+                    auto it = ends.find(ms->measurement_name_);
+                    if (it != ends.end()) {
+                        ms->chunk_writer_->last_timestamp_ = it->second;
+                        ms->chunk_writer_->has_last_timestamp_ = true;
+                        ends.erase(it);
+                    }
+                }
             }
+            chunk_writers.push_back(ms->chunk_writer_);
             data_types.push_back(ms->data_type_);
         }
     }
@@ -626,7 +619,7 @@ int TsFileWriter::ensure_aligned_value_chunk_writer(
     int ret = value_chunk_writer->init(*measurement_schema);
     if (RET_FAIL(ret)) {
         delete value_chunk_writer;
-        return (ret == E_OOM) ? ret : common::E_INVALID_ARG;
+        return ret;
     }
     measurement_schema->value_chunk_writer_ = value_chunk_writer;
     return E_OK;
@@ -666,7 +659,7 @@ int TsFileWriter::do_check_schema_aligned(
             MeasurementSchema* ms = ms_iter->second;
             if (RET_FAIL(ensure_aligned_value_chunk_writer(ms))) {
                 value_chunk_writers.push_back(NULL);
-                return common::E_INVALID_ARG;
+                return ret;
             }
             value_chunk_writers.push_back(ms->value_chunk_writer_);
             data_types.push_back(ms->data_type_);
@@ -889,9 +882,10 @@ int TsFileWriter::write_record(const TsRecord& record) {
         if (IS_NULL(chunk_writer)) {
             continue;
         }
-        // ignore point writer failure
-        write_point(chunk_writer, record.timestamp_, data_types[c],
-                    record.points_[c]);
+        if (RET_FAIL(write_point(chunk_writer, record.timestamp_, data_types[c],
+                                 record.points_[c]))) {
+            return ret;
+        }
     }
 
     record_count_since_last_flush_++;

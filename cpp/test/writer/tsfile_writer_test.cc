@@ -48,6 +48,7 @@
 #include "reader/tsfile_reader.h"
 #include "utils/injection.h"
 #include "writer/chunk_writer.h"
+#include "writer/value_chunk_writer.h"
 using namespace storage;
 using namespace common;
 
@@ -174,6 +175,98 @@ class TsFileWriterTest : public ::testing::Test {
 };
 
 class TsFileWriterTestSimple : public ::testing::Test {};
+
+TEST_F(TsFileWriterTest, UnsupportedTypeIsNotAnAllocationFailure) {
+    for (TSDataType type : {UNKNOWN, NULL_TYPE}) {
+        SCOPED_TRACE(static_cast<int>(type));
+        MeasurementSchema schema("s1", type, PLAIN, UNCOMPRESSED);
+        ChunkWriter chunk;
+        ValueChunkWriter value_chunk;
+        PageWriter page;
+        ValuePageWriter value_page;
+        EXPECT_EQ(chunk.init(schema), E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(value_chunk.init(schema), E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(page.init(schema), E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(value_page.init(schema), E_TYPE_NOT_SUPPORTED);
+    }
+}
+
+TEST_F(TsFileWriterTest, FailedInitializationCannotSucceedOnRetry) {
+    ASSERT_EQ(
+        tsfile_writer_->register_timeseries(
+            "device", MeasurementSchema("s1", UNKNOWN, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    auto* schema = tsfile_writer_->get_schema_group_map()
+                       ->begin()
+                       ->second->measurement_schema_map_.at("s1");
+    TsRecord record(1, "device");
+    record.add_point("s1", int64_t{42});
+    EXPECT_EQ(tsfile_writer_->write_record(record), E_TYPE_NOT_SUPPORTED);
+    EXPECT_EQ(schema->chunk_writer_, nullptr);
+    EXPECT_EQ(tsfile_writer_->write_record(record), E_TYPE_NOT_SUPPORTED);
+    ASSERT_EQ(schema->chunk_writer_, nullptr);
+
+    // A failed initialization must not leave a stale cached writer behind.
+    schema->data_type_ = INT64;
+    ASSERT_EQ(tsfile_writer_->write_record(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    const auto rows = ReadRows(file_name_, {Path("device.s1")});
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
+}
+
+TEST_F(TsFileWriterTest, AlignedRegistrationRejectsUnsupportedType) {
+    MeasurementSchema unsupported("s1", UNKNOWN, PLAIN, UNCOMPRESSED);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        EXPECT_EQ(
+            tsfile_writer_->register_aligned_timeseries("device", unsupported),
+            E_TYPE_NOT_SUPPORTED);
+        EXPECT_TRUE(tsfile_writer_->get_schema_group_map()->empty());
+    }
+    ASSERT_EQ(
+        tsfile_writer_->register_aligned_timeseries(
+            "device", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    TsRecord record(1, "device");
+    record.add_point("s1", int64_t{42});
+    ASSERT_EQ(tsfile_writer_->write_record_aligned(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    const auto rows = ReadRows(file_name_, {Path("device.s1")});
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
+}
+
+TEST_F(TsFileWriterTest, WriteRecordPropagatesPointWriteError) {
+    ASSERT_EQ(
+        tsfile_writer_->register_timeseries(
+            "device", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    TsRecord first(1, "device");
+    first.add_point("s1", int64_t{42});
+    ASSERT_EQ(tsfile_writer_->write_record(first), E_OK);
+    auto* schema = tsfile_writer_->get_schema_group_map()
+                       ->begin()
+                       ->second->measurement_schema_map_.at("s1");
+    ASSERT_NE(schema->chunk_writer_, nullptr);
+
+    // Inject a schema/cache mismatch so write_point() reaches the initialized
+    // chunk writer and receives E_TYPE_NOT_MATCH from its typed write method.
+    schema->data_type_ = DOUBLE;
+    TsRecord invalid(2, "device");
+    invalid.add_point("s1", 3.5);
+    const int ret = tsfile_writer_->write_record(invalid);
+    schema->data_type_ = INT64;
+    EXPECT_EQ(ret, E_TYPE_NOT_MATCH);
+
+    TsRecord second(2, "device");
+    second.add_point("s1", int64_t{43});
+    ASSERT_EQ(tsfile_writer_->write_record(second), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    const auto rows = ReadRows(file_name_, {Path("device.s1")});
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
+    EXPECT_EQ(rows[1].second, std::vector<std::string>{"43"});
+}
 
 TEST_F(TsFileWriterTest, EmptyDeviceMeasurementIsIncludedInBloomFilter) {
     ASSERT_EQ(tsfile_writer_->register_timeseries(

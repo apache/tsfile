@@ -356,6 +356,27 @@ TEST_F(TSMIteratorTest, IndexOrdersChunksByFileOffset) {
     EXPECT_EQ(indexed_chunks->back()->offset_of_chunk_header_, 100);
 }
 
+TEST_F(TSMIteratorTest, GetNextPropagatesStatisticInitializationError) {
+    auto* chunk =
+        chunk_group_meta_list_->begin().get()->chunk_meta_list_.begin().get();
+    chunk->data_type_ = common::UNKNOWN;
+    stat_->update(10, int32_t{7});
+    TSMIterator iter(*chunk_group_meta_list_);
+    ASSERT_EQ(iter.init(), common::E_OK);
+    ASSERT_TRUE(iter.has_next());
+
+    TimeseriesIndex index;
+    ASSERT_EQ(index.init_statistic(common::INT32), common::E_OK);
+    Statistic* previous = index.get_statistic();
+    previous->update(1, int32_t{1});
+    std::shared_ptr<IDeviceID> device;
+    common::String measurement;
+    EXPECT_EQ(iter.get_next(device, measurement, index),
+              common::E_TYPE_NOT_SUPPORTED);
+    EXPECT_EQ(index.get_statistic(), previous);
+    EXPECT_EQ(previous->get_count(), 1);
+}
+
 class MetaIndexEntryTest : public ::testing::Test {
    protected:
     common::PageArena pa_;

@@ -92,6 +92,9 @@ int ValuePageWriter::init(TSDataType data_type, TSEncoding encoding,
 }
 
 int ValuePageWriter::init(const MeasurementSchema& schema) {
+    if (!StatisticFactory::is_supported_data_type(schema.data_type_)) {
+        return E_TYPE_NOT_SUPPORTED;
+    }
     int ret = E_OK;
     data_type_ = schema.data_type_;
     if (nullptr == (value_encoder_ = EncoderFactory::alloc_value_encoder(

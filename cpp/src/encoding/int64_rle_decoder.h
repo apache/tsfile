@@ -311,7 +311,7 @@ class Int64RleDecoder : public Decoder {
         int ret = common::E_OK;
         if (RET_FAIL(
                 common::SerializationUtil::read_var_uint(length_, buffer))) {
-            return common::E_PARTIAL_READ;
+            return ret;
         }
         if (length_ == 0 || length_ > static_cast<uint32_t>(INT32_MAX)) {
             return common::E_TSFILE_CORRUPTED;
