@@ -208,19 +208,7 @@ public enum TSDataType {
 
     compatibleTypes.put(OBJECT, Collections.emptySet());
 
-    // A VARIANT value is self-describing, so every scalar type can be converted to VARIANT.
-    Set<TSDataType> variantCompatibleTypes = new HashSet<>();
-    variantCompatibleTypes.add(BOOLEAN);
-    variantCompatibleTypes.add(INT32);
-    variantCompatibleTypes.add(INT64);
-    variantCompatibleTypes.add(FLOAT);
-    variantCompatibleTypes.add(DOUBLE);
-    variantCompatibleTypes.add(TEXT);
-    variantCompatibleTypes.add(TIMESTAMP);
-    variantCompatibleTypes.add(DATE);
-    variantCompatibleTypes.add(BLOB);
-    variantCompatibleTypes.add(STRING);
-    compatibleTypes.put(VARIANT, variantCompatibleTypes);
+    compatibleTypes.put(VARIANT, Collections.emptySet());
   }
 
   TSDataType(

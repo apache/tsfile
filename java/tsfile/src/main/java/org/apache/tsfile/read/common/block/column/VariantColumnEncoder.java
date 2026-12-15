@@ -32,23 +32,7 @@ public class VariantColumnEncoder implements ColumnEncoder {
 
   @Override
   public Column readColumn(ByteBuffer input, TSDataType dataType, int positionCount) {
-
-    // Serialized data layout:
-    //    +---------------+-----------------+-------------+
-    //    | may have null | null indicators |   values    |
-    //    +---------------+-----------------+-------------+
-    //    | byte          | list[byte]      | list[entry] |
-    //    +---------------+-----------------+-------------+
-    //
-    // Each non-null entry is represented as:
-    //    +---------------+----------+
-    //    | type tag      | payload  |
-    //    +---------------+----------+
-    //    | byte          | variable |
-    //    +---------------+----------+
-    //
-    // The payload layout depends on the actual type: BOOLEAN 1 byte, INT32/DATE/FLOAT 4 bytes,
-    // INT64/TIMESTAMP/DOUBLE 8 bytes, TEXT/STRING/BLOB length-prefixed bytes.
+    // Null indicators precede the type tag and payload of each non-null value.
 
     if (dataType != TSDataType.VARIANT) {
       throw new IllegalArgumentException(
@@ -65,10 +49,8 @@ public class VariantColumnEncoder implements ColumnEncoder {
       TSDataType valueType = TSDataType.deserialize(input.get());
       switch (valueType) {
         case BOOLEAN -> builder.writeBoolean(TSDataType.BOOLEAN, input.get() != 0);
-        case INT32 -> builder.writeInt(TSDataType.INT32, input.getInt());
-        case DATE -> builder.writeInt(TSDataType.DATE, input.getInt());
-        case INT64 -> builder.writeLong(TSDataType.INT64, input.getLong());
-        case TIMESTAMP -> builder.writeLong(TSDataType.TIMESTAMP, input.getLong());
+        case INT32, DATE -> builder.writeInt(valueType, input.getInt());
+        case INT64, TIMESTAMP -> builder.writeLong(valueType, input.getLong());
         case FLOAT -> builder.writeFloat(TSDataType.FLOAT, input.getFloat());
         case DOUBLE -> builder.writeDouble(TSDataType.DOUBLE, input.getDouble());
         case TEXT, STRING, BLOB -> {
@@ -77,7 +59,9 @@ public class VariantColumnEncoder implements ColumnEncoder {
           input.get(value);
           builder.writeBinary(valueType, new Binary(value));
         }
-        default -> throw new IllegalArgumentException("Unsupported VARIANT type: " + valueType);
+        default ->
+            throw new IllegalArgumentException(
+                Messages.format("error.read.col_variant_unsupported_type", valueType));
       }
     }
     return builder.build();
@@ -112,7 +96,9 @@ public class VariantColumnEncoder implements ColumnEncoder {
           output.writeInt(value.getLength());
           output.write(value.getValues());
         }
-        default -> throw new IllegalArgumentException("Unsupported VARIANT type: " + valueType);
+        default ->
+            throw new IllegalArgumentException(
+                Messages.format("error.read.col_variant_unsupported_type", valueType));
       }
     }
   }

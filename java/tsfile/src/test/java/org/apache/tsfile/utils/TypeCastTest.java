@@ -20,6 +20,7 @@
 package org.apache.tsfile.utils;
 
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.common.type.service.TypeService;
 
@@ -73,7 +74,8 @@ public class TypeCastTest {
                         0.1);
             case VARIANT ->
                 (from, to, array) -> {
-                  throw new IllegalArgumentException("VARIANT cannot be cast from " + from);
+                  throw new IllegalArgumentException(
+                      Messages.format("error.common.unsupported_cast", from, to));
                 };
             case OBJECT, ROW, UNKNOWN, VECTOR ->
                 (from, to, array) -> fail("Unexpected type: " + to);

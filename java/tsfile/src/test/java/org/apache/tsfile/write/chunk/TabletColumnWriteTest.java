@@ -160,6 +160,7 @@ public class TabletColumnWriteTest {
       case FLOAT -> row * 1.5f;
       case DOUBLE -> row * 1.5;
       case TEXT, STRING, BLOB, OBJECT -> new Binary("v" + row, StandardCharsets.UTF_8);
+      // TODO need to support variant
       case VECTOR, UNKNOWN, VARIANT -> throw new AssertionError(type);
     };
   }

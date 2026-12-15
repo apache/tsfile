@@ -22,14 +22,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.common.type.service.TypeService;
 import org.apache.tsfile.utils.Binary;
-import org.apache.tsfile.utils.DateUtils;
-import org.apache.tsfile.utils.TsPrimitiveType;
-import org.apache.tsfile.utils.TsPrimitiveType.TsBinary;
-import org.apache.tsfile.utils.TsPrimitiveType.TsBoolean;
-import org.apache.tsfile.utils.TsPrimitiveType.TsDouble;
-import org.apache.tsfile.utils.TsPrimitiveType.TsFloat;
-import org.apache.tsfile.utils.TsPrimitiveType.TsInt;
-import org.apache.tsfile.utils.TsPrimitiveType.TsLong;
+import org.apache.tsfile.write.UnSupportedDataTypeException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -58,10 +51,9 @@ public class ValueConverter {
             case DATE -> (value, isMeasurement, timePrecision) -> parseDate(value);
             case TIMESTAMP ->
                 (value, isMeasurement, timePrecision) -> parseTimestamp(value, timePrecision);
-            // TODO throw
             case VARIANT ->
-                (value, isMeasurement, timePrecision) ->
-                    new TsBinary(new Binary(value, StandardCharsets.UTF_8));
+                throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
+                    .setChecked(true);
             case OBJECT, ROW, UNKNOWN, VECTOR -> (value, isMeasurement, timePrecision) -> value;
           };
 
@@ -133,9 +125,9 @@ public class ValueConverter {
             case DATE -> (value, isMeasurement, timePrecision) -> toLocalDate(value);
             case TIMESTAMP ->
                 (value, isMeasurement, timePrecision) -> toEpochLong(value, timePrecision);
-            // TODO throw
             case VARIANT ->
-                (value, isMeasurement, timePrecision) -> toVariant(value, timePrecision);
+                throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
+                    .setChecked(true);
             case OBJECT, ROW, UNKNOWN, VECTOR -> (value, isMeasurement, timePrecision) -> value;
           };
 
@@ -264,47 +256,6 @@ public class ValueConverter {
       }
     }
     return parseTimestamp(value.toString(), timePrecision);
-  }
-
-  /**
-   * Converts an input object to a variant value, which is a TsPrimitiveType tagged with the actual
-   * type of the object.
-   */
-  private static TsPrimitiveType toVariant(Object value, String timePrecision) {
-    if (value instanceof TsPrimitiveType) {
-      return (TsPrimitiveType) value;
-    }
-    if (value instanceof Binary) {
-      return new TsBinary((Binary) value);
-    }
-    if (value instanceof Boolean) {
-      return new TsBoolean((Boolean) value);
-    }
-    if (value instanceof Integer) {
-      return new TsInt((Integer) value);
-    }
-    if (value instanceof Long) {
-      return new TsLong((Long) value);
-    }
-    if (value instanceof Float) {
-      return new TsFloat((Float) value);
-    }
-    if (value instanceof Double) {
-      return new TsDouble((Double) value);
-    }
-    if (value instanceof Short || value instanceof Byte) {
-      return new TsInt(((Number) value).intValue());
-    }
-    if (value instanceof LocalDate) {
-      return new TsInt(DateUtils.parseDateExpressionToInt((LocalDate) value), TSDataType.DATE);
-    }
-    if (value instanceof LocalDateTime || value instanceof Instant) {
-      return new TsLong(toEpochLong(value, timePrecision), TSDataType.TIMESTAMP);
-    }
-    if (value instanceof byte[]) {
-      return new TsBinary(new Binary((byte[]) value), TSDataType.BLOB);
-    }
-    return new TsBinary(new Binary(value.toString(), StandardCharsets.UTF_8));
   }
 
   @FunctionalInterface
