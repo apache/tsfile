@@ -28,6 +28,7 @@
 #include <unistd.h>
 #endif
 
+#include "cli/exit_codes.h"
 #include "cli/run_cli.h"
 #include "cli_test_util.h"
 #include "commands/commands.h"
@@ -1423,6 +1424,100 @@ TEST(CliRequirements, SketchLayoutRejectsCyclicMetadataIndexNode) {
     tsfile_cli::SketchLayout layout;
     ASSERT_EQ(layout.load_file(path), common::E_OK);
     EXPECT_EQ(layout.collect_metadata_layout(), common::E_TSFILE_CORRUPTED);
+    layout.close();
+
+    std::ostringstream stdout_out;
+    std::ostringstream stdout_err;
+    EXPECT_EQ(tsfile_cli::run_cli({"sketch", path}, stdout_out, stdout_err),
+              tsfile_cli::kExitFile);
+    EXPECT_NE(stdout_out.str().find("[Blockers]"), std::string::npos);
+    EXPECT_NE(stdout_out.str().find("metadata layout parsing stopped"),
+              std::string::npos);
+    EXPECT_EQ(stdout_out.str().find("IndexOfTimerseriesIndex Tree"),
+              std::string::npos);
+    EXPECT_NE(stdout_err.str().find("Cannot load file"), std::string::npos);
+
+    const std::string output =
+        tsfile_cli_test::unique_temp_path("tsfile_sketch_cycle", ".txt");
+    std::ostringstream file_out;
+    std::ostringstream file_err;
+    EXPECT_EQ(
+        tsfile_cli::run_cli({"sketch", "-o", output, path}, file_out, file_err),
+        tsfile_cli::kExitFile);
+    EXPECT_TRUE(file_out.str().empty());
+    EXPECT_NE(file_err.str().find("Cannot load file"), std::string::npos);
+    EXPECT_FALSE(file_exists(output));
+    std::remove(output.c_str());
+    std::remove(path.c_str());
+}
+
+TEST(CliRequirements, SketchLayoutRejectsCycleAtPhysicalRootOffset) {
+    const std::string path = tsfile_cli_test::unique_temp_path(
+        "tsfile_sketch_root_cycle", ".tsfile");
+    const int64_t metadata_offset = tsfile_cli::kSketchFileHeaderSize + 1;
+
+    common::ByteStream meta_bs(256, common::MOD_DEFAULT);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(1, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(
+        common::SerializationUtil::write_var_str(std::string("t1"), meta_bs),
+        common::E_OK);
+    const int64_t root_offset = metadata_offset + meta_bs.total_size();
+
+    common::PageArena pa;
+    pa.init(1024, common::MOD_DEFAULT);
+    storage::MetaIndexNode root(&pa);
+    root.node_type_ = storage::INTERNAL_DEVICE;
+    root.children_.push_back(std::make_shared<storage::DeviceMetaIndexEntry>(
+        std::make_shared<storage::StringArrayDeviceID>("d1"), root_offset));
+    common::ByteStream probe_bs(128, common::MOD_DEFAULT);
+    ASSERT_EQ(root.serialize_to(probe_bs), common::E_OK);
+    root.end_offset_ = root_offset + probe_bs.total_size();
+    ASSERT_EQ(root.serialize_to(meta_bs), common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(0, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_i64(metadata_offset, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(0, meta_bs),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_var_int(0, meta_bs),
+              common::E_OK);
+    const std::string meta_bytes = drain_byte_stream(meta_bs);
+
+    common::ByteStream tail_bs(16, common::MOD_DEFAULT);
+    ASSERT_EQ(common::SerializationUtil::write_ui32(
+                  static_cast<uint32_t>(meta_bytes.size()), tail_bs),
+              common::E_OK);
+    const std::string tail_size_bytes = drain_byte_stream(tail_bs);
+    {
+        std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.good());
+        out.write(storage::MAGIC_STRING_TSFILE,
+                  storage::MAGIC_STRING_TSFILE_LEN);
+        const char version = storage::VERSION_NUM_BYTE;
+        out.write(&version, 1);
+        const char sep = storage::SEPARATOR_MARKER;
+        out.write(&sep, 1);
+        out.write(meta_bytes.data(),
+                  static_cast<std::streamsize>(meta_bytes.size()));
+        out.write(tail_size_bytes.data(),
+                  static_cast<std::streamsize>(tail_size_bytes.size()));
+        out.write(storage::MAGIC_STRING_TSFILE,
+                  storage::MAGIC_STRING_TSFILE_LEN);
+        ASSERT_TRUE(out.good());
+    }
+
+    tsfile_cli::SketchLayout layout;
+    ASSERT_EQ(layout.load_file(path), common::E_OK);
+    ASSERT_EQ(layout.footer_.roots.size(), 1u);
+    const int64_t display_offset = layout.footer_.roots[0].node_offset;
+    ASSERT_NE(display_offset, root_offset);
+    EXPECT_EQ(layout.collect_metadata_layout(), common::E_TSFILE_CORRUPTED);
+    // Reject the root reference before reading and collecting the root again,
+    // but retain the Java-compatible display offset in the sketch layout.
+    ASSERT_EQ(layout.metadata_nodes_.size(), 1u);
+    EXPECT_EQ(layout.metadata_nodes_[0].offset, display_offset);
+    EXPECT_EQ(layout.footer_.roots[0].node_offset, display_offset);
     layout.close();
     std::remove(path.c_str());
 }

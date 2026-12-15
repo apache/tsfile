@@ -312,8 +312,10 @@ int SketchLayout::collect_metadata_layout() {
         add_metadata_node(table, "", offset, end_offset, true,
                           root_entry.second);
         std::unordered_set<int64_t> active_offsets;
-        if (offset >= 0) {
-            active_offsets.insert(offset);
+        auto physical = root_physical_offsets_by_table_.find(table);
+        if (physical != root_physical_offsets_by_table_.end() &&
+            physical->second >= 0) {
+            active_offsets.insert(physical->second);
         }
         int ret = traverse_index_node(table, root_entry.second, true,
                                       std::shared_ptr<storage::IDeviceID>(), 0,
@@ -490,6 +492,7 @@ int SketchLayout::trace_footer_layout() {
             root.node = node_it->second;
         }
         root_offsets_by_table_[root.table] = root.node_offset;
+        root_physical_offsets_by_table_[root.table] = actual_node_offset;
         root_ends_by_table_[root.table] = root.node_offset + root.node_size;
         footer_.roots.push_back(root);
     }
