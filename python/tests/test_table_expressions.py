@@ -18,6 +18,7 @@
 
 """Table expressions through both Python reader entry points."""
 
+import sys
 from decimal import Decimal
 from fractions import Fraction
 
@@ -352,10 +353,9 @@ def test_expression_construction():
         col("n") == col("other")
 
 
-# Regression test for issue 1204 acceptance criteria: REGEXP and NOT_REGEXP on
-# string-valued FIELD columns (STRING, TEXT, BLOB) across time-range and
-# row-window queries, excluding NULL rows and supporting unprojected filter
-# columns.
+# REGEXP and NOT_REGEXP on string-valued FIELD columns (STRING, TEXT, BLOB)
+# across time-range and row-window queries, excluding NULL rows and supporting
+# unprojected filter columns.
 @pytest.mark.parametrize("batch_size", [0, 2])
 @pytest.mark.parametrize("by_row", [False, True])
 def test_field_regexp_with_nulls_and_unprojected_filter(tmp_path, batch_size, by_row):
@@ -473,3 +473,61 @@ def test_field_regexp_with_nulls_and_unprojected_filter(tmp_path, batch_size, by
                 )
                 == []
             )
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin",
+    reason="libc++ std::regex enforces a runtime backtracking complexity limit",
+)
+@pytest.mark.parametrize("batch_size", [0, 2])
+@pytest.mark.parametrize("by_row", [False, True])
+def test_field_regexp_runtime_error_propagates(tmp_path, batch_size, by_row):
+    path = str(tmp_path / "field_regexp_error.tsfile")
+    columns = [
+        ColumnSchema("site", TSDataType.STRING, ColumnCategory.TAG),
+        ColumnSchema("v", TSDataType.INT32, ColumnCategory.FIELD),
+        ColumnSchema("status", TSDataType.STRING, ColumnCategory.FIELD),
+    ]
+    trigger_value = "a" * 16 + "c"
+    with TsFileTableWriter(path, TableSchema("readings", columns)) as writer:
+        tablet = Tablet(
+            [c.column_name for c in columns], [c.data_type for c in columns], 1
+        )
+        tablet.add_timestamp(0, 0)
+        tablet.add_value_by_name("site", 0, "west")
+        tablet.add_value_by_name("v", 0, 10)
+        tablet.add_value_by_name("status", 0, trigger_value)
+        writer.write_table(tablet)
+
+    predicates = [
+        col("status").regexp("^(a+)+b$"),
+        col("status").not_regexp("^(a+)+b$"),
+        ~col("status").regexp("^(a+)+b$"),
+        ~col("status").not_regexp("^(a+)+b$"),
+    ]
+    with TsFileReader(path) as reader:
+        query = reader.query_table_by_row if by_row else reader.query_table
+        for predicate in predicates:
+            with query(
+                "readings", ["v"], field_filter=predicate, batch_size=batch_size
+            ) as result:
+                if batch_size > 0:
+                    with pytest.raises(InvalidArgumentError):
+                        result.read_arrow_batch()
+                    with pytest.raises(InvalidArgumentError):
+                        result.read_arrow_batch()
+                else:
+                    with pytest.raises(InvalidArgumentError):
+                        result.next()
+                    with pytest.raises(InvalidArgumentError):
+                        result.next()
+            assert not reader.get_active_query_result()
+        assert times(
+            query(
+                "readings",
+                ["v"],
+                field_filter=col("status").regexp("^a+"),
+                batch_size=batch_size,
+            ),
+            batch_size,
+        ) == [0]

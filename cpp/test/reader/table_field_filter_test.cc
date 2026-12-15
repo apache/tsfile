@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <regex>
 
 #include "common/config/config.h"
 #include "common/statistic.h"
@@ -537,11 +538,11 @@ TEST_P(TableFieldFilterTest, NullOnlyChunksAndAcceptedRowPagination) {
         scan_field({"empty"}, Expression::is_not_null("empty")).empty());
 }
 
-// Regression test for issue 1204: REGEXP and NOT_REGEXP on string-valued FIELD
-// columns (STRING, TEXT, BLOB) use UTF-8 byte substring search matching
-// TagFilter and Java ValueFilterApi.regexp/notRegexp, exclude NULL rows
-// (including under NOT), and work across time-range and row-window queries
-// even when the filtered column is omitted from the projection.
+// REGEXP and NOT_REGEXP on string-valued FIELD columns (STRING, TEXT, BLOB)
+// perform substring search over UTF-8 bytes (matching TagFilter's std::regex
+// behavior; Unicode code-point alignment with Java is tracked separately),
+// exclude NULL rows (including under NOT), and work across time-range and
+// row-window queries even when the filtered column is omitted from projection.
 TEST_P(TableFieldFilterTest, RegexpFiltersStringFieldsAcrossEntryPoints) {
     // Fixture string/text/blob columns store "a\0b" on odd t and "" on even t;
     // regex search must inspect the full byte range past embedded NUL bytes.
@@ -557,9 +558,8 @@ TEST_P(TableFieldFilterTest, RegexpFiltersStringFieldsAcrossEntryPoints) {
                   std::vector<int64_t>{});
     }
 
-    // Dedicated file matching issue 1204 acceptance criteria:
-    // "sensor-42", "offline", NULL, UTF-8, empty string, plus an all-NULL
-    // chunk.
+    // Dedicated file covering substring match, non-match, NULL, UTF-8, empty
+    // string, and an all-NULL chunk.
     const std::string regex_file = filename_ + ".regexp.tsfile";
     struct Cleanup {
         std::string path;
@@ -640,9 +640,9 @@ TEST_P(TableFieldFilterTest, RegexpFiltersStringFieldsAcrossEntryPoints) {
     for (bool by_row : {false, true}) {
         for (const auto& cols : std::vector<std::vector<std::string>>{
                  {"status"}, {"v"}, {"id", "v"}}) {
-            // Issue 1204: "sor-4" matches "sensor-42" (t=0); NOT_REGEXP and
-            // NOT(REGEXP) match non-NULL non-matching rows (t=1,3,4) and
-            // exclude NULL rows (t=2,10,11).
+            // "sor-4" matches "sensor-42" (t=0); NOT_REGEXP and NOT(REGEXP)
+            // match non-NULL non-matching rows (t=1,3,4) and exclude NULL rows
+            // (t=2,10,11).
             EXPECT_EQ(run_query(by_row, cols, 0, 11, 0, -1,
                                 *Expression::regexp("status", "sor-4")),
                       std::vector<int64_t>({0}));
@@ -684,8 +684,8 @@ TEST_P(TableFieldFilterTest, RegexpFiltersStringFieldsAcrossEntryPoints) {
     reader.close();
 }
 
-// Regression test for issue 1204 covering bind validation, statistics
-// classification, direct TsBlock evaluation, and non-aligned table reads.
+// Covers bind validation, statistics classification, direct TsBlock
+// evaluation, and non-aligned table reads for FIELD REGEXP and NOT_REGEXP.
 TEST(TableFieldRegexpTest, BindValidationStatisticsNonAlignedAndTsBlock) {
     struct LibInit {
         LibInit() { libtsfile_init(); }
@@ -908,6 +908,239 @@ TEST(TableFieldRegexpTest, BindValidationStatisticsNonAlignedAndTsBlock) {
         }
     }
     reader.close();
+}
+
+// Runtime std::regex_error during FIELD regex evaluation must fail the query
+// with E_INVALID_ARG instead of silently treating the row as matched or
+// unmatched.
+TEST(TableFieldRegexpTest,
+     RuntimeRegexErrorPropagatesFromEvaluationAndQueries) {
+    // Probe only on standard libraries that enforce runtime std::regex_error
+    // limits (libc++ error_complexity and MSVC error_stack). Other standard
+    // libraries such as libstdc++ run non-memoized DFS without throwing
+    // std::regex_error at match time, so skip them instead of running an
+    // exponential backtracking pattern.
+#if defined(_LIBCPP_VERSION)
+    const std::vector<std::pair<std::string, std::string>> probes{
+        {"^(a+)+b$", std::string(16, 'a') + "c"}};
+#elif defined(_MSC_VER)
+    const std::vector<std::pair<std::string, std::string>> probes{
+        {"^(a|b)+c$", std::string(1200, 'a')}};
+#else
+    const std::vector<std::pair<std::string, std::string>> probes;
+#endif
+    std::string pattern;
+    std::string trigger_value;
+    for (const auto& probe : probes) {
+        try {
+            const std::regex compiled(probe.first);
+            (void)std::regex_search(probe.second.data(),
+                                    probe.second.data() + probe.second.size(),
+                                    compiled);
+        } catch (const std::regex_error&) {
+            pattern = probe.first;
+            trigger_value = probe.second;
+            break;
+        }
+    }
+    if (pattern.empty()) {
+        GTEST_SKIP()
+            << "std::regex_search did not throw std::regex_error for probes";
+    }
+
+    struct LibInit {
+        LibInit() { libtsfile_init(); }
+        ~LibInit() { libtsfile_destroy(); }
+    } lib_init;
+
+    TableSchema schema(
+        "t", {{"id", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::TAG},
+              {"v", INT32, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+              {"status", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+
+    std::vector<Expression::Ptr> predicates;
+    predicates.push_back(Expression::regexp("status", pattern, false));
+    predicates.push_back(Expression::regexp("status", pattern, true));
+    predicates.push_back(
+        Expression::not_filter(Expression::regexp("status", pattern, false)));
+    predicates.push_back(
+        Expression::not_filter(Expression::regexp("status", pattern, true)));
+
+    // Direct FieldFilter::evaluate (TsBlock) and evaluate_columns (ColumnView)
+    // paths must return E_INVALID_ARG rather than E_OK.
+    TupleDesc tuple;
+    tuple.push_back(g_time_column_schema);
+    tuple.push_back(ColumnSchema("status", STRING, UNCOMPRESSED, PLAIN));
+    TsBlock block(&tuple, 1);
+    ASSERT_EQ(E_OK, block.init());
+    RowAppender appender(&block);
+    ASSERT_TRUE(appender.add_row());
+    int64_t ts0 = 0;
+    appender.append(0, reinterpret_cast<const char*>(&ts0), sizeof(ts0));
+    appender.append(1, trigger_value.data(),
+                    static_cast<uint32_t>(trigger_value.size()));
+
+    const uint8_t notnull = 0x80;
+    const String string_val(const_cast<char*>(trigger_value.data()),
+                            static_cast<uint32_t>(trigger_value.size()));
+    FieldFilter::ColumnView view;
+    view.name = "status";
+    view.type = STRING;
+    view.string_values = &string_val;
+    view.notnull_bitmap = &notnull;
+    view.notnull_bitmap_size = 1;
+    view.value_count = 1;
+
+    for (const auto& expr : predicates) {
+        FieldFilter::Ptr filter;
+        ASSERT_EQ(E_OK, FieldFilter::bind(*expr, schema, filter));
+        SelectionMask mask;
+        EXPECT_EQ(E_INVALID_ARG, filter->evaluate(block, {"status"}, mask));
+        EXPECT_EQ(E_INVALID_ARG, filter->evaluate_columns({view}, 1, mask));
+    }
+
+#ifdef _WIN32
+    const auto process_id = static_cast<uint64_t>(_getpid());
+#else
+    const auto process_id = static_cast<uint64_t>(getpid());
+#endif
+    const std::string suffix =
+        std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()) +
+        "_" + std::to_string(process_id) + ".tsfile";
+    const std::string aligned_path =
+        "table_field_regexp_error_aligned_" + suffix;
+    const std::string nonaligned_path =
+        "table_field_regexp_error_nonaligned_" + suffix;
+    struct Cleanup {
+        std::string a;
+        std::string b;
+        ~Cleanup() {
+            std::remove(a.c_str());
+            std::remove(b.c_str());
+        }
+    } cleanup{aligned_path, nonaligned_path};
+
+    // Aligned file with two chunks: chunk 0 holds a normal row, chunk 1 holds
+    // the triggering row so both first-read and mid-stream failures are tested.
+    {
+        WriteFile file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(E_OK, file.create(aligned_path, flags, 0666));
+        TsFileTableWriter writer(&file, &schema);
+        {
+            Tablet tablet("t", schema.get_measurement_names(),
+                          schema.get_data_types(),
+                          schema.get_column_categories(), 1);
+            ASSERT_EQ(E_OK, tablet.add_timestamp(0, 0));
+            ASSERT_EQ(E_OK, tablet.add_value(0, "id", "d0"));
+            ASSERT_EQ(E_OK, tablet.add_value(0, "v", int32_t(10)));
+            ASSERT_EQ(E_OK, tablet.add_value(0, "status", "ok"));
+            ASSERT_EQ(E_OK, writer.write_table(tablet));
+            ASSERT_EQ(E_OK, writer.flush());
+        }
+        {
+            Tablet tablet("t", schema.get_measurement_names(),
+                          schema.get_data_types(),
+                          schema.get_column_categories(), 1);
+            ASSERT_EQ(E_OK, tablet.add_timestamp(0, 1));
+            ASSERT_EQ(E_OK, tablet.add_value(0, "id", "d0"));
+            ASSERT_EQ(E_OK, tablet.add_value(0, "v", int32_t(20)));
+            ASSERT_EQ(E_OK,
+                      tablet.add_value(0, "status", trigger_value.c_str()));
+            ASSERT_EQ(E_OK, writer.write_table(tablet));
+            ASSERT_EQ(E_OK, writer.flush());
+        }
+        ASSERT_EQ(E_OK, writer.close());
+    }
+
+    // Non-aligned file with the triggering row.
+    {
+        WriteFile file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(E_OK, file.create(nonaligned_path, flags, 0666));
+        TsFileWriter writer;
+        ASSERT_EQ(E_OK, writer.init(&file));
+        writer.set_generate_table_schema(false);
+        ASSERT_EQ(E_OK,
+                  writer.register_table(std::make_shared<TableSchema>(schema)));
+        std::vector<MeasurementSchema*> measurements{
+            new MeasurementSchema("v", INT32, PLAIN, UNCOMPRESSED),
+            new MeasurementSchema("status", STRING, PLAIN, UNCOMPRESSED)};
+        ASSERT_EQ(E_OK, writer.register_timeseries("t.d0", measurements));
+        TsRecord rec(1, "t.d0");
+        rec.add_point("v", int32_t(20));
+        rec.add_point("status",
+                      String(const_cast<char*>(trigger_value.data()),
+                             static_cast<uint32_t>(trigger_value.size())));
+        ASSERT_EQ(E_OK, writer.write_record(rec));
+        ASSERT_EQ(E_OK, writer.flush());
+        ASSERT_EQ(E_OK, writer.close());
+    }
+
+    auto verify_error = [&](TsFileReader& reader, bool by_row, int batch_size,
+                            int64_t start_time, int64_t end_time,
+                            const Expression& expr) {
+        ResultSet* rs = nullptr;
+        ASSERT_EQ(E_OK, by_row
+                            ? reader.queryByRow("t", {"v"}, 0, -1, rs, nullptr,
+                                                &expr, batch_size)
+                            : reader.query("t", {"v"}, start_time, end_time, 0,
+                                           -1, rs, nullptr, &expr, batch_size));
+        ASSERT_NE(nullptr, rs);
+        int ret = E_OK;
+        if (batch_size > 0) {
+            TsBlock* out = nullptr;
+            while ((ret = rs->get_next_tsblock(out)) == E_OK) {
+                ASSERT_NE(nullptr, out);
+            }
+            EXPECT_EQ(E_INVALID_ARG, ret);
+            EXPECT_EQ(E_INVALID_ARG, rs->get_next_tsblock(out));
+        } else {
+            bool has_next = false;
+            while ((ret = rs->next(has_next)) == E_OK && has_next) {
+            }
+            EXPECT_EQ(E_INVALID_ARG, ret);
+            EXPECT_FALSE(has_next);
+            EXPECT_EQ(E_INVALID_ARG, rs->next(has_next));
+            EXPECT_FALSE(has_next);
+        }
+        reader.destroy_query_data_set(rs);
+    };
+
+    TsFileReader aligned_reader;
+    ASSERT_EQ(E_OK, aligned_reader.open(aligned_path));
+    for (const auto& expr : predicates) {
+        for (int batch_size : {-1, 1, 4}) {
+            for (bool by_row : {false, true}) {
+                verify_error(aligned_reader, by_row, batch_size, 0, 1, *expr);
+                if (!by_row) {
+                    // Start directly on chunk 1 (first-read failure).
+                    verify_error(aligned_reader, false, batch_size, 1, 1,
+                                 *expr);
+                }
+            }
+        }
+    }
+    aligned_reader.close();
+
+    TsFileReader nonaligned_reader;
+    ASSERT_EQ(E_OK, nonaligned_reader.open(nonaligned_path));
+    for (const auto& expr : predicates) {
+        for (int batch_size : {-1, 4}) {
+            for (bool by_row : {false, true}) {
+                verify_error(nonaligned_reader, by_row, batch_size, 0, 1,
+                             *expr);
+            }
+        }
+    }
+    nonaligned_reader.close();
 }
 
 INSTANTIATE_TEST_SUITE_P(RowAndBatchParallelModes, TableFieldFilterTest,

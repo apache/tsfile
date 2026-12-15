@@ -260,7 +260,7 @@ int evaluate_value(const Expression& expr, common::TSDataType type,
                 std::regex_search(begin, end, *expr.operand_->pattern) ==
                 expect_match;
         } catch (const std::regex_error&) {
-            satisfied = !expect_match;
+            return common::E_INVALID_ARG;
         }
         return common::E_OK;
     }

@@ -139,7 +139,9 @@ FIELD expressions bind to the same
 at each candidate timestamp. A NULL value is excluded by both a comparison
 and its negation. FIELD `REGEXP` and `NOT_REGEXP` bind to STRING, TEXT and
 BLOB columns, search UTF-8 bytes and exclude NULL values (including under
-`NOT`). FIELD `NOT BETWEEN` tests `value < lower || value > upper`,
+`NOT`). A runtime `std::regex_error` during FIELD evaluation fails the read
+with `E_INVALID_ARG` (`RET_INVALID_ARG` in C, `InvalidArgumentError` in
+Python). FIELD `NOT BETWEEN` tests `value < lower || value > upper`,
 so a NaN value fails both comparisons. An explicit `NOT(BETWEEN(...))` negates
 the inclusive range test and selects a non-NULL NaN.
 
