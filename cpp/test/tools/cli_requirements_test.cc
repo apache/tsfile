@@ -23,7 +23,10 @@
 #include <fstream>
 #include <sstream>
 #include <string>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#include <winioctl.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1312,6 +1315,31 @@ TEST(CliRequirements, SketchLayoutHandles64BitChunkAdvanceWithoutWraparound) {
     {
         std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.good());
+#ifdef _WIN32
+        // Seeking alone does not make a Windows file sparse. Mark the open
+        // fixture before writing beyond the 4 GiB gap to avoid allocating it.
+        HANDLE file = CreateFileA(
+            path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(file, INVALID_HANDLE_VALUE) << GetLastError();
+        DWORD bytes_returned = 0;
+        const BOOL sparse =
+            DeviceIoControl(file, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0,
+                            &bytes_returned, nullptr);
+        const DWORD sparse_error = sparse ? ERROR_SUCCESS : GetLastError();
+        ASSERT_TRUE(CloseHandle(file)) << GetLastError();
+        if (!sparse) {
+            out.close();
+            std::remove(path.c_str());
+            if (sparse_error == ERROR_INVALID_FUNCTION ||
+                sparse_error == ERROR_NOT_SUPPORTED) {
+                GTEST_SKIP() << "The test volume does not support sparse files "
+                             << "(Windows error " << sparse_error << ").";
+            }
+            FAIL() << "FSCTL_SET_SPARSE failed with Windows error "
+                   << sparse_error;
+        }
+#endif
         out.write(storage::MAGIC_STRING_TSFILE,
                   storage::MAGIC_STRING_TSFILE_LEN);
         const char version = storage::VERSION_NUM_BYTE;
