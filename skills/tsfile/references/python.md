@@ -77,6 +77,21 @@ with TsFileReader("data.tsfile") as reader:
         frame = result.read_data_frame(max_row_num=10)
 ```
 
+## Tree-Model Write
+
+Use `RowRecord.add_field(field_name, value, data_type)` to append measurements in
+order. Each row starts with its own empty list unless you supply a field list.
+
+```python
+from tsfile import RowRecord, TimeseriesSchema, TSDataType, TsFileWriter
+
+with TsFileWriter("tree.tsfile") as writer:
+    writer.register_timeseries("root.d1", TimeseriesSchema("s1", TSDataType.INT64))
+    row = RowRecord("root.d1", 1)
+    row.add_field("s1", 42, TSDataType.INT64)
+    writer.write_row_record(row)
+```
+
 ## Guidance
 
 - Writers accept `allow_non_decreasing_timestamps=False`; this is process-wide.
