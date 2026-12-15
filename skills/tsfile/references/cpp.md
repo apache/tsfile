@@ -57,6 +57,11 @@ Repeated Bloom insertion failures on the same flushed data reuse the writer's
 retained chunk metadata.
 After the cause is resolved, you can retry `close()` directly or append more
 rows before retrying.
+If the sink fails while writing the footer, `close()` returns the write error.
+The writer truncates the partial footer and seeks to the end of the chunk data.
+After a successful rollback, you can append rows or retry `close()` directly.
+If truncating or seeking fails, subsequent writes, `flush()`, `close()` and
+both `add_tsfile_property()` overloads return `E_DATA_INCONSISTENCY`.
 When adding a DATE by numeric column index, `Tablet::add_value` returns
 `E_OUT_OF_RANGE` for an invalid index before converting the `std::tm` value.
 Copying a `TableSchema` allocates storage for the copied columns and can throw

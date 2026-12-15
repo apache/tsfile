@@ -115,6 +115,7 @@ class TsFileIOWriter {
     int end_flush_chunk(Statistic* chunk_statistic);
     int end_flush_chunk_group(bool is_aligned = false);
     int end_file();
+    bool footer_rollback_failed() const { return footer_rollback_failed_; }
 
     FORCE_INLINE std::string get_file_path() { return file_->file_path(); }
     FORCE_INLINE std::shared_ptr<Schema> get_schema() { return schema_; }
@@ -191,10 +192,6 @@ class TsFileIOWriter {
 
     int write_separator_marker(int64_t& meta_offset);
 
-    // for bloom filter
-    int init_bloom_filter(BloomFilter& filter);
-    int32_t get_path_count(common::SimpleList<ChunkGroupMeta*>& cgm_list);
-
     // for open file
     void add_ts_time_index_entry(TimeseriesIndex& ts_index);
 
@@ -254,8 +251,8 @@ class TsFileIOWriter {
     std::string encrypt_key_;
     TsFileProperties tsfile_properties_;
     bool is_aligned_;
-    /** Recovery only: absolute file offset at which write_stream_ logically
-     * begins.  Normal (non-recovery) path keeps this at 0. */
+    bool footer_rollback_failed_ = false;
+    /** Absolute file offset at which the pending write stream begins. */
     int64_t file_base_offset_ = 0;
 
     friend class RestorableTsFileIOWriter;  // uses push_chunk_group_meta

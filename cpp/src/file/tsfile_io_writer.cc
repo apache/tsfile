@@ -59,6 +59,8 @@ int TsFileIOWriter::init(RandomAccessWriteFile* write_file) {
     const uint32_t page_size = 1024;
     meta_allocator_.init(page_size, MOD_TSFILE_WRITER_META);
     chunk_meta_count_ = 0;
+    // Clients built with the older inline constructor leave this byte unset.
+    footer_rollback_failed_ = false;
     file_ = write_file;
     // Record the writer's timestamp policy so downstream readers (e.g. an
     // IoTDB load) can tell that series in this file may contain duplicate
@@ -111,6 +113,8 @@ void TsFileIOWriter::destroy() {
     use_prev_alloc_cgm_ = false;
     is_aligned_ = false;
     file_base_offset_ = 0;
+    footer_rollback_failed_ = false;
+    write_stream_consumer_.reset();
     tsfile_properties_.clear();
     destroyed_ = true;
 
@@ -315,6 +319,9 @@ int TsFileIOWriter::end_flush_chunk_group(bool is_aligned) {
 
 int TsFileIOWriter::end_file() {
     int ret = E_OK;
+    if (footer_rollback_failed_) {
+        return E_DATA_INCONSISTENCY;
+    }
     if (file_ == nullptr || !file_->is_opened()) {
         return E_OK;
     }
@@ -414,11 +421,13 @@ int TsFileIOWriter::write_file_index() {
 
     if (RET_FAIL(write_separator_marker(meta_offset))) {
         return ret;
-    } else if (RET_FAIL(init_bloom_filter(filter))) {
+    } else if (RET_FAIL(tsm_iter.init())) {
         return ret;
     }
 
-    if (RET_FAIL(tsm_iter.init())) {
+    if (RET_FAIL(filter.init(
+            g_config_value_.tsfile_index_bloom_filter_error_percent_,
+            tsm_iter.get_path_count()))) {
         return ret;
     }
 
@@ -627,42 +636,22 @@ int TsFileIOWriter::write_separator_marker(int64_t& meta_offset) {
     return write_byte(SEPARATOR_MARKER);
 }
 
-int TsFileIOWriter::init_bloom_filter(BloomFilter& filter) {
-    int ret = E_OK;
-    int32_t path_count = get_path_count(chunk_group_meta_list_);
-    if (RET_FAIL(filter.init(
-            g_config_value_.tsfile_index_bloom_filter_error_percent_,
-            path_count))) {
-    }
-    return ret;
-}
-
-int32_t TsFileIOWriter::get_path_count(
-    common::SimpleList<ChunkGroupMeta*>& cgm_list) {
-    int32_t path_count = 0;
-    String prev_measurement;
-
-    SimpleList<ChunkGroupMeta*>::Iterator cgm_it = cgm_list.begin();
-    for (; cgm_it != cgm_list.end(); cgm_it++) {
-        ChunkGroupMeta* cgm = cgm_it.get();
-        SimpleList<ChunkMeta*>::Iterator cm_it = cgm->chunk_meta_list_.begin();
-        for (; cm_it != cgm->chunk_meta_list_.end(); cm_it++) {
-            ChunkMeta* cm = cm_it.get();
-            // TODO currently, we do not have multi chunks of same timeseries in
-            // tsfile.
-            if (!cm->measurement_name_.equal_to(prev_measurement)) {
-                path_count++;
-                prev_measurement = cm->measurement_name_;
-            }
+int TsFileIOWriter::write_file_footer() {
+    int ret = write_buf(MAGIC_STRING_TSFILE, MAGIC_STRING_TSFILE_LEN);
+    if (ret == E_OK) {
+        // file_base_offset_ stays at the end of the chunk data until the
+        // entire footer is flushed. Even the rejected write may have put
+        // some bytes on the sink.
+        ret = flush_stream_to_file();
+        if (ret != E_OK) {
+            footer_rollback_failed_ =
+                file_->truncate(file_base_offset_) != E_OK ||
+                file_->seek_to_end() != E_OK;
         }
     }
-    return path_count;
-}
-
-int TsFileIOWriter::write_file_footer() {
-    int ret = E_OK;
-    if (RET_FAIL(write_buf(MAGIC_STRING_TSFILE, MAGIC_STRING_TSFILE_LEN))) {
-    } else if (RET_FAIL(flush_stream_to_file())) {
+    if (ret != E_OK) {
+        write_stream_.reset();
+        write_stream_consumer_.reset();
     }
     return ret;
 }
@@ -943,6 +932,9 @@ int TsFileIOWriter::restore_recovered_file_position(int64_t recovered_size) {
  * when finish flushing stream to file, reclaim memory used by stream
  */
 int TsFileIOWriter::flush_stream_to_file() {
+    if (footer_rollback_failed_) {
+        return E_DATA_INCONSISTENCY;
+    }
     int ret = E_OK;
     while (true) {
         ByteStream::Buffer b =

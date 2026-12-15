@@ -91,6 +91,16 @@ int TSMIterator::init() {
     return E_OK;
 }
 
+int32_t TSMIterator::get_path_count() const {
+    // Each device/measurement pair contributes one Bloom filter entry,
+    // regardless of how many flushes produced its chunks.
+    int32_t path_count = 0;
+    for (const auto& device : tsm_chunk_meta_info_) {
+        path_count += device.second.size();
+    }
+    return path_count;
+}
+
 bool TSMIterator::has_next() const {
     return tsm_device_iter_ != tsm_chunk_meta_info_.end();
 }
