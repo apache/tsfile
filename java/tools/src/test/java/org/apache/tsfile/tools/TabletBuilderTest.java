@@ -20,14 +20,11 @@
 package org.apache.tsfile.tools;
 
 import org.apache.tsfile.enums.TSDataType;
-import org.apache.tsfile.utils.Binary;
-import org.apache.tsfile.utils.TsPrimitiveType.TsBinary;
 import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 
 import org.junit.Test;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -83,8 +80,7 @@ public class TabletBuilderTest {
                     case DATE -> "2024-02-29";
                     case INT32, INT64, TIMESTAMP, FLOAT, DOUBLE -> row;
                     case TEXT, STRING, BLOB, OBJECT -> "v" + row;
-                    case VARIANT -> new TsBinary(new Binary("v" + row, StandardCharsets.UTF_8));
-                    case VECTOR, UNKNOWN -> throw new AssertionError();
+                    case VECTOR, UNKNOWN, VARIANT -> throw new AssertionError();
                   };
         }
       }

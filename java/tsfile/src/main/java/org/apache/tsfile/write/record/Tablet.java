@@ -35,7 +35,6 @@ import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
-import org.apache.tsfile.utils.VariantArray;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 
@@ -698,19 +697,10 @@ public class Tablet implements Accountable {
         size =
             Math.addExact(
                 size,
-                serializedSizeOfColumn(
-                    Type.fromTsDataType(schemas.get(i).getType()), columnForRows(i)));
+                serializedSizeOfColumn(Type.fromTsDataType(schemas.get(i).getType()), values[i]));
       }
     }
     return size;
-  }
-
-  private Object columnForRows(int index) {
-    Object column = values[index];
-    if (column instanceof VariantArray array && bitMaps != null && bitMaps[index] != null) {
-      return array.withNulls(bitMaps[index], rowSize);
-    }
-    return column;
   }
 
   private int serializedSizeOfColumn(final Type type, final Object column) {
@@ -811,7 +801,7 @@ public class Tablet implements Accountable {
     if (values != null) {
       int size = (schemas == null ? 0 : schemas.size());
       for (int i = 0; i < size; i++) {
-        serializeColumn(Type.fromTsDataType(schemas.get(i).getType()), columnForRows(i), stream);
+        serializeColumn(Type.fromTsDataType(schemas.get(i).getType()), values[i], stream);
       }
     }
   }
@@ -821,7 +811,7 @@ public class Tablet implements Accountable {
     if (values != null) {
       int size = schemas == null ? 0 : schemas.size();
       for (int i = 0; i < size; i++) {
-        final Object column = columnForRows(i);
+        final Object column = values[i];
         ReadWriteIOUtils.write(BytesUtils.boolToByte(column != null), buffer);
         if (column != null) {
           Type.fromTsDataType(schemas.get(i).getType()).serializeArray(column, rowSize, buffer);
@@ -988,7 +978,7 @@ public class Tablet implements Accountable {
       }
 
       if (!Type.fromTsDataType(schemas.get(i).getType())
-          .arrayEquals(columnForRows(i), that.columnForRows(i), rowSize)) {
+          .arrayEquals(values[i], thatValues[i], rowSize)) {
         return false;
       }
     }

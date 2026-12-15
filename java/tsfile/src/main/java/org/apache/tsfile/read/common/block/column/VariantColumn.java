@@ -28,6 +28,8 @@ import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.utils.VariantArray;
 
+import java.util.Arrays;
+
 /** A TsBlock column backed by a {@link VariantArray}. */
 public class VariantColumn implements Column {
 
@@ -35,9 +37,20 @@ public class VariantColumn implements Column {
       (int) RamUsageEstimator.shallowSizeOfInstance(VariantColumn.class);
 
   private final VariantArray array;
+  private final int arrayOffset;
+  private int positionCount;
+  private boolean[] valueIsNull;
 
-  public VariantColumn(VariantArray array) {
+  VariantColumn(VariantArray array, boolean[] valueIsNull) {
+    this(array, valueIsNull, 0, array.getPositionCount());
+  }
+
+  private VariantColumn(
+      VariantArray array, boolean[] valueIsNull, int arrayOffset, int positionCount) {
+    this.positionCount = positionCount;
     this.array = array;
+    this.valueIsNull = valueIsNull;
+    this.arrayOffset = arrayOffset;
   }
 
   @Override
@@ -59,61 +72,66 @@ public class VariantColumn implements Column {
         Messages.format("error.common.unsupported_cast", getDataType(), type));
   }
 
+  private int arrayIndex(int position) {
+    ColumnUtil.checkValidPosition(position, positionCount);
+    return arrayOffset + position;
+  }
+
   /** Returns the actual type of the value at {@code position}. */
   TSDataType typeOf(int position) {
-    return array.getType(position);
+    return array.getType(arrayIndex(position));
   }
 
   @Override
   public boolean getBoolean(int position) {
-    return array.getBoolean(position);
+    return array.getBoolean(arrayIndex(position));
   }
 
   @Override
   public int getInt(int position) {
-    return array.getInt(position);
+    return array.getInt(arrayIndex(position));
   }
 
   @Override
   public long getLong(int position) {
-    return array.getLong(position);
+    return array.getLong(arrayIndex(position));
   }
 
   @Override
   public float getFloat(int position) {
-    return array.getFloat(position);
+    return array.getFloat(arrayIndex(position));
   }
 
   @Override
   public double getDouble(int position) {
-    return array.getDouble(position);
+    return array.getDouble(arrayIndex(position));
   }
 
   @Override
   public Binary getBinary(int position) {
-    return array.getBinary(position);
+    return array.getBinary(arrayIndex(position));
   }
 
   @Override
   public Object getObject(int position) {
-    return array.getObject(position);
+    return array.getObject(arrayIndex(position));
   }
 
   @Override
   public TsPrimitiveType getTsPrimitiveType(int position) {
-    return array.getTsPrimitiveType(position);
+    return array.getTsPrimitiveType(arrayIndex(position));
   }
 
   @Override
   public boolean arePositionsEqual(int thisPos, Column that, int thatPos) {
-    if (that instanceof VariantColumn variant) {
-      return array.valuesEqual(thisPos, variant.array, thatPos);
-    }
     if (isNull(thisPos)) {
       return that.isNull(thatPos);
     }
     if (that.isNull(thatPos)) {
       return false;
+    }
+    if (that instanceof VariantColumn variant) {
+      return array.valuesEqual(arrayOffset + thisPos, variant.array, variant.arrayOffset + thatPos);
     }
     TsPrimitiveType thisValue = getTsPrimitiveType(thisPos);
     TsPrimitiveType thatValue = that.getTsPrimitiveType(thatPos);
@@ -122,53 +140,69 @@ public class VariantColumn implements Column {
 
   @Override
   public boolean mayHaveNull() {
-    return array.mayHaveNull();
+    return valueIsNull != null;
   }
 
   @Override
   public boolean isNull(int position) {
-    return array.isNull(position);
+    int index = arrayIndex(position);
+    return valueIsNull != null && valueIsNull[index];
   }
 
   @Override
   public boolean[] isNull() {
-    return array.isNullArray();
+    return copyNulls(0, getPositionCount());
+  }
+
+  private boolean[] copyNulls(int start, int length) {
+    return valueIsNull == null
+        ? new boolean[length]
+        : Arrays.copyOfRange(valueIsNull, arrayOffset + start, arrayOffset + start + length);
   }
 
   @Override
   public void setNull(int start, int end) {
-    array.setNull(start, end);
+    ColumnUtil.checkValidRegion(positionCount, start, end - start);
+    if (valueIsNull == null) {
+      valueIsNull = new boolean[array.getPositionCount()];
+    }
+    Arrays.fill(valueIsNull, arrayOffset + start, arrayOffset + end, true);
   }
 
   @Override
   public int getPositionCount() {
-    return array.getPositionCount();
+    return positionCount;
   }
 
   @Override
   public long getRetainedSizeInBytes() {
-    return INSTANCE_SIZE + array.getRetainedSizeInBytes();
+    return INSTANCE_SIZE + array.getRetainedSizeInBytes() + RamUsageEstimator.sizeOf(valueIsNull);
   }
 
   @Override
   public long getSizeInBytes() {
-    return array.getSizeInBytes();
+    return array.getSizeInBytes(arrayOffset, positionCount)
+        + (mayHaveNull() ? getPositionCount() : 0);
   }
 
   @Override
   public Column getRegion(int positionOffset, int length) {
-    VariantArray region = array.getRegion(positionOffset, length);
-    return region == array ? this : new VariantColumn(region);
+    ColumnUtil.checkValidRegion(positionCount, positionOffset, length);
+    return length == positionCount
+        ? this
+        : new VariantColumn(array, valueIsNull, arrayOffset + positionOffset, length);
   }
 
   @Override
   public Column getRegionCopy(int positionOffset, int length) {
-    return new VariantColumn(array.copyRegion(positionOffset, length));
+    ColumnUtil.checkValidRegion(positionCount, positionOffset, length);
+    return new VariantColumn(
+        array.copyRegion(arrayOffset + positionOffset, length),
+        mayHaveNull() ? copyNulls(positionOffset, length) : null);
   }
 
   @Override
   public Column subColumn(int fromIndex) {
-    int positionCount = array.getPositionCount();
     if (fromIndex > positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_from_index_invalid"));
     }
@@ -177,7 +211,6 @@ public class VariantColumn implements Column {
 
   @Override
   public Column subColumnCopy(int fromIndex) {
-    int positionCount = array.getPositionCount();
     if (fromIndex > positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_from_index_invalid"));
     }
@@ -186,17 +219,47 @@ public class VariantColumn implements Column {
 
   @Override
   public Column getPositions(int[] positions, int offset, int length) {
-    return new VariantColumn(array.getPositions(positions, offset, length));
+    return selectPositions(positions, offset, length, false);
   }
 
   @Override
   public Column copyPositions(int[] positions, int offset, int length) {
-    return new VariantColumn(array.copyPositions(positions, offset, length));
+    return selectPositions(positions, offset, length, true);
+  }
+
+  private Column selectPositions(int[] positions, int offset, int length, boolean copy) {
+    ColumnUtil.checkArrayRange(positions, offset, length);
+    int[] indexes = arrayOffset == 0 ? positions : new int[length];
+    boolean[] nulls = mayHaveNull() ? new boolean[length] : null;
+    for (int index = 0; index < length; index++) {
+      int absolute = arrayIndex(positions[offset + index]);
+      if (arrayOffset != 0) {
+        indexes[index] = absolute;
+      }
+      if (nulls != null) {
+        nulls[index] = valueIsNull[absolute];
+      }
+    }
+    int start = arrayOffset == 0 ? offset : 0;
+    VariantArray selected =
+        copy
+            ? array.copyPositions(indexes, start, length)
+            : array.getPositions(indexes, start, length);
+    return new VariantColumn(selected, nulls);
   }
 
   @Override
   public void reverse() {
-    array.reverse();
+    array.reverse(arrayOffset, positionCount);
+    if (valueIsNull != null) {
+      int left = arrayOffset;
+      int right = arrayOffset + getPositionCount() - 1;
+      while (left < right) {
+        boolean previous = valueIsNull[left];
+        valueIsNull[left++] = valueIsNull[right];
+        valueIsNull[right--] = previous;
+      }
+    }
   }
 
   @Override
@@ -206,6 +269,7 @@ public class VariantColumn implements Column {
 
   @Override
   public void setPositionCount(int count) {
-    array.setPositionCount(count);
+    ColumnUtil.checkValidRegion(array.getPositionCount(), arrayOffset, count);
+    positionCount = count;
   }
 }

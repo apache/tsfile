@@ -39,6 +39,8 @@ import org.apache.tsfile.read.common.block.column.NullColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
+import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
+import org.apache.tsfile.read.common.block.column.VariantColumnEncoder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.BytesUtils;
@@ -57,6 +59,96 @@ import java.util.Arrays;
 import java.util.Optional;
 
 public class ColumnTest {
+
+  @Test
+  public void testNestedVariantRegions() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 6);
+    builder.writeInt(10).writeInt(20).writeInt(30).appendNull().writeInt(40).writeInt(50);
+    Column source = builder.build();
+    Column region = source.getRegion(1, 4).subColumn(1);
+    Column copy = region.getRegionCopy(0, 3);
+    Assert.assertEquals(3, region.getPositionCount());
+    Assert.assertEquals(30, region.getInt(0));
+    Assert.assertTrue(region.isNull(1));
+    Assert.assertEquals(40, region.getInt(2));
+    Assert.assertEquals(copy.getSizeInBytes(), region.getSizeInBytes());
+    Assert.assertTrue(region.arePositionsEqual(0, source, 2));
+    Assert.assertTrue(source.arePositionsEqual(4, region, 2));
+    int[] positions = {99, 2, 0, 1, 2};
+    Column selected = region.getPositions(positions, 1, 4);
+    Column selectedCopy = region.copyPositions(positions, 1, 4);
+    Assert.assertEquals(40, selected.getInt(0));
+    Assert.assertEquals(30, selectedCopy.getInt(1));
+    Assert.assertTrue(selected.isNull(2));
+    Assert.assertEquals(40, selectedCopy.getInt(3));
+    Assert.assertArrayEquals(new int[] {99, 2, 0, 1, 2}, positions);
+    region.reverse();
+    Assert.assertEquals(20, source.getInt(1));
+    Assert.assertEquals(40, source.getInt(2));
+    Assert.assertEquals(30, source.getInt(4));
+    Assert.assertEquals(50, source.getInt(5));
+    Assert.assertEquals(30, copy.getInt(0));
+    region.setPositionCount(2);
+    Assert.assertEquals(6, source.getPositionCount());
+    Assert.assertEquals(0, region.getRegion(2, 0).getPositionCount());
+    Assert.assertThrows(IllegalArgumentException.class, () -> region.getInt(2));
+    Assert.assertThrows(
+        IllegalArgumentException.class, () -> region.getPositions(new int[] {2}, 0, 1));
+    Assert.assertThrows(IndexOutOfBoundsException.class, () -> region.getRegionCopy(1, 2));
+  }
+
+  @Test
+  public void testVariantColumnNullPositions() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 1);
+    builder.writeInt(10);
+    Column first = builder.build();
+    builder.appendNull();
+    builder.writeLong(20L);
+    builder.writeBoolean(true);
+    builder.appendNull();
+    Column column = builder.build();
+    Assert.assertFalse(first.mayHaveNull());
+    Assert.assertEquals(1, first.getPositionCount());
+    Column region = column.getRegion(1, 3);
+    Assert.assertArrayEquals(new boolean[] {true, false, false}, region.isNull());
+    Column copy = region.getRegionCopy(0, 3);
+    int[] positions = {2, 1, 0, 0};
+    Column selected = region.getPositions(positions, 1, 3);
+    Column selectedCopy = region.copyPositions(positions, 1, 3);
+    Assert.assertArrayEquals(new boolean[] {false, true, true}, selected.isNull());
+    Assert.assertArrayEquals(selected.isNull(), selectedCopy.isNull());
+    Assert.assertEquals(20L, selectedCopy.getLong(0));
+    region.reverse();
+    Assert.assertArrayEquals(new boolean[] {false, false, true}, region.isNull());
+    Assert.assertTrue(region.getBoolean(0));
+    Assert.assertArrayEquals(new boolean[] {true, false, false}, copy.isNull());
+    Assert.assertTrue(column.isNull(3));
+    Assert.assertTrue(column.isNull(4));
+  }
+
+  @Test
+  public void testVariantColumnExplicitNullRoundTrip() throws IOException {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 2);
+    builder.writeInt(11);
+    builder.writeInt(22);
+    Column column = builder.build();
+    Column original = builder.build();
+    column.setNull(0, 1);
+    Assert.assertFalse(column.arePositionsEqual(0, original, 0));
+    Column copy = column.getRegionCopy(0, 2);
+    Assert.assertTrue(column.arePositionsEqual(0, copy, 0));
+    VariantColumnBuilder target = new VariantColumnBuilder(null, 1);
+    target.write(copy, 0);
+    target.write(copy, 1);
+    VariantColumnEncoder encoder = new VariantColumnEncoder();
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    encoder.writeColumn(new DataOutputStream(bytes), target.build());
+    Column restored =
+        encoder.readColumn(ByteBuffer.wrap(bytes.toByteArray()), TSDataType.VARIANT, 2);
+    Assert.assertTrue(restored.isNull(0));
+    Assert.assertEquals(22, restored.getInt(1));
+    Assert.assertFalse(original.isNull(0));
+  }
 
   @Test
   public void testDictionaryTsPrimitiveType() {

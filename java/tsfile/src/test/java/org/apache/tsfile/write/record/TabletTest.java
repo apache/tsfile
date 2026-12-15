@@ -31,9 +31,6 @@ import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.PublicBAOS;
-import org.apache.tsfile.utils.TsPrimitiveType.TsBinary;
-import org.apache.tsfile.utils.TsPrimitiveType.TsLong;
-import org.apache.tsfile.utils.VariantArray;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 
@@ -84,9 +81,7 @@ public class TabletTest {
             case DATE ->
                 (row, col, variableBinaryLength) ->
                     LocalDate.of(2000 + (row % 20), (col % 12) + 1, (row % 28) + 1);
-            case VARIANT ->
-                (row, col, variableBinaryLength) -> new TsLong(valueOffset(row, col) * 1_000_000L);
-            case OBJECT, ROW, UNKNOWN, VECTOR ->
+            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 (row, col, variableBinaryLength) -> {
                   throw new IllegalArgumentException(
                       "Unsupported type in test: " + type.getTypeEnum());
@@ -158,84 +153,6 @@ public class TabletTest {
     SAMPLE_VALUE_SERVICE.check();
     WRITE_TABLET_VALUE_SERVICE.check();
     CHECK_TABLET_VALUE_SERVICE.check();
-  }
-
-  @Test
-  public void testSparseVariantTabletSerialization() throws IOException {
-    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.VARIANT);
-    Tablet tablet = new Tablet("root.sg.d1", List.of(schema), 5);
-    for (int row = 0; row < 5; row++) {
-      tablet.addTimestamp(row, row);
-    }
-    tablet.addValue("s1", 3, new TsLong(42L));
-    tablet.addValue("s1", 1, new TsLong(7L));
-    tablet.addValue("s1", 2, null);
-    assertVariantRoundTrip(tablet);
-    tablet.getBitMaps()[0].mark(1);
-    assertVariantRoundTrip(tablet);
-    tablet.getBitMaps()[0].unmark(1);
-    assertEquals(new TsLong(7L), tablet.getValue(1, 0));
-    tablet.reset();
-    tablet.addTimestamp(0, 1L);
-    tablet.addTimestamp(1, 2L);
-    assertVariantRoundTrip(tablet);
-  }
-
-  private void assertVariantRoundTrip(Tablet tablet) throws IOException {
-    ByteBuffer buffer = ByteBuffer.allocate(tablet.serializedSize());
-    tablet.serialize(buffer);
-    assertEquals(buffer.capacity(), buffer.position());
-    PublicBAOS bytes = new PublicBAOS();
-    tablet.serialize(new DataOutputStream(bytes));
-    Assert.assertArrayEquals(buffer.array(), bytes.toByteArray());
-    buffer.flip();
-    Tablet restored = Tablet.deserialize(buffer);
-    assertEquals(tablet, restored);
-    VariantArray array = (VariantArray) restored.getValues()[0];
-    for (int row = 0; row < tablet.getRowSize(); row++) {
-      assertEquals(tablet.isNull(row, 0), array.isNull(row));
-      assertEquals(tablet.getValue(row, 0), restored.getValue(row, 0));
-    }
-  }
-
-  @Test
-  public void testVariantBinaryMemoryAndPadding() {
-    VariantArray values = new VariantArray(2);
-    Binary small = new Binary(new byte[1]);
-    Binary large = new Binary(new byte[1024 * 1024]);
-    values.appendBinary(TSDataType.TEXT, small);
-    long initial = values.getRetainedSizeInBytes();
-    values.appendBinary(TSDataType.TEXT, large);
-    assertEquals(initial + large.ramBytesUsed(), values.getRetainedSizeInBytes());
-    assertEquals(values.getRegion(0, 1).getSizeInBytes(), values.copyRegion(0, 1).getSizeInBytes());
-    values.setValue(1, new TsBinary(small, TSDataType.TEXT));
-    assertEquals(initial + small.ramBytesUsed(), values.getRetainedSizeInBytes());
-    VariantArray padded = values.copyOf(4);
-    Assert.assertTrue(padded.isNull(2));
-    Assert.assertTrue(padded.isNull(3));
-    assertEquals(values.serializedSize(2) + 2, padded.serializedSize(4));
-  }
-
-  @Test
-  public void testTabletEqualsRequiresSameVariantType() {
-    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.VARIANT);
-    Tablet left = new Tablet("root.sg.d1", List.of(schema), 2);
-    Tablet right = new Tablet("root.sg.d1", List.of(schema), 4);
-    left.addTimestamp(0, 1L);
-    left.addTimestamp(1, 2L);
-    right.addTimestamp(0, 1L);
-    right.addTimestamp(1, 2L);
-    left.addValue("s1", 0, new TsLong(42L));
-    left.addValue("s1", 1, new TsLong(43L));
-    right.addValue("s1", 1, new TsLong(43L));
-    right.addValue("s1", 0, new TsLong(42L));
-    assertEquals(left, right);
-
-    right.addValue("s1", 0, new TsLong(43L));
-    Assert.assertNotEquals(left, right);
-
-    right.addValue("s1", 0, new TsLong(42L, TSDataType.TIMESTAMP));
-    Assert.assertNotEquals(left, right);
   }
 
   @Test

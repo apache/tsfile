@@ -154,7 +154,7 @@ public class VariantType extends AbstractType {
   @Override
   public TsPrimitiveType getValueAsTsPrimitiveType(Object array, int rowIndex) {
     VariantArray variantArray = (VariantArray) array;
-    return variantArray.isNull(rowIndex) ? null : variantArray.getTsPrimitiveType(rowIndex);
+    return variantArray.isUnset(rowIndex) ? null : variantArray.getTsPrimitiveType(rowIndex);
   }
 
   @Override

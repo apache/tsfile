@@ -30,13 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Objects;
 
-/**
- * VARIANT storage shared by TsBlock columns and Tablets. Non-null positions store a type tag and an
- * offset into a typed array. Views share the typed arrays.
- *
- * <p>Tablet serialization writes a presence byte per row, followed by a type tag and payload only
- * for non-null values. Binary payloads are length-prefixed.
- */
+/** Each assigned position stores a type tag and an offset into the corresponding typed array. */
 public class VariantArray {
 
   private static final int INSTANCE_SIZE =
@@ -45,9 +39,7 @@ public class VariantArray {
   private static final int DEFAULT_CAPACITY = 16;
   private static final byte UNSET_TYPE = (byte) -1;
 
-  private int arrayOffset;
   private int positionCount;
-  private boolean[] valueIsNull;
   private byte[] types;
   private int[] offsets;
   private boolean[] booleanValues;
@@ -64,16 +56,11 @@ public class VariantArray {
   private int binaryCount;
   private long retainedSizeInBytes;
 
-  /**
-   * Creates an empty growable variant array with the given position capacity, used as the Tablet
-   * value array. Values are filled by {@link #setValue(int, TsPrimitiveType)} or the append APIs.
-   */
   public VariantArray(int capacity) {
     if (capacity < 0) {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_negative_argument", "capacity", capacity));
     }
-    this.arrayOffset = 0;
     this.positionCount = 0;
     this.types = new byte[capacity];
     Arrays.fill(this.types, UNSET_TYPE);
@@ -88,9 +75,7 @@ public class VariantArray {
   }
 
   private VariantArray(
-      int arrayOffset,
       int positionCount,
-      boolean[] valueIsNull,
       byte[] types,
       int[] offsets,
       boolean[] booleanValues,
@@ -105,22 +90,13 @@ public class VariantArray {
       int floatCount,
       int doubleCount,
       int binaryCount) {
-    if (arrayOffset < 0) {
-      throw new IllegalArgumentException(Messages.get("error.read.col_array_offset_negative"));
-    }
     if (positionCount < 0) {
       throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
     }
-    if (types.length - arrayOffset < positionCount
-        || offsets.length - arrayOffset < positionCount) {
+    if (types.length < positionCount || offsets.length < positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_values_length_lt_position"));
     }
-    if (valueIsNull != null && valueIsNull.length - arrayOffset < positionCount) {
-      throw new IllegalArgumentException(Messages.get("error.read.col_isnull_length_lt_position"));
-    }
-    this.arrayOffset = arrayOffset;
     this.positionCount = positionCount;
-    this.valueIsNull = valueIsNull;
     this.types = types;
     this.offsets = offsets;
     this.booleanValues = booleanValues;
@@ -139,17 +115,9 @@ public class VariantArray {
   }
 
   /** Creates a view over the shared arrays of {@code valuesSource}. */
-  private VariantArray(
-      int arrayOffset,
-      int positionCount,
-      boolean[] valueIsNull,
-      byte[] types,
-      int[] offsets,
-      VariantArray valuesSource) {
+  private VariantArray(int positionCount, byte[] types, int[] offsets, VariantArray valuesSource) {
     this(
-        arrayOffset,
         positionCount,
-        valueIsNull,
         types,
         offsets,
         valuesSource.booleanValues,
@@ -170,39 +138,14 @@ public class VariantArray {
     return positionCount;
   }
 
-  public void setPositionCount(int count) {
-    this.positionCount = count;
-  }
-
-  public boolean mayHaveNull() {
-    return valueIsNull != null;
-  }
-
-  public boolean isNull(int position) {
-    return position >= positionCount
-        || (valueIsNull != null && valueIsNull[arrayOffset + position]);
-  }
-
-  /** Returns null indicators for the visible positions. */
-  public boolean[] isNullArray() {
-    if (valueIsNull == null) {
-      return new boolean[positionCount];
-    }
-    if (arrayOffset == 0 && valueIsNull.length == positionCount) {
-      return valueIsNull;
-    }
-    return Arrays.copyOfRange(valueIsNull, arrayOffset, arrayOffset + positionCount);
-  }
-
-  public void setNull(int start, int end) {
-    markValueIsNull();
-    Arrays.fill(valueIsNull, arrayOffset + start, arrayOffset + end, true);
+  public boolean isUnset(int position) {
+    return position >= positionCount || types[position] == UNSET_TYPE;
   }
 
   /** Returns the actual type of the value at {@code position}. */
   public TSDataType getType(int position) {
     checkValidPosition(position, positionCount);
-    return typeAt(arrayOffset + position);
+    return typeAt(position);
   }
 
   private TSDataType typeAt(int absolutePosition) {
@@ -210,7 +153,7 @@ public class VariantArray {
   }
 
   private int valueIndex(int position) {
-    return offsets[arrayOffset + position];
+    return offsets[position];
   }
 
   public boolean getBoolean(int position) {
@@ -315,17 +258,15 @@ public class VariantArray {
   }
 
   public void appendNull() {
-    int pos = arrayOffset + positionCount;
+    int pos = positionCount;
     ensurePositionCapacity(pos + 1);
-    markValueIsNull();
-    valueIsNull[pos] = true;
     types[pos] = UNSET_TYPE;
     offsets[pos] = -1;
     positionCount++;
   }
 
   public void appendBoolean(boolean value) {
-    int pos = arrayOffset + positionCount;
+    int pos = positionCount;
     ensurePositionCapacity(pos + 1);
     ensureBooleanCapacity();
     booleanValues[booleanCount] = value;
@@ -339,7 +280,7 @@ public class VariantArray {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "int", type));
     }
-    int pos = arrayOffset + positionCount;
+    int pos = positionCount;
     ensurePositionCapacity(pos + 1);
     ensureIntCapacity();
     intValues[intCount] = value;
@@ -353,7 +294,7 @@ public class VariantArray {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "long", type));
     }
-    int pos = arrayOffset + positionCount;
+    int pos = positionCount;
     ensurePositionCapacity(pos + 1);
     ensureLongCapacity();
     longValues[longCount] = value;
@@ -363,7 +304,7 @@ public class VariantArray {
   }
 
   public void appendFloat(float value) {
-    int pos = arrayOffset + positionCount;
+    int pos = positionCount;
     ensurePositionCapacity(pos + 1);
     ensureFloatCapacity();
     floatValues[floatCount] = value;
@@ -373,7 +314,7 @@ public class VariantArray {
   }
 
   public void appendDouble(double value) {
-    int pos = arrayOffset + positionCount;
+    int pos = positionCount;
     ensurePositionCapacity(pos + 1);
     ensureDoubleCapacity();
     doubleValues[doubleCount] = value;
@@ -387,7 +328,7 @@ public class VariantArray {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "binary", type));
     }
-    int pos = arrayOffset + positionCount;
+    int pos = positionCount;
     ensurePositionCapacity(pos + 1);
     ensureBinaryCapacity();
     replaceBinary(binaryCount, value);
@@ -418,23 +359,18 @@ public class VariantArray {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_util_invalid_position", rowIndex, positionCount));
     }
-    int pos = arrayOffset + rowIndex;
+    int pos = rowIndex;
     ensurePositionCapacity(pos + 1);
     if (rowIndex > positionCount) {
-      setNull(positionCount, rowIndex);
+      Arrays.fill(types, positionCount, pos, UNSET_TYPE);
     }
     if (rowIndex >= positionCount) {
       positionCount = rowIndex + 1;
     }
     if (value == null) {
-      markValueIsNull();
-      valueIsNull[pos] = true;
       types[pos] = UNSET_TYPE;
       offsets[pos] = -1;
       return;
-    }
-    if (valueIsNull != null) {
-      valueIsNull[pos] = false;
     }
     switch (value.getDataType()) {
       case BOOLEAN -> setBooleanAt(pos, value.getBoolean());
@@ -524,23 +460,6 @@ public class VariantArray {
     }
   }
 
-  private void markValueIsNull() {
-    if (valueIsNull == null) {
-      valueIsNull = new boolean[types.length];
-      updateRetainedSize();
-    }
-  }
-
-  /** Returns a view over the shared arrays. */
-  public VariantArray getRegion(int positionOffset, int length) {
-    checkValidRegion(positionCount, positionOffset, length);
-    if (length == positionCount) {
-      return this;
-    }
-    return new VariantArray(
-        arrayOffset + positionOffset, length, valueIsNull, types, offsets, this);
-  }
-
   /**
    * Returns a column with the selected positions in the given order. The typed arrays are shared
    * and only the {@code types}/{@code offsets} ids are remapped, like DictionaryColumn.
@@ -548,19 +467,15 @@ public class VariantArray {
   public VariantArray getPositions(int[] positions, int offset, int length) {
     checkArrayRange(positions, offset, length);
 
-    boolean[] newValueIsNull = mayHaveNull() ? new boolean[length] : null;
     byte[] newTypes = new byte[length];
     int[] newOffsets = new int[length];
     for (int i = 0; i < length; i++) {
       int position = positions[offset + i];
       checkValidPosition(position, positionCount);
-      newTypes[i] = types[arrayOffset + position];
-      newOffsets[i] = offsets[arrayOffset + position];
-      if (newValueIsNull != null) {
-        newValueIsNull[i] = isNull(position);
-      }
+      newTypes[i] = types[position];
+      newOffsets[i] = offsets[position];
     }
-    return new VariantArray(0, length, newValueIsNull, newTypes, newOffsets, this);
+    return new VariantArray(length, newTypes, newOffsets, this);
   }
 
   /** Copies the selected positions into a compact array with only the referenced values. */
@@ -590,14 +505,12 @@ public class VariantArray {
     VariantArray copy = copyRegion(0, keep);
     if (newLength > keep) {
       copy.ensurePositionCapacity(newLength);
-      copy.setNull(keep, newLength);
       copy.positionCount = newLength;
     }
     return copy;
   }
 
   private VariantArray compactCopy(int[] positions, int offset, int length) {
-    boolean[] newValueIsNull = mayHaveNull() ? new boolean[length] : null;
     byte[] newTypes = new byte[length];
     Arrays.fill(newTypes, UNSET_TYPE);
     int[] newOffsets = new int[length];
@@ -611,15 +524,11 @@ public class VariantArray {
     for (int i = 0; i < length; i++) {
       int position = positions == null ? offset + i : positions[offset + i];
       checkValidPosition(position, positionCount);
-      boolean nullValue = isNull(position);
-      if (newValueIsNull != null) {
-        newValueIsNull[i] = nullValue;
-      }
-      if (nullValue) {
+      if (isUnset(position)) {
         continue;
       }
-      TSDataType type = typeAt(arrayOffset + position);
-      newTypes[i] = types[arrayOffset + position];
+      TSDataType type = typeAt(position);
+      newTypes[i] = types[position];
       switch (type) {
         case BOOLEAN -> booleanCount++;
         case INT32, DATE -> intCount++;
@@ -646,11 +555,11 @@ public class VariantArray {
 
     for (int i = 0; i < length; i++) {
       int position = positions == null ? offset + i : positions[offset + i];
-      if (isNull(position)) {
+      if (isUnset(position)) {
         continue;
       }
       int valueIndex = valueIndex(position);
-      TSDataType type = typeAt(arrayOffset + position);
+      TSDataType type = typeAt(position);
       switch (type) {
         case BOOLEAN -> {
           newOffsets[i] = booleanCount;
@@ -681,9 +590,7 @@ public class VariantArray {
     }
 
     return new VariantArray(
-        0,
         length,
-        newValueIsNull,
         newTypes,
         newOffsets,
         newBooleans,
@@ -701,9 +608,10 @@ public class VariantArray {
   }
 
   /** Reverses the visible positions in place by swapping the ids only. */
-  public void reverse() {
-    int i = arrayOffset;
-    int j = arrayOffset + positionCount - 1;
+  public void reverse(int start, int length) {
+    checkValidRegion(positionCount, start, length);
+    int i = start;
+    int j = start + length - 1;
     while (i < j) {
       byte typeTmp = types[i];
       types[i] = types[j];
@@ -712,12 +620,6 @@ public class VariantArray {
       int offsetTmp = offsets[i];
       offsets[i] = offsets[j];
       offsets[j] = offsetTmp;
-
-      if (valueIsNull != null) {
-        boolean nullTmp = valueIsNull[i];
-        valueIsNull[i] = valueIsNull[j];
-        valueIsNull[j] = nullTmp;
-      }
 
       i++;
       j--;
@@ -729,12 +631,14 @@ public class VariantArray {
   }
 
   public long getSizeInBytes() {
-    long size = (long) positionCount * (Byte.BYTES + Integer.BYTES);
-    if (mayHaveNull()) {
-      size += positionCount;
-    }
-    for (int position = 0; position < positionCount; position++) {
-      if (!isNull(position)) {
+    return getSizeInBytes(0, positionCount);
+  }
+
+  public long getSizeInBytes(int start, int length) {
+    checkValidRegion(positionCount, start, length);
+    long size = (long) length * (Byte.BYTES + Integer.BYTES);
+    for (int position = start; position < start + length; position++) {
+      if (!isUnset(position)) {
         size += payloadSize(position);
       }
     }
@@ -746,14 +650,12 @@ public class VariantArray {
     return INSTANCE_SIZE
         + RamUsageEstimator.sizeOfByteArray(capacity)
         + RamUsageEstimator.sizeOfIntArray(capacity)
-        + RamUsageEstimator.sizeOfBooleanArray(capacity)
         + (long) capacity * Long.BYTES;
   }
 
   private void updateRetainedSize() {
     retainedSizeInBytes =
         INSTANCE_SIZE
-            + RamUsageEstimator.sizeOf(valueIsNull)
             + RamUsageEstimator.sizeOf(types)
             + RamUsageEstimator.sizeOf(offsets)
             + RamUsageEstimator.sizeOf(booleanValues)
@@ -766,19 +668,17 @@ public class VariantArray {
 
   /** Returns whether the values at the two positions have the same actual type and value. */
   public boolean strictValuesEqual(int thisPos, VariantArray that, int thatPos) {
-    boolean thisIsNull = isNull(thisPos);
-    boolean thatIsNull = that.isNull(thatPos);
+    boolean thisIsNull = isUnset(thisPos);
+    boolean thatIsNull = that.isUnset(thatPos);
     if (thisIsNull || thatIsNull) {
       return thisIsNull == thatIsNull;
     }
-    int left = arrayOffset + thisPos;
-    int right = that.arrayOffset + thatPos;
-    if (types[left] != that.types[right]) {
+    if (types[thisPos] != that.types[thatPos]) {
       return false;
     }
-    int leftIndex = offsets[left];
-    int rightIndex = that.offsets[right];
-    TSDataType type = typeAt(left);
+    int leftIndex = offsets[thisPos];
+    int rightIndex = that.offsets[thatPos];
+    TSDataType type = typeAt(thisPos);
     return switch (type) {
       case BOOLEAN -> booleanValues[leftIndex] == that.booleanValues[rightIndex];
       case INT32, DATE -> intValues[leftIndex] == that.intValues[rightIndex];
@@ -792,8 +692,8 @@ public class VariantArray {
   }
 
   public boolean valuesEqual(int thisPos, VariantArray that, int thatPos) {
-    boolean thisIsNull = isNull(thisPos);
-    boolean thatIsNull = that.isNull(thatPos);
+    boolean thisIsNull = isUnset(thisPos);
+    boolean thatIsNull = that.isUnset(thatPos);
     if (thisIsNull || thatIsNull) {
       return thisIsNull == thatIsNull;
     }
@@ -822,22 +722,6 @@ public class VariantArray {
     return true;
   }
 
-  public VariantArray withNulls(BitMap bitMap, int rowSize) {
-    boolean[] masked = null;
-    int length = Math.min(positionCount, rowSize);
-    for (int row = 0; row < length; row++) {
-      if (bitMap.isMarked(row) && !isNull(row)) {
-        if (masked == null) {
-          masked = valueIsNull == null ? new boolean[types.length] : valueIsNull.clone();
-        }
-        masked[arrayOffset + row] = true;
-      }
-    }
-    return masked == null
-        ? this
-        : new VariantArray(arrayOffset, positionCount, masked, types, offsets, this);
-  }
-
   /** Returns the serialized byte size of the first {@code rowSize} positions. */
   public int serializedSize(int rowSize) {
     return serializedSize(0, rowSize);
@@ -848,7 +732,7 @@ public class VariantArray {
     int size = 0;
     for (int i = startRow; i < endRow; i++) {
       size = Math.addExact(size, Byte.BYTES);
-      if (!isNull(i)) {
+      if (!isUnset(i)) {
         size = Math.addExact(size, Byte.BYTES + payloadSize(i));
       }
     }
@@ -869,7 +753,7 @@ public class VariantArray {
   /** Serializes the first {@code rowSize} positions to {@code stream}. */
   public void serialize(DataOutputStream stream, int rowSize) throws IOException {
     for (int i = 0; i < rowSize; i++) {
-      if (isNull(i)) {
+      if (isUnset(i)) {
         stream.writeByte(0);
         continue;
       }
@@ -895,7 +779,7 @@ public class VariantArray {
   /** Serializes the first {@code length} positions to {@code buffer}. */
   public void serialize(ByteBuffer buffer, int length) {
     for (int i = 0; i < length; i++) {
-      if (isNull(i)) {
+      if (isUnset(i)) {
         buffer.put((byte) 0);
         continue;
       }
@@ -923,7 +807,6 @@ public class VariantArray {
     if (rowSize < 0) {
       throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
     }
-    boolean[] valueIsNull = null;
     byte[] types = new byte[rowSize];
     Arrays.fill(types, UNSET_TYPE);
     int[] offsets = new int[rowSize];
@@ -942,10 +825,6 @@ public class VariantArray {
 
     for (int i = 0; i < rowSize; i++) {
       if (buffer.get() == 0) {
-        if (valueIsNull == null) {
-          valueIsNull = new boolean[rowSize];
-        }
-        valueIsNull[i] = true;
         offsets[i] = -1;
         continue;
       }
@@ -983,9 +862,7 @@ public class VariantArray {
       }
     }
     return new VariantArray(
-        0,
         rowSize,
-        valueIsNull,
         types,
         offsets,
         Arrays.copyOf(booleanValues, booleanCount),
@@ -1007,7 +884,6 @@ public class VariantArray {
     if (rowSize < 0) {
       throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
     }
-    boolean[] valueIsNull = null;
     byte[] types = new byte[rowSize];
     Arrays.fill(types, UNSET_TYPE);
     int[] offsets = new int[rowSize];
@@ -1026,10 +902,6 @@ public class VariantArray {
 
     for (int i = 0; i < rowSize; i++) {
       if (stream.readByte() == 0) {
-        if (valueIsNull == null) {
-          valueIsNull = new boolean[rowSize];
-        }
-        valueIsNull[i] = true;
         offsets[i] = -1;
         continue;
       }
@@ -1067,9 +939,7 @@ public class VariantArray {
       }
     }
     return new VariantArray(
-        0,
         rowSize,
-        valueIsNull,
         types,
         offsets,
         Arrays.copyOf(booleanValues, booleanCount),
@@ -1095,9 +965,6 @@ public class VariantArray {
     Arrays.fill(newTypes, types.length, newSize, UNSET_TYPE);
     types = newTypes;
     offsets = Arrays.copyOf(offsets, newSize);
-    if (valueIsNull != null) {
-      valueIsNull = Arrays.copyOf(valueIsNull, newSize);
-    }
     updateRetainedSize();
   }
 
