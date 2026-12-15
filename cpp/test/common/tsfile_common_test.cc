@@ -85,9 +85,8 @@ TEST(PageHeaderTest, DeserializeEmptyPageWithStatisticConsumesSingleVarint) {
 }
 
 TEST(PageHeaderTest, DeserializeRejectsUnsupportedDataType) {
-    for (common::TSDataType dt :
-         {common::UNKNOWN, common::INVALID_DATATYPE,
-          static_cast<common::TSDataType>(99)}) {
+    for (common::TSDataType dt : {common::UNKNOWN, common::INVALID_DATATYPE,
+                                  static_cast<common::TSDataType>(99)}) {
         common::ByteStream in(1024, common::MOD_DEFAULT);
         ASSERT_EQ(common::E_OK,
                   common::SerializationUtil::write_var_uint(16, in));

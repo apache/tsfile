@@ -188,10 +188,9 @@ TEST(ChimpCodecTest, RejectsCase1WithNegativeTrailingZeros) {
         // Control bits = 01 (case 1)
         ASSERT_EQ(writer.write_bits(1, 2, stream), common::E_OK);
         // index (PREVIOUS_VALUES_LOG2 bits) = 0
-        ASSERT_EQ(
-            writer.write_bits(0, ChimpTraits<int32_t>::PREVIOUS_VALUES_LOG2,
-                              stream),
-            common::E_OK);
+        ASSERT_EQ(writer.write_bits(
+                      0, ChimpTraits<int32_t>::PREVIOUS_VALUES_LOG2, stream),
+                  common::E_OK);
         // leading_zeros code = 7 (24 leading zeros)
         ASSERT_EQ(writer.write_bits(7, 3, stream), common::E_OK);
         // significant_bits (5 bits) = 0 -> decoded as 32
@@ -211,10 +210,9 @@ TEST(ChimpCodecTest, RejectsCase1WithNegativeTrailingZeros) {
         MsbBitWriter writer;
         ASSERT_EQ(writer.write_bits(0, 64, stream), common::E_OK);
         ASSERT_EQ(writer.write_bits(1, 2, stream), common::E_OK);
-        ASSERT_EQ(
-            writer.write_bits(0, ChimpTraits<int64_t>::PREVIOUS_VALUES_LOG2,
-                              stream),
-            common::E_OK);
+        ASSERT_EQ(writer.write_bits(
+                      0, ChimpTraits<int64_t>::PREVIOUS_VALUES_LOG2, stream),
+                  common::E_OK);
         ASSERT_EQ(writer.write_bits(7, 3, stream), common::E_OK);
         // significant_bits (6 bits) = 0 -> decoded as 64
         ASSERT_EQ(writer.write_bits(0, 6, stream), common::E_OK);

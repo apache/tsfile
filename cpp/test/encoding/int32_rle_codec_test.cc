@@ -610,8 +610,8 @@ TEST_F(Int32RleEncoderTest, RejectsOversizedLengthBeforeAllocation) {
 }
 
 TEST_F(Int32RleEncoderTest, DecodeNegativeRleRunNoSignedShiftUB) {
-    for (int32_t expected : {std::numeric_limits<int32_t>::min(), -1,
-                             -123456789}) {
+    for (int32_t expected :
+         {std::numeric_limits<int32_t>::min(), -1, -123456789}) {
         common::ByteStream stream(64, common::MOD_ENCODER_OBJ);
         write_rle_segment(stream, /*bit_width=*/32, /*run_count=*/16, expected);
 

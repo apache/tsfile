@@ -146,9 +146,7 @@ class ZigzagDecoder : public Decoder {
         return read_bounded_var_uint(in, int_length_);
     }
 
-    void read_byte_from_list() {
-        buffer_ = list_transit_in_zd_[read_pos_++];
-    }
+    void read_byte_from_list() { buffer_ = list_transit_in_zd_[read_pos_++]; }
 
     bool fill_in_arr() {
         if (UNLIKELY(num_of_sorts_of_zigzag_ >= DECODE_ARR_CAPACITY)) {
