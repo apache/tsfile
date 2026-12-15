@@ -126,8 +126,8 @@ public enum TSDataType {
       8,
       false,
       true,
-      TSDataType::castToVariantSingleValue,
-      TSDataType::castToVariantArray);
+      TSDataType::unsupportedSingleValueCast,
+      TSDataType::unsupportedArrayCast);
 
   private static final int UNSUPPORTED_DATA_TYPE_SIZE = -1;
   private static final Object UNSUPPORTED_CAST = new Object();
@@ -377,17 +377,6 @@ public enum TSDataType {
     return sourceType == BLOB || sourceType == STRING || sourceType == TEXT
         ? value
         : UNSUPPORTED_CAST;
-  }
-
-  // The value is carried as-is; the type tag is attached when it is encoded into a variant value.
-  private static Object castToVariantSingleValue(
-      TSDataType targetType, TSDataType sourceType, Object value) {
-    return value;
-  }
-
-  private static Object castToVariantArray(
-      TSDataType targetType, TSDataType sourceType, Object array) {
-    return array;
   }
 
   private static Object unsupportedSingleValueCast(

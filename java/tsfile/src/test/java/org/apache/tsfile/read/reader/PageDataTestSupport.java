@@ -131,9 +131,9 @@ public class PageDataTestSupport {
       case INT64, TIMESTAMP -> encoder.encode(i * 1000003L, out);
       case FLOAT -> encoder.encode(i * 0.25f, out);
       case DOUBLE -> encoder.encode(i * 0.125, out);
-      case TEXT, STRING, BLOB, OBJECT, VARIANT ->
+      case TEXT, STRING, BLOB, OBJECT ->
           encoder.encode(new Binary("value-" + i, StandardCharsets.UTF_8), out);
-      case VECTOR, UNKNOWN -> throw new AssertionError(type);
+      case VECTOR, UNKNOWN, VARIANT -> throw new AssertionError(type);
     }
   }
 }

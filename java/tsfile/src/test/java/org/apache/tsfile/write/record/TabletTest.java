@@ -31,6 +31,7 @@ import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.PublicBAOS;
+import org.apache.tsfile.utils.TsPrimitiveType.TsLong;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 
@@ -81,7 +82,9 @@ public class TabletTest {
             case DATE ->
                 (row, col, variableBinaryLength) ->
                     LocalDate.of(2000 + (row % 20), (col % 12) + 1, (row % 28) + 1);
-            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
+            case VARIANT ->
+                (row, col, variableBinaryLength) -> new TsLong(valueOffset(row, col) * 1_000_000L);
+            case OBJECT, ROW, UNKNOWN, VECTOR ->
                 (row, col, variableBinaryLength) -> {
                   throw new IllegalArgumentException(
                       "Unsupported type in test: " + type.getTypeEnum());
@@ -466,7 +469,7 @@ public class TabletTest {
   }
 
   private static final Set<TSDataType> NON_SERIALIZABLE_DATA_TYPES =
-      EnumSet.of(TSDataType.VECTOR, TSDataType.UNKNOWN, TSDataType.VARIANT);
+      EnumSet.of(TSDataType.VECTOR, TSDataType.UNKNOWN);
 
   private static final List<TSDataType> SERIALIZABLE_DATA_TYPES =
       Arrays.stream(TSDataType.values())

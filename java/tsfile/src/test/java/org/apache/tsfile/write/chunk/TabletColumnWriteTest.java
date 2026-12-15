@@ -159,8 +159,8 @@ public class TabletColumnWriteTest {
       case INT64, TIMESTAMP -> (long) row;
       case FLOAT -> row * 1.5f;
       case DOUBLE -> row * 1.5;
-      case TEXT, STRING, BLOB, OBJECT, VARIANT -> new Binary("v" + row, StandardCharsets.UTF_8);
-      case VECTOR, UNKNOWN -> throw new AssertionError(type);
+      case TEXT, STRING, BLOB, OBJECT -> new Binary("v" + row, StandardCharsets.UTF_8);
+      case VECTOR, UNKNOWN, VARIANT -> throw new AssertionError(type);
     };
   }
 }

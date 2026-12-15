@@ -78,8 +78,7 @@ public class StatisticsTest {
                       statistics.getLastValue());
                 };
             case BLOB, OBJECT -> (statistics, min, max, sum) -> {};
-            case VARIANT -> (statistics, min, max, sum) -> {};
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 (statistics, min, max, sum) -> {
                   throw new IllegalArgumentException(type.getTypeEnum().toString());
                 };
@@ -151,8 +150,7 @@ public class StatisticsTest {
                   statistics.initializeStats(value, value, value, value, value);
                   return statistics;
                 };
-            case VARIANT -> value -> new BinaryStatistics();
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 value -> {
                   throw new IllegalArgumentException(type.getTypeEnum().toString());
                 };

@@ -54,7 +54,7 @@ public class TypeCastTest {
                 (from, to, array) ->
                     assertArrayEquals(
                         (boolean[]) genValueArray(to), (boolean[]) to.castFromArray(from, array));
-            case BLOB, STRING, TEXT, VARIANT ->
+            case BLOB, STRING, TEXT ->
                 (from, to, array) ->
                     assertArrayEquals(
                         TypeCastTest.EXPECTED_BINARY_ARRAY_SERVICE
@@ -71,6 +71,10 @@ public class TypeCastTest {
                         (double[]) genValueArray(to),
                         (double[]) to.castFromArray(from, array),
                         0.1);
+            case VARIANT ->
+                (from, to, array) -> {
+                  throw new IllegalArgumentException("VARIANT cannot be cast from " + from);
+                };
             case OBJECT, ROW, UNKNOWN, VECTOR ->
                 (from, to, array) -> fail("Unexpected type: " + to);
           };
@@ -109,8 +113,8 @@ public class TypeCastTest {
                   boolean[] values = (boolean[]) array;
                   return toBinaryArray(values.length, i -> String.valueOf(values[i]));
                 };
-            case BLOB, STRING, TEXT, VARIANT -> array -> (Binary[]) array;
-            case OBJECT, ROW, UNKNOWN, VECTOR ->
+            case BLOB, STRING, TEXT -> array -> (Binary[]) array;
+            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 array -> {
                   throw new IllegalArgumentException(
                       "Unsupported data type: " + type.getTypeEnum());
@@ -125,9 +129,8 @@ public class TypeCastTest {
             case BOOLEAN -> () -> false;
             case FLOAT -> () -> 1.0f;
             case DOUBLE -> () -> 1.0;
-            case BLOB, OBJECT, VARIANT, STRING, TEXT ->
-                () -> new Binary("1", StandardCharsets.UTF_8);
-            case ROW, UNKNOWN, VECTOR ->
+            case BLOB, OBJECT, STRING, TEXT -> () -> new Binary("1", StandardCharsets.UTF_8);
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 () -> {
                   throw new IllegalArgumentException(
                       "Unsupported data type: " + type.getTypeEnum());
@@ -142,14 +145,14 @@ public class TypeCastTest {
             case BOOLEAN -> () -> new boolean[] {true, false};
             case FLOAT -> () -> new float[] {1.0f, 2.0f, 3.0f};
             case DOUBLE -> () -> new double[] {1.0, 2.0, 3.0};
-            case BLOB, OBJECT, VARIANT, STRING, TEXT ->
+            case BLOB, OBJECT, STRING, TEXT ->
                 () ->
                     new Binary[] {
                       new Binary("1", StandardCharsets.UTF_8),
                       new Binary("2", StandardCharsets.UTF_8),
                       new Binary("3", StandardCharsets.UTF_8)
                     };
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 () -> {
                   throw new IllegalArgumentException(
                       "Unsupported data type: " + type.getTypeEnum());
