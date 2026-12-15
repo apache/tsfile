@@ -109,14 +109,17 @@ class FailingFooterSink : public MemoryRandomAccessWriteFile {
     int full_pages_ = 0;
 };
 
-void prepare_large_footer(TsFileTableWriter& writer) {
+void prepare_large_footer(TsFileTableWriter& writer, int flush_count = 1) {
     ASSERT_EQ(writer.get_error(), E_OK);
     std::vector<uint8_t> property(2 * TsFileIOWriter::WRITE_STREAM_PAGE_SIZE,
                                   0xa5);
     ASSERT_EQ(writer.add_tsfile_property("payload", property), E_OK);
-    Tablet tablet = make_tablet(1);
-    ASSERT_EQ(writer.write_table(tablet), E_OK);
-    ASSERT_EQ(writer.flush(), E_OK);
+    for (int i = 0; i < flush_count; ++i) {
+        Tablet tablet = make_tablet(1);
+        ASSERT_EQ(tablet.add_timestamp(0, kTimestampBase + i), E_OK);
+        ASSERT_EQ(writer.write_table(tablet), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
 }
 
 }  // namespace
@@ -151,6 +154,21 @@ TEST_F(WriteSinkEndToEndTest, RetryCloseAfterMultiPageFooterWriteFailure) {
     }
 }
 
+TEST_F(WriteSinkEndToEndTest, RetryCloseAfterRepeatedFlushesOfSameDevice) {
+    TableSchema schema = make_table_schema();
+    FailingFooterSink sink(17);
+    MemoryRandomAccessWriteFile reference_sink;
+    TsFileTableWriter writer(&sink, &schema);
+    TsFileTableWriter reference(&reference_sink, &schema);
+    ASSERT_NO_FATAL_FAILURE(prepare_large_footer(writer, 64));
+    ASSERT_NO_FATAL_FAILURE(prepare_large_footer(reference, 64));
+
+    ASSERT_EQ(writer.close(), E_FILE_WRITE_ERR);
+    ASSERT_EQ(writer.close(), E_OK);
+    ASSERT_EQ(reference.close(), E_OK);
+    EXPECT_EQ(sink.data(), reference_sink.data());
+}
+
 TEST_F(WriteSinkEndToEndTest, RetryCloseFailsWhenFooterRollbackFails) {
     TableSchema schema = make_table_schema();
     using Failure = FailingFooterSink::RollbackFailure;
@@ -162,6 +180,11 @@ TEST_F(WriteSinkEndToEndTest, RetryCloseFailsWhenFooterRollbackFails) {
 
         ASSERT_EQ(writer.close(), E_FILE_WRITE_ERR);
         const auto bytes_after_failure = sink.data();
+        const std::vector<uint8_t> value = {1};
+        EXPECT_EQ(writer.add_tsfile_property("ptr", value.data(), value.size()),
+                  E_DATA_INCONSISTENCY);
+        EXPECT_EQ(writer.add_tsfile_property("vec", value),
+                  E_DATA_INCONSISTENCY);
         EXPECT_EQ(writer.close(), E_DATA_INCONSISTENCY);
         Tablet next = make_tablet(1);
         ASSERT_EQ(next.add_timestamp(0, kTimestampBase + 1), E_OK);

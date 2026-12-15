@@ -59,6 +59,8 @@ int TsFileIOWriter::init(RandomAccessWriteFile* write_file) {
     const uint32_t page_size = 1024;
     meta_allocator_.init(page_size, MOD_TSFILE_WRITER_META);
     chunk_meta_count_ = 0;
+    // Clients built with the older inline constructor leave this byte unset.
+    footer_rollback_failed_ = false;
     file_ = write_file;
     // Record the writer's timestamp policy so downstream readers (e.g. an
     // IoTDB load) can tell that series in this file may contain duplicate
@@ -419,11 +421,13 @@ int TsFileIOWriter::write_file_index() {
 
     if (RET_FAIL(write_separator_marker(meta_offset))) {
         return ret;
-    } else if (RET_FAIL(init_bloom_filter(filter))) {
+    } else if (RET_FAIL(tsm_iter.init())) {
         return ret;
     }
 
-    if (RET_FAIL(tsm_iter.init())) {
+    if (RET_FAIL(filter.init(
+            g_config_value_.tsfile_index_bloom_filter_error_percent_,
+            tsm_iter.get_path_count()))) {
         return ret;
     }
 
@@ -630,38 +634,6 @@ int TsFileIOWriter::build_device_level(DeviceNodeMap& device_map,
 int TsFileIOWriter::write_separator_marker(int64_t& meta_offset) {
     meta_offset = cur_file_position();
     return write_byte(SEPARATOR_MARKER);
-}
-
-int TsFileIOWriter::init_bloom_filter(BloomFilter& filter) {
-    int ret = E_OK;
-    int32_t path_count = get_path_count(chunk_group_meta_list_);
-    if (RET_FAIL(filter.init(
-            g_config_value_.tsfile_index_bloom_filter_error_percent_,
-            path_count))) {
-    }
-    return ret;
-}
-
-int32_t TsFileIOWriter::get_path_count(
-    common::SimpleList<ChunkGroupMeta*>& cgm_list) {
-    int32_t path_count = 0;
-    String prev_measurement;
-
-    SimpleList<ChunkGroupMeta*>::Iterator cgm_it = cgm_list.begin();
-    for (; cgm_it != cgm_list.end(); cgm_it++) {
-        ChunkGroupMeta* cgm = cgm_it.get();
-        SimpleList<ChunkMeta*>::Iterator cm_it = cgm->chunk_meta_list_.begin();
-        for (; cm_it != cgm->chunk_meta_list_.end(); cm_it++) {
-            ChunkMeta* cm = cm_it.get();
-            // TODO currently, we do not have multi chunks of same timeseries in
-            // tsfile.
-            if (!cm->measurement_name_.equal_to(prev_measurement)) {
-                path_count++;
-                prev_measurement = cm->measurement_name_;
-            }
-        }
-    }
-    return path_count;
 }
 
 int TsFileIOWriter::write_file_footer() {

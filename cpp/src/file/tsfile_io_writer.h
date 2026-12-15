@@ -192,10 +192,6 @@ class TsFileIOWriter {
 
     int write_separator_marker(int64_t& meta_offset);
 
-    // for bloom filter
-    int init_bloom_filter(BloomFilter& filter);
-    int32_t get_path_count(common::SimpleList<ChunkGroupMeta*>& cgm_list);
-
     // for open file
     void add_ts_time_index_entry(TimeseriesIndex& ts_index);
 
@@ -232,7 +228,6 @@ class TsFileIOWriter {
     common::PageArena meta_allocator_;
     common::ByteStream write_stream_{common::MOD_TSFILE_WRITE_STREAM};
     common::ByteStream::Consumer write_stream_consumer_;
-    bool footer_rollback_failed_ = false;
     ChunkMeta* cur_chunk_meta_;
     ChunkGroupMeta* cur_chunk_group_meta_;
     int32_t chunk_meta_count_;  // for debug
@@ -256,6 +251,7 @@ class TsFileIOWriter {
     std::string encrypt_key_;
     TsFileProperties tsfile_properties_;
     bool is_aligned_;
+    bool footer_rollback_failed_ = false;
     /** Absolute file offset at which the pending write stream begins. */
     int64_t file_base_offset_ = 0;
 

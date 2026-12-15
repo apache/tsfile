@@ -2208,6 +2208,7 @@ int TsFileWriter::add_tsfile_property(const std::string& key,
                                       const uint8_t* value,
                                       uint32_t value_len) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     if (io_writer_ == nullptr) {
         return E_FILE_WRITE_ERR;
     }
@@ -2217,6 +2218,7 @@ int TsFileWriter::add_tsfile_property(const std::string& key,
 int TsFileWriter::add_tsfile_property(const std::string& key,
                                       const std::vector<uint8_t>& value) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     if (io_writer_ == nullptr) {
         return E_FILE_WRITE_ERR;
     }

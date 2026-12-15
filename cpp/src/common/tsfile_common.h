@@ -753,6 +753,7 @@ class TSMIterator {
 
     // sort => iterate
     int init();
+    int32_t get_path_count() const;
     bool has_next() const;
     int get_next(std::shared_ptr<IDeviceID>& ret_device_id,
                  common::String& ret_measurement_name,
