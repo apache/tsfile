@@ -51,6 +51,14 @@
     <release>
       <Version>
         <name>Apache TsFile</name>
+        <created>2026-12-15</created>
+        <revision>2.5.1</revision>
+      </Version>
+    </release>
+
+    <release>
+      <Version>
+        <name>Apache TsFile</name>
         <created>2026-10-14</created>
         <revision>2.5.0</revision>
       </Version>
