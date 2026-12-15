@@ -51,6 +51,7 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 
 public class ChunkRewriteTest {
 
@@ -414,6 +415,31 @@ public class ChunkRewriteTest {
       }
     }
     assertEquals(6, row);
+  }
+
+  @Test
+  public void AlignedRewriteFailurePreservesTimeChunkBuffer() throws IOException {
+    VectorMeasurementSchema measurementSchema =
+        new VectorMeasurementSchema(
+            "root.sg.d1", new String[] {"s1"}, new TSDataType[] {TSDataType.BOOLEAN});
+    AlignedChunkWriterImpl chunkWriter = new AlignedChunkWriterImpl(measurementSchema);
+    for (int time = 1; time <= 3; time++) {
+      chunkWriter.write(time, true, false);
+      chunkWriter.write(time);
+    }
+    chunkWriter.sealCurrentPage();
+
+    try (Chunk timeChunk = getTimeChunk(measurementSchema, chunkWriter.getTimeChunkWriter());
+        Chunk valueChunk = getValueChunks(chunkWriter.getValueChunkWriterList()).get(0)) {
+      int initialPosition = timeChunk.getData().position();
+      int initialRemaining = timeChunk.getData().remaining();
+
+      assertThrows(
+          ClassCastException.class, () -> valueChunk.rewrite(TSDataType.DOUBLE, timeChunk));
+
+      assertEquals(initialPosition, timeChunk.getData().position());
+      assertEquals(initialRemaining, timeChunk.getData().remaining());
+    }
   }
 
   @Test

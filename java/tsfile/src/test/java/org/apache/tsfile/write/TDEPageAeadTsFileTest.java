@@ -23,7 +23,11 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.constant.TestConstant;
 import org.apache.tsfile.encoding.encoder.PlainEncoder;
 import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.encrypt.EncryptionProviderRegistry;
+import org.apache.tsfile.encrypt.IDecryptor;
+import org.apache.tsfile.encrypt.IEncrypt;
+import org.apache.tsfile.encrypt.IEncryptor;
 import org.apache.tsfile.encrypt.TestAeadEncryptionProvider;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.encrypt.EncryptException;
@@ -32,6 +36,7 @@ import org.apache.tsfile.file.header.ChunkHeader;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
+import org.apache.tsfile.file.metadata.enums.EncryptionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.read.TimeValuePair;
 import org.apache.tsfile.read.TsFileReader;
@@ -58,6 +63,7 @@ import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.record.datapoint.LongDataPoint;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
+import org.apache.tsfile.write.schema.VectorMeasurementSchema;
 import org.apache.tsfile.write.writer.LocalTsFileOutput;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 
@@ -156,26 +162,7 @@ public class TDEPageAeadTsFileTest {
   @Test
   public void testWritePlaintextPageToTdeTarget() throws Exception {
     MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
-    ChunkWriterImpl sourceWriter = new ChunkWriterImpl(schema);
-    sourceWriter.write(1L, 42L);
-    sourceWriter.sealCurrentPage();
-
-    ByteBuffer sourceChunkData = sourceWriter.getByteBuffer();
-    ChunkHeader sourceHeader =
-        new ChunkHeader(
-            schema.getMeasurementName(),
-            sourceChunkData.capacity(),
-            schema.getType(),
-            schema.getCompressor(),
-            schema.getEncodingType(),
-            sourceWriter.getNumOfPages());
-    Chunk sourceChunk =
-        new Chunk(sourceHeader, sourceChunkData, null, sourceWriter.getStatistics());
-    ByteBuffer sourcePageData = sourceChunk.getData().duplicate();
-    PageHeader sourcePageHeader =
-        PageHeader.deserializeFrom(sourcePageData, sourceChunk.getChunkStatistic());
-    ByteBuffer compressedPlaintextPage =
-        ChunkReader.readCompressedPageData(sourcePageHeader, sourcePageData);
+    Pair<PageHeader, ByteBuffer> sourcePage = createCompressedPlaintextPage(schema);
 
     try (EncryptParameter parameter =
             TestAeadEncryptionProvider.createParameter(
@@ -184,8 +171,7 @@ public class TDEPageAeadTsFileTest {
       writer.startChunkGroup(
           org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
       ChunkWriterImpl targetWriter = new ChunkWriterImpl(schema, parameter);
-      targetWriter.writePlaintextPageHeaderAndDataIntoBuff(
-          compressedPlaintextPage, sourcePageHeader);
+      targetWriter.writePlaintextPageHeaderAndDataIntoBuff(sourcePage.right, sourcePage.left);
       targetWriter.writeToFileWriter(writer);
       writer.endChunkGroup();
       writer.endFile();
@@ -196,6 +182,97 @@ public class TDEPageAeadTsFileTest {
           reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
       assertEquals(42L, data.next().getFields().get(0).getLongV());
       assertFalse(data.hasNext());
+    }
+  }
+
+  @Test
+  public void testWritePlaintextPageToLegacyEncryptedTarget() throws Exception {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
+    Pair<PageHeader, ByteBuffer> sourcePage = createCompressedPlaintextPage(schema);
+    byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
+
+    try (EncryptParameter first = new EncryptParameter(LegacyEncryptor.class.getName(), key);
+        EncryptParameter second = EncryptUtils.getEncryptParameter(first)) {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file, first)) {
+        writer.startChunkGroup(
+            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        ChunkWriterImpl targetWriter = new ChunkWriterImpl(schema, second);
+        targetWriter.writePlaintextPageHeaderAndDataIntoBuff(sourcePage.right, sourcePage.left);
+        targetWriter.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+
+      try (TsFileReader reader =
+          new TsFileReader(new TsFileSequenceReader(file.getPath(), first))) {
+        QueryDataSet data =
+            reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
+        assertEquals(42L, data.next().getFields().get(0).getLongV());
+        assertFalse(data.hasNext());
+      }
+    }
+  }
+
+  @Test
+  public void testWriteAlignedPlaintextPagesToLegacyEncryptedTarget() throws Exception {
+    VectorMeasurementSchema schema =
+        new VectorMeasurementSchema("d1", new String[] {"s1"}, new TSDataType[] {TSDataType.INT64});
+    AlignedChunkWriterImpl sourceWriter = new AlignedChunkWriterImpl(schema);
+    sourceWriter.write(1L, 42L, false);
+    sourceWriter.write(1L);
+    sourceWriter.sealCurrentPage();
+
+    TimeChunkWriter timeWriter = sourceWriter.getTimeChunkWriter();
+    ValueChunkWriter valueWriter = sourceWriter.getValueChunkWriterByIndex(0);
+    Chunk timeChunk =
+        new Chunk(
+            new ChunkHeader(
+                schema.getMeasurementName(),
+                timeWriter.getByteBuffer().capacity(),
+                TSDataType.VECTOR,
+                schema.getTimeCompressor(),
+                schema.getTimeTSEncoding(),
+                timeWriter.getNumOfPages()),
+            timeWriter.getByteBuffer(),
+            null,
+            timeWriter.getStatistics());
+    Chunk valueChunk =
+        new Chunk(
+            new ChunkHeader(
+                valueWriter.getMeasurementId(),
+                valueWriter.getByteBuffer().capacity(),
+                valueWriter.getDataType(),
+                valueWriter.getCompressionType(),
+                valueWriter.getEncodingType(),
+                valueWriter.getNumOfPages()),
+            valueWriter.getByteBuffer(),
+            null,
+            valueWriter.getStatistics());
+    Pair<PageHeader, ByteBuffer> timePage = readSinglePage(timeChunk);
+    Pair<PageHeader, ByteBuffer> valuePage = readSinglePage(valueChunk);
+    byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
+
+    try (EncryptParameter first = new EncryptParameter(LegacyEncryptor.class.getName(), key);
+        EncryptParameter second = EncryptUtils.getEncryptParameter(first)) {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file, first)) {
+        writer.startChunkGroup(
+            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        AlignedChunkWriterImpl targetWriter = new AlignedChunkWriterImpl(schema, second);
+        targetWriter.writePlaintextPageHeaderAndDataIntoTimeBuff(timePage.right, timePage.left);
+        targetWriter.writePlaintextPageHeaderAndDataIntoValueBuff(
+            valuePage.right, valuePage.left, 0);
+        targetWriter.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+
+      try (TsFileReader reader =
+          new TsFileReader(new TsFileSequenceReader(file.getPath(), first))) {
+        QueryDataSet data =
+            reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
+        assertEquals(42L, data.next().getFields().get(0).getLongV());
+        assertFalse(data.hasNext());
+      }
     }
   }
 
@@ -821,6 +898,94 @@ public class TDEPageAeadTsFileTest {
     } finally {
       source.close();
       target.close();
+    }
+  }
+
+  private static Pair<PageHeader, ByteBuffer> readSinglePage(Chunk chunk) throws IOException {
+    ByteBuffer pageData = chunk.getData().duplicate();
+    PageHeader pageHeader = PageHeader.deserializeFrom(pageData, chunk.getChunkStatistic());
+    return new Pair<>(pageHeader, ChunkReader.readCompressedPageData(pageHeader, pageData));
+  }
+
+  private static Pair<PageHeader, ByteBuffer> createCompressedPlaintextPage(
+      MeasurementSchema schema) throws IOException {
+    ChunkWriterImpl sourceWriter = new ChunkWriterImpl(schema);
+    sourceWriter.write(1L, 42L);
+    sourceWriter.sealCurrentPage();
+    ByteBuffer sourceChunkData = sourceWriter.getByteBuffer();
+    ChunkHeader sourceHeader =
+        new ChunkHeader(
+            schema.getMeasurementName(),
+            sourceChunkData.capacity(),
+            schema.getType(),
+            schema.getCompressor(),
+            schema.getEncodingType(),
+            sourceWriter.getNumOfPages());
+    Chunk sourceChunk =
+        new Chunk(sourceHeader, sourceChunkData, null, sourceWriter.getStatistics());
+    ByteBuffer sourcePageData = sourceChunk.getData().duplicate();
+    PageHeader sourcePageHeader =
+        PageHeader.deserializeFrom(sourcePageData, sourceChunk.getChunkStatistic());
+    return new Pair<>(
+        sourcePageHeader, ChunkReader.readCompressedPageData(sourcePageHeader, sourcePageData));
+  }
+
+  public static class LegacyEncryptor implements IEncrypt {
+    private final LegacyCryptor cryptor;
+
+    public LegacyEncryptor(byte[] key) {
+      this.cryptor = new LegacyCryptor(key);
+    }
+
+    @Override
+    public IEncryptor getEncryptor() {
+      return cryptor;
+    }
+
+    @Override
+    public IDecryptor getDecryptor() {
+      return cryptor;
+    }
+  }
+
+  private static class LegacyCryptor implements IEncryptor, IDecryptor {
+    private final byte[] key;
+
+    private LegacyCryptor(byte[] key) {
+      this.key = key.clone();
+    }
+
+    @Override
+    public byte[] encrypt(byte[] data) {
+      return crypt(data, 0, data.length);
+    }
+
+    @Override
+    public byte[] encrypt(byte[] data, int offset, int size) {
+      return crypt(data, offset, size);
+    }
+
+    @Override
+    public byte[] decrypt(byte[] data) {
+      return crypt(data, 0, data.length);
+    }
+
+    @Override
+    public byte[] decrypt(byte[] data, int offset, int size) {
+      return crypt(data, offset, size);
+    }
+
+    @Override
+    public EncryptionType getEncryptionType() {
+      return EncryptionType.AES128;
+    }
+
+    private byte[] crypt(byte[] data, int offset, int size) {
+      byte[] result = Arrays.copyOfRange(data, offset, offset + size);
+      for (int i = 0; i < result.length; i++) {
+        result[i] ^= key[i % key.length];
+      }
+      return result;
     }
   }
 }

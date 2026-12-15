@@ -470,35 +470,35 @@ public class ChunkWriterImpl implements IChunkWriter {
 
   /**
    * Writes a compressed but unencrypted page body using the target chunk encryption context. The
-   * page body is encrypted by this writer when the chunk uses page AEAD encryption.
+   * page body is encrypted by this writer according to the target encryption mode.
    */
   public void writePlaintextPageHeaderAndDataIntoBuff(
       ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
-    if (chunkOrdinal < 0) {
-      writePageHeaderAndDataIntoBuffInternal(compressedPlaintextPageData, plaintextPageHeader);
-      return;
-    }
     if (plaintextPageHeader.getUncompressedSize() == 0) {
       writePageHeaderAndDataIntoBuffInternal(ByteBuffer.allocate(0), plaintextPageHeader);
       return;
     }
-    ByteBuffer encryptedData =
+    ByteBuffer pageData =
         PageBodyEncoder.encryptPageBody(
             compressedPlaintextPageData,
             plaintextPageHeader.getUncompressedSize(),
             encryptParam,
             numOfPages,
             chunkOrdinal);
-    PageHeader encryptedHeader =
-        new PageHeader(
-            plaintextPageHeader.getUncompressedSize(),
-            encryptedData.remaining(),
-            plaintextPageHeader.getStatistics());
-    encryptedHeader.setModified(plaintextPageHeader.isModified());
-    writePageHeaderAndDataIntoBuffInternal(encryptedData, encryptedHeader);
+    PageHeader pageHeader = plaintextPageHeader;
+    if (pageData != compressedPlaintextPageData) {
+      pageHeader =
+          new PageHeader(
+              plaintextPageHeader.getUncompressedSize(),
+              pageData.remaining(),
+              plaintextPageHeader.getStatistics());
+      pageHeader.setModified(plaintextPageHeader.isModified());
+    }
+    writePageHeaderAndDataIntoBuffInternal(pageData, pageHeader);
   }
 
-  private void writePageHeaderAndDataIntoBuffInternal(ByteBuffer data, PageHeader header)
+  /** Page serialization hook for subclasses that need to track the written page layout. */
+  protected void writePageHeaderAndDataIntoBuffInternal(ByteBuffer data, PageHeader header)
       throws PageException {
     // write the page header to pageBuffer
     try {

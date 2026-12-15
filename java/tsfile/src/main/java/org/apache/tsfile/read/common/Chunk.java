@@ -243,17 +243,22 @@ public class Chunk implements AutoCloseable {
         + (authenticationSize == 0 ? 0 : sizeOfByteArray(authenticationSize));
   }
 
+  /**
+   * Rewrites an aligned value chunk. The receiver and {@code timeChunk} must both be encrypted or
+   * both be unencrypted; mixed encryption states are not supported.
+   */
   public Chunk rewrite(TSDataType newType, Chunk timeChunk) throws IOException {
     return rewrite(newType, timeChunk, true);
   }
 
   /**
-   * Rewrites an aligned value chunk. When {@code encryptRewrittenChunk} is false, the returned
-   * chunk contains unencrypted compressed pages suitable for compaction handoff. The source page
-   * count is preserved. The receiver chunk is consumed and closed when a new chunk is returned. The
-   * {@code timeChunk} argument is read-only and remains owned by the caller; it must stay alive
-   * while the returned value chunk is used. The receiver remains owned by the caller only when this
-   * method returns it unchanged.
+   * Rewrites an aligned value chunk. The receiver and {@code timeChunk} must both be encrypted or
+   * both be unencrypted; mixed encryption states are not supported. When {@code
+   * encryptRewrittenChunk} is false, the returned chunk contains unencrypted compressed pages
+   * suitable for compaction handoff. The source page count is preserved. The receiver chunk is
+   * consumed and closed when a new chunk is returned. The {@code timeChunk} argument is read-only
+   * and remains owned by the caller; it must stay alive while the returned value chunk is used. The
+   * receiver remains owned by the caller only when this method returns it unchanged.
    */
   public Chunk rewrite(TSDataType newType, Chunk timeChunk, boolean encryptRewrittenChunk)
       throws IOException {
@@ -261,11 +266,11 @@ public class Chunk implements AutoCloseable {
       if (encryptRewrittenChunk) {
         return this;
       }
-      try {
-        return decryptChunkToPlaintext();
-      } finally {
-        close();
-      }
+      return decryptToPlaintext();
+    }
+    if (isEncrypted(encryptParam) != isEncrypted(timeChunk.getEncryptParam())) {
+      throw new IllegalArgumentException(
+          Messages.get("error.read.aligned_rewrite_mixed_encryption"));
     }
     try {
       EncryptParameter outputEncryptParameter = getRewrittenEncryptParameter(encryptRewrittenChunk);
@@ -289,7 +294,7 @@ public class Chunk implements AutoCloseable {
       try (Chunk readTimeChunk =
               new Chunk(
                   timeChunk.getHeader(),
-                  timeChunk.getData(),
+                  timeChunk.getData().duplicate(),
                   null,
                   timeChunk.getChunkStatistic(),
                   timeChunk.getEncryptParam());
@@ -334,7 +339,6 @@ public class Chunk implements AutoCloseable {
               encoding,
               chunkWriter.getChunkOrdinal());
       chunkData.flip();
-      timeChunk.chunkData.flip();
       return new Chunk(
           newChunkHeader,
           newChunkData,
@@ -361,11 +365,7 @@ public class Chunk implements AutoCloseable {
       if (encryptRewrittenChunk) {
         return this;
       }
-      try {
-        return decryptChunkToPlaintext();
-      } finally {
-        close();
-      }
+      return decryptToPlaintext();
     }
     try {
       EncryptParameter outputEncryptParameter = getRewrittenEncryptParameter(encryptRewrittenChunk);
@@ -423,6 +423,22 @@ public class Chunk implements AutoCloseable {
           deleteIntervalList,
           chunkWriter.getStatistics(),
           outputEncryptParameter);
+    } finally {
+      close();
+    }
+  }
+
+  /**
+   * Returns this chunk when it is already plaintext. For a page-AEAD encrypted chunk, decrypts
+   * every page into a new plaintext chunk and closes this source chunk. The source page count and
+   * layout are preserved.
+   */
+  public Chunk decryptToPlaintext() throws IOException {
+    if (encryptParam == null || !encryptParam.isTdePageAead()) {
+      return this;
+    }
+    try {
+      return decryptChunkToPlaintext();
     } finally {
       close();
     }
@@ -538,6 +554,19 @@ public class Chunk implements AutoCloseable {
             ? timeChunkWriter.getStatistics()
             : isValueChunk ? valueChunkWriter.getStatistics() : chunkWriter.getStatistics(),
         plaintextEncryptParameter);
+  }
+
+  private static boolean isEncrypted(EncryptParameter parameter) {
+    if (parameter == null) {
+      return false;
+    }
+    if (parameter.isTdePageAead()) {
+      return true;
+    }
+    String type = parameter.getType();
+    return type != null
+        && !"UNENCRYPTED".equals(type)
+        && !"org.apache.tsfile.encrypt.UNENCRYPTED".equals(type);
   }
 
   private EncryptParameter getRewrittenEncryptParameter(boolean encryptRewrittenChunk) {
