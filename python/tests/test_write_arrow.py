@@ -29,8 +29,15 @@ import pytest
 
 pa = pytest.importorskip("pyarrow", reason="pyarrow is not installed")
 
-from tsfile import ColumnCategory, ColumnSchema, TableSchema, TSDataType, TsFileReader
-from tsfile import TsFileTableWriter
+from tsfile import (
+    ColumnCategory,
+    ColumnSchema,
+    InvalidArgumentError,
+    TableSchema,
+    TSDataType,
+    TsFileReader,
+    TsFileTableWriter,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -434,6 +441,74 @@ def test_write_arrow_large_batch():
     finally:
         if os.path.exists(path):
             os.remove(path)
+
+
+# ---------------------------------------------------------------------------
+# DATE range validation
+# ---------------------------------------------------------------------------
+
+
+def test_write_arrow_date32_endpoints_and_sliced_nulls(tmp_path):
+    """Accept 1000-01-01, 9999-12-31, and nulls in a sliced date32 array."""
+    path = str(tmp_path / "date32_endpoints.tsfile")
+    schema = _make_schema(
+        "t", [ColumnSchema("dt", TSDataType.DATE, ColumnCategory.FIELD)]
+    )
+
+    # Underlying buffer holds out-of-range values before/after the slice and in
+    # the masked null slot at index 2.
+    raw_days = np.array(
+        [-2147483648, -354285, 2932897, 2932896, 2147483647], dtype=np.int32
+    )
+    mask = np.array([False, False, True, False, False], dtype=bool)
+    dt_full = pa.array(raw_days, mask=mask).cast(pa.date32(), safe=False)
+    batch = pa.record_batch(
+        {
+            "time": pa.array(range(5), type=pa.timestamp("ns")),
+            "device": pa.array(["d"] * 5, type=pa.string()),
+            "dt": dt_full,
+        }
+    ).slice(1, 3)
+
+    with TsFileTableWriter(path, schema) as w:
+        w.write_arrow_batch(batch)
+
+    expected = [date(1000, 1, 1), None, date(9999, 12, 31)]
+    arrow_result = _read_all_arrow(path, "t", ["dt"])
+    assert arrow_result.column("dt").to_pylist() == expected
+
+    with TsFileReader(path) as reader:
+        with reader.query_table("t", ["dt"]) as rows:
+            actual = []
+            while rows.next():
+                actual.append(rows.get_value_by_name("dt"))
+    assert actual == expected
+
+
+@pytest.mark.parametrize(
+    "bad_days",
+    [-354286, 2932897, -2147483648, 2147483647],
+)
+def test_write_arrow_date32_rejects_out_of_range(tmp_path, bad_days):
+    """Reject out-of-range non-null date32 values without persisting any rows."""
+    path = str(tmp_path / "date32_invalid.tsfile")
+    schema = _make_schema(
+        "t", [ColumnSchema("dt", TSDataType.DATE, ColumnCategory.FIELD)]
+    )
+    batch = pa.record_batch(
+        {
+            "time": pa.array([0, 1], type=pa.timestamp("ns")),
+            "device": pa.array(["d", "d"], type=pa.string()),
+            "dt": pa.array([2932896, bad_days], type=pa.date32()),
+        }
+    )
+
+    with TsFileTableWriter(path, schema) as w:
+        with pytest.raises(InvalidArgumentError):
+            w.write_arrow_batch(batch)
+
+    result = _read_all_arrow(path, "t", ["dt"])
+    assert len(result) == 0
 
 
 if __name__ == "__main__":
