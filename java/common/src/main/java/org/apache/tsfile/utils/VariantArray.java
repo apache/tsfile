@@ -144,7 +144,6 @@ public class VariantArray {
 
   /** Returns the actual type of the value at {@code position}. */
   public TSDataType getType(int position) {
-    checkValidPosition(position, positionCount);
     return typeAt(position);
   }
 
@@ -465,13 +464,10 @@ public class VariantArray {
    * and only the {@code types}/{@code offsets} ids are remapped, like DictionaryColumn.
    */
   public VariantArray getPositions(int[] positions, int offset, int length) {
-    checkArrayRange(positions, offset, length);
-
     byte[] newTypes = new byte[length];
     int[] newOffsets = new int[length];
     for (int i = 0; i < length; i++) {
       int position = positions[offset + i];
-      checkValidPosition(position, positionCount);
       newTypes[i] = types[position];
       newOffsets[i] = offsets[position];
     }
@@ -480,13 +476,11 @@ public class VariantArray {
 
   /** Copies the selected positions into a compact array with only the referenced values. */
   public VariantArray copyPositions(int[] positions, int offset, int length) {
-    checkArrayRange(positions, offset, length);
     return compactCopy(positions, offset, length);
   }
 
   /** Copies a contiguous range into a compact array with only the referenced values. */
   public VariantArray copyRegion(int positionOffset, int length) {
-    checkValidRegion(positionCount, positionOffset, length);
     return compactCopy(null, positionOffset, length);
   }
 
@@ -523,7 +517,6 @@ public class VariantArray {
 
     for (int i = 0; i < length; i++) {
       int position = positions == null ? offset + i : positions[offset + i];
-      checkValidPosition(position, positionCount);
       if (isUnset(position)) {
         continue;
       }
@@ -609,7 +602,6 @@ public class VariantArray {
 
   /** Reverses the visible positions in place by swapping the ids only. */
   public void reverse(int start, int length) {
-    checkValidRegion(positionCount, start, length);
     int i = start;
     int j = start + length - 1;
     while (i < j) {
@@ -635,7 +627,6 @@ public class VariantArray {
   }
 
   public long getSizeInBytes(int start, int length) {
-    checkValidRegion(positionCount, start, length);
     long size = (long) length * (Byte.BYTES + Integer.BYTES);
     for (int position = start; position < start + length; position++) {
       if (!isUnset(position)) {
@@ -1024,29 +1015,5 @@ public class VariantArray {
           Messages.format("error.read.col_util_cannot_grow", MAX_ARRAY_SIZE));
     }
     return (int) newCapacity;
-  }
-
-  private static void checkValidPosition(int position, int positionCount) {
-    if (position < 0 || position >= positionCount) {
-      throw new IllegalArgumentException(
-          Messages.format("error.read.col_util_invalid_position", position, positionCount));
-    }
-  }
-
-  private static void checkArrayRange(int[] array, int offset, int length) {
-    Objects.requireNonNull(array, () -> Messages.get("error.read.col_array_null"));
-    if (offset < 0 || length < 0 || offset + length > array.length) {
-      throw new IndexOutOfBoundsException(
-          Messages.format(
-              "error.read.col_util_invalid_offset_length", offset, length, array.length));
-    }
-  }
-
-  private static void checkValidRegion(int positionCount, int positionOffset, int length) {
-    if (positionOffset < 0 || length < 0 || positionOffset + length > positionCount) {
-      throw new IndexOutOfBoundsException(
-          Messages.format(
-              "error.read.col_util_invalid_pos_length", positionOffset, length, positionCount));
-    }
   }
 }

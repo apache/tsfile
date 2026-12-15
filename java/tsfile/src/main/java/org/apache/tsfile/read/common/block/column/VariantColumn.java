@@ -181,6 +181,7 @@ public class VariantColumn implements Column {
 
   @Override
   public long getSizeInBytes() {
+    ColumnUtil.checkValidRegion(array.getPositionCount(), arrayOffset, positionCount);
     return array.getSizeInBytes(arrayOffset, positionCount)
         + (mayHaveNull() ? getPositionCount() : 0);
   }
@@ -250,6 +251,7 @@ public class VariantColumn implements Column {
 
   @Override
   public void reverse() {
+    ColumnUtil.checkValidRegion(array.getPositionCount(), arrayOffset, positionCount);
     array.reverse(arrayOffset, positionCount);
     if (valueIsNull != null) {
       int left = arrayOffset;
