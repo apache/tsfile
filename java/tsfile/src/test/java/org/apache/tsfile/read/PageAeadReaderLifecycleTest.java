@@ -410,6 +410,7 @@ public class PageAeadReaderLifecycleTest {
         assertThrows(
             IllegalArgumentException.class,
             () -> value.rewrite(TSDataType.DOUBLE, plaintextTime, false));
+        assertTrue(value.getEncryptParam().isDestroyed());
       }
     }
   }

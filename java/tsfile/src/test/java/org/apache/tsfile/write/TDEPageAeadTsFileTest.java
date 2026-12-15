@@ -277,6 +277,34 @@ public class TDEPageAeadTsFileTest {
   }
 
   @Test
+  public void testLegacyEncryptedChunkDecryptsToPlaintext() throws Exception {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
+    byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
+    try (EncryptParameter first = new EncryptParameter(LegacyEncryptor.class.getName(), key);
+        EncryptParameter second = EncryptUtils.getEncryptParameter(first)) {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file, first)) {
+        writer.startChunkGroup(
+            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema, second);
+        chunkWriter.write(1L, 11L);
+        chunkWriter.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath(), first);
+          Chunk source =
+              reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0));
+          Chunk plaintext = source.decryptToPlaintext()) {
+        assertEquals(
+            "org.apache.tsfile.encrypt.UNENCRYPTED", plaintext.getEncryptParam().getType());
+        assertEquals(-1L, plaintext.getHeader().getChunkOrdinal());
+        assertEquals(11L, new ChunkReader(plaintext).nextPageData().currentValue());
+      }
+    }
+  }
+
+  @Test
   public void testIoWriterConstructorDoesNotDestroyCallerParameter() throws Exception {
     try (EncryptParameter parameter =
         TestAeadEncryptionProvider.createParameter(

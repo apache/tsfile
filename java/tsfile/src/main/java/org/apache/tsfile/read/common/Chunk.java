@@ -266,11 +266,11 @@ public class Chunk implements AutoCloseable {
       }
       return decryptToPlaintext();
     }
-    if (isEncrypted(encryptParam) != isEncrypted(timeChunk.getEncryptParam())) {
-      throw new IllegalArgumentException(
-          Messages.get("error.read.aligned_rewrite_mixed_encryption"));
-    }
     try {
+      if (isEncrypted(encryptParam) != isEncrypted(timeChunk.getEncryptParam())) {
+        throw new IllegalArgumentException(
+            Messages.get("error.read.aligned_rewrite_mixed_encryption"));
+      }
       EncryptParameter outputEncryptParameter = getRewrittenEncryptParameter(encryptRewrittenChunk);
       if (encryptRewrittenChunk && encryptParam != null && encryptParam.isTdePageAead()) {
         encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
@@ -427,12 +427,12 @@ public class Chunk implements AutoCloseable {
   }
 
   /**
-   * Returns this chunk when it is already plaintext. For a page-AEAD encrypted chunk, decrypts
-   * every page into a new plaintext chunk and closes this source chunk. The source page count and
-   * layout are preserved.
+   * Returns this chunk when it is already plaintext. For a page-AEAD or legacy encrypted chunk,
+   * decrypts every page into a new plaintext chunk and closes this source chunk. The source page
+   * count, layout, and statistics are preserved.
    */
   public Chunk decryptToPlaintext() throws IOException {
-    if (encryptParam == null || !encryptParam.isTdePageAead()) {
+    if (!isEncrypted(encryptParam)) {
       return this;
     }
     try {
@@ -512,27 +512,39 @@ public class Chunk implements AutoCloseable {
       ByteBuffer source, PageHeader pageHeader, int pageBodySize, int pageIndex)
       throws IOException {
     IDecryptor decryptor = IDecryptor.getDecryptor(encryptParam);
+    boolean pageAead = encryptParam.isTdePageAead();
     PageCryptoContext pageCryptoContext =
-        PageCryptoContext.forDecryption(
-            encryptParam,
-            pageHeader.getUncompressedSize(),
-            source.slice().limit(pageBodySize),
-            pageIndex,
-            chunkHeader.getChunkOrdinal());
+        pageAead
+            ? PageCryptoContext.forDecryption(
+                encryptParam,
+                pageHeader.getUncompressedSize(),
+                source.slice().limit(pageBodySize),
+                pageIndex,
+                chunkHeader.getChunkOrdinal())
+            : null;
     byte[] plaintext;
     if (source.hasArray()) {
+      int offset = source.arrayOffset() + source.position();
       plaintext =
-          decryptor.decryptPage(
-              source.array(),
-              source.arrayOffset() + source.position(),
-              pageBodySize,
-              pageCryptoContext);
+          pageAead
+              ? decryptor.decryptPage(source.array(), offset, pageBodySize, pageCryptoContext)
+              : decryptor.decrypt(source.array(), offset, pageBodySize);
     } else {
       byte[] encryptedPageBody = new byte[pageBodySize];
       ByteBuffer encryptedPage = source.slice();
       encryptedPage.limit(pageBodySize);
       encryptedPage.get(encryptedPageBody);
-      plaintext = decryptor.decryptPage(encryptedPageBody, 0, pageBodySize, pageCryptoContext);
+      plaintext =
+          pageAead
+              ? decryptor.decryptPage(encryptedPageBody, 0, pageBodySize, pageCryptoContext)
+              : decryptor.decrypt(encryptedPageBody, 0, pageBodySize);
+    }
+    if (pageAead && plaintext.length != pageCryptoContext.getCompressedPlaintextSize()) {
+      throw new IOException(
+          Messages.format(
+              "error.encrypt.page_plaintext_size_mismatch",
+              pageCryptoContext.getCompressedPlaintextSize(),
+              plaintext.length));
     }
     source.position(source.position() + pageBodySize);
     return plaintext;
