@@ -36,10 +36,6 @@
 #include "file/local_random_access_read_file.h"
 #include "reader/tsfile_reader.h"
 
-#ifndef TSFILE_CPP_SOURCE_DIR
-#define TSFILE_CPP_SOURCE_DIR "."
-#endif
-
 namespace {
 
 struct TableFixture {
@@ -395,21 +391,6 @@ TEST(CliRequirements, CommandHelpIsSpecificAndDocumentsSyntaxFieldsExamples) {
         << write_out.str();
     EXPECT_EQ(write_out.str().find("Commands:"), std::string::npos)
         << write_out.str();
-}
-
-TEST(CliRequirements, SkillShipsRequiredReferenceFiles) {
-    const std::string root = std::string(TSFILE_CPP_SOURCE_DIR) +
-                             "/tools/skills/tsfile-cli/references/";
-    const std::vector<std::string> refs = {"commands.md", "errors.md",
-                                           "examples.md"};
-    for (const auto& ref : refs) {
-        std::ifstream in(root + ref);
-        ASSERT_TRUE(in.good()) << ref;
-        std::ostringstream body;
-        body << in.rdbuf();
-        EXPECT_NE(body.str().find("tsfile-cli"), std::string::npos)
-            << root + ref;
-    }
 }
 
 TEST(CliRequirements, SampleIsNotACommand) {

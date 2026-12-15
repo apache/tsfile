@@ -52,8 +52,11 @@ The current method is `write_table(Tablet&)`, not `write_tablet`. Flush
 buffered rows before closing as demonstrated by the maintained examples. Check
 the return value of `close()` before treating the file as complete. It also
 reports errors encountered while writing the Bloom filter and file index.
-If a Bloom path insertion runs out of memory, `close()` returns `E_OOM` and
-discards the partial index. This also applies to Bloom hook lookup in test builds.
+If building the Bloom filter fails, the writer discards the partial index.
+If a Bloom path insertion runs out of memory, `close()` returns `E_OOM`.
+In test builds, this also applies to Bloom hook lookup.
+Repeated Bloom insertion failures on the same flushed data reuse the writer's
+retained chunk metadata.
 After the cause is resolved, you can retry `close()` directly or append more
 rows before retrying.
 When adding a DATE by numeric column index, `Tablet::add_value` returns
@@ -86,7 +89,12 @@ or tree measurement names longer than 1 MiB.
 
 A single measurement such as `s1` can use an empty device name (`""`).
 Register and write it with that device name, then query it with `Path("s1")`.
+This query also reads an empty device written by Java. If a file contains both
+the C++ zero-segment device ID and Java's single empty-string segment, the
+query selects the zero-segment ID.
 The writer includes `.s1` in the file's Bloom filter, matching Java.
+`TsFileReader::query_table_on_tree` can also read this measurement. An empty
+device name contributes zero device-path columns to the result.
 
 ## Guidance
 
@@ -96,5 +104,3 @@ The writer includes `.s1` in the file's Bloom filter, matching Java.
   close/free requirements. Table result rows reuse string storage; copy values
   needed after advancing the result set.
 - Use `cpp/examples/cpp_examples/` as executable API documentation.
-- Verify with `./mvnw -P with-cpp clean verify` or the checkout's documented
-  `cpp/build.sh` flow.

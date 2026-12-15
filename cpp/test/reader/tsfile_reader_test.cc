@@ -887,6 +887,40 @@ TEST_F(TsFileReaderTest, GetTimeseriesSchema) {
     reader.close();
 }
 
+TEST_F(TsFileReaderTest, SingleNodePathReadsJavaEmptyDevice) {
+    // Java TsFileWriter registered s1 (INT32, PLAIN, UNCOMPRESSED) on ""
+    // and wrote new TSRecord("", 1L).addPoint("s1", 42).
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(std::string(TSFILE_CPP_SOURCE_DIR) +
+                          "/test/reader/fixtures/java_empty_device.tsfile"),
+              E_OK);
+    auto devices = reader.get_all_devices();
+    ASSERT_EQ(devices.size(), 1u);
+    ASSERT_EQ(devices[0]->get_segments().size(), 1u);
+    ASSERT_NE(devices[0]->get_segments()[0], nullptr);
+    EXPECT_TRUE(devices[0]->get_segments()[0]->empty());
+
+    Path path("s1");
+    for (const auto& id : {path.device_id_, devices[0]}) {
+        path.device_id_ = id;
+        ResultSet* result = nullptr;
+        ASSERT_EQ(
+            reader.query(QueryExpression::create({path}, nullptr), result),
+            E_OK);
+        std::unique_ptr<ResultSet> rows(result);
+        ASSERT_NE(rows, nullptr);
+        bool has_next = false;
+        ASSERT_EQ(rows->next(has_next), E_OK);
+        ASSERT_TRUE(has_next);
+        auto* row = rows->get_row_record();
+        EXPECT_EQ(row->get_timestamp(), 1);
+        ASSERT_EQ(row->get_field(1)->type_, INT32);
+        EXPECT_EQ(row->get_field(1)->value_.ival_, 42);
+        ASSERT_EQ(rows->next(has_next), E_OK);
+        EXPECT_FALSE(has_next);
+    }
+}
+
 TEST_F(TsFileReaderTest, GetTimeseriesSchemaUsesLastChunkCodec) {
     const std::string path = std::string("tsfile_last_chunk_codec_") +
                              generate_random_string(10) + ".tsfile";
