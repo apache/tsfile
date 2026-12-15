@@ -239,10 +239,6 @@ public class TimeChunkWriter {
    */
   public void writePlaintextPageHeaderAndDataIntoBuff(
       ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
-    if (plaintextPageHeader.getUncompressedSize() == 0) {
-      writePageHeaderAndDataIntoBuffInternal(ByteBuffer.allocate(0), plaintextPageHeader);
-      return;
-    }
     ByteBuffer pageData =
         PageBodyEncoder.encryptPageBody(
             compressedPlaintextPageData,

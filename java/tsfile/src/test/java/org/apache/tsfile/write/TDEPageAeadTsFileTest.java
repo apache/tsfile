@@ -51,9 +51,11 @@ import org.apache.tsfile.read.reader.BufferedTsFileInput;
 import org.apache.tsfile.read.reader.IPageReader;
 import org.apache.tsfile.read.reader.IPointReader;
 import org.apache.tsfile.read.reader.TsFileLastReader;
+import org.apache.tsfile.read.reader.chunk.AlignedChunkReader;
 import org.apache.tsfile.read.reader.chunk.ChunkReader;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.Pair;
+import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
 import org.apache.tsfile.write.chunk.ChunkWriterImpl;
 import org.apache.tsfile.write.chunk.TimeChunkWriter;
@@ -79,8 +81,10 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -277,6 +281,106 @@ public class TDEPageAeadTsFileTest {
   }
 
   @Test
+  public void testWriteMultiPageAlignedPlaintextPagesToTdeTarget() throws Exception {
+    TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+    int previousMaxPointsInPage = config.getMaxNumberOfPointsInPage();
+    config.setMaxNumberOfPointsInPage(1);
+    try {
+      VectorMeasurementSchema schema =
+          new VectorMeasurementSchema(
+              "d1", new String[] {"s1"}, new TSDataType[] {TSDataType.INT64});
+      AlignedChunkWriterImpl sourceWriter = new AlignedChunkWriterImpl(schema);
+      sourceWriter.write(1L, 10L, false);
+      sourceWriter.write(1L);
+      sourceWriter.write(2L, 20L, false);
+      sourceWriter.write(2L);
+      sourceWriter.write(3L, 30L, false);
+      sourceWriter.write(3L);
+      sourceWriter.sealCurrentPage();
+
+      TimeChunkWriter timeWriter = sourceWriter.getTimeChunkWriter();
+      ValueChunkWriter valueWriter = sourceWriter.getValueChunkWriterByIndex(0);
+      assertEquals(3, timeWriter.getNumOfPages());
+      assertEquals(3, valueWriter.getNumOfPages());
+      List<Pair<PageHeader, ByteBuffer>> timePages =
+          readPages(
+              new Chunk(
+                  new ChunkHeader(
+                      schema.getMeasurementName(),
+                      timeWriter.getByteBuffer().capacity(),
+                      TSDataType.VECTOR,
+                      schema.getTimeCompressor(),
+                      schema.getTimeTSEncoding(),
+                      timeWriter.getNumOfPages()),
+                  timeWriter.getByteBuffer(),
+                  null,
+                  timeWriter.getStatistics()));
+      List<Pair<PageHeader, ByteBuffer>> valuePages =
+          readPages(
+              new Chunk(
+                  new ChunkHeader(
+                      valueWriter.getMeasurementId(),
+                      valueWriter.getByteBuffer().capacity(),
+                      valueWriter.getDataType(),
+                      valueWriter.getCompressionType(),
+                      valueWriter.getEncodingType(),
+                      valueWriter.getNumOfPages()),
+                  valueWriter.getByteBuffer(),
+                  null,
+                  valueWriter.getStatistics()));
+      assertEquals(3, timePages.size());
+      assertEquals(3, valuePages.size());
+
+      try (EncryptParameter parameter =
+              TestAeadEncryptionProvider.createParameter(
+                  new byte[16], new byte[EncryptParameter.FILE_CRYPTO_ID_LENGTH]);
+          TsFileIOWriter writer = new TsFileIOWriter(file, parameter)) {
+        writer.startChunkGroup(
+            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        AlignedChunkWriterImpl targetWriter = new AlignedChunkWriterImpl(schema, parameter);
+        for (int i = 0; i < timePages.size(); i++) {
+          targetWriter.writePlaintextPageHeaderAndDataIntoTimeBuff(
+              timePages.get(i).right, timePages.get(i).left);
+          targetWriter.writePlaintextPageHeaderAndDataIntoValueBuff(
+              valuePages.get(i).right, valuePages.get(i).left, 0);
+        }
+        targetWriter.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+
+      try (TsFileReader reader = new TsFileReader(new TsFileSequenceReader(file.getPath()))) {
+        QueryDataSet data =
+            reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
+        for (long expected = 10L; expected <= 30L; expected += 10L) {
+          assertEquals(expected, data.next().getFields().get(0).getLongV());
+        }
+        assertFalse(data.hasNext());
+      }
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        Map<String, List<ChunkMetadata>> metadata =
+            reader.readChunkMetadataInDevice(
+                org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        try (Chunk time = reader.readMemChunk(metadata.get("").get(0));
+            Chunk value = reader.readMemChunk(metadata.get("s1").get(0))) {
+          List<Pair<PageHeader, ByteBuffer>> storedTimePages = readPages(time);
+          List<Pair<PageHeader, ByteBuffer>> storedValuePages = readPages(value);
+          assertEquals(3, storedTimePages.size());
+          assertEquals(3, storedValuePages.size());
+          for (int i = 0; i < 3; i++) {
+            assertEquals(1L, storedTimePages.get(i).left.getStatistics().getCount());
+            assertEquals(1L, storedValuePages.get(i).left.getStatistics().getCount());
+            assertTrue(storedTimePages.get(i).right.remaining() > 0);
+            assertTrue(storedValuePages.get(i).right.remaining() > 0);
+          }
+        }
+      }
+    } finally {
+      config.setMaxNumberOfPointsInPage(previousMaxPointsInPage);
+    }
+  }
+
+  @Test
   public void testLegacyEncryptedChunkDecryptsToPlaintext() throws Exception {
     MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
     byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
@@ -300,6 +404,133 @@ public class TDEPageAeadTsFileTest {
             "org.apache.tsfile.encrypt.UNENCRYPTED", plaintext.getEncryptParam().getType());
         assertEquals(-1L, plaintext.getHeader().getChunkOrdinal());
         assertEquals(11L, new ChunkReader(plaintext).nextPageData().currentValue());
+      }
+    }
+  }
+
+  @Test
+  public void testMultiPageDecryptToPlaintextPreservesEmptyMiddlePage() throws Exception {
+    TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+    int previousMaxPointsInPage = config.getMaxNumberOfPointsInPage();
+    config.setMaxNumberOfPointsInPage(1);
+    try (EncryptParameter parameter =
+        TestAeadEncryptionProvider.createParameter(
+            new byte[16], new byte[EncryptParameter.FILE_CRYPTO_ID_LENGTH])) {
+      List<IMeasurementSchema> schemas =
+          Arrays.asList(new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN));
+      try (TsFileWriter writer = new TsFileWriter(file, parameter)) {
+        writer.registerAlignedTimeseries(new Path("d1"), schemas);
+        writer.writeRecord(new TSRecord("d1", 1).addTuple(new LongDataPoint("s1", 10L)));
+        writer.writeRecord(new TSRecord("d1", 2));
+        writer.writeRecord(new TSRecord("d1", 3).addTuple(new LongDataPoint("s1", 30L)));
+      }
+
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        Map<String, List<ChunkMetadata>> metadata =
+            reader.readChunkMetadataInDevice(
+                org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        try (Chunk time = reader.readMemChunk(metadata.get("").get(0));
+            Chunk value = reader.readMemChunk(metadata.get("s1").get(0));
+            Chunk plaintextTime = time.decryptToPlaintext();
+            Chunk plaintextValue = value.decryptToPlaintext()) {
+          assertEquals(3, plaintextTime.getHeader().getNumOfPages());
+          assertEquals(3, plaintextValue.getHeader().getNumOfPages());
+          assertEquals(3, readPages(plaintextTime).size());
+          List<Pair<PageHeader, ByteBuffer>> plaintextValuePages = readPages(plaintextValue);
+          assertEquals(3, plaintextValuePages.size());
+          assertTrue(plaintextValuePages.get(0).left.getUncompressedSize() > 0);
+          assertEquals(0, plaintextValuePages.get(1).left.getUncompressedSize());
+          assertTrue(plaintextValuePages.get(2).left.getUncompressedSize() > 0);
+          AlignedChunkReader alignedReader =
+              new AlignedChunkReader(plaintextTime, Arrays.asList(plaintextValue));
+          BatchData firstPage = alignedReader.nextPageData();
+          assertTrue(firstPage.hasCurrent());
+          assertEquals(10L, ((TsPrimitiveType[]) firstPage.currentValue())[0].getLong());
+          assertTrue(alignedReader.hasNextSatisfiedPage());
+          BatchData lastPage = alignedReader.nextPageData();
+          assertTrue(lastPage.hasCurrent());
+          assertEquals(30L, ((TsPrimitiveType[]) lastPage.currentValue())[0].getLong());
+          assertFalse(alignedReader.hasNextSatisfiedPage());
+        }
+      }
+    } finally {
+      config.setMaxNumberOfPointsInPage(previousMaxPointsInPage);
+    }
+  }
+
+  @Test
+  public void testDecryptToPlaintextReadsSubRangeBuffer() throws Exception {
+    try (EncryptParameter parameter =
+            TestAeadEncryptionProvider.createParameter(
+                new byte[16], new byte[EncryptParameter.FILE_CRYPTO_ID_LENGTH]);
+        TsFileWriter writer = new TsFileWriter(file, parameter)) {
+      writer.registerTimeseries(
+          new Path("d1"), new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN));
+      writer.writeRecord(new TSRecord("d1", 1).addTuple(new LongDataPoint("s1", 11L)));
+    }
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath());
+        Chunk source =
+            reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0))) {
+      ByteBuffer sourceData = source.getData().duplicate();
+      int offset = 5;
+      byte[] shifted = new byte[offset + sourceData.remaining()];
+      sourceData.get(shifted, offset, sourceData.remaining());
+      ByteBuffer subRange = ByteBuffer.wrap(shifted, offset, sourceData.remaining());
+      assertTrue(subRange.position() > 0);
+      try (Chunk offsetChunk =
+              new Chunk(
+                  source.getHeader(),
+                  subRange,
+                  null,
+                  source.getChunkStatistic(),
+                  source.getEncryptParam());
+          Chunk plaintext = offsetChunk.decryptToPlaintext()) {
+        assertEquals(11L, new ChunkReader(plaintext).nextPageData().currentValue());
+      }
+    }
+  }
+
+  @Test
+  public void testDecryptToPlaintextRejectsTruncatedPageBody() throws Exception {
+    try (EncryptParameter parameter =
+            TestAeadEncryptionProvider.createParameter(
+                new byte[16], new byte[EncryptParameter.FILE_CRYPTO_ID_LENGTH]);
+        TsFileWriter writer = new TsFileWriter(file, parameter)) {
+      writer.registerTimeseries(
+          new Path("d1"), new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN));
+      writer.writeRecord(new TSRecord("d1", 1).addTuple(new LongDataPoint("s1", 11L)));
+    }
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+      ChunkMetadata metadata = reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0);
+      try (Chunk source = reader.readMemChunk(metadata)) {
+        ByteBuffer data = source.getData();
+        data.limit(data.limit() - 1);
+        assertThrows(IOException.class, () -> source.decryptToPlaintext());
+      }
+    }
+  }
+
+  @Test
+  public void testLegacyDecryptToPlaintextRejectsTruncatedPageBody() throws Exception {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
+    byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
+    try (EncryptParameter first = new EncryptParameter(LegacyEncryptor.class.getName(), key);
+        EncryptParameter second = EncryptUtils.getEncryptParameter(first)) {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file, first)) {
+        writer.startChunkGroup(
+            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema, second);
+        chunkWriter.write(1L, 11L);
+        chunkWriter.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath(), first);
+          Chunk source =
+              reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0))) {
+        ByteBuffer data = source.getData();
+        data.limit(data.limit() - 1);
+        assertThrows(IOException.class, () -> source.decryptToPlaintext());
       }
     }
   }
@@ -733,16 +964,17 @@ public class TDEPageAeadTsFileTest {
         Chunk source =
             reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0));
         long sourceChunkOrdinal = source.getHeader().getChunkOrdinal();
-        Chunk rewritten = source.rewrite(TSDataType.DOUBLE);
-        assertNotEquals(sourceChunkOrdinal, rewritten.getHeader().getChunkOrdinal());
-        for (IPageReader page : new ChunkReader(rewritten).loadPageReaderList()) {
-          BatchData data = page.getAllSatisfiedPageData(true);
-          IPointReader points = data.getBatchDataIterator();
-          assertTrue(points.hasNextTimeValuePair());
-          TimeValuePair point = points.nextTimeValuePair();
-          assertEquals(1L, point.getTimestamp());
-          assertEquals(11.0, point.getValue().getDouble(), 0.0);
-          assertFalse(points.hasNextTimeValuePair());
+        try (Chunk rewritten = source.rewrite(TSDataType.DOUBLE)) {
+          assertNotEquals(sourceChunkOrdinal, rewritten.getHeader().getChunkOrdinal());
+          for (IPageReader page : new ChunkReader(rewritten).loadPageReaderList()) {
+            BatchData data = page.getAllSatisfiedPageData(true);
+            IPointReader points = data.getBatchDataIterator();
+            assertTrue(points.hasNextTimeValuePair());
+            TimeValuePair point = points.nextTimeValuePair();
+            assertEquals(1L, point.getTimestamp());
+            assertEquals(11.0, point.getValue().getDouble(), 0.0);
+            assertFalse(points.hasNextTimeValuePair());
+          }
         }
       }
     } finally {
@@ -933,6 +1165,16 @@ public class TDEPageAeadTsFileTest {
     ByteBuffer pageData = chunk.getData().duplicate();
     PageHeader pageHeader = PageHeader.deserializeFrom(pageData, chunk.getChunkStatistic());
     return new Pair<>(pageHeader, ChunkReader.readCompressedPageData(pageHeader, pageData));
+  }
+
+  private static List<Pair<PageHeader, ByteBuffer>> readPages(Chunk chunk) throws IOException {
+    ByteBuffer pageData = chunk.getData().duplicate();
+    List<Pair<PageHeader, ByteBuffer>> pages = new ArrayList<>();
+    while (pageData.hasRemaining()) {
+      PageHeader pageHeader = PageHeader.deserializeFrom(pageData, chunk.getHeader().getDataType());
+      pages.add(new Pair<>(pageHeader, ChunkReader.readCompressedPageData(pageHeader, pageData)));
+    }
+    return pages;
   }
 
   private static Pair<PageHeader, ByteBuffer> createCompressedPlaintextPage(

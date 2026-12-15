@@ -68,6 +68,26 @@ public class PageBodyEncoderTest {
   }
 
   @Test
+  public void testEncryptPageBodyForUnencryptedTargetKeepsInputPosition() {
+    EncryptParameter[] targets =
+        new EncryptParameter[] {
+          null,
+          new EncryptParameter("UNENCRYPTED", null),
+          new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null)
+        };
+    for (EncryptParameter target : targets) {
+      ByteBuffer input = slicedInput();
+      ByteBuffer encoded =
+          PageBodyEncoder.encryptPageBody(input, input.remaining(), target, 0, -1);
+      assertEquals(2, input.position());
+      assertEquals(input.remaining(), encoded.remaining());
+      assertArrayEquals(remainingBytes(input), remainingBytes(encoded));
+      encoded.position(encoded.limit());
+      assertEquals(2, input.position());
+    }
+  }
+
+  @Test
   public void testCompressedBodyUsesOnlySliceAndValidOutputBytes() throws Exception {
     for (CompressionType compression :
         new CompressionType[] {CompressionType.GZIP, CompressionType.LZ4}) {

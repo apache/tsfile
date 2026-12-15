@@ -61,6 +61,9 @@ public final class PageBodyEncoder {
           compressor.compress(pageData.array(), inputOffset, uncompressedSize, plaintext);
     }
 
+    if (isUnencrypted(encryptParameter)) {
+      return ByteBuffer.wrap(plaintext, plaintextOffset, compressedSize);
+    }
     return encryptPageBody(
         plaintext,
         plaintextOffset,
@@ -73,10 +76,10 @@ public final class PageBodyEncoder {
   }
 
   /**
-   * Encrypts a compressed plaintext page body for the target encryption context. Returns the input
-   * unchanged when the target is unencrypted. Page-AEAD targets authenticate the page using the
-   * supplied page index and chunk ordinal; legacy encrypted targets use the target encryptor
-   * directly without recompressing the body.
+   * Encrypts a compressed plaintext page body for the target encryption context. Returns a
+   * duplicate of the input, leaving the input position unchanged, when the target is unencrypted.
+   * Page-AEAD targets authenticate the page using the supplied page index and chunk ordinal; legacy
+   * encrypted targets use the target encryptor directly without recompressing the body.
    */
   public static ByteBuffer encryptPageBody(
       ByteBuffer compressedPlaintextPageBody,
@@ -84,10 +87,13 @@ public final class PageBodyEncoder {
       EncryptParameter targetEncryptParameter,
       int targetPageIndex,
       long targetChunkOrdinal) {
+    if (isUnencrypted(targetEncryptParameter)) {
+      return compressedPlaintextPageBody.duplicate();
+    }
     IEncryptor encryptor = IEncryptor.getEncryptor(targetEncryptParameter);
-    if ((targetEncryptParameter == null || !targetEncryptParameter.isTdePageAead())
+    if (!targetEncryptParameter.isTdePageAead()
         && encryptor.getEncryptionType() == EncryptionType.UNENCRYPTED) {
-      return compressedPlaintextPageBody;
+      return compressedPlaintextPageBody.duplicate();
     }
 
     int compressedPlaintextSize = compressedPlaintextPageBody.remaining();
@@ -110,6 +116,19 @@ public final class PageBodyEncoder {
         encryptor,
         targetPageIndex,
         targetChunkOrdinal);
+  }
+
+  private static boolean isUnencrypted(EncryptParameter parameter) {
+    if (parameter == null) {
+      return true;
+    }
+    if (parameter.isTdePageAead()) {
+      return false;
+    }
+    String type = parameter.getType();
+    return type == null
+        || "UNENCRYPTED".equals(type)
+        || "org.apache.tsfile.encrypt.UNENCRYPTED".equals(type);
   }
 
   private static ByteBuffer encryptPageBody(

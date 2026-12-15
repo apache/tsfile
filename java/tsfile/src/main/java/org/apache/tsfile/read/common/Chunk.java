@@ -250,13 +250,24 @@ public class Chunk implements AutoCloseable {
   }
 
   /**
-   * Rewrites an aligned value chunk. The receiver and {@code timeChunk} must both be encrypted or
-   * both be unencrypted; mixed encryption states are not supported. When {@code
-   * encryptRewrittenChunk} is false, the returned chunk contains unencrypted compressed pages
-   * suitable for compaction handoff. The source page count is preserved. The receiver chunk is
-   * consumed and closed when a new chunk is returned. The {@code timeChunk} argument is read-only
-   * and remains owned by the caller; it must stay alive while the returned value chunk is used. The
-   * receiver remains owned by the caller only when this method returns it unchanged.
+   * Rewrites an aligned value chunk. The receiver and {@code timeChunk} must use a compatible
+   * encryption context: both plaintext, or both encrypted with the same Page-AEAD file context or
+   * the same legacy encryption algorithm and key. The underlying aligned reader decrypts time and
+   * value pages with the time chunk's encryption parameter, so mixed Page-AEAD/legacy encryption,
+   * Page-AEAD chunks with different file contexts, and legacy-encrypted chunks with different
+   * algorithms or keys are not supported. This method does not perform additional defensive
+   * validation for these unsupported contexts; callers must ensure compatibility.
+   *
+   * <p>When no type conversion is required, this method does not invoke an aligned reader and
+   * returns the receiver unchanged, or decrypts it independently when {@code
+   * encryptRewrittenChunk} is false.
+   *
+   * <p>When {@code encryptRewrittenChunk} is false, the returned chunk contains unencrypted
+   * compressed pages suitable for compaction handoff. The source page count is preserved. The
+   * receiver chunk is consumed and closed when a new chunk is returned. The {@code timeChunk}
+   * argument is read-only and remains owned by the caller; it must stay alive while the returned
+   * value chunk is used. The receiver remains owned by the caller only when this method returns it
+   * unchanged.
    */
   public Chunk rewrite(TSDataType newType, Chunk timeChunk, boolean encryptRewrittenChunk)
       throws IOException {
@@ -445,10 +456,17 @@ public class Chunk implements AutoCloseable {
   private Chunk decryptChunkToPlaintext() throws IOException {
     boolean singlePageChunk =
         ((byte) (chunkHeader.getChunkType() & 0x3F)) == MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER;
-    // Rebuild the original page layout directly; decryption does not change the schema or encoding.
-    PublicBAOS plaintextChunkData = new PublicBAOS();
+    boolean pageAead = encryptParam.isTdePageAead();
     ByteBuffer source = chunkData.duplicate();
-    source.position(0);
+    // Rebuild the original page layout directly; decryption does not change the schema or encoding.
+    // Page-AEAD page bodies expose their plaintext size before decryption, so the exact output size
+    // can be computed and the backing array reused. Legacy decryptors cannot report the plaintext
+    // size in advance, so only pre-size from the source to reduce growth copies.
+    PublicBAOS plaintextChunkData =
+        pageAead
+            ? new PublicBAOS(computePageAeadPlaintextChunkSize(source.duplicate(), singlePageChunk))
+            : new PublicBAOS(source.remaining());
+    IDecryptor decryptor = IDecryptor.getDecryptor(encryptParam);
     int pageIndex = 0;
     while (source.hasRemaining()) {
       PageHeader pageHeader =
@@ -459,7 +477,13 @@ public class Chunk implements AutoCloseable {
         ReadWriteForEncodingUtils.writeUnsignedVarInt(0, plaintextChunkData);
       } else {
         byte[] plaintextPageBody =
-            decryptPageBody(source, pageHeader, pageHeader.getCompressedSize(), pageIndex);
+            decryptPageBody(
+                source,
+                pageHeader,
+                pageHeader.getCompressedSize(),
+                pageIndex,
+                pageAead,
+                decryptor);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(
             pageHeader.getUncompressedSize(), plaintextChunkData);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(plaintextPageBody.length, plaintextChunkData);
@@ -471,7 +495,11 @@ public class Chunk implements AutoCloseable {
       }
       pageIndex++;
     }
-    ByteBuffer newChunkData = ByteBuffer.wrap(plaintextChunkData.toByteArray());
+    byte[] plaintextBytes = plaintextChunkData.getBuf();
+    if (plaintextBytes.length != plaintextChunkData.size()) {
+      plaintextBytes = plaintextChunkData.toByteArray();
+    }
+    ByteBuffer newChunkData = ByteBuffer.wrap(plaintextBytes);
     ChunkHeader newChunkHeader =
         new ChunkHeader(
             chunkHeader.getChunkType(),
@@ -481,12 +509,53 @@ public class Chunk implements AutoCloseable {
             chunkHeader.getCompressionType(),
             chunkHeader.getEncodingType(),
             -1L);
+    newChunkHeader.increasePageNums(pageIndex);
     return new Chunk(
         newChunkHeader,
         newChunkData,
         deleteIntervalList,
         chunkStatistic,
         getRewrittenEncryptParameter(false));
+  }
+
+  /**
+   * Computes the exact plaintext chunk size for a Page-AEAD chunk without decrypting any page. The
+   * output keeps the source layout, but each encrypted page body is replaced by its plaintext form.
+   * The supplied buffer is consumed.
+   */
+  private int computePageAeadPlaintextChunkSize(ByteBuffer source, boolean singlePageChunk)
+      throws IOException {
+    int totalSize = 0;
+    while (source.hasRemaining()) {
+      PageHeader pageHeader =
+          singlePageChunk
+              ? PageHeader.deserializeFrom(source, chunkStatistic)
+              : PageHeader.deserializeFrom(source, chunkHeader.getDataType());
+      if (pageHeader.getUncompressedSize() == 0) {
+        totalSize += ReadWriteForEncodingUtils.uVarIntSize(0);
+      } else {
+        int pageBodySize = pageHeader.getCompressedSize();
+        checkPageBodySize(pageBodySize, source.remaining());
+        ByteBuffer encryptedPageBody = source.slice();
+        encryptedPageBody.limit(pageBodySize);
+        int plaintextSize = encryptParam.getPagePlaintextSize(encryptedPageBody);
+        totalSize += ReadWriteForEncodingUtils.uVarIntSize(pageHeader.getUncompressedSize());
+        totalSize += ReadWriteForEncodingUtils.uVarIntSize(plaintextSize);
+        if (!singlePageChunk) {
+          totalSize += pageHeader.getStatistics().getSerializedSize();
+        }
+        totalSize += plaintextSize;
+        source.position(source.position() + pageBodySize);
+      }
+    }
+    return totalSize;
+  }
+
+  private static void checkPageBodySize(int pageBodySize, int remaining) throws IOException {
+    if (pageBodySize < 0 || pageBodySize > remaining) {
+      throw new IOException(
+          Messages.format("error.read.chunk_incomplete_page_body", pageBodySize, remaining));
+    }
   }
 
   private static boolean isEncrypted(EncryptParameter parameter) {
@@ -509,10 +578,14 @@ public class Chunk implements AutoCloseable {
   }
 
   private byte[] decryptPageBody(
-      ByteBuffer source, PageHeader pageHeader, int pageBodySize, int pageIndex)
+      ByteBuffer source,
+      PageHeader pageHeader,
+      int pageBodySize,
+      int pageIndex,
+      boolean pageAead,
+      IDecryptor decryptor)
       throws IOException {
-    IDecryptor decryptor = IDecryptor.getDecryptor(encryptParam);
-    boolean pageAead = encryptParam.isTdePageAead();
+    checkPageBodySize(pageBodySize, source.remaining());
     PageCryptoContext pageCryptoContext =
         pageAead
             ? PageCryptoContext.forDecryption(
