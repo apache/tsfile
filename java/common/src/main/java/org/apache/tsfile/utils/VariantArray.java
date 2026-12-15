@@ -1019,9 +1019,7 @@ public class VariantArray {
     return (int) newCapacity;
   }
 
-  /**
-   * Marks positions {@code [start, end)} as having no value.
-   */
+  /** Marks positions {@code [start, end)} as having no value. */
   public void setNull(int start, int end) {
     for (int i = start; i < end; i++) {
       types[i] = UNSET_TYPE;

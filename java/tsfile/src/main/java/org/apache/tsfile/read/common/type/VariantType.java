@@ -19,16 +19,25 @@
 
 package org.apache.tsfile.read.common.type;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.block.column.ColumnBuilderStatus;
 import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
+import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.utils.TsPrimitiveType.TsBinary;
+import org.apache.tsfile.utils.TsPrimitiveType.TsBoolean;
+import org.apache.tsfile.utils.TsPrimitiveType.TsDouble;
+import org.apache.tsfile.utils.TsPrimitiveType.TsFloat;
+import org.apache.tsfile.utils.TsPrimitiveType.TsInt;
+import org.apache.tsfile.utils.TsPrimitiveType.TsLong;
 import org.apache.tsfile.utils.VariantArray;
 
 import java.io.DataInputStream;
@@ -47,7 +56,112 @@ public class VariantType extends AbstractType {
 
   @Override
   public TsPrimitiveType deserialize(ByteBuffer buffer) {
-    return new TsBinary(ReadWriteIOUtils.readBinary(buffer));
+    TSDataType type = TSDataType.deserialize(buffer.get());
+    return switch (type) {
+      case BOOLEAN -> new TsBoolean(ReadWriteIOUtils.readBoolean(buffer));
+      case INT32 -> new TsInt(ReadWriteIOUtils.readInt(buffer));
+      case DATE -> new TsInt(ReadWriteIOUtils.readInt(buffer), TSDataType.DATE);
+      case INT64 -> new TsLong(ReadWriteIOUtils.readLong(buffer));
+      case TIMESTAMP -> new TsLong(ReadWriteIOUtils.readLong(buffer), TSDataType.TIMESTAMP);
+      case FLOAT -> new TsFloat(ReadWriteIOUtils.readFloat(buffer));
+      case DOUBLE -> new TsDouble(ReadWriteIOUtils.readDouble(buffer));
+      case TEXT -> new TsBinary(ReadWriteIOUtils.readBinary(buffer), TSDataType.TEXT);
+      case STRING -> new TsBinary(ReadWriteIOUtils.readBinary(buffer), TSDataType.STRING);
+      case BLOB -> new TsBinary(ReadWriteIOUtils.readBinary(buffer), TSDataType.BLOB);
+      default -> throw unsupportedType(type);
+    };
+  }
+
+  @Override
+  public int serialize(TsPrimitiveType value, DataOutputStream stream) throws IOException {
+    TSDataType type = value.getDataType();
+    stream.writeByte(type.getType());
+    switch (type) {
+      case BOOLEAN -> stream.writeBoolean(value.getBoolean());
+      case INT32, DATE -> stream.writeInt(value.getInt());
+      case INT64, TIMESTAMP -> stream.writeLong(value.getLong());
+      case FLOAT -> stream.writeFloat(value.getFloat());
+      case DOUBLE -> stream.writeDouble(value.getDouble());
+      case TEXT, STRING, BLOB -> {
+        Binary binary = value.getBinary();
+        stream.writeInt(binary.getLength());
+        stream.write(binary.getValues());
+      }
+      default -> throw unsupportedType(type);
+    }
+    return calcTypeSize(value);
+  }
+
+  @Override
+  public void toBytes(TsPrimitiveType value, byte[] valueBytes, int offset) {
+    TSDataType type = value.getDataType();
+    valueBytes[offset] = type.getType();
+    int payloadOffset = offset + Byte.BYTES;
+    switch (type) {
+      case BOOLEAN -> BytesUtils.boolToBytes(value.getBoolean(), valueBytes, payloadOffset);
+      case INT32, DATE -> BytesUtils.intToBytes(value.getInt(), valueBytes, payloadOffset);
+      case INT64, TIMESTAMP -> BytesUtils.longToBytes(value.getLong(), valueBytes, payloadOffset);
+      case FLOAT -> BytesUtils.floatToBytes(value.getFloat(), valueBytes, payloadOffset);
+      case DOUBLE -> BytesUtils.doubleToBytes(value.getDouble(), valueBytes, payloadOffset);
+      case TEXT, STRING, BLOB -> binaryToBytes(value, valueBytes, payloadOffset);
+      default -> throw unsupportedType(type);
+    }
+  }
+
+  @Override
+  public int calcTypeSize(TsPrimitiveType value) {
+    return Byte.BYTES + payloadSize(value);
+  }
+
+  @Override
+  public int calcTypeSize(Object value) {
+    return calcTypeSize((TsPrimitiveType) value);
+  }
+
+  private static int payloadSize(TsPrimitiveType value) {
+    return switch (value.getDataType()) {
+      case BOOLEAN -> Byte.BYTES;
+      case INT32, DATE, FLOAT -> Integer.BYTES;
+      case INT64, TIMESTAMP, DOUBLE -> Long.BYTES;
+      case TEXT, STRING, BLOB -> Integer.BYTES + value.getBinary().getLength();
+      default -> throw unsupportedType(value.getDataType());
+    };
+  }
+
+  private static UnsupportedOperationException unsupportedType(TSDataType type) {
+    return new UnsupportedOperationException(
+        Messages.format("error.read.col_variant_unsupported_type", type));
+  }
+
+  @Override
+  public TsPrimitiveType getTsPrimitiveType() {
+    return new TsBinary();
+  }
+
+  @Override
+  public TsPrimitiveType getTsPrimitiveType(Object value) {
+    return (TsPrimitiveType) value;
+  }
+
+  @Override
+  public void write(ColumnBuilder builder, TsPrimitiveType value) {
+    builder.writeTsPrimitiveType(value);
+  }
+
+  @Override
+  public void write(ColumnBuilder builder, byte[] bytes, int offset) {
+    builder.writeTsPrimitiveType(
+        deserialize(ByteBuffer.wrap(bytes, offset, bytes.length - offset)));
+  }
+
+  @Override
+  public void write(ColumnBuilder builder, Column column, int index) {
+    builder.write(column, index);
+  }
+
+  @Override
+  public void write(TsPrimitiveType from, Object toArray, int index) {
+    ((VariantArray) toArray).setValue(index, from);
   }
 
   @Override
