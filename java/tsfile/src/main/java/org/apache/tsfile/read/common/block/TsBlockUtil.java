@@ -114,9 +114,7 @@ public class TsBlockUtil {
           if (unFilteredBlock.getValueColumns()[i].isNull(rowIndex)) {
             builder.getColumnBuilder(i).appendNull();
           } else {
-            builder
-                .getColumnBuilder(i)
-                .writeObject(unFilteredBlock.getValueColumns()[i].getObject(rowIndex));
+            builder.getColumnBuilder(i).write(unFilteredBlock.getValueColumns()[i], rowIndex);
           }
         }
       }

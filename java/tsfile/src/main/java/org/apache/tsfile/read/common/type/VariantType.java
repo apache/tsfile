@@ -27,6 +27,8 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
 import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.BytesUtils;
@@ -53,6 +55,36 @@ public class VariantType extends AbstractType {
   public static final VariantType VARIANT = new VariantType();
 
   private VariantType() {}
+
+  @Override
+  public boolean getBoolean(Column c, int position) {
+    return c.getBoolean(position);
+  }
+
+  @Override
+  public int getInt(Column c, int position) {
+    return c.getInt(position);
+  }
+
+  @Override
+  public long getLong(Column c, int position) {
+    return c.getLong(position);
+  }
+
+  @Override
+  public float getFloat(Column c, int position) {
+    return c.getFloat(position);
+  }
+
+  @Override
+  public double getDouble(Column c, int position) {
+    return c.getDouble(position);
+  }
+
+  @Override
+  public Binary getBinary(Column c, int position) {
+    return c.getBinary(position);
+  }
 
   @Override
   public TsPrimitiveType deserialize(ByteBuffer buffer) {
@@ -165,6 +197,67 @@ public class VariantType extends AbstractType {
   }
 
   @Override
+  public void writeBoolean(ColumnBuilder builder, boolean value) {
+    builder.writeBoolean(value);
+  }
+
+  @Override
+  public void writeInt(ColumnBuilder builder, int value) {
+    builder.writeInt(value);
+  }
+
+  @Override
+  public void writeLong(ColumnBuilder builder, long value) {
+    builder.writeLong(value);
+  }
+
+  @Override
+  public void writeFloat(ColumnBuilder builder, float value) {
+    builder.writeFloat(value);
+  }
+
+  @Override
+  public void writeDouble(ColumnBuilder builder, double value) {
+    builder.writeDouble(value);
+  }
+
+  @Override
+  public void writeBinary(ColumnBuilder builder, Binary value) {
+    builder.writeBinary(value);
+  }
+
+  @Override
+  public void setTo(TsPrimitiveType from, Column to, int index) {
+    ((VariantColumn) to).setValue(index, from);
+  }
+
+  @Override
+  public void setTo(Object value, Column to, int startIndex, int endIndex) {
+    VariantColumn column = (VariantColumn) to;
+    TsPrimitiveType primitive = (TsPrimitiveType) value;
+    for (int i = startIndex; i < endIndex; i++) {
+      column.setValue(i, primitive);
+    }
+  }
+
+  @Override
+  public void setTo(Column from, int fromIndex, Column to, int toIndex) {
+    ((VariantColumn) to).setValue(toIndex, from, fromIndex);
+  }
+
+  @Override
+  public void setTo(Column from, int fromIndex, Object toArray, int toIndex) {
+    VariantArray array = (VariantArray) toArray;
+    if (from.isNull(fromIndex)) {
+      array.setNull(toIndex, toIndex + 1);
+    } else if (from instanceof VariantColumn variant) {
+      variant.copyValueTo(fromIndex, array, toIndex);
+    } else {
+      array.setValue(toIndex, from.getTsPrimitiveType(fromIndex));
+    }
+  }
+
+  @Override
   public ColumnBuilder createColumnBuilder(int expectedEntries) {
     return new VariantColumnBuilder(null, expectedEntries);
   }
@@ -173,6 +266,23 @@ public class VariantType extends AbstractType {
   public ColumnBuilder createColumnBuilder(
       ColumnBuilderStatus columnBuilderStatus, int expectedEntries) {
     return new VariantColumnBuilder(columnBuilderStatus, expectedEntries);
+  }
+
+  @Override
+  public Column createColumnWithMaxPosition(int positionCount) {
+    VariantArray array = new VariantArray(positionCount);
+    array.setNull(0, positionCount);
+    return new VariantColumn(array, positionCount);
+  }
+
+  @Override
+  public Column createColumnWithZeroPosition(int positionCount) {
+    return new VariantColumn(new VariantArray(positionCount), 0);
+  }
+
+  @Override
+  public Column createNullColumn(int positionCount) {
+    return new RunLengthEncodedColumn(VariantColumnBuilder.NULL_VALUE_BLOCK, positionCount);
   }
 
   @Override
@@ -187,12 +297,12 @@ public class VariantType extends AbstractType {
 
   @Override
   public boolean isComparable() {
-    return true;
+    return false;
   }
 
   @Override
   public boolean isOrderable() {
-    return true;
+    return false;
   }
 
   @Override
@@ -236,7 +346,18 @@ public class VariantType extends AbstractType {
 
   @Override
   public void copyArrayElement(Object source, int sourceIndex, Object target, int targetIndex) {
-    ((VariantArray) target).setValue(targetIndex, getValueAsTsPrimitiveType(source, sourceIndex));
+    ((VariantArray) target).setValue(targetIndex, (VariantArray) source, sourceIndex);
+  }
+
+  @Override
+  public void copyArrayRange(
+      Object source, int sourceOffset, Object target, int targetOffset, int length) {
+    ((VariantArray) target).setValues(targetOffset, (VariantArray) source, sourceOffset, length);
+  }
+
+  @Override
+  public void resetArray(Object array) {
+    ((VariantArray) array).reset();
   }
 
   @Override

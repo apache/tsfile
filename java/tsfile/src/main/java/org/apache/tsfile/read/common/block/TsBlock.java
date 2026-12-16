@@ -26,6 +26,7 @@ import org.apache.tsfile.read.TimeValuePair;
 import org.apache.tsfile.read.common.IBatchDataIterator;
 import org.apache.tsfile.read.common.block.column.ColumnFactory;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.reader.IPointReader;
 import org.apache.tsfile.utils.RamUsageEstimator;
@@ -559,13 +560,17 @@ public class TsBlock {
 
   public void updateWithoutTimeColumn(int updateIdx, TsBlock sourceTsBlock, int sourceIndex) {
     for (int i = 0; i < getValueColumnCount(); i++) {
-      if (sourceTsBlock.getValueColumns()[i].isNull(sourceIndex)) {
-        valueColumns[i].isNull()[updateIdx] = true;
+      Column target = valueColumns[i];
+      Column source = sourceTsBlock.getValueColumns()[i];
+      if (source.isNull(sourceIndex)) {
+        target.setNull(updateIdx, updateIdx + 1);
         continue;
       }
-      valueColumns[i].isNull()[updateIdx] = false;
-      Type.fromTsDataType(valueColumns[i].getDataType())
-          .setTo(sourceTsBlock.getValueColumns()[i], sourceIndex, valueColumns[i], updateIdx);
+      if (!(target instanceof VariantColumn)) {
+        // VariantColumn tracks nullness itself and clears it when a value is written.
+        target.isNull()[updateIdx] = false;
+      }
+      Type.fromTsDataType(target.getDataType()).setTo(source, sourceIndex, target, updateIdx);
     }
   }
 

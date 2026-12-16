@@ -125,7 +125,7 @@ public enum TSDataType {
       (byte) 13,
       8,
       false,
-      true,
+      false,
       TSDataType::unsupportedSingleValueCast,
       TSDataType::unsupportedArrayCast);
 
@@ -579,7 +579,7 @@ public enum TSDataType {
   }
 
   public boolean isBinary() {
-    return this == TEXT || this == STRING || this == BLOB || this == OBJECT || this == VARIANT;
+    return this == TEXT || this == STRING || this == BLOB || this == OBJECT;
   }
 
   public boolean isTextStringOrBlob() {

@@ -39,19 +39,48 @@ public class VariantColumn implements Column {
 
   private static final int INSTANCE_SIZE =
       (int) RamUsageEstimator.shallowSizeOfInstance(VariantColumn.class);
+  public static final int SHALLOW_SIZE_IN_BYTES_PER_POSITION = Byte.BYTES + Integer.BYTES;
 
   private final VariantArray array;
   private final int arrayOffset;
   private int positionCount;
+  // A view reuses the measured value bytes of the column they were measured on.
+  private final long measuredValueSizeInBytes;
+  private final int measuredPositionCount;
 
   public VariantColumn(VariantArray array, int positionCount) {
-    this(array, 0, positionCount);
+    this(array, 0, positionCount, null);
   }
 
-  private VariantColumn(VariantArray array, int arrayOffset, int positionCount) {
-    this.positionCount = positionCount;
+  private VariantColumn(
+      VariantArray array, int arrayOffset, int positionCount, VariantColumn parent) {
+    if (array == null) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_array_null"));
+    }
+    if (arrayOffset < 0) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_array_offset_negative"));
+    }
+    if (positionCount < 0) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
+    }
+    if (array.getPositionCount() - arrayOffset < positionCount) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_values_length_lt_position"));
+    }
     this.array = array;
     this.arrayOffset = arrayOffset;
+    this.positionCount = positionCount;
+    if (parent == null) {
+      int end = arrayOffset + positionCount;
+      measuredPositionCount = positionCount;
+      long valueSize = 0;
+      for (int i = arrayOffset; i < end; i++) {
+        valueSize += array.getValueSizeInBytes(i);
+      }
+      measuredValueSizeInBytes = valueSize;
+    } else {
+      measuredPositionCount = parent.measuredPositionCount;
+      measuredValueSizeInBytes = parent.measuredValueSizeInBytes;
+    }
   }
 
   @Override
@@ -78,8 +107,8 @@ public class VariantColumn implements Column {
     return arrayOffset + position;
   }
 
-  /** Returns the actual type of the value at {@code position}. */
-  TSDataType typeOf(int position) {
+  /** Returns the actual type of the value at {@code position}, or {@code null} if it is null. */
+  public TSDataType getType(int position) {
     return array.getType(arrayIndex(position));
   }
 
@@ -132,7 +161,8 @@ public class VariantColumn implements Column {
       return false;
     }
     if (that instanceof VariantColumn variant) {
-      return array.valuesEqual(arrayOffset + thisPos, variant.array, variant.arrayOffset + thatPos);
+      return array.strictValuesEqual(
+          arrayOffset + thisPos, variant.array, variant.arrayOffset + thatPos);
     }
     TsPrimitiveType thisValue = getTsPrimitiveType(thisPos);
     TsPrimitiveType thatValue = that.getTsPrimitiveType(thatPos);
@@ -141,12 +171,7 @@ public class VariantColumn implements Column {
 
   @Override
   public boolean mayHaveNull() {
-    for (int i = arrayOffset; i < arrayOffset + positionCount; i++) {
-      if (array.isUnset(i)) {
-        return true;
-      }
-    }
-    return false;
+    return array.getNullCount() > 0;
   }
 
   @Override
@@ -169,6 +194,30 @@ public class VariantColumn implements Column {
     array.setNull(arrayOffset + start, arrayOffset + end);
   }
 
+  /** Sets the value at {@code position}; {@code null} marks the position as null. */
+  public void setValue(int position, TsPrimitiveType value) {
+    array.setValue(arrayIndex(position), value);
+  }
+
+  /** Copies the value at {@code sourceIndex} in {@code source} into {@code position}. */
+  public void setValue(int position, Column source, int sourceIndex) {
+    int index = arrayIndex(position);
+    if (source.isNull(sourceIndex)) {
+      array.setNull(index, index + 1);
+      return;
+    }
+    if (source instanceof VariantColumn variant) {
+      array.setValue(index, variant.array, variant.arrayIndex(sourceIndex));
+    } else {
+      array.setValue(index, source.getTsPrimitiveType(sourceIndex));
+    }
+  }
+
+  /** Copies the value at {@code position} into {@code target} at {@code targetIndex}. */
+  public void copyValueTo(int position, VariantArray target, int targetIndex) {
+    target.setValue(targetIndex, array, arrayIndex(position));
+  }
+
   @Override
   public int getPositionCount() {
     return positionCount;
@@ -179,10 +228,22 @@ public class VariantColumn implements Column {
     return INSTANCE_SIZE + array.getRetainedSizeInBytes();
   }
 
+  /** Shared regions estimate their value bytes using the average over the measured positions. */
   @Override
   public long getSizeInBytes() {
-    ColumnUtil.checkValidRegion(array.getPositionCount(), arrayOffset, positionCount);
-    return array.getSizeInBytes(arrayOffset, positionCount);
+    long shallowSize = INSTANCE_SIZE + (long) positionCount * SHALLOW_SIZE_IN_BYTES_PER_POSITION;
+    if (positionCount == 0 || measuredPositionCount == 0) {
+      return shallowSize;
+    }
+    if (positionCount == measuredPositionCount) {
+      return shallowSize + measuredValueSizeInBytes;
+    }
+    // Scale only the values. Dividing first avoids overflowing when the column is large.
+    long bytesPerPosition = measuredValueSizeInBytes / measuredPositionCount;
+    long remainder = measuredValueSizeInBytes % measuredPositionCount;
+    return shallowSize
+        + bytesPerPosition * positionCount
+        + remainder * positionCount / measuredPositionCount;
   }
 
   @Override
@@ -190,7 +251,7 @@ public class VariantColumn implements Column {
     ColumnUtil.checkValidRegion(positionCount, positionOffset, length);
     return length == positionCount
         ? this
-        : new VariantColumn(array, arrayOffset + positionOffset, length);
+        : new VariantColumn(array, arrayOffset + positionOffset, length, this);
   }
 
   @Override
@@ -201,7 +262,7 @@ public class VariantColumn implements Column {
 
   @Override
   public Column subColumn(int fromIndex) {
-    if (fromIndex > positionCount) {
+    if (fromIndex < 0 || fromIndex > positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_from_index_invalid"));
     }
     return getRegion(fromIndex, positionCount - fromIndex);
@@ -209,7 +270,7 @@ public class VariantColumn implements Column {
 
   @Override
   public Column subColumnCopy(int fromIndex) {
-    if (fromIndex > positionCount) {
+    if (fromIndex < 0 || fromIndex > positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_from_index_invalid"));
     }
     return getRegionCopy(fromIndex, positionCount - fromIndex);
@@ -227,28 +288,22 @@ public class VariantColumn implements Column {
 
   private Column selectPositions(int[] positions, int offset, int length, boolean copy) {
     ColumnUtil.checkArrayRange(positions, offset, length);
-    int[] indexes = arrayOffset == 0 ? positions : new int[length];
-    for (int index = 0; index < length; index++) {
-      int absolute = arrayIndex(positions[offset + index]);
-      if (arrayOffset != 0) {
-        indexes[index] = absolute;
-      }
+    for (int i = 0; i < length; i++) {
+      ColumnUtil.checkValidPosition(positions[offset + i], positionCount);
     }
-    int start = arrayOffset == 0 ? offset : 0;
     VariantArray selected =
         copy
-            ? array.copyPositions(indexes, start, length)
-            : array.getPositions(indexes, start, length);
+            ? array.copyPositions(arrayOffset, positions, offset, length)
+            : array.getPositions(arrayOffset, positions, offset, length);
     return new VariantColumn(selected, length);
   }
 
   @Override
   public void reverse() {
-    ColumnUtil.checkValidRegion(array.getPositionCount(), arrayOffset, positionCount);
     array.reverse(arrayOffset, positionCount);
   }
 
-  /** Serializes this column using the columnar format of {@link VariantArray}. */
+  /** Serializes this column to {@code output} using the row format of {@link VariantArray}. */
   public void serialize(DataOutputStream output) throws IOException {
     array.serialize(output, arrayOffset, positionCount);
   }

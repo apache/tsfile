@@ -38,12 +38,21 @@ public class VariantColumnBuilder implements ColumnBuilder {
   private static final int INSTANCE_SIZE =
       (int) RamUsageEstimator.shallowSizeOfInstance(VariantColumnBuilder.class);
 
+  public static final VariantColumn NULL_VALUE_BLOCK = createNullValueBlock();
+
   private final ColumnBuilderStatus columnBuilderStatus;
   private final VariantArray array;
+  private boolean hasNonNullValue;
 
   public VariantColumnBuilder(ColumnBuilderStatus columnBuilderStatus, int expectedEntries) {
     this.columnBuilderStatus = columnBuilderStatus;
     this.array = new VariantArray(max(expectedEntries, 1));
+  }
+
+  private static VariantColumn createNullValueBlock() {
+    VariantArray array = new VariantArray(1);
+    array.appendNull();
+    return new VariantColumn(array, 1);
   }
 
   @Override
@@ -83,20 +92,25 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   @Override
   public ColumnBuilder writeTsPrimitiveType(TsPrimitiveType value) {
-    array.setValue(array.getPositionCount(), value);
-    accountBytes(value.getDataType());
+    if (value == null) {
+      return appendNull();
+    }
+    array.appendTsPrimitiveType(value);
+    hasNonNullValue = true;
+    accountValueBytes(value);
     return this;
   }
 
   @Override
   public ColumnBuilder writeObject(Object value) {
+    if (value == null) {
+      return appendNull();
+    }
     if (value instanceof TsPrimitiveType primitive) {
       return writeTsPrimitiveType(primitive);
     }
     throw new IllegalArgumentException(
-        Messages.format(
-            "error.read.col_variant_expected_primitive",
-            value == null ? "null" : value.getClass().getName()));
+        Messages.format("error.read.col_variant_expected_primitive", value.getClass().getName()));
   }
 
   @Override
@@ -107,13 +121,13 @@ public class VariantColumnBuilder implements ColumnBuilder {
     if (!(column instanceof VariantColumn variant)) {
       return writeTsPrimitiveType(column.getTsPrimitiveType(index));
     }
-    TSDataType type = variant.typeOf(index);
+    TSDataType type = variant.getType(index);
     return switch (type) {
-      case BOOLEAN -> writeBoolean(variant.getBoolean(index));
+      case BOOLEAN -> writeBoolean(type, variant.getBoolean(index));
       case INT32, DATE -> writeInt(type, variant.getInt(index));
       case INT64, TIMESTAMP -> writeLong(type, variant.getLong(index));
-      case FLOAT -> writeFloat(variant.getFloat(index));
-      case DOUBLE -> writeDouble(variant.getDouble(index));
+      case FLOAT -> writeFloat(type, variant.getFloat(index));
+      case DOUBLE -> writeDouble(type, variant.getDouble(index));
       case TEXT, STRING, BLOB -> writeBinary(type, variant.getBinary(index));
       default ->
           throw new UnsupportedOperationException(
@@ -123,16 +137,20 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   @Override
   public ColumnBuilder appendNull() {
-    array.setNull(array.getPositionCount());
+    array.appendNull();
     if (columnBuilderStatus != null) {
-      columnBuilderStatus.addBytes(Byte.BYTES + Integer.BYTES);
+      columnBuilderStatus.addBytes(VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION);
     }
     return this;
   }
 
   @Override
   public Column build() {
-    return new VariantColumn(array, array.getPositionCount());
+    int positionCount = array.getPositionCount();
+    if (!hasNonNullValue) {
+      return new RunLengthEncodedColumn(NULL_VALUE_BLOCK, positionCount);
+    }
+    return new VariantColumn(array, positionCount);
   }
 
   @Override
@@ -153,57 +171,87 @@ public class VariantColumnBuilder implements ColumnBuilder {
         columnBuilderStatus, calculateBlockResetSize(array.getPositionCount()));
   }
 
-  ColumnBuilder writeBoolean(TSDataType type, boolean value) {
+  /** Writes a BOOLEAN value. */
+  public ColumnBuilder writeBoolean(TSDataType type, boolean value) {
     if (type != TSDataType.BOOLEAN) {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "boolean", type));
     }
     array.appendBoolean(value);
+    hasNonNullValue = true;
     accountBytes(type);
     return this;
   }
 
-  ColumnBuilder writeInt(TSDataType type, int value) {
+  /** Writes an INT32 or DATE value. */
+  public ColumnBuilder writeInt(TSDataType type, int value) {
     array.appendInt(type, value);
+    hasNonNullValue = true;
     accountBytes(type);
     return this;
   }
 
-  ColumnBuilder writeLong(TSDataType type, long value) {
+  /** Writes an INT64 or TIMESTAMP value. */
+  public ColumnBuilder writeLong(TSDataType type, long value) {
     array.appendLong(type, value);
+    hasNonNullValue = true;
     accountBytes(type);
     return this;
   }
 
-  ColumnBuilder writeFloat(TSDataType type, float value) {
+  /** Writes a FLOAT value. */
+  public ColumnBuilder writeFloat(TSDataType type, float value) {
     if (type != TSDataType.FLOAT) {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "float", type));
     }
     array.appendFloat(value);
+    hasNonNullValue = true;
     accountBytes(type);
     return this;
   }
 
-  ColumnBuilder writeDouble(TSDataType type, double value) {
+  /** Writes a DOUBLE value. */
+  public ColumnBuilder writeDouble(TSDataType type, double value) {
     if (type != TSDataType.DOUBLE) {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "double", type));
     }
     array.appendDouble(value);
+    hasNonNullValue = true;
     accountBytes(type);
     return this;
   }
 
-  ColumnBuilder writeBinary(TSDataType type, Binary value) {
+  /** Writes a TEXT, STRING or BLOB value. */
+  public ColumnBuilder writeBinary(TSDataType type, Binary value) {
     array.appendBinary(type, value);
-    accountBytes(type);
+    hasNonNullValue = true;
+    if (columnBuilderStatus != null) {
+      columnBuilderStatus.addBytes(
+          VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION + (int) value.ramBytesUsed());
+    }
     return this;
+  }
+
+  private void accountValueBytes(TsPrimitiveType value) {
+    if (columnBuilderStatus == null) {
+      return;
+    }
+    TSDataType type = value.getDataType();
+    if (type.isTextStringOrBlob()) {
+      columnBuilderStatus.addBytes(
+          VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION
+              + (int) value.getBinary().ramBytesUsed());
+    } else {
+      accountBytes(type);
+    }
   }
 
   private void accountBytes(TSDataType type) {
     if (columnBuilderStatus != null) {
-      columnBuilderStatus.addBytes(Byte.BYTES + Integer.BYTES + valueSizeOf(type));
+      columnBuilderStatus.addBytes(
+          VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION + valueSizeOf(type));
     }
   }
 

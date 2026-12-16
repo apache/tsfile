@@ -38,6 +38,9 @@ public class VariantArray {
   private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
   private static final int DEFAULT_CAPACITY = 16;
   private static final byte UNSET_TYPE = (byte) -1;
+  private static final int ROW_NEW = 0;
+  private static final int ROW_UNSET = 1;
+  private static final int ROW_VALUE = 2;
 
   private int positionCount;
   private byte[] types;
@@ -54,6 +57,21 @@ public class VariantArray {
   private int floatCount;
   private int doubleCount;
   private int binaryCount;
+  private int[] freeBooleanSlots = new int[0];
+  private int freeBooleanCount;
+  private int[] freeIntSlots = new int[0];
+  private int freeIntCount;
+  private int[] freeLongSlots = new int[0];
+  private int freeLongCount;
+  private int[] freeFloatSlots = new int[0];
+  private int freeFloatCount;
+  private int[] freeDoubleSlots = new int[0];
+  private int freeDoubleCount;
+  private int[] freeBinarySlots = new int[0];
+  private int freeBinaryCount;
+  private int nullCount;
+  private long binaryPayloadBytes;
+  private boolean shared;
   private long retainedSizeInBytes;
 
   public VariantArray(int capacity) {
@@ -90,12 +108,7 @@ public class VariantArray {
       int floatCount,
       int doubleCount,
       int binaryCount) {
-    if (positionCount < 0) {
-      throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
-    }
-    if (types.length < positionCount || offsets.length < positionCount) {
-      throw new IllegalArgumentException(Messages.get("error.read.col_values_length_lt_position"));
-    }
+    validateLayout(positionCount, types, offsets);
     this.positionCount = positionCount;
     this.types = types;
     this.offsets = offsets;
@@ -111,44 +124,92 @@ public class VariantArray {
     this.floatCount = floatCount;
     this.doubleCount = doubleCount;
     this.binaryCount = binaryCount;
+    int nulls = 0;
+    for (int i = 0; i < positionCount; i++) {
+      if (types[i] == UNSET_TYPE) {
+        nulls++;
+      }
+    }
+    this.nullCount = nulls;
+    long payload = 0;
+    for (int i = 0; i < binaryCount; i++) {
+      Binary value = binaryValues[i];
+      if (value != null) {
+        payload += value.ramBytesUsed();
+      }
+    }
+    this.binaryPayloadBytes = payload;
     updateRetainedSize();
   }
 
-  /** Creates a view over the shared arrays of {@code valuesSource}. */
+  /** Creates a view over the shared value arrays of {@code valuesSource}. */
   private VariantArray(int positionCount, byte[] types, int[] offsets, VariantArray valuesSource) {
-    this(
-        positionCount,
-        types,
-        offsets,
-        valuesSource.booleanValues,
-        valuesSource.intValues,
-        valuesSource.longValues,
-        valuesSource.floatValues,
-        valuesSource.doubleValues,
-        valuesSource.binaryValues,
-        valuesSource.booleanCount,
-        valuesSource.intCount,
-        valuesSource.longCount,
-        valuesSource.floatCount,
-        valuesSource.doubleCount,
-        valuesSource.binaryCount);
+    validateLayout(positionCount, types, offsets);
+    this.positionCount = positionCount;
+    this.types = types;
+    this.offsets = offsets;
+    this.booleanValues = valuesSource.booleanValues;
+    this.intValues = valuesSource.intValues;
+    this.longValues = valuesSource.longValues;
+    this.floatValues = valuesSource.floatValues;
+    this.doubleValues = valuesSource.doubleValues;
+    this.binaryValues = valuesSource.binaryValues;
+    this.booleanCount = valuesSource.booleanCount;
+    this.intCount = valuesSource.intCount;
+    this.longCount = valuesSource.longCount;
+    this.floatCount = valuesSource.floatCount;
+    this.doubleCount = valuesSource.doubleCount;
+    this.binaryCount = valuesSource.binaryCount;
+    this.shared = true;
+    int nulls = 0;
+    for (int i = 0; i < positionCount; i++) {
+      if (types[i] == UNSET_TYPE) {
+        nulls++;
+      }
+    }
+    this.nullCount = nulls;
+    this.retainedSizeInBytes =
+        INSTANCE_SIZE
+            + RamUsageEstimator.sizeOfByteArray(types.length)
+            + RamUsageEstimator.sizeOfIntArray(offsets.length);
+  }
+
+  private static void validateLayout(int positionCount, byte[] types, int[] offsets) {
+    if (positionCount < 0) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
+    }
+    if (types.length < positionCount || offsets.length < positionCount) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_values_length_lt_position"));
+    }
   }
 
   public int getPositionCount() {
     return positionCount;
   }
 
+  public int getNullCount() {
+    return nullCount;
+  }
+
   public boolean isUnset(int position) {
     return types[position] == UNSET_TYPE;
   }
 
-  /** Returns the actual type of the value at {@code position}. */
+  /** Returns the actual type of the value at {@code position}, or {@code null} if it is unset. */
   public TSDataType getType(int position) {
-    return typeAt(position);
+    return isUnset(position) ? null : typeAt(position);
   }
 
   private TSDataType typeAt(int absolutePosition) {
     return TSDataType.deserialize(types[absolutePosition]);
+  }
+
+  private TSDataType nonNullType(int position, String access) {
+    TSDataType type = getType(position);
+    if (type == null) {
+      throw unsupportedAccess(null, access);
+    }
+    return type;
   }
 
   private int valueIndex(int position) {
@@ -164,10 +225,10 @@ public class VariantArray {
   }
 
   public int getInt(int position) {
-    TSDataType type = getType(position);
+    TSDataType type = nonNullType(position, "int");
     return switch (type) {
       case INT32, DATE -> intValues[valueIndex(position)];
-      case INT64 -> (int) longValues[valueIndex(position)];
+      case INT64, TIMESTAMP -> (int) longValues[valueIndex(position)];
       case FLOAT -> (int) floatValues[valueIndex(position)];
       case DOUBLE -> (int) doubleValues[valueIndex(position)];
       default -> throw unsupportedAccess(type, "int");
@@ -175,9 +236,9 @@ public class VariantArray {
   }
 
   public long getLong(int position) {
-    TSDataType type = getType(position);
+    TSDataType type = nonNullType(position, "long");
     return switch (type) {
-      case INT32 -> intValues[valueIndex(position)];
+      case INT32, DATE -> intValues[valueIndex(position)];
       case INT64, TIMESTAMP -> longValues[valueIndex(position)];
       case FLOAT -> (long) floatValues[valueIndex(position)];
       case DOUBLE -> (long) doubleValues[valueIndex(position)];
@@ -186,10 +247,10 @@ public class VariantArray {
   }
 
   public float getFloat(int position) {
-    TSDataType type = getType(position);
+    TSDataType type = nonNullType(position, "float");
     return switch (type) {
-      case INT32 -> intValues[valueIndex(position)];
-      case INT64 -> longValues[valueIndex(position)];
+      case INT32, DATE -> intValues[valueIndex(position)];
+      case INT64, TIMESTAMP -> longValues[valueIndex(position)];
       case FLOAT -> floatValues[valueIndex(position)];
       case DOUBLE -> (float) doubleValues[valueIndex(position)];
       default -> throw unsupportedAccess(type, "float");
@@ -197,10 +258,10 @@ public class VariantArray {
   }
 
   public double getDouble(int position) {
-    TSDataType type = getType(position);
+    TSDataType type = nonNullType(position, "double");
     return switch (type) {
-      case INT32 -> intValues[valueIndex(position)];
-      case INT64 -> longValues[valueIndex(position)];
+      case INT32, DATE -> intValues[valueIndex(position)];
+      case INT64, TIMESTAMP -> longValues[valueIndex(position)];
       case FLOAT -> floatValues[valueIndex(position)];
       case DOUBLE -> doubleValues[valueIndex(position)];
       default -> throw unsupportedAccess(type, "double");
@@ -208,28 +269,38 @@ public class VariantArray {
   }
 
   public Binary getBinary(int position) {
-    TSDataType type = getType(position);
+    TSDataType type = nonNullType(position, "binary");
+    int index = valueIndex(position);
     return switch (type) {
-      case TEXT, STRING, BLOB -> binaryValues[valueIndex(position)];
-      default -> new Binary(getObject(position).toString(), StandardCharsets.UTF_8);
+      case TEXT, STRING, BLOB -> binaryValues[index];
+      case DATE ->
+          new Binary(TSDataType.getDateStringValue(intValues[index]), StandardCharsets.UTF_8);
+      case BOOLEAN -> new Binary(String.valueOf(booleanValues[index]), StandardCharsets.UTF_8);
+      case INT32 -> new Binary(String.valueOf(intValues[index]), StandardCharsets.UTF_8);
+      case INT64, TIMESTAMP ->
+          new Binary(String.valueOf(longValues[index]), StandardCharsets.UTF_8);
+      case FLOAT -> new Binary(String.valueOf(floatValues[index]), StandardCharsets.UTF_8);
+      case DOUBLE -> new Binary(String.valueOf(doubleValues[index]), StandardCharsets.UTF_8);
+      default -> throw unsupportedAccess(type, "binary");
     };
   }
 
   public Object getObject(int position) {
-    TSDataType type = getType(position);
+    TSDataType type = nonNullType(position, "object");
+    int index = valueIndex(position);
     return switch (type) {
-      case BOOLEAN -> booleanValues[valueIndex(position)];
-      case INT32, DATE -> intValues[valueIndex(position)];
-      case INT64, TIMESTAMP -> longValues[valueIndex(position)];
-      case FLOAT -> floatValues[valueIndex(position)];
-      case DOUBLE -> doubleValues[valueIndex(position)];
-      case TEXT, STRING, BLOB -> binaryValues[valueIndex(position)];
+      case BOOLEAN -> booleanValues[index];
+      case INT32, DATE -> intValues[index];
+      case INT64, TIMESTAMP -> longValues[index];
+      case FLOAT -> floatValues[index];
+      case DOUBLE -> doubleValues[index];
+      case TEXT, STRING, BLOB -> binaryValues[index];
       default -> throw unsupportedType(type);
     };
   }
 
   public TsPrimitiveType getTsPrimitiveType(int position) {
-    TSDataType type = getType(position);
+    TSDataType type = nonNullType(position, "TsPrimitiveType");
     int index = valueIndex(position);
     return switch (type) {
       case BOOLEAN -> new TsPrimitiveType.TsBoolean(booleanValues[index]);
@@ -256,17 +327,33 @@ public class VariantArray {
         Messages.format("error.read.col_variant_unsupported_access", type, target));
   }
 
+  private static void validateType(TSDataType type) {
+    switch (type) {
+      case BOOLEAN, INT32, DATE, INT64, TIMESTAMP, FLOAT, DOUBLE, TEXT, STRING, BLOB -> {}
+      default -> throw unsupportedType(type);
+    }
+  }
+
+  private static void validateValue(TsPrimitiveType value) {
+    validateType(value.getDataType());
+    if (value.getDataType().isTextStringOrBlob()) {
+      Objects.requireNonNull(value.getBinary(), "binary value is null");
+    }
+  }
+
   public void appendNull() {
     int pos = positionCount;
     ensurePositionCapacity(pos + 1);
     types[pos] = UNSET_TYPE;
     offsets[pos] = -1;
+    nullCount++;
     positionCount++;
   }
 
   public void appendBoolean(boolean value) {
     int pos = positionCount;
     ensurePositionCapacity(pos + 1);
+    ensureExclusiveValues();
     ensureBooleanCapacity();
     booleanValues[booleanCount] = value;
     types[pos] = TSDataType.BOOLEAN.getType();
@@ -281,6 +368,7 @@ public class VariantArray {
     }
     int pos = positionCount;
     ensurePositionCapacity(pos + 1);
+    ensureExclusiveValues();
     ensureIntCapacity();
     intValues[intCount] = value;
     types[pos] = type.getType();
@@ -295,6 +383,7 @@ public class VariantArray {
     }
     int pos = positionCount;
     ensurePositionCapacity(pos + 1);
+    ensureExclusiveValues();
     ensureLongCapacity();
     longValues[longCount] = value;
     types[pos] = type.getType();
@@ -305,6 +394,7 @@ public class VariantArray {
   public void appendFloat(float value) {
     int pos = positionCount;
     ensurePositionCapacity(pos + 1);
+    ensureExclusiveValues();
     ensureFloatCapacity();
     floatValues[floatCount] = value;
     types[pos] = TSDataType.FLOAT.getType();
@@ -315,6 +405,7 @@ public class VariantArray {
   public void appendDouble(double value) {
     int pos = positionCount;
     ensurePositionCapacity(pos + 1);
+    ensureExclusiveValues();
     ensureDoubleCapacity();
     doubleValues[doubleCount] = value;
     types[pos] = TSDataType.DOUBLE.getType();
@@ -327,17 +418,20 @@ public class VariantArray {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "binary", type));
     }
+    Objects.requireNonNull(value, "binary value is null");
     int pos = positionCount;
     ensurePositionCapacity(pos + 1);
-    ensureBinaryCapacity();
-    replaceBinary(binaryCount, value);
+    ensureExclusiveValues();
+    int slot = acquireBinarySlot();
+    replaceBinary(slot, value);
     types[pos] = type.getType();
-    offsets[pos] = binaryCount++;
+    offsets[pos] = slot;
     positionCount++;
   }
 
   /** Appends a value tagged by {@code value.getDataType()}; the type is never VARIANT itself. */
   public void appendTsPrimitiveType(TsPrimitiveType value) {
+    validateValue(value);
     switch (value.getDataType()) {
       case BOOLEAN -> appendBoolean(value.getBoolean());
       case INT32, DATE -> appendInt(value.getDataType(), value.getInt());
@@ -358,28 +452,154 @@ public class VariantArray {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_util_invalid_position", rowIndex, positionCount));
     }
-    int pos = rowIndex;
-    ensurePositionCapacity(pos + 1);
+    if (value != null) {
+      validateValue(value);
+    }
+    ensurePositionCapacity(rowIndex + 1);
+    ensureExclusiveValues();
+    int state = prepareRow(rowIndex);
+    if (value == null) {
+      markRowNull(rowIndex, state);
+      return;
+    }
+    if (state == ROW_UNSET) {
+      nullCount--;
+    }
+    switch (value.getDataType()) {
+      case BOOLEAN -> setBooleanAt(rowIndex, value.getBoolean());
+      case INT32, DATE -> setIntAt(rowIndex, value.getDataType(), value.getInt());
+      case INT64, TIMESTAMP -> setLongAt(rowIndex, value.getDataType(), value.getLong());
+      case FLOAT -> setFloatAt(rowIndex, value.getFloat());
+      case DOUBLE -> setDoubleAt(rowIndex, value.getDouble());
+      case TEXT, STRING, BLOB -> setBinaryAt(rowIndex, value.getDataType(), value.getBinary());
+      default -> throw unsupportedType(value.getDataType());
+    }
+  }
+
+  /** Copies the value at {@code sourceIndex} in {@code source} to {@code rowIndex}. */
+  public void setValue(int rowIndex, VariantArray source, int sourceIndex) {
+    if (rowIndex < 0) {
+      throw new IllegalArgumentException(
+          Messages.format("error.read.col_util_invalid_position", rowIndex, positionCount));
+    }
+    boolean sourceIsUnset = source.isUnset(sourceIndex);
+    TSDataType type = sourceIsUnset ? null : source.getType(sourceIndex);
+    if (type != null) {
+      validateType(type);
+    }
+    ensurePositionCapacity(rowIndex + 1);
+    ensureExclusiveValues();
+    int state = prepareRow(rowIndex);
+    if (type == null) {
+      markRowNull(rowIndex, state);
+      return;
+    }
+    if (state == ROW_UNSET) {
+      nullCount--;
+    }
+    copyValueAt(rowIndex, source, sourceIndex, type);
+  }
+
+  /**
+   * Copies {@code length} positions from {@code source} starting at {@code sourceOffset} into this
+   * array starting at {@code targetOffset}, growing the array if needed.
+   */
+  public void setValues(int targetOffset, VariantArray source, int sourceOffset, int length) {
+    if (targetOffset < 0 || sourceOffset < 0 || length < 0) {
+      throw new IllegalArgumentException(
+          Messages.format(
+              "error.read.col_negative_argument",
+              "offset/length",
+              targetOffset + "/" + sourceOffset + "/" + length));
+    }
+    if (length == 0) {
+      return;
+    }
+    ensurePositionCapacity(targetOffset + length);
+    ensureExclusiveValues();
+    int currentCount = positionCount;
+    if (targetOffset > currentCount) {
+      Arrays.fill(types, currentCount, targetOffset, UNSET_TYPE);
+      nullCount += targetOffset - currentCount;
+      currentCount = targetOffset;
+      positionCount = currentCount;
+    }
+    for (int i = 0; i < length; i++) {
+      int target = targetOffset + i;
+      int position = sourceOffset + i;
+      boolean existed = target < currentCount;
+      if (source.isUnset(position)) {
+        if (existed) {
+          if (types[target] != UNSET_TYPE) {
+            releaseSlot(target);
+            nullCount++;
+          }
+        } else {
+          nullCount++;
+        }
+        continue;
+      }
+      if (existed && types[target] == UNSET_TYPE) {
+        nullCount--;
+      }
+      copyValueAt(target, source, position, source.getType(position));
+    }
+    if (targetOffset + length > positionCount) {
+      positionCount = targetOffset + length;
+    }
+  }
+
+  private void copyValueAt(int target, VariantArray source, int sourcePosition, TSDataType type) {
+    int sourceSlot = source.valueIndex(sourcePosition);
+    switch (type) {
+      case BOOLEAN -> setBooleanAt(target, source.booleanValues[sourceSlot]);
+      case INT32, DATE -> setIntAt(target, type, source.intValues[sourceSlot]);
+      case INT64, TIMESTAMP -> setLongAt(target, type, source.longValues[sourceSlot]);
+      case FLOAT -> setFloatAt(target, source.floatValues[sourceSlot]);
+      case DOUBLE -> setDoubleAt(target, source.doubleValues[sourceSlot]);
+      case TEXT, STRING, BLOB -> setBinaryAt(target, type, source.binaryValues[sourceSlot]);
+      default -> throw unsupportedType(type);
+    }
+  }
+
+  /**
+   * Ensures the row is addressable, filling positions before it with nulls, and returns its state.
+   */
+  private int prepareRow(int rowIndex) {
     if (rowIndex > positionCount) {
-      Arrays.fill(types, positionCount, pos, UNSET_TYPE);
+      Arrays.fill(types, positionCount, rowIndex, UNSET_TYPE);
+      nullCount += rowIndex - positionCount;
     }
     if (rowIndex >= positionCount) {
       positionCount = rowIndex + 1;
+      return ROW_NEW;
     }
-    if (value == null) {
-      types[pos] = UNSET_TYPE;
-      offsets[pos] = -1;
-      return;
+    return types[rowIndex] == UNSET_TYPE ? ROW_UNSET : ROW_VALUE;
+  }
+
+  private void markRowNull(int rowIndex, int state) {
+    if (state == ROW_NEW) {
+      types[rowIndex] = UNSET_TYPE;
+      offsets[rowIndex] = -1;
+      nullCount++;
+    } else if (state == ROW_VALUE) {
+      releaseSlot(rowIndex);
+      nullCount++;
     }
-    switch (value.getDataType()) {
-      case BOOLEAN -> setBooleanAt(pos, value.getBoolean());
-      case INT32, DATE -> setIntAt(pos, value.getDataType(), value.getInt());
-      case INT64, TIMESTAMP -> setLongAt(pos, value.getDataType(), value.getLong());
-      case FLOAT -> setFloatAt(pos, value.getFloat());
-      case DOUBLE -> setDoubleAt(pos, value.getDouble());
-      case TEXT, STRING, BLOB -> setBinaryAt(pos, value.getDataType(), value.getBinary());
-      default -> throw unsupportedType(value.getDataType());
-    }
+  }
+
+  private static boolean isIntTag(byte tag) {
+    return tag == TSDataType.INT32.getType() || tag == TSDataType.DATE.getType();
+  }
+
+  private static boolean isLongTag(byte tag) {
+    return tag == TSDataType.INT64.getType() || tag == TSDataType.TIMESTAMP.getType();
+  }
+
+  private static boolean isBinaryTag(byte tag) {
+    return tag == TSDataType.TEXT.getType()
+        || tag == TSDataType.STRING.getType()
+        || tag == TSDataType.BLOB.getType();
   }
 
   private void setBooleanAt(int pos, boolean value) {
@@ -387,32 +607,37 @@ public class VariantArray {
       booleanValues[offsets[pos]] = value;
       return;
     }
-    ensureBooleanCapacity();
-    booleanValues[booleanCount] = value;
+    releaseSlotIfPresent(pos);
+    int slot = acquireBooleanSlot();
+    booleanValues[slot] = value;
     types[pos] = TSDataType.BOOLEAN.getType();
-    offsets[pos] = booleanCount++;
+    offsets[pos] = slot;
   }
 
   private void setIntAt(int pos, TSDataType type, int value) {
-    if (types[pos] == type.getType()) {
+    if (isIntTag(types[pos])) {
       intValues[offsets[pos]] = value;
+      types[pos] = type.getType();
       return;
     }
-    ensureIntCapacity();
-    intValues[intCount] = value;
+    releaseSlotIfPresent(pos);
+    int slot = acquireIntSlot();
+    intValues[slot] = value;
     types[pos] = type.getType();
-    offsets[pos] = intCount++;
+    offsets[pos] = slot;
   }
 
   private void setLongAt(int pos, TSDataType type, long value) {
-    if (types[pos] == type.getType()) {
+    if (isLongTag(types[pos])) {
       longValues[offsets[pos]] = value;
+      types[pos] = type.getType();
       return;
     }
-    ensureLongCapacity();
-    longValues[longCount] = value;
+    releaseSlotIfPresent(pos);
+    int slot = acquireLongSlot();
+    longValues[slot] = value;
     types[pos] = type.getType();
-    offsets[pos] = longCount++;
+    offsets[pos] = slot;
   }
 
   private void setFloatAt(int pos, float value) {
@@ -420,10 +645,11 @@ public class VariantArray {
       floatValues[offsets[pos]] = value;
       return;
     }
-    ensureFloatCapacity();
-    floatValues[floatCount] = value;
+    releaseSlotIfPresent(pos);
+    int slot = acquireFloatSlot();
+    floatValues[slot] = value;
     types[pos] = TSDataType.FLOAT.getType();
-    offsets[pos] = floatCount++;
+    offsets[pos] = slot;
   }
 
   private void setDoubleAt(int pos, double value) {
@@ -431,43 +657,201 @@ public class VariantArray {
       doubleValues[offsets[pos]] = value;
       return;
     }
-    ensureDoubleCapacity();
-    doubleValues[doubleCount] = value;
+    releaseSlotIfPresent(pos);
+    int slot = acquireDoubleSlot();
+    doubleValues[slot] = value;
     types[pos] = TSDataType.DOUBLE.getType();
-    offsets[pos] = doubleCount++;
+    offsets[pos] = slot;
   }
 
   private void setBinaryAt(int pos, TSDataType type, Binary value) {
-    if (types[pos] == type.getType()) {
+    Objects.requireNonNull(value, "binary value is null");
+    if (isBinaryTag(types[pos])) {
       replaceBinary(offsets[pos], value);
+      types[pos] = type.getType();
       return;
     }
-    ensureBinaryCapacity();
-    replaceBinary(binaryCount, value);
+    releaseSlotIfPresent(pos);
+    int slot = acquireBinarySlot();
+    replaceBinary(slot, value);
     types[pos] = type.getType();
-    offsets[pos] = binaryCount++;
+    offsets[pos] = slot;
+  }
+
+  private void releaseSlotIfPresent(int pos) {
+    if (types[pos] != UNSET_TYPE) {
+      releaseSlot(pos);
+    }
+  }
+
+  /** Frees the typed slot referenced by {@code pos} and marks the position as unset. */
+  private void releaseSlot(int pos) {
+    int slot = offsets[pos];
+    TSDataType type = typeAt(pos);
+    switch (type) {
+      case BOOLEAN -> freeBooleanSlot(slot);
+      case INT32, DATE -> freeIntSlot(slot);
+      case INT64, TIMESTAMP -> freeLongSlot(slot);
+      case FLOAT -> freeFloatSlot(slot);
+      case DOUBLE -> freeDoubleSlot(slot);
+      case TEXT, STRING, BLOB -> {
+        Binary value = binaryValues[slot];
+        if (value != null) {
+          binaryValues[slot] = null;
+          binaryPayloadBytes -= value.ramBytesUsed();
+        }
+        freeBinarySlot(slot);
+      }
+      default -> throw unsupportedType(type);
+    }
+    types[pos] = UNSET_TYPE;
+    offsets[pos] = -1;
+    updateRetainedSize();
   }
 
   private void replaceBinary(int index, Binary value) {
     Binary previous = binaryValues[index];
+    if (previous == value) {
+      return;
+    }
     if (previous != null) {
-      retainedSizeInBytes -= previous.ramBytesUsed();
+      binaryPayloadBytes -= previous.ramBytesUsed();
     }
     binaryValues[index] = value;
     if (value != null) {
-      retainedSizeInBytes += value.ramBytesUsed();
+      binaryPayloadBytes += value.ramBytesUsed();
     }
+    updateRetainedSize();
+  }
+
+  private int acquireBooleanSlot() {
+    if (freeBooleanCount > 0) {
+      return freeBooleanSlots[--freeBooleanCount];
+    }
+    ensureBooleanCapacity();
+    return booleanCount++;
+  }
+
+  private int acquireIntSlot() {
+    if (freeIntCount > 0) {
+      return freeIntSlots[--freeIntCount];
+    }
+    ensureIntCapacity();
+    return intCount++;
+  }
+
+  private int acquireLongSlot() {
+    if (freeLongCount > 0) {
+      return freeLongSlots[--freeLongCount];
+    }
+    ensureLongCapacity();
+    return longCount++;
+  }
+
+  private int acquireFloatSlot() {
+    if (freeFloatCount > 0) {
+      return freeFloatSlots[--freeFloatCount];
+    }
+    ensureFloatCapacity();
+    return floatCount++;
+  }
+
+  private int acquireDoubleSlot() {
+    if (freeDoubleCount > 0) {
+      return freeDoubleSlots[--freeDoubleCount];
+    }
+    ensureDoubleCapacity();
+    return doubleCount++;
+  }
+
+  private int acquireBinarySlot() {
+    if (freeBinaryCount > 0) {
+      return freeBinarySlots[--freeBinaryCount];
+    }
+    ensureBinaryCapacity();
+    return binaryCount++;
+  }
+
+  private void freeBooleanSlot(int slot) {
+    freeBooleanSlots = pushFreeSlot(freeBooleanSlots, freeBooleanCount, slot);
+    freeBooleanCount++;
+  }
+
+  private void freeIntSlot(int slot) {
+    freeIntSlots = pushFreeSlot(freeIntSlots, freeIntCount, slot);
+    freeIntCount++;
+  }
+
+  private void freeLongSlot(int slot) {
+    freeLongSlots = pushFreeSlot(freeLongSlots, freeLongCount, slot);
+    freeLongCount++;
+  }
+
+  private void freeFloatSlot(int slot) {
+    freeFloatSlots = pushFreeSlot(freeFloatSlots, freeFloatCount, slot);
+    freeFloatCount++;
+  }
+
+  private void freeDoubleSlot(int slot) {
+    freeDoubleSlots = pushFreeSlot(freeDoubleSlots, freeDoubleCount, slot);
+    freeDoubleCount++;
+  }
+
+  private void freeBinarySlot(int slot) {
+    freeBinarySlots = pushFreeSlot(freeBinarySlots, freeBinaryCount, slot);
+    freeBinaryCount++;
+  }
+
+  private static int[] pushFreeSlot(int[] freeSlots, int freeCount, int slot) {
+    if (freeCount == freeSlots.length) {
+      freeSlots = Arrays.copyOf(freeSlots, computeNewCapacity(freeSlots.length, freeCount + 1));
+    }
+    freeSlots[freeCount] = slot;
+    return freeSlots;
+  }
+
+  /** Detaches the shared value arrays of a view before mutating them. */
+  private void ensureExclusiveValues() {
+    if (!shared) {
+      return;
+    }
+    shared = false;
+    booleanValues = Arrays.copyOf(booleanValues, booleanValues.length);
+    intValues = Arrays.copyOf(intValues, intValues.length);
+    longValues = Arrays.copyOf(longValues, longValues.length);
+    floatValues = Arrays.copyOf(floatValues, floatValues.length);
+    doubleValues = Arrays.copyOf(doubleValues, doubleValues.length);
+    binaryValues = Arrays.copyOf(binaryValues, binaryValues.length);
+    freeBooleanSlots = Arrays.copyOf(freeBooleanSlots, freeBooleanSlots.length);
+    freeIntSlots = Arrays.copyOf(freeIntSlots, freeIntSlots.length);
+    freeLongSlots = Arrays.copyOf(freeLongSlots, freeLongSlots.length);
+    freeFloatSlots = Arrays.copyOf(freeFloatSlots, freeFloatSlots.length);
+    freeDoubleSlots = Arrays.copyOf(freeDoubleSlots, freeDoubleSlots.length);
+    freeBinarySlots = Arrays.copyOf(freeBinarySlots, freeBinarySlots.length);
+    long payload = 0;
+    for (Binary value : binaryValues) {
+      if (value != null) {
+        payload += value.ramBytesUsed();
+      }
+    }
+    binaryPayloadBytes = payload;
+    updateRetainedSize();
   }
 
   /**
-   * Returns a column with the selected positions in the given order. The typed arrays are shared
+   * Returns a column with the selected positions in the given order. The value arrays are shared
    * and only the {@code types}/{@code offsets} ids are remapped, like DictionaryColumn.
    */
   public VariantArray getPositions(int[] positions, int offset, int length) {
+    return getPositions(0, positions, offset, length);
+  }
+
+  /** Like {@link #getPositions(int[], int, int)} with {@code baseOffset} added to each position. */
+  public VariantArray getPositions(int baseOffset, int[] positions, int offset, int length) {
     byte[] newTypes = new byte[length];
     int[] newOffsets = new int[length];
     for (int i = 0; i < length; i++) {
-      int position = positions[offset + i];
+      int position = baseOffset + positions[offset + i];
       newTypes[i] = types[position];
       newOffsets[i] = offsets[position];
     }
@@ -476,15 +860,22 @@ public class VariantArray {
 
   /** Copies the selected positions into a compact array with only the referenced values. */
   public VariantArray copyPositions(int[] positions, int offset, int length) {
-    return compactCopy(positions, offset, length);
+    return copyPositions(0, positions, offset, length);
+  }
+
+  /**
+   * Like {@link #copyPositions(int[], int, int)} with {@code baseOffset} added to each position.
+   */
+  public VariantArray copyPositions(int baseOffset, int[] positions, int offset, int length) {
+    return compactCopy(baseOffset, positions, offset, length);
   }
 
   /** Copies a contiguous range into a compact array with only the referenced values. */
   public VariantArray copyRegion(int positionOffset, int length) {
-    return compactCopy(null, positionOffset, length);
+    return compactCopy(0, null, positionOffset, length);
   }
 
-  /** Copies this array, truncating or padding to {@code newLength} positions. */
+  /** Copies this array, keeping at most {@code newLength} positions. */
   public VariantArray copyOf(int newLength) {
     if (newLength < 0) {
       throw new IllegalArgumentException(
@@ -494,12 +885,11 @@ public class VariantArray {
     VariantArray copy = copyRegion(0, keep);
     if (newLength > keep) {
       copy.ensurePositionCapacity(newLength);
-      copy.positionCount = newLength;
     }
     return copy;
   }
 
-  private VariantArray compactCopy(int[] positions, int offset, int length) {
+  private VariantArray compactCopy(int baseOffset, int[] positions, int offset, int length) {
     byte[] newTypes = new byte[length];
     Arrays.fill(newTypes, UNSET_TYPE);
     int[] newOffsets = new int[length];
@@ -511,7 +901,8 @@ public class VariantArray {
     int binaryCount = 0;
 
     for (int i = 0; i < length; i++) {
-      int position = positions == null ? offset + i : positions[offset + i];
+      int position =
+          positions == null ? baseOffset + offset + i : baseOffset + positions[offset + i];
       if (isUnset(position)) {
         continue;
       }
@@ -542,7 +933,8 @@ public class VariantArray {
     binaryCount = 0;
 
     for (int i = 0; i < length; i++) {
-      int position = positions == null ? offset + i : positions[offset + i];
+      int position =
+          positions == null ? baseOffset + offset + i : baseOffset + positions[offset + i];
       if (isUnset(position)) {
         continue;
       }
@@ -613,6 +1005,34 @@ public class VariantArray {
     }
   }
 
+  /** Clears all positions without reallocating. */
+  public void reset() {
+    ensureExclusiveValues();
+    Arrays.fill(types, 0, positionCount, UNSET_TYPE);
+    for (int i = 0; i < binaryCount; i++) {
+      Binary value = binaryValues[i];
+      if (value != null) {
+        binaryValues[i] = null;
+      }
+    }
+    binaryPayloadBytes = 0;
+    positionCount = 0;
+    booleanCount = 0;
+    intCount = 0;
+    longCount = 0;
+    floatCount = 0;
+    doubleCount = 0;
+    binaryCount = 0;
+    freeBooleanCount = 0;
+    freeIntCount = 0;
+    freeLongCount = 0;
+    freeFloatCount = 0;
+    freeDoubleCount = 0;
+    freeBinaryCount = 0;
+    nullCount = 0;
+    updateRetainedSize();
+  }
+
   public long getRetainedSizeInBytes() {
     return retainedSizeInBytes;
   }
@@ -631,25 +1051,46 @@ public class VariantArray {
     return size;
   }
 
+  /** Returns the compacted in-memory size of the value at {@code position}; 0 for a null. */
+  public long getValueSizeInBytes(int position) {
+    if (isUnset(position)) {
+      return 0;
+    }
+    TSDataType type = typeAt(position);
+    return switch (type) {
+      case BOOLEAN -> Byte.BYTES;
+      case INT32, DATE, FLOAT -> Integer.BYTES;
+      case INT64, TIMESTAMP, DOUBLE -> Long.BYTES;
+      case TEXT, STRING, BLOB -> binaryValues[valueIndex(position)].ramBytesUsed();
+      default -> throw unsupportedType(type);
+    };
+  }
+
   /** Estimates the retained memory size of a variant array with {@code capacity} positions. */
   public static long estimateRetainedSize(int capacity) {
     return INSTANCE_SIZE
         + RamUsageEstimator.sizeOfByteArray(capacity)
-        + RamUsageEstimator.sizeOfIntArray(capacity)
-        + (long) capacity * Long.BYTES;
+        + RamUsageEstimator.sizeOfIntArray(capacity);
   }
 
   private void updateRetainedSize() {
     retainedSizeInBytes =
         INSTANCE_SIZE
-            + RamUsageEstimator.sizeOf(types)
-            + RamUsageEstimator.sizeOf(offsets)
-            + RamUsageEstimator.sizeOf(booleanValues)
-            + RamUsageEstimator.sizeOf(intValues)
-            + RamUsageEstimator.sizeOf(longValues)
-            + RamUsageEstimator.sizeOf(floatValues)
-            + RamUsageEstimator.sizeOf(doubleValues)
-            + RamUsageEstimator.sizeOf(binaryValues);
+            + RamUsageEstimator.sizeOfByteArray(types.length)
+            + RamUsageEstimator.sizeOfIntArray(offsets.length)
+            + RamUsageEstimator.sizeOfBooleanArray(booleanValues.length)
+            + RamUsageEstimator.sizeOfIntArray(intValues.length)
+            + RamUsageEstimator.sizeOfLongArray(longValues.length)
+            + RamUsageEstimator.sizeOfFloatArray(floatValues.length)
+            + RamUsageEstimator.sizeOfDoubleArray(doubleValues.length)
+            + RamUsageEstimator.sizeOfObjectArray(binaryValues.length)
+            + RamUsageEstimator.sizeOfIntArray(freeBooleanSlots.length)
+            + RamUsageEstimator.sizeOfIntArray(freeIntSlots.length)
+            + RamUsageEstimator.sizeOfIntArray(freeLongSlots.length)
+            + RamUsageEstimator.sizeOfIntArray(freeFloatSlots.length)
+            + RamUsageEstimator.sizeOfIntArray(freeDoubleSlots.length)
+            + RamUsageEstimator.sizeOfIntArray(freeBinarySlots.length)
+            + binaryPayloadBytes;
   }
 
   /** Returns whether the values at the two positions have the same actual type and value. */
@@ -677,29 +1118,14 @@ public class VariantArray {
     };
   }
 
-  public boolean valuesEqual(int thisPos, VariantArray that, int thatPos) {
-    boolean thisIsNull = isUnset(thisPos);
-    boolean thatIsNull = that.isUnset(thatPos);
-    if (thisIsNull || thatIsNull) {
-      return thisIsNull == thatIsNull;
-    }
-    TSDataType thisType = getType(thisPos);
-    return switch (thisType) {
-      case BOOLEAN -> getBoolean(thisPos) == that.getBoolean(thatPos);
-      case INT32, DATE -> getInt(thisPos) == that.getInt(thatPos);
-      case INT64, TIMESTAMP -> getLong(thisPos) == that.getLong(thatPos);
-      case FLOAT ->
-          Float.floatToIntBits(getFloat(thisPos)) == Float.floatToIntBits(that.getFloat(thatPos));
-      case DOUBLE ->
-          Double.doubleToLongBits(getDouble(thisPos))
-              == Double.doubleToLongBits(that.getDouble(thatPos));
-      case TEXT, STRING, BLOB -> Objects.equals(getBinary(thisPos), that.getBinary(thatPos));
-      default -> throw unsupportedType(thisType);
-    };
-  }
-
   /** Returns whether two arrays are equal in the first {@code rowSize} positions. */
   public static boolean arrayEquals(VariantArray left, VariantArray right, int rowSize) {
+    if (left == null || right == null) {
+      return false;
+    }
+    if (rowSize < 0 || left.types.length < rowSize || right.types.length < rowSize) {
+      return false;
+    }
     for (int i = 0; i < rowSize; i++) {
       if (!left.strictValuesEqual(i, right, i)) {
         return false;
@@ -719,14 +1145,14 @@ public class VariantArray {
     for (int i = startRow; i < endRow; i++) {
       size = Math.addExact(size, Byte.BYTES);
       if (!isUnset(i)) {
-        size = Math.addExact(size, Byte.BYTES + payloadSize(i));
+        size = Math.addExact(size, payloadSize(i));
       }
     }
     return size;
   }
 
   private int payloadSize(int position) {
-    TSDataType type = getType(position);
+    TSDataType type = typeAt(position);
     return switch (type) {
       case BOOLEAN -> Byte.BYTES;
       case INT32, DATE, FLOAT -> Integer.BYTES;
@@ -746,21 +1172,22 @@ public class VariantArray {
       throws IOException {
     int end = arrayOffset + positionCount;
     for (int i = arrayOffset; i < end; i++) {
-      if (isUnset(i)) {
-        stream.writeByte(0);
+      byte tag = types[i];
+      if (tag == UNSET_TYPE) {
+        stream.writeByte(UNSET_TYPE);
         continue;
       }
-      stream.writeByte(1);
-      TSDataType type = getType(i);
-      stream.writeByte(type.getType());
+      stream.writeByte(tag);
+      int slot = offsets[i];
+      TSDataType type = TSDataType.deserialize(tag);
       switch (type) {
-        case BOOLEAN -> stream.writeByte(getBoolean(i) ? 1 : 0);
-        case INT32, DATE -> stream.writeInt(getInt(i));
-        case INT64, TIMESTAMP -> stream.writeLong(getLong(i));
-        case FLOAT -> stream.writeFloat(getFloat(i));
-        case DOUBLE -> stream.writeDouble(getDouble(i));
+        case BOOLEAN -> stream.writeByte(booleanValues[slot] ? 1 : 0);
+        case INT32, DATE -> stream.writeInt(intValues[slot]);
+        case INT64, TIMESTAMP -> stream.writeLong(longValues[slot]);
+        case FLOAT -> stream.writeFloat(floatValues[slot]);
+        case DOUBLE -> stream.writeDouble(doubleValues[slot]);
         case TEXT, STRING, BLOB -> {
-          Binary binary = getBinary(i);
+          Binary binary = binaryValues[slot];
           stream.writeInt(binary.getLength());
           stream.write(binary.getValues());
         }
@@ -772,21 +1199,22 @@ public class VariantArray {
   /** Serializes the first {@code length} positions to {@code buffer}. */
   public void serialize(ByteBuffer buffer, int length) {
     for (int i = 0; i < length; i++) {
-      if (isUnset(i)) {
-        buffer.put((byte) 0);
+      byte tag = types[i];
+      if (tag == UNSET_TYPE) {
+        buffer.put(UNSET_TYPE);
         continue;
       }
-      buffer.put((byte) 1);
-      TSDataType type = getType(i);
-      buffer.put(type.getType());
+      buffer.put(tag);
+      int slot = offsets[i];
+      TSDataType type = TSDataType.deserialize(tag);
       switch (type) {
-        case BOOLEAN -> buffer.put((byte) (getBoolean(i) ? 1 : 0));
-        case INT32, DATE -> buffer.putInt(getInt(i));
-        case INT64, TIMESTAMP -> buffer.putLong(getLong(i));
-        case FLOAT -> buffer.putFloat(getFloat(i));
-        case DOUBLE -> buffer.putDouble(getDouble(i));
+        case BOOLEAN -> buffer.put((byte) (booleanValues[slot] ? 1 : 0));
+        case INT32, DATE -> buffer.putInt(intValues[slot]);
+        case INT64, TIMESTAMP -> buffer.putLong(longValues[slot]);
+        case FLOAT -> buffer.putFloat(floatValues[slot]);
+        case DOUBLE -> buffer.putDouble(doubleValues[slot]);
         case TEXT, STRING, BLOB -> {
-          Binary binary = getBinary(i);
+          Binary binary = binaryValues[slot];
           buffer.putInt(binary.getLength());
           buffer.put(binary.getValues());
         }
@@ -800,30 +1228,79 @@ public class VariantArray {
     if (rowSize < 0) {
       throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
     }
-    byte[] types = new byte[rowSize];
-    Arrays.fill(types, UNSET_TYPE);
-    int[] offsets = new int[rowSize];
-    boolean[] booleanValues = new boolean[rowSize];
-    int[] intValues = new int[rowSize];
-    long[] longValues = new long[rowSize];
-    float[] floatValues = new float[rowSize];
-    double[] doubleValues = new double[rowSize];
-    Binary[] binaryValues = new Binary[rowSize];
+    int startPosition = buffer.position();
     int booleanCount = 0;
     int intCount = 0;
     int longCount = 0;
     int floatCount = 0;
     int doubleCount = 0;
     int binaryCount = 0;
-
+    // First pass: validate the layout and count values per type for exact allocation.
     for (int i = 0; i < rowSize; i++) {
-      if (buffer.get() == 0) {
+      byte tag = buffer.get();
+      if (tag == UNSET_TYPE) {
+        continue;
+      }
+      switch (TSDataType.deserialize(tag)) {
+        case BOOLEAN -> {
+          buffer.get();
+          booleanCount++;
+        }
+        case INT32, DATE -> {
+          buffer.getInt();
+          intCount++;
+        }
+        case INT64, TIMESTAMP -> {
+          buffer.getLong();
+          longCount++;
+        }
+        case FLOAT -> {
+          buffer.getFloat();
+          floatCount++;
+        }
+        case DOUBLE -> {
+          buffer.getDouble();
+          doubleCount++;
+        }
+        case TEXT, STRING, BLOB -> {
+          int length = buffer.getInt();
+          if (length < 0 || length > buffer.remaining()) {
+            throw new IllegalArgumentException(
+                Messages.format(
+                    "error.read.col_variant_invalid_binary_length", length, buffer.remaining()));
+          }
+          buffer.position(buffer.position() + length);
+          binaryCount++;
+        }
+        default -> throw unsupportedType(TSDataType.deserialize(tag));
+      }
+    }
+
+    byte[] types = new byte[rowSize];
+    Arrays.fill(types, UNSET_TYPE);
+    int[] offsets = new int[rowSize];
+    boolean[] booleanValues = new boolean[booleanCount];
+    int[] intValues = new int[intCount];
+    long[] longValues = new long[longCount];
+    float[] floatValues = new float[floatCount];
+    double[] doubleValues = new double[doubleCount];
+    Binary[] binaryValues = new Binary[binaryCount];
+    booleanCount = 0;
+    intCount = 0;
+    longCount = 0;
+    floatCount = 0;
+    doubleCount = 0;
+    binaryCount = 0;
+
+    buffer.position(startPosition);
+    for (int i = 0; i < rowSize; i++) {
+      byte tag = buffer.get();
+      if (tag == UNSET_TYPE) {
         offsets[i] = -1;
         continue;
       }
-      TSDataType type = TSDataType.deserialize(buffer.get());
-      types[i] = type.getType();
-      switch (type) {
+      types[i] = tag;
+      switch (TSDataType.deserialize(tag)) {
         case BOOLEAN -> {
           offsets[i] = booleanCount;
           booleanValues[booleanCount++] = buffer.get() != 0;
@@ -851,19 +1328,19 @@ public class VariantArray {
           offsets[i] = binaryCount;
           binaryValues[binaryCount++] = new Binary(value);
         }
-        default -> throw unsupportedType(type);
+        default -> throw unsupportedType(TSDataType.deserialize(tag));
       }
     }
     return new VariantArray(
         rowSize,
         types,
         offsets,
-        Arrays.copyOf(booleanValues, booleanCount),
-        Arrays.copyOf(intValues, intCount),
-        Arrays.copyOf(longValues, longCount),
-        Arrays.copyOf(floatValues, floatCount),
-        Arrays.copyOf(doubleValues, doubleCount),
-        Arrays.copyOf(binaryValues, binaryCount),
+        booleanValues,
+        intValues,
+        longValues,
+        floatValues,
+        doubleValues,
+        binaryValues,
         booleanCount,
         intCount,
         longCount,
@@ -877,76 +1354,35 @@ public class VariantArray {
     if (rowSize < 0) {
       throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
     }
-    byte[] types = new byte[rowSize];
-    Arrays.fill(types, UNSET_TYPE);
-    int[] offsets = new int[rowSize];
-    boolean[] booleanValues = new boolean[rowSize];
-    int[] intValues = new int[rowSize];
-    long[] longValues = new long[rowSize];
-    float[] floatValues = new float[rowSize];
-    double[] doubleValues = new double[rowSize];
-    Binary[] binaryValues = new Binary[rowSize];
-    int booleanCount = 0;
-    int intCount = 0;
-    int longCount = 0;
-    int floatCount = 0;
-    int doubleCount = 0;
-    int binaryCount = 0;
-
+    VariantArray array = new VariantArray(rowSize);
     for (int i = 0; i < rowSize; i++) {
-      if (stream.readByte() == 0) {
-        offsets[i] = -1;
+      byte tag = stream.readByte();
+      if (tag == UNSET_TYPE) {
+        array.appendNull();
         continue;
       }
-      TSDataType type = TSDataType.deserialize(stream.readByte());
-      types[i] = type.getType();
+      TSDataType type = TSDataType.deserialize(tag);
       switch (type) {
-        case BOOLEAN -> {
-          offsets[i] = booleanCount;
-          booleanValues[booleanCount++] = stream.readByte() != 0;
-        }
-        case INT32, DATE -> {
-          offsets[i] = intCount;
-          intValues[intCount++] = stream.readInt();
-        }
-        case INT64, TIMESTAMP -> {
-          offsets[i] = longCount;
-          longValues[longCount++] = stream.readLong();
-        }
-        case FLOAT -> {
-          offsets[i] = floatCount;
-          floatValues[floatCount++] = stream.readFloat();
-        }
-        case DOUBLE -> {
-          offsets[i] = doubleCount;
-          doubleValues[doubleCount++] = stream.readDouble();
-        }
+        case BOOLEAN -> array.appendBoolean(stream.readByte() != 0);
+        case INT32, DATE -> array.appendInt(type, stream.readInt());
+        case INT64, TIMESTAMP -> array.appendLong(type, stream.readLong());
+        case FLOAT -> array.appendFloat(stream.readFloat());
+        case DOUBLE -> array.appendDouble(stream.readDouble());
         case TEXT, STRING, BLOB -> {
           int length = stream.readInt();
+          if (length < 0 || length > MAX_ARRAY_SIZE) {
+            throw new IllegalArgumentException(
+                Messages.format("error.read.col_negative_argument", "length", length));
+          }
           byte[] value = new byte[length];
           stream.readFully(value);
-          offsets[i] = binaryCount;
-          binaryValues[binaryCount++] = new Binary(value);
+          Binary binary = new Binary(value);
+          array.appendBinary(type, binary);
         }
         default -> throw unsupportedType(type);
       }
     }
-    return new VariantArray(
-        rowSize,
-        types,
-        offsets,
-        Arrays.copyOf(booleanValues, booleanCount),
-        Arrays.copyOf(intValues, intCount),
-        Arrays.copyOf(longValues, longCount),
-        Arrays.copyOf(floatValues, floatCount),
-        Arrays.copyOf(doubleValues, doubleCount),
-        Arrays.copyOf(binaryValues, binaryCount),
-        booleanCount,
-        intCount,
-        longCount,
-        floatCount,
-        doubleCount,
-        binaryCount);
+    return array;
   }
 
   private void ensurePositionCapacity(int requiredLength) {
@@ -1008,21 +1444,41 @@ public class VariantArray {
    * of {@value #DEFAULT_CAPACITY} and the same overflow guard as the aggregation hash table.
    */
   private static int computeNewCapacity(int currentCapacity, int minimumRequiredCapacity) {
+    if (minimumRequiredCapacity > MAX_ARRAY_SIZE) {
+      throw new IllegalArgumentException(
+          Messages.format("error.read.col_util_cannot_grow", MAX_ARRAY_SIZE));
+    }
     long newCapacity = Math.max((long) currentCapacity * 2L, DEFAULT_CAPACITY);
     while (newCapacity < minimumRequiredCapacity) {
       newCapacity *= 2;
     }
     if (newCapacity > MAX_ARRAY_SIZE) {
-      throw new IllegalArgumentException(
-          Messages.format("error.read.col_util_cannot_grow", MAX_ARRAY_SIZE));
+      newCapacity = MAX_ARRAY_SIZE;
     }
     return (int) newCapacity;
   }
 
   /** Marks positions {@code [start, end)} as having no value. */
   public void setNull(int start, int end) {
-    for (int i = start; i < end; i++) {
-      types[i] = UNSET_TYPE;
+    if (start < 0 || end < start) {
+      throw new IllegalArgumentException(
+          Messages.format("error.read.col_negative_argument", "start/end", start + "/" + end));
+    }
+    if (start == end) {
+      return;
+    }
+    ensurePositionCapacity(end);
+    ensureExclusiveValues();
+    int existing = Math.min(end, positionCount);
+    for (int i = start; i < existing; i++) {
+      if (types[i] != UNSET_TYPE) {
+        releaseSlot(i);
+        nullCount++;
+      }
+    }
+    if (end > positionCount) {
+      nullCount += end - positionCount;
+      positionCount = end;
     }
   }
 
