@@ -93,7 +93,8 @@ class RestorableTsFileIOWriter : public TsFileIOWriter {
      * place, the schema and chunk metadata it described are recovered from the
      * chunks themselves, and closing the higher-level writer regenerates
      * the tail from what was appended (RestorableTsFileIOWriter::close()
-     * alone only releases resources). An incomplete file is recovered exactly as
+     * alone only releases resources). An incomplete file is recovered
+     * exactly as
      * open(file_path, true) recovers it, so a file that never got a footer
      * still appends instead of failing.
      *

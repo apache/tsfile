@@ -119,14 +119,13 @@ static std::vector<std::pair<int64_t, float>> ReadTreeRows(
     const std::string& measurement_id) {
     std::vector<std::pair<int64_t, float>> rows;
     ResultSet* result = nullptr;
-    int ret = reader.query({device_id}, {measurement_id}, INT64_MIN,
-                           INT64_MAX, result);
+    int ret = reader.query({device_id}, {measurement_id}, INT64_MIN, INT64_MAX,
+                           result);
     if (ret != E_OK || result == nullptr) {
         return rows;
     }
     for (auto it = result->iterator(); it.hasNext(); it.next()) {
-        rows.emplace_back(it.get_timestamp(),
-                          it.get_float(measurement_id));
+        rows.emplace_back(it.get_timestamp(), it.get_float(measurement_id));
     }
     reader.destroy_query_data_set(result);
     return rows;

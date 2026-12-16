@@ -786,8 +786,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
         // this footer really is one this class can append behind.
         const int64_t tail_len = MAGIC_STRING_TSFILE_LEN + 4;  // magic + i32
         char size_buf[4];
-        ret = reader.read(file_size - tail_len, size_buf,
-                          4, read_len);
+        ret = reader.read(file_size - tail_len, size_buf, 4, read_len);
         if (ret != E_OK || read_len != 4) {
             reader.close();
             truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
@@ -803,9 +802,8 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
             return E_TSFILE_CORRUPTED;
         }
         std::vector<char> meta_body(static_cast<size_t>(meta_size));
-        ret =
-            reader.read(meta_body_start, meta_body.data(),
-                        static_cast<int32_t>(meta_size), read_len);
+        ret = reader.read(meta_body_start, meta_body.data(),
+                          static_cast<int32_t>(meta_size), read_len);
         if (ret != E_OK || read_len != static_cast<int32_t>(meta_size)) {
             reader.close();
             truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
