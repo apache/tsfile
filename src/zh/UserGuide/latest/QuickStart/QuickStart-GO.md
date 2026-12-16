@@ -28,12 +28,12 @@ Go 包 `github.com/apache/tsfile/go/tsfile` 是基于 C++ 实现的 cgo 绑定�
 - 安装我们发布的 C/C++ 包或 SDK，无需自行构建 C++，适用于 Linux、macOS 和 Windows。
 - 从源码构建 C++ 库，适用于需要修改 TsFile 或所在平台没有发布包的情况。
 
-两种方式下 Go 模块都从 GitHub 获取，目前尚未发布到模块代理。
+Go 会按 `GOPROXY` 配置获取模块。TsFile 2.5.1 对应的 Go 模块可通过 Go 模块代理下载。
 
 ### 依赖
 
 - Go >= 1.22，且 `CGO_ENABLED=1`
-- C/C++ 编译工具链和 CMake，仅在从源码构建原生库时需要
+- cgo 需要 C 编译器。从源码构建原生库还需要 C++ 编译器和 CMake
 - JDK >= 17 和 Maven，仅在从源码构建原生库时需要
 - Windows 上受支持的 cgo 工具链为 MinGW-w64
 
@@ -43,7 +43,7 @@ Go 包 `github.com/apache/tsfile/go/tsfile` 是基于 C++ 实现的 cgo 绑定�
 或 Windows ZIP。头文件安装在 `include/tsfile` 子目录下，因此需要把 cgo 的头文件路径指向该目录，库路径指向安装前缀的库目录：
 
 ```bash
-export TSFILE_HOME=/path/to/tsfile-sdk   # 或：$(brew --prefix local/tsfile250/tsfile)
+export TSFILE_HOME=/path/to/tsfile-sdk   # 或：$(brew --prefix local/tsfile251/tsfile)
 export CGO_CFLAGS="-I$TSFILE_HOME/include/tsfile"
 export CGO_LDFLAGS="-L$TSFILE_HOME/lib -Wl,-rpath,$TSFILE_HOME/lib"
 ```
@@ -57,7 +57,7 @@ Windows 上解压 ZIP 后，在 PowerShell 中设置同样的变量即可。ZIP 
 MinGW 的链接器可以直接使用它，`-ltsfile` 照常通过 `-L` 找到：
 
 ```powershell
-$env:TSFILE_HOME = "C:\path\to\tsfile-2.5.0-windows-x86_64"
+$env:TSFILE_HOME = "C:\path\to\tsfile-2.5.1-windows-x86_64"
 $env:CGO_CFLAGS = "-I$env:TSFILE_HOME\include\tsfile"
 $env:CGO_LDFLAGS = "-L$env:TSFILE_HOME\lib -ltsfile"
 $env:Path = "$env:TSFILE_HOME\bin;$env:Path"
@@ -96,15 +96,13 @@ $env:Path = "$PWD\cpp\target\build\lib;C:\mingw64\bin;$env:Path"
 
 ### 在项目中使用该模块
 
-使用已安装的包（方式一）时，可以直接在你的 Go 项目中拉取模块：
+使用已安装的包（方式一）时，在包含 `go.mod` 的项目目录中运行以下命令。
 
 ```bash
-go get github.com/apache/tsfile/go@develop
-go mod tidy
+go get github.com/apache/tsfile/go@ac4183efe511
 ```
 
-模块目前还没有发布 tag，`@develop` 会解析成分支头部的伪版本号。为了构建可复现，请把该伪版本号记录在 `go.mod` 中，
-或者固定到某个具体 commit。
+该提交对应 TsFile 2.5.1，Go 会将对应的伪版本号写入 `go.mod`。在代码中导入并使用 `github.com/apache/tsfile/go/tsfile` 后，再运行 `go mod tidy`。提前运行会移除尚未使用的依赖。
 
 使用源码构建（方式二）时，用 `replace` 指向检出目录下的 `go` 目录，Go 包就会使用它旁边构建好的头文件和库：
 

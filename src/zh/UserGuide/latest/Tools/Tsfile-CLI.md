@@ -43,27 +43,27 @@ CLI 同时支持树模型和表模型 TsFile。正常结果写入 stdout（标�
 
 ## 安装与运行
 
-2.5.0 已提供预编译 CLI，**不需要先安装 Maven、JDK 或 C++ 编译器**。
+2.5.1 已提供预编译 CLI，**不需要先安装 Maven、JDK 或 C++ 编译器**。
 CLI 可通过以下方式安装；使用 CLI 不需要额外的开发包 `tsfile-dev` / `tsfile-devel`。
-完整的下载链接、架构选择及校验步骤见[下载与安装页面](../../../Download/README.md#cpp-packages)。
+完整的下载链接、架构选择及校验步骤见[下载与安装页面](../../../Download/README.md#cli-packages)。
 
 ### Ubuntu 22.04 / 24.04
 
-先从[DEB 下载与安装](../../../Download/README.md#cpp-ubuntu)获取并校验匹配架构的运行库和工具包，然后安装本地文件：
+使用 APT 时，先[添加 TsFile 软件源](../../../Download/README.md#cli-apt)，再运行以下命令。
 
 ```bash
-# amd64 示例；arm64 使用对应文件名
-sudo apt install ./tsfile_2.5.0-1_amd64.deb ./tsfile-tools_2.5.0-1_amd64.deb
+sudo apt install tsfile-tools
 tsfile-cli --version
 ```
 
+也可以直接运行 [DEB 安装脚本](../../../Download/README.md#cli-ubuntu)。
+
 ### AlmaLinux 9
 
-先从[RPM 下载与安装](../../../Download/README.md#cpp-rpm)获取并校验匹配架构的两个包：
+首次安装前，按[下载页的说明](../../../Download/README.md#cli-rpm)添加 TsFile 软件源。DNF 会自动安装匹配的运行库。
 
 ```bash
-# x86_64 示例；aarch64 使用对应文件名
-sudo dnf install ./tsfile-2.5.0-1.el9.x86_64.rpm ./tsfile-tools-2.5.0-1.el9.x86_64.rpm
+sudo dnf install tsfile-tools
 tsfile-cli --version
 ```
 
@@ -74,16 +74,18 @@ Formula 为 keg-only，不要使用 `brew link --force` 覆盖其他包的头文
 已发布 bottles 为 Apple Silicon 的 `arm64_tahoe` 和 Intel 的 `sequoia`；其他平台可使用下方 SDK。
 
 ```bash
-brew tap-new --no-git local/tsfile250
-FORMULA="$(brew --repository local/tsfile250)/Formula/tsfile.rb"
-URL=https://packages.apache.org/artifactory/tsfile/homebrew/release/versions/2.5.0/Formula/tsfile.rb
-curl --fail --location "$URL" --output "$FORMULA"
-printf '%s  %s\n' "$(curl --fail --silent --show-error "$URL.sha256")" "$FORMULA" \
-  | shasum -a 256 -c - || exit 1
-brew trust --formula local/tsfile250/tsfile
-brew install --force-bottle local/tsfile250/tsfile
-TSFILE_HOME="$(brew --prefix local/tsfile250/tsfile)"
-export PATH="$TSFILE_HOME/bin:$PATH"
+tap=local/tsfile251
+base=https://packages.apache.org/artifactory/tsfile/homebrew/release
+url=$base/versions/2.5.1/Formula/tsfile.rb
+{ brew tap | grep -Fxq "$tap" || brew tap-new --no-git "$tap"; } &&
+  formula="$(brew --repository "$tap")/Formula/tsfile.rb" &&
+  curl -fsSL "$url" -o "$formula" &&
+  sha=$(curl -fsSL "$url.sha256") &&
+  printf '%s  %s\n' "$sha" "$formula" | shasum -a 256 -c - &&
+  brew trust --formula "$tap/tsfile" &&
+  brew install --force-bottle "$tap/tsfile" &&
+  export TSFILE_HOME="$(brew --prefix "$tap/tsfile")" &&
+  export PATH="$TSFILE_HOME/bin:$PATH"
 tsfile-cli --version
 ```
 
@@ -93,7 +95,7 @@ tsfile-cli --version
 `manylinux_2_28-aarch64`，Intel Mac 改用 `macos12-x86_64`。在空目录中执行：
 
 ```bash
-VERSION=2.5.0
+VERSION=2.5.1
 PLATFORM=macos12-arm64
 ARCHIVE="tsfile-sdk-${PLATFORM}-${VERSION}.tar.gz"
 URL="https://packages.apache.org/artifactory/tsfile/sdk/release/versions/${VERSION}/${PLATFORM}/${ARCHIVE}"
@@ -113,7 +115,7 @@ tsfile-cli --version
 
 ### Windows
 
-按 [Windows ZIP 安装步骤](../../../Download/README.md#cpp-windows)下载、校验并解压对应架构的包。
+按 [Windows ZIP 安装步骤](../../../Download/README.md#cli-windows)下载、校验并解压对应架构的包。
 ZIP 同时提供 `bin/tsfile-cli.exe` 和 `bin/tsfile.dll`；保持目录布局，在 PowerShell 中运行：
 
 ```powershell

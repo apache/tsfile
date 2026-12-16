@@ -45,25 +45,25 @@ The CLI supports both tree-model and table-model TsFiles. Normal results go to s
 
 Version 2.5.0 provides a prebuilt CLI: **Maven, a JDK, and a C++ compiler are not required to run it**.
 Choose an installation method below; CLI use does not require the `tsfile-dev` / `tsfile-devel` development packages.
-See the [download and installation page](../../../Download/README.md#cpp-packages) for artifacts, architectures, and verification instructions.
+See the [download and installation page](../../../Download/README.md#cli-packages) for artifacts, architectures, and verification instructions.
 
 ### Ubuntu 22.04 / 24.04
 
-Download and verify the matching-architecture runtime and tools packages from [DEB downloads and installation](../../../Download/README.md#cpp-ubuntu), then install the local files:
+For APT, [add the TsFile repository](../../../Download/README.md#cli-apt) before running these commands.
 
 ```bash
-# amd64 example; use matching filenames for arm64
-sudo apt install ./tsfile_2.5.0-1_amd64.deb ./tsfile-tools_2.5.0-1_amd64.deb
+sudo apt install tsfile-tools
 tsfile-cli --version
 ```
 
+Alternatively, run the [DEB installation script](../../../Download/README.md#cli-ubuntu).
+
 ### AlmaLinux 9
 
-Download and verify the two matching-architecture packages from [RPM downloads and installation](../../../Download/README.md#cpp-rpm):
+Before the first install, [add the TsFile repository](../../../Download/README.md#cli-rpm). DNF installs the matching runtime automatically.
 
 ```bash
-# x86_64 example; use matching filenames for aarch64
-sudo dnf install ./tsfile-2.5.0-1.el9.x86_64.rpm ./tsfile-tools-2.5.0-1.el9.x86_64.rpm
+sudo dnf install tsfile-tools
 tsfile-cli --version
 ```
 
@@ -113,7 +113,7 @@ tsfile-cli --version
 
 ### Windows
 
-Follow the [Windows ZIP installation steps](../../../Download/README.md#cpp-windows) to download, verify, and extract the matching-architecture package.
+Follow the [Windows ZIP installation steps](../../../Download/README.md#cli-windows) to download, verify, and extract the matching-architecture package.
 The ZIP supplies both `bin/tsfile-cli.exe` and `bin/tsfile.dll`; keep the layout intact and run in PowerShell:
 
 ```powershell

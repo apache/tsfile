@@ -22,37 +22,33 @@
 
 ## 依赖安装
 
-### 使用 PIP 在线安装
+### 使用 pip 在线安装
 
-1. 架构平台支持情况
+TsFile 2.5.1 为 CPython 3.9–3.14 提供预编译 wheel，内含 C++ 运行库。支持以下平台。
 
-| Platform      | python                           |
-| ------------- | -------------------------------- |
-| Linux_x86_64  | py39, py310, py311, py312, py313 |
-| Linus_aarch64 | py39, py310, py311, py312, py313 |
-| MacOS_arm64   | py39, py310, py311, py312, py313 |
-| MacOS_X86_64  | py39, py310, py311, py312, py313 |
-| Win_amd64     | py39, py310, py311, py312, py313 |
-
-2. 安装依赖版本要求
-
-   * numpy >= 1.26.4
-   * pandas >= 2.2.2
-
-3. 安装步骤
-
-通过 pip 指令在线安装
+- Linux（glibc 2.28+）的 x86_64 和 ARM64
+- macOS 12+ 的 Apple Silicon 和 Intel
+- Windows 的 x86_64
 
 ```bash
-pip install tsfile
+python -m pip install tsfile
 ```
+
+pip 会自动安装依赖。下表列出了 TsFile 2.5.1 在不同 Python 版本上的最低依赖版本。
+
+| Python | NumPy | pandas | PyArrow |
+| --- | --- | --- | --- |
+| 3.9–3.11 | 1.26.4 | 2.0.0 | 16.0 |
+| 3.12 | 1.26.4 | 2.1.1 | 16.0 |
+| 3.13 | 2.1.0 | 2.2.3 | 18.0 |
+| 3.14 | 2.3.2 | 2.3.3 | 22.0 |
 
 ### 下载 wheel 文件手动安装
 
-1. 下载 wheel 文件：https://pypi.org/project/tsfile/#files
-2. 通过 pip install 命令安装 wheel 文件
+从 [PyPI](https://pypi.org/project/tsfile/2.5.1/#files) 下载与 Python 版本、操作系统和处理器架构匹配的文件。在下载目录中运行以下命令，将文件名替换为实际下载的文件名。
+
 ```bash
-pip install tsfile.wheel
+python -m pip install ./tsfile-2.5.1-cp314-cp314-macosx_12_0_arm64.whl
 ```
 
 ### 源码编译安装
@@ -62,10 +58,8 @@ pip install tsfile.wheel
    - Maven >=3.9.6
    - GCC >=4.8.5
    - Make >=4.3
-   - cython >= 3.0.10
-   - numpy >= 1.26.4
-   - pandas >= 2.2.2
-   - setuptools >= 70.0.0
+   - Cython >= 3, setuptools >= 69, wheel
+   - 按上表选择对应 Python 版本的 NumPy、pandas 和 PyArrow。
 
 2. 安装步骤
 * 从git克隆源代码:
@@ -83,7 +77,7 @@ mvn clean install -P with-python -DskipTests
 
   * 在 Linux 或 Macos上：
     ```shell
-    mvnw clean install -P with-python -DskipTests
+    ./mvnw clean install -P with-python -DskipTests
     ```
   * 在 Windows 上:
 
@@ -91,11 +85,7 @@ mvn clean install -P with-python -DskipTests
     mvnw.cmd clean install -P with-python -DskipTests
     ```
 
-* 编译成功后，wheel 文件将位于  `tsfile/python/dist` 目录下, 可通过 pip install 命令进行本地安装（假设他的名字是 `tsfile.wheel`）
-
-```bash
-pip install tsfile.wheel
-```
+编译完成后，进入 `python/dist`，按上一步的方式安装生成的 `.whl` 文件。
 
 ## 写入示例
 
