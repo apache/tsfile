@@ -29,6 +29,8 @@ import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.utils.VariantArray;
 
+import java.util.Arrays;
+
 import static java.lang.Math.max;
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.calculateBlockResetSize;
 
@@ -42,7 +44,9 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   private final ColumnBuilderStatus columnBuilderStatus;
   private final VariantArray array;
+  private boolean hasNullValue;
   private boolean hasNonNullValue;
+  private boolean[] valueIsNull = new boolean[0];
 
   public VariantColumnBuilder(ColumnBuilderStatus columnBuilderStatus, int expectedEntries) {
     this.columnBuilderStatus = columnBuilderStatus;
@@ -58,6 +62,9 @@ public class VariantColumnBuilder implements ColumnBuilder {
   private void ensureRow(int row) {
     if (row >= array.capacity()) {
       array.ensureCapacity(row + 1);
+    }
+    if (valueIsNull.length < array.capacity()) {
+      valueIsNull = Arrays.copyOf(valueIsNull, array.capacity());
     }
   }
 
@@ -123,12 +130,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   @Override
   public ColumnBuilder write(Column column, int index) {
-    if (column.isNull(index)) {
-      return appendNull();
-    }
-    if (!(column instanceof VariantColumn variant)) {
-      return writeTsPrimitiveType(column.getTsPrimitiveType(index));
-    }
+    VariantColumn variant = (VariantColumn) column;
     TSDataType type = variant.getType(index);
     return switch (type) {
       case BOOLEAN -> writeBoolean(type, variant.getBoolean(index));
@@ -148,6 +150,8 @@ public class VariantColumnBuilder implements ColumnBuilder {
     int row = array.getRowCount();
     ensureRow(row);
     array.clear(row);
+    valueIsNull[row] = true;
+    hasNullValue = true;
     if (columnBuilderStatus != null) {
       columnBuilderStatus.addBytes(VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION);
     }
@@ -160,7 +164,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
     if (!hasNonNullValue) {
       return new RunLengthEncodedColumn(NULL_VALUE_BLOCK, positionCount);
     }
-    return new VariantColumn(array, positionCount);
+    return new VariantColumn(array, positionCount, hasNullValue ? valueIsNull : null);
   }
 
   @Override

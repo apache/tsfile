@@ -31,11 +31,12 @@ import org.apache.tsfile.utils.VariantArray;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 
 /**
- * A TsBlock column backed by a {@link VariantArray}. A position is null when its array row is
- * vacant ({@link VariantArray#getValueType(int)} returns {@code null}), so the array is the single
- * source of nullness.
+ * A TsBlock column backed by a {@link VariantArray}. Null positions are recorded in {@code
+ * valueIsNull}, like the other {@link Column} implementations; when an array already has vacant
+ * rows they initialize the mask so such arrays can be wrapped directly.
  */
 public class VariantColumn implements Column {
 
@@ -48,19 +49,30 @@ public class VariantColumn implements Column {
   private final VariantArray array;
   private final int arrayOffset;
   private int positionCount;
-  // Shared by a column and its region views so setNull is visible to all of them.
-  private final boolean[] mayHaveNull;
-  // A view reuses the measured value bytes of the column they were measured on. In-place
-  // updates keep these in sync like BinaryColumn does for setNull and setPositionCount.
+  // Indexed by absolute array position; a view shares the same mask.
+  private boolean[] valueIsNull;
+  // A view reuses the measured value bytes of the column they were measured on.
   private long measuredValueSizeInBytes;
   private int measuredPositionCount;
 
   public VariantColumn(VariantArray array, int positionCount) {
-    this(array, 0, positionCount, null);
+    this(array, 0, positionCount, deriveNulls(array, positionCount), null);
+  }
+
+  /**
+   * Creates a column backed by {@code array} with the given null mask, which may be {@code null}
+   * when the column has no nulls.
+   */
+  public VariantColumn(VariantArray array, int positionCount, boolean[] valueIsNull) {
+    this(array, 0, positionCount, valueIsNull, null);
   }
 
   private VariantColumn(
-      VariantArray array, int arrayOffset, int positionCount, VariantColumn parent) {
+      VariantArray array,
+      int arrayOffset,
+      int positionCount,
+      boolean[] valueIsNull,
+      VariantColumn parent) {
     if (array == null) {
       throw new IllegalArgumentException(Messages.get("error.read.col_array_null"));
     }
@@ -73,28 +85,38 @@ public class VariantColumn implements Column {
     if (array.capacity() - arrayOffset < positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_values_length_lt_position"));
     }
+    if (valueIsNull != null && valueIsNull.length - arrayOffset < positionCount) {
+      throw new IllegalArgumentException(Messages.get("error.read.col_isnull_length_lt_position"));
+    }
     this.array = array;
     this.arrayOffset = arrayOffset;
     this.positionCount = positionCount;
     if (parent == null) {
-      boolean hasNull = false;
-      long valueSize = 0;
-      for (int i = arrayOffset; i < arrayOffset + positionCount; i++) {
-        TSDataType type = array.getValueType(i);
-        if (type == null) {
-          hasNull = true;
-        } else {
-          valueSize += valueSizeInBytes(array, i, type);
-        }
-      }
-      this.mayHaveNull = new boolean[] {hasNull};
+      this.valueIsNull = valueIsNull;
       this.measuredPositionCount = positionCount;
-      this.measuredValueSizeInBytes = valueSize;
+      this.measuredValueSizeInBytes = measureValueSize(arrayOffset, arrayOffset + positionCount);
     } else {
-      this.mayHaveNull = parent.mayHaveNull;
+      this.valueIsNull = parent.valueIsNull;
       this.measuredPositionCount = parent.measuredPositionCount;
       this.measuredValueSizeInBytes = parent.measuredValueSizeInBytes;
     }
+  }
+
+  private static boolean[] deriveNulls(VariantArray array, int positionCount) {
+    if (array == null || positionCount <= 0 || positionCount > array.capacity()) {
+      // Invalid input is reported by the constructor.
+      return null;
+    }
+    boolean[] nulls = null;
+    for (int i = 0; i < positionCount; i++) {
+      if (array.getValueType(i) == null) {
+        if (nulls == null) {
+          nulls = new boolean[array.capacity()];
+        }
+        nulls[i] = true;
+      }
+    }
+    return nulls;
   }
 
   private static long valueSizeInBytes(VariantArray array, int row, TSDataType type) {
@@ -128,7 +150,7 @@ public class VariantColumn implements Column {
     return arrayOffset + position;
   }
 
-  /** Returns the actual type of the value at {@code position}, or {@code null} if it is null. */
+  /** Returns the actual type of the value at {@code position}, or {@code null} if it is vacant. */
   public TSDataType getType(int position) {
     return array.getValueType(arrayIndex(position));
   }
@@ -193,21 +215,22 @@ public class VariantColumn implements Column {
 
   @Override
   public boolean mayHaveNull() {
-    return mayHaveNull[0];
+    return valueIsNull != null;
   }
 
   @Override
   public boolean isNull(int position) {
-    return array.getValueType(arrayIndex(position)) == null;
+    return valueIsNull != null && valueIsNull[arrayIndex(position)];
   }
 
   @Override
   public boolean[] isNull() {
-    boolean[] nulls = new boolean[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      nulls[i] = array.getValueType(arrayOffset + i) == null;
+    if (valueIsNull == null) {
+      boolean[] res = new boolean[positionCount];
+      Arrays.fill(res, false);
+      return res;
     }
-    return nulls;
+    return valueIsNull;
   }
 
   @Override
@@ -216,6 +239,9 @@ public class VariantColumn implements Column {
     if (start == end) {
       return;
     }
+    if (valueIsNull == null) {
+      valueIsNull = new boolean[array.capacity()];
+    }
     int absStart = arrayOffset + start;
     int absEnd = arrayOffset + end;
     int visibleEnd = Math.min(absEnd, arrayOffset + positionCount);
@@ -223,40 +249,50 @@ public class VariantColumn implements Column {
     for (int i = absStart; i < visibleEnd; i++) {
       removed += rowValueSize(i);
     }
-    for (int i = absStart; i < absEnd; i++) {
-      array.clear(i);
-    }
-    mayHaveNull[0] = true;
+    Arrays.fill(valueIsNull, absStart, absEnd, true);
     updateMeasuredSize(-removed);
   }
 
   /** Sets the value at {@code position}; {@code null} marks the position as null. */
   public void setValue(int position, TsPrimitiveType value) {
+    if (value == null) {
+      setNull(position, position + 1);
+      return;
+    }
     int index = arrayIndex(position);
     long previous = rowValueSize(index);
     array.setValue(index, value);
-    if (value == null) {
-      mayHaveNull[0] = true;
-    }
+    clearNullAt(index);
     updateMeasuredSize(rowValueSize(index) - previous);
   }
 
   /** Copies the value at {@code sourceIndex} in {@code source} into {@code position}. */
   public void setValue(int position, Column source, int sourceIndex) {
+    if (source.isNull(sourceIndex)) {
+      setNull(position, position + 1);
+      return;
+    }
     int index = arrayIndex(position);
     long previous = rowValueSize(index);
-    if (source.isNull(sourceIndex)) {
-      array.clear(index);
-      mayHaveNull[0] = true;
-    } else if (source instanceof VariantColumn variant) {
+    if (source instanceof VariantColumn variant) {
       array.copyFrom(variant.array, variant.arrayIndex(sourceIndex), index, 1);
     } else {
       array.setValue(index, source.getTsPrimitiveType(sourceIndex));
     }
+    clearNullAt(index);
     updateMeasuredSize(rowValueSize(index) - previous);
   }
 
+  private void clearNullAt(int index) {
+    if (valueIsNull != null) {
+      valueIsNull[index] = false;
+    }
+  }
+
   private long rowValueSize(int index) {
+    if (valueIsNull != null && valueIsNull[index]) {
+      return 0;
+    }
     TSDataType type = array.getValueType(index);
     if (type == null) {
       return 0;
@@ -284,11 +320,10 @@ public class VariantColumn implements Column {
 
   /** Copies the value at {@code position} into {@code target} at {@code targetIndex}. */
   public void copyValueTo(int position, VariantArray target, int targetIndex) {
-    int index = arrayIndex(position);
-    if (array.getValueType(index) == null) {
+    if (isNull(position)) {
       target.clear(targetIndex);
     } else {
-      target.copyFrom(array, index, targetIndex, 1);
+      target.copyFrom(array, arrayOffset + position, targetIndex, 1);
     }
   }
 
@@ -328,15 +363,22 @@ public class VariantColumn implements Column {
     ColumnUtil.checkValidRegion(positionCount, positionOffset, length);
     return length == positionCount
         ? this
-        : new VariantColumn(array, arrayOffset + positionOffset, length, this);
+        : new VariantColumn(array, arrayOffset + positionOffset, length, valueIsNull, this);
   }
 
   @Override
   public Column getRegionCopy(int positionOffset, int length) {
     ColumnUtil.checkValidRegion(positionCount, positionOffset, length);
-    return new VariantColumn(
-        array.copyOfRange(arrayOffset + positionOffset, arrayOffset + positionOffset + length),
-        length);
+    int from = arrayOffset + positionOffset;
+    VariantArray copied = array.copyOfRange(from, from + length);
+    return new VariantColumn(copied, 0, length, copyNulls(from, length), null);
+  }
+
+  private boolean[] copyNulls(int from, int length) {
+    if (valueIsNull == null) {
+      return null;
+    }
+    return Arrays.copyOfRange(valueIsNull, from, from + length);
   }
 
   @Override
@@ -371,20 +413,35 @@ public class VariantColumn implements Column {
       ColumnUtil.checkValidPosition(positions[offset + i], positionCount);
     }
     VariantArray selected = array.copyPositions(arrayOffset, positions, offset, length);
-    return new VariantColumn(selected, length);
+    boolean[] selectedNulls = null;
+    if (valueIsNull != null) {
+      selectedNulls = new boolean[length];
+      for (int i = 0; i < length; i++) {
+        selectedNulls[i] = valueIsNull[arrayOffset + positions[offset + i]];
+      }
+    }
+    return new VariantColumn(selected, 0, length, selectedNulls, null);
   }
 
   @Override
   public void reverse() {
     for (int i = 0, j = positionCount - 1; i < j; i++, j--) {
       array.swap(arrayOffset + i, arrayOffset + j);
+      if (valueIsNull != null) {
+        boolean tmp = valueIsNull[arrayOffset + i];
+        valueIsNull[arrayOffset + i] = valueIsNull[arrayOffset + j];
+        valueIsNull[arrayOffset + j] = tmp;
+      }
     }
   }
 
   /** Serializes this column using the block format of {@link VariantArray}. */
   public void serialize(DataOutputStream output) throws IOException {
-    array.serialize(
-        arrayOffset, positionCount, i -> array.getValueType(arrayOffset + i) == null, output);
+    array.serialize(arrayOffset, positionCount, i -> isNullAtAbsolute(arrayOffset + i), output);
+  }
+
+  private boolean isNullAtAbsolute(int absoluteIndex) {
+    return valueIsNull != null && valueIsNull[absoluteIndex];
   }
 
   @Override

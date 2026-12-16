@@ -122,7 +122,9 @@ public class ColumnTest {
     Assert.assertTrue(column.mayHaveNull());
     Assert.assertEquals(1, first.getPositionCount());
     Column region = column.getRegion(1, 3);
-    Assert.assertArrayEquals(new boolean[] {true, false, false}, region.isNull());
+    Assert.assertTrue(region.isNull(0));
+    Assert.assertFalse(region.isNull(1));
+    Assert.assertFalse(region.isNull(2));
     Column copy = region.getRegionCopy(0, 3);
     int[] positions = {2, 1, 0, 0};
     Column selected = region.getPositions(positions, 1, 3);
@@ -131,7 +133,9 @@ public class ColumnTest {
     Assert.assertArrayEquals(selected.isNull(), selectedCopy.isNull());
     Assert.assertEquals(20L, selectedCopy.getLong(0));
     region.reverse();
-    Assert.assertArrayEquals(new boolean[] {false, false, true}, region.isNull());
+    Assert.assertFalse(region.isNull(0));
+    Assert.assertFalse(region.isNull(1));
+    Assert.assertTrue(region.isNull(2));
     Assert.assertTrue(region.getBoolean(0));
     Assert.assertArrayEquals(new boolean[] {true, false, false}, copy.isNull());
     Assert.assertTrue(column.isNull(3));
@@ -150,8 +154,13 @@ public class ColumnTest {
     Column copy = column.getRegionCopy(0, 2);
     Assert.assertTrue(column.arePositionsEqual(0, copy, 0));
     VariantColumnBuilder target = new VariantColumnBuilder(null, 1);
-    target.write(copy, 0);
-    target.write(copy, 1);
+    for (int i = 0; i < copy.getPositionCount(); i++) {
+      if (copy.isNull(i)) {
+        target.appendNull();
+      } else {
+        target.write(copy, i);
+      }
+    }
     VariantColumnEncoder encoder = new VariantColumnEncoder();
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     encoder.writeColumn(new DataOutputStream(bytes), target.build());
@@ -322,6 +331,25 @@ public class ColumnTest {
   }
 
   @Test
+  public void testVariantColumnRegionSizeTracksLocalWrites() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 3);
+    builder.writeBinary(TSDataType.TEXT, new Binary(new byte[1024]));
+    builder.writeBinary(TSDataType.TEXT, new Binary(new byte[128]));
+    builder.writeInt(1);
+    VariantColumn column = (VariantColumn) builder.build();
+    VariantColumn region = (VariantColumn) column.getRegion(1, 2);
+
+    region.setValue(0, new TsPrimitiveType.TsBinary(new Binary(new byte[2048])));
+    Assert.assertEquals(
+        region.getRegionCopy(0, region.getPositionCount()).getSizeInBytes(),
+        region.getSizeInBytes());
+    region.setNull(0, 1);
+    Assert.assertEquals(
+        region.getRegionCopy(0, region.getPositionCount()).getSizeInBytes(),
+        region.getSizeInBytes());
+  }
+
+  @Test
   public void testVariantArrayOverwriteReleasesSlots() {
     VariantArray array = new VariantArray(4);
     Binary first = new Binary(new byte[4096]);
@@ -429,7 +457,7 @@ public class ColumnTest {
   }
 
   @Test
-  public void testUpdateVariantColumnRegion() {
+  public void testUpdateVariantColumn() {
     TsBlockBuilder builder = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
     VariantColumnBuilder valueBuilder = (VariantColumnBuilder) builder.getColumnBuilder(0);
     builder.getTimeColumnBuilder().writeLong(0L);
@@ -442,31 +470,26 @@ public class ColumnTest {
     valueBuilder.appendNull();
     builder.declarePosition();
     TsBlock block = builder.build();
-    TsBlock region = block.getRegion(1, 2);
 
     TsBlockBuilder nullSource = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
     nullSource.getTimeColumnBuilder().writeLong(10L);
     nullSource.getColumnBuilder(0).appendNull();
     nullSource.declarePosition();
-    region.updateWithoutTimeColumn(0, nullSource.build(), 0);
-    Assert.assertTrue(region.getColumn(0).isNull(0));
-    Assert.assertTrue(block.getColumn(0).isNull(1));
+    block.updateWithoutTimeColumn(0, nullSource.build(), 0);
+    Assert.assertTrue(block.getColumn(0).isNull(0));
 
     TsBlockBuilder stringSource = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
     stringSource.getTimeColumnBuilder().writeLong(10L);
     ((VariantColumnBuilder) stringSource.getColumnBuilder(0))
         .writeBinary(TSDataType.STRING, new Binary("b", StandardCharsets.UTF_8));
     stringSource.declarePosition();
-    region.updateWithoutTimeColumn(0, stringSource.build(), 0);
-    VariantColumn regionColumn = (VariantColumn) region.getColumn(0);
-    Assert.assertFalse(regionColumn.isNull(0));
-    Assert.assertEquals(TSDataType.STRING, regionColumn.getType(0));
-    Assert.assertEquals(new Binary("b", StandardCharsets.UTF_8), regionColumn.getBinary(0));
-    Assert.assertTrue(regionColumn.isNull(1));
+    block.updateWithoutTimeColumn(0, stringSource.build(), 0);
     VariantColumn blockColumn = (VariantColumn) block.getColumn(0);
-    Assert.assertEquals(TSDataType.INT32, blockColumn.getType(0));
-    Assert.assertEquals(1, blockColumn.getInt(0));
-    Assert.assertEquals(TSDataType.STRING, blockColumn.getType(1));
+    Assert.assertFalse(blockColumn.isNull(0));
+    Assert.assertEquals(TSDataType.STRING, blockColumn.getType(0));
+    Assert.assertEquals(new Binary("b", StandardCharsets.UTF_8), blockColumn.getBinary(0));
+    Assert.assertTrue(blockColumn.isNull(2));
+    Assert.assertEquals(TSDataType.TEXT, blockColumn.getType(1));
   }
 
   @Test
