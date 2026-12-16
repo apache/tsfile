@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 #
-from datetime import datetime
+from datetime import date, datetime
 
 import math
 import numpy as np
@@ -174,12 +174,14 @@ class Field(object):
             raise NoneDataTypeException("None Data Type Exception!")
         if self.data_type != TSDataType.DATE and self.data_type != TSDataType.INT64:
             raise TypeError(f"Expected DATE/INT64 data type, got {self.data_type}.")
-        if isinstance(self.value, datetime):
+        if isinstance(self.value, (date, datetime)):
             return self.value
         elif isinstance(self.value, int):
             return parse_int_to_date(self.value)
         else:
-            raise TypeError(f"Value is not a int or datetime: {type(self.value)}")
+            raise TypeError(
+                f"Expected a date, datetime or int, got {type(self.value)}."
+            )
 
     def get_string_value(self):
         if self.value is None:
@@ -227,7 +229,7 @@ class Field(object):
         elif data_type == TSDataType.DOUBLE:
             return np.float64(self.value)
         elif data_type == TSDataType.DATE:
-            if isinstance(self.value, datetime):
+            if isinstance(self.value, (date, datetime)):
                 return self.value
             elif isinstance(self.value, int):
                 return parse_int_to_date(self.value)

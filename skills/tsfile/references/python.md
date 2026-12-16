@@ -92,6 +92,10 @@ with TsFileWriter("tree.tsfile") as writer:
     writer.write_row_record(row)
 ```
 
+For a `TSDataType.DATE` field holding a `datetime.date`, `get_date_value()` and
+`get_object_value(TSDataType.DATE)` return the supplied date. `get_string_value()`
+returns its `YYYY-MM-DD` representation. All three return `None` for a null field.
+
 ## Guidance
 
 - Writers accept `allow_non_decreasing_timestamps=False`; this is process-wide.
