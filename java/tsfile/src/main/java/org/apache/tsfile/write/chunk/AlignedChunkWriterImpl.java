@@ -514,6 +514,20 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
     valueChunkWriterList.get(valueIndex).writePageHeaderAndDataIntoBuff(data, header);
   }
 
+  public void writePlaintextPageHeaderAndDataIntoTimeBuff(
+      ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
+    timeChunkWriter.writePlaintextPageHeaderAndDataIntoBuff(
+        compressedPlaintextPageData, plaintextPageHeader);
+  }
+
+  public void writePlaintextPageHeaderAndDataIntoValueBuff(
+      ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader, int valueIndex)
+      throws PageException {
+    valueChunkWriterList
+        .get(valueIndex)
+        .writePlaintextPageHeaderAndDataIntoBuff(compressedPlaintextPageData, plaintextPageHeader);
+  }
+
   @Override
   public void writeToFileWriter(TsFileIOWriter tsfileWriter) throws IOException {
     timeChunkWriter.writeToFileWriter(tsfileWriter);
