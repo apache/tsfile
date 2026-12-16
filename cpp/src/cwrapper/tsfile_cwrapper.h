@@ -1263,10 +1263,10 @@ typedef struct {
 
 /**
  * Create an unbound expression. Names and string bytes are copied. Pass NULL
- * for the value of IS_NULL and IS_NOT_NULL. REGEXP requires a string TAG.
- * A malformed REGEXP or NOT_REGEXP pattern returns RET_INVALID_ARG.
- * On failure *out is NULL. Free successful expressions with
- * tsfile_expression_free.
+ * for the value of IS_NULL and IS_NOT_NULL. REGEXP and NOT_REGEXP require a
+ * string TAG or FIELD column. A malformed REGEXP or NOT_REGEXP pattern
+ * returns RET_INVALID_ARG. On failure *out is NULL. Free successful
+ * expressions with tsfile_expression_free.
  */
 ERRNO tsfile_expression_create(const char* column, ExpressionOp op,
                                const ExpressionLiteral* value,

@@ -21,9 +21,13 @@
 
 #include <cmath>
 #include <cstring>
+#include <regex>
 #include <utility>
 
 #include "common/statistic.h"
+#ifdef ENABLE_TEST
+#include "utils/injection.h"
+#endif
 
 namespace storage {
 namespace {
@@ -156,6 +160,7 @@ bool statistics_match(const Expression& expr,
                             : stat->count_ > 0;
     }
     if (stat->count_ == 0 || (all && !no_nulls)) return false;
+    if (expr.type_ == REGEXP || expr.type_ == NOT_REGEXP) return !all;
     if (auto* typed = dynamic_cast<const Int32Statistic*>(stat))
         return statistics_comparison(*typed, expr, negated, all, no_nulls,
                                      common::INT32, &Literal::int32_value);
@@ -248,6 +253,27 @@ int evaluate_value(const Expression& expr, common::TSDataType type,
     }
     satisfied = false;
     if (is_null) return common::E_OK;
+    if (expr.type_ == REGEXP || expr.type_ == NOT_REGEXP) {
+        if (!common::is_string_type(type)) return common::E_NOT_SUPPORT;
+        const char* begin = data != nullptr ? data : "";
+        const char* end = begin + (data != nullptr ? len : 0);
+        const bool expect_match = (expr.type_ == REGEXP) != negated;
+        try {
+#ifdef ENABLE_TEST
+            using common::g_all_inject_points;
+            using common::InjectPoint;
+            DBUG_EXECUTE_IF("field_filter_regex_error",
+                            throw std::regex_error(
+                                std::regex_constants::error_complexity););
+#endif
+            satisfied =
+                std::regex_search(begin, end, *expr.operand_->pattern) ==
+                expect_match;
+        } catch (const std::regex_error&) {
+            return common::E_INVALID_ARG;
+        }
+        return common::E_OK;
+    }
     const auto literal_type = expr.operand_->literal.type;
     if (type == common::BOOLEAN && literal_type == common::BOOLEAN)
         satisfied =

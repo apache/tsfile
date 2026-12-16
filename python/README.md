@@ -352,11 +352,11 @@ with TsFileReader("data.tsfile") as reader:
 
 Combine parenthesized comparisons with `&`, `|` and `~`. Use `is_null()` or
 `is_not_null()` for missing values. Ranges are inclusive. Regular expressions
-(`regexp`, `not_regexp`) search TAG values as UTF-8 byte strings. For example,
-`^.$` matches `A`, and `^西$` matches `西`. Existing `tag_eq` and other
-`tag_*` helpers return expressions and can be combined with new conditions.
-Pass `field_filter` by keyword to keep the existing positional arguments
-`tag_filter, batch_size` unchanged.
+(`regexp`, `not_regexp`) search string TAG and FIELD values as UTF-8 byte
+strings. For example, `^.$` matches `A`, and `^西$` matches `西`. Existing
+`tag_eq` and other `tag_*` helpers return expressions and can be combined with
+new conditions. Pass `field_filter` by keyword to keep the existing positional
+arguments `tag_filter, batch_size` unchanged.
 
 Compare boolean columns explicitly, for example
 `(col("active") == True) & (col("value") > 4)`. Using a column or expression
