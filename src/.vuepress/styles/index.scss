@@ -32,26 +32,8 @@
   }
 }
 
+/* Keep tree controls tappable on narrow screens. */
 @media (max-width: 768px) {
-  // Keep release links on one line inside the theme's scrollable table.
-  .theme-hope-content:has(.download-tabs) > table:first-of-type :is(th, td) {
-    white-space: nowrap;
-    padding-inline: 0.65rem;
-  }
-
-  .theme-hope-content:has(.download-tabs) > table:first-of-type :is(th, td):first-child {
-    position: sticky;
-    z-index: 1;
-    left: -1px;
-    background-color: var(--vp-c-bg);
-    box-shadow: inset -1px 0 var(--vp-c-border);
-  }
-
-  .theme-hope-content:has(.download-tabs) > table:first-of-type tr:nth-child(odd) td:first-child {
-    background-color: var(--vp-c-bg-alt);
-  }
-
-  /* Keep tree controls tappable on narrow screens. */
   .tsfile-structure-actions button,
   .tsfile-structure .tsfile-tree-toggle,
   .tsfile-structure .tsfile-tree-label {

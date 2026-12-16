@@ -35,9 +35,14 @@ Latest release **2.5.1** (Dec 15, 2026) · [GitHub Releases](https://github.com/
 
 ## Quick install
 
-<DownloadTabs>
+<InstallOptions>
+<template #default="{ packages, select, openCpp }">
 
-<template #java>
+::: tabs
+
+@tab Java#java
+
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
 
 Add this Maven dependency to your project’s `pom.xml`.
 
@@ -51,9 +56,9 @@ Add this Maven dependency to your project’s `pom.xml`.
 
 [Maven Central](https://central.sonatype.com/artifact/org.apache.tsfile/tsfile/2.5.1) · [Java example](../UserGuide/latest/QuickStart/QuickStart.md#writing-process)
 
-</template>
+@tab Python#python
 
-<template #python>
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
 
 For Python 3.9–3.14, the prebuilt wheels include the C++ runtime.
 
@@ -63,9 +68,15 @@ python -m pip install tsfile
 
 [PyPI](https://pypi.org/project/tsfile/) · [Python example](../UserGuide/latest/QuickStart/QuickStart-PYTHON.md#writing-process)
 
-</template>
+@tab C/C++#cpp
 
-<template #go="{ openCpp }">
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
+
+<component :is="packages" :group="value" />
+
+@tab Go#go
+
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
 
 Use Go 1.22+ and the <a href="#cpp-packages" @click.prevent="openCpp">C/C++ development package</a>. Configure cgo as shown in the [Go quick start](../UserGuide/latest/QuickStart/QuickStart-GO.md), then run this command in your project directory containing `go.mod`.
 
@@ -73,13 +84,21 @@ Use Go 1.22+ and the <a href="#cpp-packages" @click.prevent="openCpp">C/C++ deve
 go get github.com/apache/tsfile/go@ac4183efe511
 ```
 
+@tab CLI#cli
+
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
+
+<component :is="packages" :group="value" />
+
+:::
+
 </template>
 
 <template #native="{ group, method, option, linux, selectLinux }">
 
 | Platform | x86_64 | ARM64 | Install |
 | --- | --- | --- | --- |
-| Linux <select aria-label="Linux distribution" :value="linux" @change="selectLinux(group, $event)"><option value="ubuntu">Ubuntu</option><option value="alma">AlmaLinux</option><option value="other">Other</option></select> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-amd64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-x86_64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-x86_64]</span> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-arm64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-aarch64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-aarch64]</span> | <span v-show="linux === 'ubuntu'"><button v-bind="option('apt')">APT</button> · <button v-bind="option('ubuntu')">DEB</button></span><span v-show="linux === 'alma'"><button v-bind="option('rpm')">RPM</button></span><span v-show="linux === 'other'"><button v-bind="option('sdk')">Bash</button></span> |
+| Linux <select aria-label="Linux distribution" :value="linux" @change="selectLinux($event.target.value)"><option value="ubuntu">Ubuntu</option><option value="alma">AlmaLinux</option><option value="other">Other</option></select> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-amd64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-x86_64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-x86_64]</span> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-arm64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-aarch64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-aarch64]</span> | <span v-show="linux === 'ubuntu'"><button v-bind="option('apt')">APT</button> · <button v-bind="option('ubuntu')">DEB</button></span><span v-show="linux === 'alma'"><button v-bind="option('rpm')">RPM</button></span><span v-show="linux === 'other'"><button v-bind="option('sdk')">Bash</button></span> |
 | macOS 12+ | [tar.gz][sdk-macos12-x86_64] | [tar.gz][sdk-macos12-arm64] | <button v-bind="option('macos')">Bash</button> · <button v-bind="option('homebrew')">Homebrew</button> |
 | Windows (MSVC) | [ZIP][zip-windows-msvc-x86_64] · [tar.gz][sdk-windows-msvc-x86_64] | [ZIP][zip-windows-msvc-arm64] · [tar.gz][sdk-windows-msvc-arm64] | <button v-bind="option('windows')">PowerShell</button> |
 
@@ -346,7 +365,7 @@ Use MSVC for the SDK architecture and CMake 3.15+ with `Release` and `/MT`. When
 
 </template>
 
-</DownloadTabs>
+</InstallOptions>
 
 [sdk-almalinux9-aarch64]: https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1/almalinux9-aarch64/tsfile-sdk-almalinux9-aarch64-2.5.1.tar.gz
 [sdk-almalinux9-x86_64]: https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1/almalinux9-x86_64/tsfile-sdk-almalinux9-x86_64-2.5.1.tar.gz
@@ -362,5 +381,6 @@ Use MSVC for the SDK architecture and CMake 3.15+ with `Release` and `/MT`. When
 [zip-windows-msvc-x86_64]: https://packages.apache.org/artifactory/tsfile/windows/release/versions/2.5.1/tsfile-2.5.1-windows-x86_64.zip
 
 <script setup>
-import DownloadTabs from '@source/.vuepress/components/DownloadTabs.vue'
+import InstallOptions from '@source/.vuepress/components/InstallOptions'
+import '@source/.vuepress/styles/download.scss'
 </script>

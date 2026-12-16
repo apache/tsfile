@@ -35,9 +35,14 @@ toc: false
 
 ## 快速安装
 
-<DownloadTabs>
+<InstallOptions>
+<template #default="{ packages, select, openCpp }">
 
-<template #java>
+::: tabs
+
+@tab Java#java
+
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
 
 在项目的 `pom.xml` 中添加以下 Maven 依赖。
 
@@ -51,9 +56,9 @@ toc: false
 
 [Maven Central](https://central.sonatype.com/artifact/org.apache.tsfile/tsfile/2.5.1) · [Java 示例](../UserGuide/latest/QuickStart/QuickStart.md#写入示例)
 
-</template>
+@tab Python#python
 
-<template #python>
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
 
 支持 Python 3.9–3.14。预编译的 wheel 已包含 C++ 运行库。
 
@@ -63,9 +68,15 @@ python -m pip install tsfile
 
 [PyPI](https://pypi.org/project/tsfile/) · [Python 示例](../UserGuide/latest/QuickStart/QuickStart-PYTHON.md#写入示例)
 
-</template>
+@tab C/C++#cpp
 
-<template #go="{ openCpp }">
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
+
+<component :is="packages" :group="value" />
+
+@tab Go#go
+
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
 
 使用 Go 1.22+，安装 <a href="#cpp-packages" @click.prevent="openCpp">C/C++ 开发包</a>。按 [Go 快速上手](../UserGuide/latest/QuickStart/QuickStart-GO.md) 配置 cgo 后，在含有 `go.mod` 的项目目录中运行以下命令。
 
@@ -73,13 +84,21 @@ python -m pip install tsfile
 go get github.com/apache/tsfile/go@ac4183efe511
 ```
 
+@tab CLI#cli
+
+<span v-if="isActive" :id="value" @vue:mounted="select(value)"></span>
+
+<component :is="packages" :group="value" />
+
+:::
+
 </template>
 
 <template #native="{ group, method, option, linux, selectLinux }">
 
 | 平台 | x86_64 | ARM64 | 安装方式 |
 | --- | --- | --- | --- |
-| Linux <select aria-label="Linux 发行版" :value="linux" @change="selectLinux(group, $event)"><option value="ubuntu">Ubuntu</option><option value="alma">AlmaLinux</option><option value="other">其他</option></select> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-amd64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-x86_64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-x86_64]</span> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-arm64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-aarch64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-aarch64]</span> | <span v-show="linux === 'ubuntu'"><button v-bind="option('apt')">APT</button> · <button v-bind="option('ubuntu')">DEB</button></span><span v-show="linux === 'alma'"><button v-bind="option('rpm')">RPM</button></span><span v-show="linux === 'other'"><button v-bind="option('sdk')">Bash</button></span> |
+| Linux <select aria-label="Linux 发行版" :value="linux" @change="selectLinux($event.target.value)"><option value="ubuntu">Ubuntu</option><option value="alma">AlmaLinux</option><option value="other">其他</option></select> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-amd64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-x86_64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-x86_64]</span> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-arm64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-aarch64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-aarch64]</span> | <span v-show="linux === 'ubuntu'"><button v-bind="option('apt')">APT</button> · <button v-bind="option('ubuntu')">DEB</button></span><span v-show="linux === 'alma'"><button v-bind="option('rpm')">RPM</button></span><span v-show="linux === 'other'"><button v-bind="option('sdk')">Bash</button></span> |
 | macOS 12+ | [tar.gz][sdk-macos12-x86_64] | [tar.gz][sdk-macos12-arm64] | <button v-bind="option('macos')">Bash</button> · <button v-bind="option('homebrew')">Homebrew</button> |
 | Windows (MSVC) | [ZIP][zip-windows-msvc-x86_64] · [tar.gz][sdk-windows-msvc-x86_64] | [ZIP][zip-windows-msvc-arm64] · [tar.gz][sdk-windows-msvc-arm64] | <button v-bind="option('windows')">PowerShell</button> |
 
@@ -346,7 +365,7 @@ mkdir tsfile-sdk && tar -xzf tsfile.tar.gz -C tsfile-sdk --strip-components=1
 
 </template>
 
-</DownloadTabs>
+</InstallOptions>
 
 [sdk-almalinux9-aarch64]: https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1/almalinux9-aarch64/tsfile-sdk-almalinux9-aarch64-2.5.1.tar.gz
 [sdk-almalinux9-x86_64]: https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1/almalinux9-x86_64/tsfile-sdk-almalinux9-x86_64-2.5.1.tar.gz
@@ -362,5 +381,6 @@ mkdir tsfile-sdk && tar -xzf tsfile.tar.gz -C tsfile-sdk --strip-components=1
 [zip-windows-msvc-x86_64]: https://packages.apache.org/artifactory/tsfile/windows/release/versions/2.5.1/tsfile-2.5.1-windows-x86_64.zip
 
 <script setup>
-import DownloadTabs from '@source/.vuepress/components/DownloadTabs.vue'
+import InstallOptions from '@source/.vuepress/components/InstallOptions'
+import '@source/.vuepress/styles/download.scss'
 </script>
