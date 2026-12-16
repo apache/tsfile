@@ -28,6 +28,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.IntPredicate;
@@ -76,7 +77,7 @@ public final class VariantArray implements Accountable {
 
   static {
     for (TSDataType type : TSDataType.values()) {
-      if (type != TSDataType.VECTOR && type != TSDataType.UNKNOWN) {
+      if (type != TSDataType.VECTOR && type != TSDataType.UNKNOWN && type != TSDataType.VARIANT) {
         GROUP_BY_TAG[Byte.toUnsignedInt(type.getType())] = (byte) group(type);
       }
     }
@@ -550,6 +551,116 @@ public final class VariantArray implements Accountable {
   /** Returns the shared binary reference for {@code row} in O(1). */
   public Binary getBinary(int row) {
     return binaryValues[offset(row, 5)];
+  }
+
+  /**
+   * Reads {@code row} as a 32-bit number, converting any numeric logical type with a Java cast.
+   * Vacant rows, booleans and binary types are rejected.
+   *
+   * <p>Runs in O(1).
+   */
+  public int getAsInt(int row) {
+    TSDataType type = getValueType(row);
+    if (type == null) {
+      throw unsupported(null);
+    }
+    int slot = offsets[row];
+    return switch (group(type)) {
+      case 1 -> intValues[slot];
+      case 2 -> (int) longValues[slot];
+      case 3 -> (int) floatValues[slot];
+      case 4 -> (int) doubleValues[slot];
+      default -> throw unsupported(type);
+    };
+  }
+
+  /**
+   * Reads {@code row} as a 64-bit number, converting any numeric logical type with a Java cast.
+   * Vacant rows, booleans and binary types are rejected.
+   *
+   * <p>Runs in O(1).
+   */
+  public long getAsLong(int row) {
+    TSDataType type = getValueType(row);
+    if (type == null) {
+      throw unsupported(null);
+    }
+    int slot = offsets[row];
+    return switch (group(type)) {
+      case 1 -> intValues[slot];
+      case 2 -> longValues[slot];
+      case 3 -> (long) floatValues[slot];
+      case 4 -> (long) doubleValues[slot];
+      default -> throw unsupported(type);
+    };
+  }
+
+  /**
+   * Reads {@code row} as a {@code float}, converting any numeric logical type with a Java cast.
+   * Vacant rows, booleans and binary types are rejected.
+   *
+   * <p>Runs in O(1).
+   */
+  public float getAsFloat(int row) {
+    TSDataType type = getValueType(row);
+    if (type == null) {
+      throw unsupported(null);
+    }
+    int slot = offsets[row];
+    return switch (group(type)) {
+      case 1 -> intValues[slot];
+      case 2 -> longValues[slot];
+      case 3 -> floatValues[slot];
+      case 4 -> (float) doubleValues[slot];
+      default -> throw unsupported(type);
+    };
+  }
+
+  /**
+   * Reads {@code row} as a {@code double}, converting any numeric logical type with a Java cast.
+   * Vacant rows, booleans and binary types are rejected.
+   *
+   * <p>Runs in O(1).
+   */
+  public double getAsDouble(int row) {
+    TSDataType type = getValueType(row);
+    if (type == null) {
+      throw unsupported(null);
+    }
+    int slot = offsets[row];
+    return switch (group(type)) {
+      case 1 -> intValues[slot];
+      case 2 -> longValues[slot];
+      case 3 -> floatValues[slot];
+      case 4 -> doubleValues[slot];
+      default -> throw unsupported(type);
+    };
+  }
+
+  /**
+   * Reads {@code row} as a {@link Binary}, converting any logical type to its text form like the
+   * matching {@link TsPrimitiveType} wrapper. Shared binary references are returned as-is; {@code
+   * DATE} values use {@link TSDataType#getDateStringValue(int)}. Vacant rows are rejected.
+   *
+   * <p>Runs in O(1) for fixed-width values and allocates only the converted text for them.
+   */
+  public Binary getAsBinary(int row) {
+    TSDataType type = getValueType(row);
+    if (type == null) {
+      throw unsupported(null);
+    }
+    int slot = offsets[row];
+    return switch (type) {
+      case TEXT, STRING, BLOB, OBJECT -> binaryValues[slot];
+      case DATE ->
+          new Binary(TSDataType.getDateStringValue(intValues[slot]), StandardCharsets.UTF_8);
+      case BOOLEAN -> new Binary(String.valueOf(booleanValues[slot]), StandardCharsets.UTF_8);
+      case INT32 -> new Binary(String.valueOf(intValues[slot]), StandardCharsets.UTF_8);
+      case INT64, TIMESTAMP -> new Binary(String.valueOf(longValues[slot]), StandardCharsets.UTF_8);
+      case FLOAT -> new Binary(String.valueOf(floatValues[slot]), StandardCharsets.UTF_8);
+      case DOUBLE -> new Binary(String.valueOf(doubleValues[slot]), StandardCharsets.UTF_8);
+      default -> throw unsupported(type);
+    };
   }
 
   /**
@@ -1463,6 +1574,31 @@ public final class VariantArray implements Accountable {
     return a;
   }
 
+  /**
+   * Reads one big-endian block, inferring the null mask from the vacant rows recorded in the
+   * serialized slots. Use this overload when the block carries no external null mask.
+   *
+   * <p>Runs in O(count + payload), where payload is the total number of unmasked binary bytes.
+   *
+   * @param buffer source buffer positioned at the first type tag
+   * @param count number of rows originally serialized
+   * @return a new array containing the decoded rows in their original logical order
+   * @throws IllegalArgumentException if the count is invalid, the data is truncated, or the encoded
+   *     slots are inconsistent with the types or mask
+   */
+  public static VariantArray deserialize(ByteBuffer buffer, int count) {
+    ByteBuffer peek = buffer.duplicate().order(ByteOrder.BIG_ENDIAN);
+    if (count < 0 || count > peek.remaining() / 5) {
+      throw invalid(count);
+    }
+    peek.position(peek.position() + count);
+    boolean[] nulls = new boolean[count];
+    for (int i = 0; i < count; i++) {
+      nulls[i] = peek.getInt() == UNALLOCATED;
+    }
+    return deserialize(buffer, count, i -> nulls[i]);
+  }
+
   private static boolean decodeBoolean(byte value) {
     if (value != 0 && value != 1) {
       throw invalid(value);
@@ -1552,23 +1688,60 @@ public final class VariantArray implements Accountable {
     }
     VariantArray a = new VariantArray(tags, slots);
     a.validateHeader(isNull, Long.MAX_VALUE);
-    a.allocateGroups();
-    for (int i = 0; i < a.sizes[0]; i++) {
-      a.booleanValues[i] = decodeBoolean(in.readByte());
+    a.readGroups(in);
+    a.rowCount = count;
+    return a;
+  }
+
+  /**
+   * Reads one big-endian block, inferring the null mask from the vacant rows recorded in the
+   * serialized slots. Use this overload when the block carries no external null mask.
+   *
+   * @param in input positioned at the first type tag
+   * @param count number of encoded rows
+   * @return decoded rows in logical order
+   * @throws IOException on truncated input or an I/O failure
+   * @throws IllegalArgumentException for invalid types, offsets, lengths or boolean values
+   */
+  public static VariantArray deserialize(DataInputStream in, int count) throws IOException {
+    checkCapacity(count);
+    byte[] tags = in.readNBytes(count);
+    if (tags.length != count) {
+      throw new EOFException();
     }
-    for (int i = 0; i < a.sizes[1]; i++) {
-      a.intValues[i] = in.readInt();
+    int[] slots = new int[Math.min(count, STREAM_HEADER_CHUNK)];
+    for (int i = 0; i < count; i++) {
+      int slot = in.readInt();
+      if (i == slots.length) {
+        slots = Arrays.copyOf(slots, Math.min(count, growBulk(i)));
+      }
+      slots[i] = slot;
     }
-    for (int i = 0; i < a.sizes[2]; i++) {
-      a.longValues[i] = in.readLong();
+    VariantArray a = new VariantArray(tags, slots);
+    a.validateHeader(i -> a.offsets[i] == UNALLOCATED, Long.MAX_VALUE);
+    a.readGroups(in);
+    a.rowCount = count;
+    return a;
+  }
+
+  private void readGroups(DataInputStream in) throws IOException {
+    allocateGroups();
+    for (int i = 0; i < sizes[0]; i++) {
+      booleanValues[i] = decodeBoolean(in.readByte());
     }
-    for (int i = 0; i < a.sizes[3]; i++) {
-      a.floatValues[i] = in.readFloat();
+    for (int i = 0; i < sizes[1]; i++) {
+      intValues[i] = in.readInt();
     }
-    for (int i = 0; i < a.sizes[4]; i++) {
-      a.doubleValues[i] = in.readDouble();
+    for (int i = 0; i < sizes[2]; i++) {
+      longValues[i] = in.readLong();
     }
-    for (int i = 0; i < a.sizes[5]; i++) {
+    for (int i = 0; i < sizes[3]; i++) {
+      floatValues[i] = in.readFloat();
+    }
+    for (int i = 0; i < sizes[4]; i++) {
+      doubleValues[i] = in.readDouble();
+    }
+    for (int i = 0; i < sizes[5]; i++) {
       int length = in.readInt();
       if (length < 0) {
         throw invalid(length);
@@ -1577,9 +1750,7 @@ public final class VariantArray implements Accountable {
       if (bytes.length != length) {
         throw new EOFException();
       }
-      a.putBinary(i, new Binary(bytes));
+      putBinary(i, new Binary(bytes));
     }
-    a.rowCount = count;
-    return a;
   }
 }

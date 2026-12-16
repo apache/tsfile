@@ -51,13 +51,19 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   private static VariantColumn createNullValueBlock() {
     VariantArray array = new VariantArray(1);
-    array.appendNull();
+    array.clear(0);
     return new VariantColumn(array, 1);
+  }
+
+  private void ensureRow(int row) {
+    if (row >= array.capacity()) {
+      array.ensureCapacity(row + 1);
+    }
   }
 
   @Override
   public int getPositionCount() {
-    return array.getPositionCount();
+    return array.getRowCount();
   }
 
   @Override
@@ -95,7 +101,9 @@ public class VariantColumnBuilder implements ColumnBuilder {
     if (value == null) {
       return appendNull();
     }
-    array.appendTsPrimitiveType(value);
+    int row = array.getRowCount();
+    ensureRow(row);
+    array.setValue(row, value);
     hasNonNullValue = true;
     accountValueBytes(value);
     return this;
@@ -128,7 +136,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
       case INT64, TIMESTAMP -> writeLong(type, variant.getLong(index));
       case FLOAT -> writeFloat(type, variant.getFloat(index));
       case DOUBLE -> writeDouble(type, variant.getDouble(index));
-      case TEXT, STRING, BLOB -> writeBinary(type, variant.getBinary(index));
+      case TEXT, STRING, BLOB, OBJECT -> writeBinary(type, variant.getBinary(index));
       default ->
           throw new UnsupportedOperationException(
               Messages.format("error.read.col_variant_unsupported_type", type));
@@ -137,7 +145,9 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   @Override
   public ColumnBuilder appendNull() {
-    array.appendNull();
+    int row = array.getRowCount();
+    ensureRow(row);
+    array.clear(row);
     if (columnBuilderStatus != null) {
       columnBuilderStatus.addBytes(VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION);
     }
@@ -146,7 +156,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   @Override
   public Column build() {
-    int positionCount = array.getPositionCount();
+    int positionCount = array.getRowCount();
     if (!hasNonNullValue) {
       return new RunLengthEncodedColumn(NULL_VALUE_BLOCK, positionCount);
     }
@@ -161,14 +171,14 @@ public class VariantColumnBuilder implements ColumnBuilder {
   @Override
   public long getRetainedSizeInBytes() {
     return INSTANCE_SIZE
-        + array.getRetainedSizeInBytes()
+        + array.ramBytesUsed()
         + (columnBuilderStatus != null ? ColumnBuilderStatus.INSTANCE_SIZE : 0);
   }
 
   @Override
   public ColumnBuilder newColumnBuilderLike(ColumnBuilderStatus columnBuilderStatus) {
     return new VariantColumnBuilder(
-        columnBuilderStatus, calculateBlockResetSize(array.getPositionCount()));
+        columnBuilderStatus, calculateBlockResetSize(array.getRowCount()));
   }
 
   /** Writes a BOOLEAN value. */
@@ -177,7 +187,9 @@ public class VariantColumnBuilder implements ColumnBuilder {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "boolean", type));
     }
-    array.appendBoolean(value);
+    int row = array.getRowCount();
+    ensureRow(row);
+    array.setBoolean(row, value);
     hasNonNullValue = true;
     accountBytes(type);
     return this;
@@ -185,7 +197,13 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   /** Writes an INT32 or DATE value. */
   public ColumnBuilder writeInt(TSDataType type, int value) {
-    array.appendInt(type, value);
+    if (type != TSDataType.INT32 && type != TSDataType.DATE) {
+      throw new IllegalArgumentException(
+          Messages.format("error.read.col_variant_invalid_type", "int", type));
+    }
+    int row = array.getRowCount();
+    ensureRow(row);
+    array.setInt(row, value, type);
     hasNonNullValue = true;
     accountBytes(type);
     return this;
@@ -193,7 +211,13 @@ public class VariantColumnBuilder implements ColumnBuilder {
 
   /** Writes an INT64 or TIMESTAMP value. */
   public ColumnBuilder writeLong(TSDataType type, long value) {
-    array.appendLong(type, value);
+    if (type != TSDataType.INT64 && type != TSDataType.TIMESTAMP) {
+      throw new IllegalArgumentException(
+          Messages.format("error.read.col_variant_invalid_type", "long", type));
+    }
+    int row = array.getRowCount();
+    ensureRow(row);
+    array.setLong(row, value, type);
     hasNonNullValue = true;
     accountBytes(type);
     return this;
@@ -205,7 +229,9 @@ public class VariantColumnBuilder implements ColumnBuilder {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "float", type));
     }
-    array.appendFloat(value);
+    int row = array.getRowCount();
+    ensureRow(row);
+    array.setFloat(row, value);
     hasNonNullValue = true;
     accountBytes(type);
     return this;
@@ -217,15 +243,23 @@ public class VariantColumnBuilder implements ColumnBuilder {
       throw new IllegalArgumentException(
           Messages.format("error.read.col_variant_invalid_type", "double", type));
     }
-    array.appendDouble(value);
+    int row = array.getRowCount();
+    ensureRow(row);
+    array.setDouble(row, value);
     hasNonNullValue = true;
     accountBytes(type);
     return this;
   }
 
-  /** Writes a TEXT, STRING or BLOB value. */
+  /** Writes a TEXT, STRING, BLOB or OBJECT value. */
   public ColumnBuilder writeBinary(TSDataType type, Binary value) {
-    array.appendBinary(type, value);
+    if (!isBinaryType(type)) {
+      throw new IllegalArgumentException(
+          Messages.format("error.read.col_variant_invalid_type", "binary", type));
+    }
+    int row = array.getRowCount();
+    ensureRow(row);
+    array.setBinary(row, value, type);
     hasNonNullValue = true;
     if (columnBuilderStatus != null) {
       columnBuilderStatus.addBytes(
@@ -239,7 +273,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
       return;
     }
     TSDataType type = value.getDataType();
-    if (type.isTextStringOrBlob()) {
+    if (isBinaryType(type)) {
       columnBuilderStatus.addBytes(
           VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION
               + (int) value.getBinary().ramBytesUsed());
@@ -253,6 +287,13 @@ public class VariantColumnBuilder implements ColumnBuilder {
       columnBuilderStatus.addBytes(
           VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION + valueSizeOf(type));
     }
+  }
+
+  private static boolean isBinaryType(TSDataType type) {
+    return type == TSDataType.TEXT
+        || type == TSDataType.STRING
+        || type == TSDataType.BLOB
+        || type == TSDataType.OBJECT;
   }
 
   private static int valueSizeOf(TSDataType type) {

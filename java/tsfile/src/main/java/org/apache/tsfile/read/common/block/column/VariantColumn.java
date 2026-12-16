@@ -23,6 +23,7 @@ import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnEncoding;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.type.VariantType;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.TsPrimitiveType;
@@ -32,21 +33,27 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 
 /**
- * A TsBlock column backed by a {@link VariantArray}. A position is null when its array position is
- * unset ({@link VariantArray#isUnset(int)}), so the type array is the single source of nullness.
+ * A TsBlock column backed by a {@link VariantArray}. A position is null when its array row is
+ * vacant ({@link VariantArray#getValueType(int)} returns {@code null}), so the array is the single
+ * source of nullness.
  */
 public class VariantColumn implements Column {
 
   private static final int INSTANCE_SIZE =
       (int) RamUsageEstimator.shallowSizeOfInstance(VariantColumn.class);
+  private static final int ARRAY_INSTANCE_SIZE =
+      (int) RamUsageEstimator.shallowSizeOfInstance(VariantArray.class);
   public static final int SHALLOW_SIZE_IN_BYTES_PER_POSITION = Byte.BYTES + Integer.BYTES;
 
   private final VariantArray array;
   private final int arrayOffset;
   private int positionCount;
-  // A view reuses the measured value bytes of the column they were measured on.
-  private final long measuredValueSizeInBytes;
-  private final int measuredPositionCount;
+  // Shared by a column and its region views so setNull is visible to all of them.
+  private final boolean[] mayHaveNull;
+  // A view reuses the measured value bytes of the column they were measured on. In-place
+  // updates keep these in sync like BinaryColumn does for setNull and setPositionCount.
+  private long measuredValueSizeInBytes;
+  private int measuredPositionCount;
 
   public VariantColumn(VariantArray array, int positionCount) {
     this(array, 0, positionCount, null);
@@ -63,24 +70,38 @@ public class VariantColumn implements Column {
     if (positionCount < 0) {
       throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
     }
-    if (array.getPositionCount() - arrayOffset < positionCount) {
+    if (array.capacity() - arrayOffset < positionCount) {
       throw new IllegalArgumentException(Messages.get("error.read.col_values_length_lt_position"));
     }
     this.array = array;
     this.arrayOffset = arrayOffset;
     this.positionCount = positionCount;
     if (parent == null) {
-      int end = arrayOffset + positionCount;
-      measuredPositionCount = positionCount;
+      boolean hasNull = false;
       long valueSize = 0;
-      for (int i = arrayOffset; i < end; i++) {
-        valueSize += array.getValueSizeInBytes(i);
+      for (int i = arrayOffset; i < arrayOffset + positionCount; i++) {
+        TSDataType type = array.getValueType(i);
+        if (type == null) {
+          hasNull = true;
+        } else {
+          valueSize += valueSizeInBytes(array, i, type);
+        }
       }
-      measuredValueSizeInBytes = valueSize;
+      this.mayHaveNull = new boolean[] {hasNull};
+      this.measuredPositionCount = positionCount;
+      this.measuredValueSizeInBytes = valueSize;
     } else {
-      measuredPositionCount = parent.measuredPositionCount;
-      measuredValueSizeInBytes = parent.measuredValueSizeInBytes;
+      this.mayHaveNull = parent.mayHaveNull;
+      this.measuredPositionCount = parent.measuredPositionCount;
+      this.measuredValueSizeInBytes = parent.measuredValueSizeInBytes;
     }
+  }
+
+  private static long valueSizeInBytes(VariantArray array, int row, TSDataType type) {
+    return switch (type) {
+      case TEXT, STRING, BLOB, OBJECT -> array.getBinary(row).ramBytesUsed();
+      default -> array.valueSize(row);
+    };
   }
 
   @Override
@@ -109,7 +130,7 @@ public class VariantColumn implements Column {
 
   /** Returns the actual type of the value at {@code position}, or {@code null} if it is null. */
   public TSDataType getType(int position) {
-    return array.getType(arrayIndex(position));
+    return array.getValueType(arrayIndex(position));
   }
 
   @Override
@@ -117,29 +138,30 @@ public class VariantColumn implements Column {
     return array.getBoolean(arrayIndex(position));
   }
 
+  // Numeric getters convert any numeric logical type; getBinary also converts scalars to text.
   @Override
   public int getInt(int position) {
-    return array.getInt(arrayIndex(position));
+    return array.getAsInt(arrayIndex(position));
   }
 
   @Override
   public long getLong(int position) {
-    return array.getLong(arrayIndex(position));
+    return array.getAsLong(arrayIndex(position));
   }
 
   @Override
   public float getFloat(int position) {
-    return array.getFloat(arrayIndex(position));
+    return array.getAsFloat(arrayIndex(position));
   }
 
   @Override
   public double getDouble(int position) {
-    return array.getDouble(arrayIndex(position));
+    return array.getAsDouble(arrayIndex(position));
   }
 
   @Override
   public Binary getBinary(int position) {
-    return array.getBinary(arrayIndex(position));
+    return array.getAsBinary(arrayIndex(position));
   }
 
   @Override
@@ -149,7 +171,7 @@ public class VariantColumn implements Column {
 
   @Override
   public TsPrimitiveType getTsPrimitiveType(int position) {
-    return array.getTsPrimitiveType(arrayIndex(position));
+    return VariantType.toTsPrimitiveType(array, arrayIndex(position));
   }
 
   @Override
@@ -161,7 +183,7 @@ public class VariantColumn implements Column {
       return false;
     }
     if (that instanceof VariantColumn variant) {
-      return array.strictValuesEqual(
+      return array.positionEquals(
           arrayOffset + thisPos, variant.array, variant.arrayOffset + thatPos);
     }
     TsPrimitiveType thisValue = getTsPrimitiveType(thisPos);
@@ -171,51 +193,103 @@ public class VariantColumn implements Column {
 
   @Override
   public boolean mayHaveNull() {
-    return array.getNullCount() > 0;
+    return mayHaveNull[0];
   }
 
   @Override
   public boolean isNull(int position) {
-    return array.isUnset(arrayIndex(position));
+    return array.getValueType(arrayIndex(position)) == null;
   }
 
   @Override
   public boolean[] isNull() {
     boolean[] nulls = new boolean[positionCount];
     for (int i = 0; i < positionCount; i++) {
-      nulls[i] = array.isUnset(arrayOffset + i);
+      nulls[i] = array.getValueType(arrayOffset + i) == null;
     }
     return nulls;
   }
 
   @Override
   public void setNull(int start, int end) {
-    ColumnUtil.checkValidRegion(positionCount, start, end - start);
-    array.setNull(arrayOffset + start, arrayOffset + end);
+    ColumnUtil.checkValidRegion(array.capacity() - arrayOffset, start, end - start);
+    if (start == end) {
+      return;
+    }
+    int absStart = arrayOffset + start;
+    int absEnd = arrayOffset + end;
+    int visibleEnd = Math.min(absEnd, arrayOffset + positionCount);
+    long removed = 0;
+    for (int i = absStart; i < visibleEnd; i++) {
+      removed += rowValueSize(i);
+    }
+    for (int i = absStart; i < absEnd; i++) {
+      array.clear(i);
+    }
+    mayHaveNull[0] = true;
+    updateMeasuredSize(-removed);
   }
 
   /** Sets the value at {@code position}; {@code null} marks the position as null. */
   public void setValue(int position, TsPrimitiveType value) {
-    array.setValue(arrayIndex(position), value);
+    int index = arrayIndex(position);
+    long previous = rowValueSize(index);
+    array.setValue(index, value);
+    if (value == null) {
+      mayHaveNull[0] = true;
+    }
+    updateMeasuredSize(rowValueSize(index) - previous);
   }
 
   /** Copies the value at {@code sourceIndex} in {@code source} into {@code position}. */
   public void setValue(int position, Column source, int sourceIndex) {
     int index = arrayIndex(position);
+    long previous = rowValueSize(index);
     if (source.isNull(sourceIndex)) {
-      array.setNull(index, index + 1);
-      return;
-    }
-    if (source instanceof VariantColumn variant) {
-      array.setValue(index, variant.array, variant.arrayIndex(sourceIndex));
+      array.clear(index);
+      mayHaveNull[0] = true;
+    } else if (source instanceof VariantColumn variant) {
+      array.copyFrom(variant.array, variant.arrayIndex(sourceIndex), index, 1);
     } else {
       array.setValue(index, source.getTsPrimitiveType(sourceIndex));
+    }
+    updateMeasuredSize(rowValueSize(index) - previous);
+  }
+
+  private long rowValueSize(int index) {
+    TSDataType type = array.getValueType(index);
+    if (type == null) {
+      return 0;
+    }
+    return valueSizeInBytes(array, index, type);
+  }
+
+  private long measureValueSize(int start, int end) {
+    long size = 0;
+    for (int i = start; i < end; i++) {
+      size += rowValueSize(i);
+    }
+    return size;
+  }
+
+  private void updateMeasuredSize(long changedBytes) {
+    if (measuredPositionCount == positionCount) {
+      measuredValueSizeInBytes = Math.max(0L, measuredValueSizeInBytes + changedBytes);
+    } else {
+      // The cached measurement belongs to a different range; remeasure this column.
+      measuredValueSizeInBytes = measureValueSize(arrayOffset, arrayOffset + positionCount);
+      measuredPositionCount = positionCount;
     }
   }
 
   /** Copies the value at {@code position} into {@code target} at {@code targetIndex}. */
   public void copyValueTo(int position, VariantArray target, int targetIndex) {
-    target.setValue(targetIndex, array, arrayIndex(position));
+    int index = arrayIndex(position);
+    if (array.getValueType(index) == null) {
+      target.clear(targetIndex);
+    } else {
+      target.copyFrom(array, index, targetIndex, 1);
+    }
   }
 
   @Override
@@ -225,13 +299,16 @@ public class VariantColumn implements Column {
 
   @Override
   public long getRetainedSizeInBytes() {
-    return INSTANCE_SIZE + array.getRetainedSizeInBytes();
+    return INSTANCE_SIZE + array.ramBytesUsed();
   }
 
   /** Shared regions estimate their value bytes using the average over the measured positions. */
   @Override
   public long getSizeInBytes() {
-    long shallowSize = INSTANCE_SIZE + (long) positionCount * SHALLOW_SIZE_IN_BYTES_PER_POSITION;
+    long shallowSize =
+        INSTANCE_SIZE
+            + ARRAY_INSTANCE_SIZE
+            + (long) positionCount * SHALLOW_SIZE_IN_BYTES_PER_POSITION;
     if (positionCount == 0 || measuredPositionCount == 0) {
       return shallowSize;
     }
@@ -257,7 +334,9 @@ public class VariantColumn implements Column {
   @Override
   public Column getRegionCopy(int positionOffset, int length) {
     ColumnUtil.checkValidRegion(positionCount, positionOffset, length);
-    return new VariantColumn(array.copyRegion(arrayOffset + positionOffset, length), length);
+    return new VariantColumn(
+        array.copyOfRange(arrayOffset + positionOffset, arrayOffset + positionOffset + length),
+        length);
   }
 
   @Override
@@ -278,34 +357,34 @@ public class VariantColumn implements Column {
 
   @Override
   public Column getPositions(int[] positions, int offset, int length) {
-    return selectPositions(positions, offset, length, false);
+    return selectPositions(positions, offset, length);
   }
 
   @Override
   public Column copyPositions(int[] positions, int offset, int length) {
-    return selectPositions(positions, offset, length, true);
+    return selectPositions(positions, offset, length);
   }
 
-  private Column selectPositions(int[] positions, int offset, int length, boolean copy) {
+  private Column selectPositions(int[] positions, int offset, int length) {
     ColumnUtil.checkArrayRange(positions, offset, length);
     for (int i = 0; i < length; i++) {
       ColumnUtil.checkValidPosition(positions[offset + i], positionCount);
     }
-    VariantArray selected =
-        copy
-            ? array.copyPositions(arrayOffset, positions, offset, length)
-            : array.getPositions(arrayOffset, positions, offset, length);
+    VariantArray selected = array.copyPositions(arrayOffset, positions, offset, length);
     return new VariantColumn(selected, length);
   }
 
   @Override
   public void reverse() {
-    array.reverse(arrayOffset, positionCount);
+    for (int i = 0, j = positionCount - 1; i < j; i++, j--) {
+      array.swap(arrayOffset + i, arrayOffset + j);
+    }
   }
 
-  /** Serializes this column to {@code output} using the row format of {@link VariantArray}. */
+  /** Serializes this column using the block format of {@link VariantArray}. */
   public void serialize(DataOutputStream output) throws IOException {
-    array.serialize(output, arrayOffset, positionCount);
+    array.serialize(
+        arrayOffset, positionCount, i -> array.getValueType(arrayOffset + i) == null, output);
   }
 
   @Override
@@ -315,7 +394,19 @@ public class VariantColumn implements Column {
 
   @Override
   public void setPositionCount(int count) {
-    ColumnUtil.checkValidRegion(array.getPositionCount(), arrayOffset, count);
+    ColumnUtil.checkValidRegion(array.capacity(), arrayOffset, count);
+    if (count == 0) {
+      measuredValueSizeInBytes = 0;
+      measuredPositionCount = 0;
+    } else if (count > positionCount && positionCount == measuredPositionCount) {
+      // Rows are appended in place and only [positionCount, count) is newly published.
+      measuredValueSizeInBytes +=
+          measureValueSize(arrayOffset + positionCount, arrayOffset + count);
+      measuredPositionCount = count;
+    } else {
+      measuredValueSizeInBytes = measureValueSize(arrayOffset, arrayOffset + count);
+      measuredPositionCount = count;
+    }
     positionCount = count;
   }
 }

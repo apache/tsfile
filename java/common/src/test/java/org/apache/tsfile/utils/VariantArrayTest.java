@@ -30,6 +30,7 @@ import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.Random;
 import java.util.function.IntPredicate;
 
@@ -50,6 +51,62 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class VariantArrayTest {
+  @Test
+  public void testLenientGetters() {
+    VariantArray a = new VariantArray(8);
+    a.setBoolean(0, true);
+    a.setInt(1, 7);
+    a.setInt(2, 20260715, DATE);
+    a.setLong(3, 9L);
+    a.setLong(4, 1000L, TIMESTAMP);
+    a.setFloat(5, 1.5F);
+    a.setDouble(6, 2.5);
+    Binary text = new Binary("s", StandardCharsets.UTF_8);
+    a.setBinary(7, text, STRING);
+
+    assertEquals(7, a.getAsInt(1));
+    assertEquals(9, a.getAsInt(3));
+    assertEquals(1, a.getAsInt(5));
+    assertEquals(2, a.getAsInt(6));
+
+    assertEquals(7L, a.getAsLong(1));
+    assertEquals(20260715L, a.getAsLong(2));
+    assertEquals(9L, a.getAsLong(3));
+    assertEquals(1000L, a.getAsLong(4));
+    assertEquals(1L, a.getAsLong(5));
+    assertEquals(2L, a.getAsLong(6));
+
+    assertEquals(7.0F, a.getAsFloat(1), 0);
+    assertEquals(9.0F, a.getAsFloat(3), 0);
+    assertEquals(1.5F, a.getAsFloat(5), 0);
+    assertEquals(2.5F, a.getAsFloat(6), 0);
+
+    assertEquals(7.0D, a.getAsDouble(1), 0);
+    assertEquals(20260715.0D, a.getAsDouble(2), 0);
+    assertEquals(9.0D, a.getAsDouble(3), 0);
+    assertEquals(1000.0D, a.getAsDouble(4), 0);
+    assertEquals(1.5D, a.getAsDouble(5), 0);
+    assertEquals(2.5D, a.getAsDouble(6), 0);
+
+    assertEquals(new Binary("true", StandardCharsets.UTF_8), a.getAsBinary(0));
+    assertEquals(new Binary("7", StandardCharsets.UTF_8), a.getAsBinary(1));
+    assertEquals(
+        new Binary(TSDataType.getDateStringValue(20260715), StandardCharsets.UTF_8),
+        a.getAsBinary(2));
+    assertEquals(new Binary("9", StandardCharsets.UTF_8), a.getAsBinary(3));
+    assertEquals(new Binary("1000", StandardCharsets.UTF_8), a.getAsBinary(4));
+    assertEquals(new Binary("1.5", StandardCharsets.UTF_8), a.getAsBinary(5));
+    assertEquals(new Binary("2.5", StandardCharsets.UTF_8), a.getAsBinary(6));
+    assertSame(text, a.getAsBinary(7));
+
+    assertThrows(IllegalArgumentException.class, () -> a.getAsInt(0));
+    assertThrows(IllegalArgumentException.class, () -> a.getAsInt(7));
+    assertThrows(IllegalArgumentException.class, () -> a.getAsDouble(7));
+    a.clear(1);
+    assertThrows(IllegalArgumentException.class, () -> a.getAsInt(1));
+    assertThrows(IllegalArgumentException.class, () -> a.getAsBinary(1));
+  }
+
   @Test
   public void testBinaryAccounting() {
     Binary small = new Binary(new byte[1]);

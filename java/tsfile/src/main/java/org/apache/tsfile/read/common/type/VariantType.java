@@ -32,6 +32,7 @@ import org.apache.tsfile.read.common.block.column.VariantColumn;
 import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.BytesUtils;
+import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.utils.TsPrimitiveType.TsBinary;
@@ -48,6 +49,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.IntPredicate;
 
 /** VARIANT values retain their actual type in {@link TsPrimitiveType} and {@link VariantArray}. */
 public class VariantType extends AbstractType {
@@ -55,6 +57,28 @@ public class VariantType extends AbstractType {
   public static final VariantType VARIANT = new VariantType();
 
   private VariantType() {}
+
+  /** Converts the value stored in {@code row} to a {@link TsPrimitiveType}, or {@code null}. */
+  public static TsPrimitiveType toTsPrimitiveType(VariantArray array, int row) {
+    TSDataType type = array.getValueType(row);
+    if (type == null) {
+      return null;
+    }
+    return switch (type) {
+      case BOOLEAN -> new TsBoolean(array.getBoolean(row));
+      case INT32 -> new TsInt(array.getInt(row));
+      case DATE -> new TsInt(array.getInt(row), TSDataType.DATE);
+      case INT64 -> new TsLong(array.getLong(row));
+      case TIMESTAMP -> new TsLong(array.getLong(row), TSDataType.TIMESTAMP);
+      case FLOAT -> new TsFloat(array.getFloat(row));
+      case DOUBLE -> new TsDouble(array.getDouble(row));
+      case TEXT -> new TsBinary(array.getBinary(row), TSDataType.TEXT);
+      case STRING -> new TsBinary(array.getBinary(row), TSDataType.STRING);
+      case BLOB -> new TsBinary(array.getBinary(row), TSDataType.BLOB);
+      case OBJECT -> new TsBinary(array.getBinary(row), TSDataType.OBJECT);
+      default -> throw unsupportedType(type);
+    };
+  }
 
   @Override
   public boolean getBoolean(Column c, int position) {
@@ -100,6 +124,7 @@ public class VariantType extends AbstractType {
       case TEXT -> new TsBinary(ReadWriteIOUtils.readBinary(buffer), TSDataType.TEXT);
       case STRING -> new TsBinary(ReadWriteIOUtils.readBinary(buffer), TSDataType.STRING);
       case BLOB -> new TsBinary(ReadWriteIOUtils.readBinary(buffer), TSDataType.BLOB);
+      case OBJECT -> new TsBinary(ReadWriteIOUtils.readBinary(buffer), TSDataType.OBJECT);
       default -> throw unsupportedType(type);
     };
   }
@@ -114,7 +139,7 @@ public class VariantType extends AbstractType {
       case INT64, TIMESTAMP -> stream.writeLong(value.getLong());
       case FLOAT -> stream.writeFloat(value.getFloat());
       case DOUBLE -> stream.writeDouble(value.getDouble());
-      case TEXT, STRING, BLOB -> {
+      case TEXT, STRING, BLOB, OBJECT -> {
         Binary binary = value.getBinary();
         stream.writeInt(binary.getLength());
         stream.write(binary.getValues());
@@ -135,7 +160,7 @@ public class VariantType extends AbstractType {
       case INT64, TIMESTAMP -> BytesUtils.longToBytes(value.getLong(), valueBytes, payloadOffset);
       case FLOAT -> BytesUtils.floatToBytes(value.getFloat(), valueBytes, payloadOffset);
       case DOUBLE -> BytesUtils.doubleToBytes(value.getDouble(), valueBytes, payloadOffset);
-      case TEXT, STRING, BLOB -> binaryToBytes(value, valueBytes, payloadOffset);
+      case TEXT, STRING, BLOB, OBJECT -> binaryToBytes(value, valueBytes, payloadOffset);
       default -> throw unsupportedType(type);
     }
   }
@@ -155,7 +180,7 @@ public class VariantType extends AbstractType {
       case BOOLEAN -> Byte.BYTES;
       case INT32, DATE, FLOAT -> Integer.BYTES;
       case INT64, TIMESTAMP, DOUBLE -> Long.BYTES;
-      case TEXT, STRING, BLOB -> Integer.BYTES + value.getBinary().getLength();
+      case TEXT, STRING, BLOB, OBJECT -> Integer.BYTES + value.getBinary().getLength();
       default -> throw unsupportedType(value.getDataType());
     };
   }
@@ -228,13 +253,18 @@ public class VariantType extends AbstractType {
 
   @Override
   public void setTo(TsPrimitiveType from, Column to, int index) {
-    ((VariantColumn) to).setValue(index, from);
+    requireVariantColumn(to).setValue(index, from);
   }
 
   @Override
   public void setTo(Object value, Column to, int startIndex, int endIndex) {
-    VariantColumn column = (VariantColumn) to;
-    TsPrimitiveType primitive = (TsPrimitiveType) value;
+    if (!(value instanceof TsPrimitiveType primitive)) {
+      throw new IllegalArgumentException(
+          Messages.format(
+              "error.read.col_variant_expected_primitive",
+              value == null ? "null" : value.getClass().getName()));
+    }
+    VariantColumn column = requireVariantColumn(to);
     for (int i = startIndex; i < endIndex; i++) {
       column.setValue(i, primitive);
     }
@@ -242,14 +272,21 @@ public class VariantType extends AbstractType {
 
   @Override
   public void setTo(Column from, int fromIndex, Column to, int toIndex) {
-    ((VariantColumn) to).setValue(toIndex, from, fromIndex);
+    requireVariantColumn(to).setValue(toIndex, from, fromIndex);
+  }
+
+  private static VariantColumn requireVariantColumn(Column column) {
+    if (column instanceof VariantColumn variant) {
+      return variant;
+    }
+    throw new UnsupportedOperationException(column.getClass().getName());
   }
 
   @Override
   public void setTo(Column from, int fromIndex, Object toArray, int toIndex) {
     VariantArray array = (VariantArray) toArray;
     if (from.isNull(fromIndex)) {
-      array.setNull(toIndex, toIndex + 1);
+      array.clear(toIndex);
     } else if (from instanceof VariantColumn variant) {
       variant.copyValueTo(fromIndex, array, toIndex);
     } else {
@@ -271,7 +308,9 @@ public class VariantType extends AbstractType {
   @Override
   public Column createColumnWithMaxPosition(int positionCount) {
     VariantArray array = new VariantArray(positionCount);
-    array.setNull(0, positionCount);
+    for (int i = 0; i < positionCount; i++) {
+      array.clear(i);
+    }
     return new VariantColumn(array, positionCount);
   }
 
@@ -346,13 +385,13 @@ public class VariantType extends AbstractType {
 
   @Override
   public void copyArrayElement(Object source, int sourceIndex, Object target, int targetIndex) {
-    ((VariantArray) target).setValue(targetIndex, (VariantArray) source, sourceIndex);
+    ((VariantArray) target).copyFrom((VariantArray) source, sourceIndex, targetIndex, 1);
   }
 
   @Override
   public void copyArrayRange(
       Object source, int sourceOffset, Object target, int targetOffset, int length) {
-    ((VariantArray) target).setValues(targetOffset, (VariantArray) source, sourceOffset, length);
+    ((VariantArray) target).copyFrom((VariantArray) source, sourceOffset, targetOffset, length);
   }
 
   @Override
@@ -367,12 +406,15 @@ public class VariantType extends AbstractType {
 
   @Override
   public long estimateArraySize(int size) {
-    return VariantArray.estimateRetainedSize(size);
+    return RamUsageEstimator.shallowSizeOfInstance(VariantArray.class)
+        + RamUsageEstimator.sizeOfIntArray(6)
+        + RamUsageEstimator.sizeOfByteArray(size)
+        + RamUsageEstimator.sizeOfIntArray(size);
   }
 
   @Override
   public long estimateArraySize(Object array) {
-    return ((VariantArray) array).getRetainedSizeInBytes();
+    return ((VariantArray) array).ramBytesUsed();
   }
 
   @Override
@@ -388,34 +430,51 @@ public class VariantType extends AbstractType {
 
   @Override
   public TsPrimitiveType getValueAsTsPrimitiveType(Object array, int rowIndex) {
-    VariantArray variantArray = (VariantArray) array;
-    return variantArray.isUnset(rowIndex) ? null : variantArray.getTsPrimitiveType(rowIndex);
+    return toTsPrimitiveType((VariantArray) array, rowIndex);
   }
 
   @Override
   public boolean arrayEquals(Object left, Object right, int rowSize) {
-    return VariantArray.arrayEquals((VariantArray) left, (VariantArray) right, rowSize);
+    if (left == null || right == null) {
+      return false;
+    }
+    VariantArray leftArray = (VariantArray) left;
+    VariantArray rightArray = (VariantArray) right;
+    if (rowSize < 0 || leftArray.capacity() < rowSize || rightArray.capacity() < rowSize) {
+      return false;
+    }
+    for (int i = 0; i < rowSize; i++) {
+      if (!leftArray.positionEquals(i, rightArray, i)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @Override
   public int serializedSize(Object array, int rowSize) {
-    return ((VariantArray) array).serializedSize(rowSize);
+    VariantArray variantArray = (VariantArray) array;
+    return variantArray.serializedSize(0, rowSize, rowNullPredicate(variantArray, 0));
   }
 
   @Override
   public int serializedSize(Object array, int startRow, int endRow) {
-    return ((VariantArray) array).serializedSize(startRow, endRow);
+    VariantArray variantArray = (VariantArray) array;
+    return variantArray.serializedSize(
+        startRow, endRow - startRow, rowNullPredicate(variantArray, startRow));
   }
 
   @Override
   public void serializeArray(Object array, int rowSize, DataOutputStream stream)
       throws IOException {
-    ((VariantArray) array).serialize(stream, rowSize);
+    VariantArray variantArray = (VariantArray) array;
+    variantArray.serialize(0, rowSize, rowNullPredicate(variantArray, 0), stream);
   }
 
   @Override
   public void serializeArray(Object array, int length, ByteBuffer buffer) {
-    ((VariantArray) array).serialize(buffer, length);
+    VariantArray variantArray = (VariantArray) array;
+    variantArray.serialize(0, length, rowNullPredicate(variantArray, 0), buffer);
   }
 
   @Override
@@ -426,5 +485,10 @@ public class VariantType extends AbstractType {
   @Override
   public Object deserializeArray(DataInputStream stream, int rowSize) throws IOException {
     return VariantArray.deserialize(stream, rowSize);
+  }
+
+  // Vacant rows are the in-memory null representation of a VARIANT array.
+  private static IntPredicate rowNullPredicate(VariantArray array, int startRow) {
+    return i -> array.getValueType(startRow + i) == null;
   }
 }
