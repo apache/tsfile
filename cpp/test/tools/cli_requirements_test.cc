@@ -26,6 +26,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winioctl.h>
+// Windows defines IN as a parameter annotation, which conflicts with
+// MetadataQuerier::LocateStatus::IN in the TsFile reader headers.
+#undef IN
 #else
 #include <sys/stat.h>
 #include <unistd.h>
