@@ -536,9 +536,11 @@ TEST(ArrowStructToTabletTest, Date32_RejectsOutOfRangeValues) {
         date_schema.flags = ARROW_FLAG_NULLABLE;
 
         ArrowArray* children[2] = {&ts_arr, &date_arr};
+        const void* parent_buffers[1] = {nullptr};
         ArrowArray parent = {};
         parent.length = 2;
-        parent.n_buffers = 0;
+        parent.n_buffers = 1;
+        parent.buffers = parent_buffers;
         parent.n_children = 2;
         parent.children = children;
 
@@ -645,9 +647,11 @@ TEST(ArrowStructToTabletTest, Date32_WriteArrowBoundsSlicedNullsAndRejection) {
     date_schema.flags = ARROW_FLAG_NULLABLE;
 
     ArrowArray* children[3] = {&ts_arr, &dev_arr, &date_arr};
+    const void* parent_buffers[1] = {nullptr};
     ArrowArray parent = {};
     parent.length = 3;
-    parent.n_buffers = 0;
+    parent.n_buffers = 1;
+    parent.buffers = parent_buffers;
     parent.n_children = 3;
     parent.children = children;
 
@@ -701,9 +705,11 @@ TEST(ArrowStructToTabletTest, Date32_WriteArrowBoundsSlicedNullsAndRejection) {
     bad_date_arr.buffers = bad_date_bufs;
 
     ArrowArray* bad_children[3] = {&bad_ts_arr, &bad_dev_arr, &bad_date_arr};
+    const void* bad_parent_buffers[1] = {nullptr};
     ArrowArray bad_parent = {};
     bad_parent.length = 2;
-    bad_parent.n_buffers = 0;
+    bad_parent.n_buffers = 1;
+    bad_parent.buffers = bad_parent_buffers;
     bad_parent.n_children = 3;
     bad_parent.children = bad_children;
 
