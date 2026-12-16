@@ -418,6 +418,11 @@ class TableSchema {
         }
     }
 
+    // A footer-deserialized schema is already final: its columns and
+    // TAG categories come from the file, so neither update() nor
+    // finalize_column_schema() may synthesize __levelN names into it.
+    void mark_finalized() { updatable_ = false; }
+
     void finalize_column_schema() {
         if (!updatable_) {
             return;

@@ -1032,6 +1032,9 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
     // TAG categories instead of synthesized __levelN columns (#923).
     if (schema_seeded_from_footer_) {
         for (auto& entry : recovered_schemas_) {
+            // Footer schemas are final as written: keep finalize from
+            // synthesizing __levelN TAG columns into them.
+            entry.second->mark_finalized();
             get_schema()->register_table_schema(entry.second);
         }
     }
