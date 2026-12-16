@@ -31,6 +31,7 @@ import org.apache.tsfile.encrypt.IEncryptor;
 import org.apache.tsfile.encrypt.TestAeadEncryptionProvider;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.encrypt.EncryptException;
+import org.apache.tsfile.exception.write.PageException;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.header.ChunkHeader;
 import org.apache.tsfile.file.header.PageHeader;
@@ -86,6 +87,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -381,7 +383,7 @@ public class TDEPageAeadTsFileTest {
   }
 
   @Test
-  public void testWriteAlignedEmptyMiddlePlaintextPageToTdeTarget() throws Exception {
+  public void testWriteAlignedEmptyPlaintextPageToTdeTargetRejected() throws Exception {
     TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
     int previousMaxPointsInPage = config.getMaxNumberOfPointsInPage();
     config.setMaxNumberOfPointsInPage(1);
@@ -442,12 +444,29 @@ public class TDEPageAeadTsFileTest {
         writer.startChunkGroup(
             org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
         AlignedChunkWriterImpl targetWriter = new AlignedChunkWriterImpl(schema, parameter);
-        for (int i = 0; i < timePages.size(); i++) {
-          targetWriter.writePlaintextPageHeaderAndDataIntoTimeBuff(
-              timePages.get(i).right, timePages.get(i).left);
-          targetWriter.writePlaintextPageHeaderAndDataIntoValueBuff(
-              valuePages.get(i).right, valuePages.get(i).left, 0);
-        }
+        ValueChunkWriter targetValueWriter = targetWriter.getValueChunkWriterByIndex(0);
+        targetWriter.writePlaintextPageHeaderAndDataIntoTimeBuff(
+            timePages.get(0).right, timePages.get(0).left);
+        targetWriter.writePlaintextPageHeaderAndDataIntoValueBuff(
+            valuePages.get(0).right, valuePages.get(0).left, 0);
+        int pagesBeforeRejection = targetValueWriter.getNumOfPages();
+        int statisticsCountBeforeRejection = targetValueWriter.getStatistics().getCount();
+        byte[] bufferedPagesBeforeRejection = targetValueWriter.getPageBuffer().toByteArray();
+        assertThrows(
+            PageException.class,
+            () ->
+                targetWriter.writePlaintextPageHeaderAndDataIntoValueBuff(
+                    valuePages.get(1).right, valuePages.get(1).left, 0));
+        assertEquals(pagesBeforeRejection, targetValueWriter.getNumOfPages());
+        assertEquals(statisticsCountBeforeRejection, targetValueWriter.getStatistics().getCount());
+        assertArrayEquals(
+            bufferedPagesBeforeRejection, targetValueWriter.getPageBuffer().toByteArray());
+        // The rejected empty page must not advance the target page indices. Skip its time page and
+        // copy the final source page as the next accepted target page.
+        targetWriter.writePlaintextPageHeaderAndDataIntoTimeBuff(
+            timePages.get(2).right, timePages.get(2).left);
+        targetWriter.writePlaintextPageHeaderAndDataIntoValueBuff(
+            valuePages.get(2).right, valuePages.get(2).left, 0);
         targetWriter.writeToFileWriter(writer);
         writer.endChunkGroup();
         writer.endFile();
@@ -460,13 +479,15 @@ public class TDEPageAeadTsFileTest {
         try (Chunk time = reader.readMemChunk(metadata.get(schema.getMeasurementName()).get(0));
             Chunk value = reader.readMemChunk(metadata.get("s1").get(0))) {
           List<Pair<PageHeader, ByteBuffer>> storedValuePages = readPages(value);
-          assertEquals(3, storedValuePages.size());
+          assertEquals(2, storedValuePages.size());
           assertTrue(storedValuePages.get(0).left.getUncompressedSize() > 0);
-          assertEquals(0, storedValuePages.get(1).left.getUncompressedSize());
-          assertTrue(storedValuePages.get(2).left.getUncompressedSize() > 0);
+          assertTrue(storedValuePages.get(1).left.getUncompressedSize() > 0);
+          assertEquals(1L, storedValuePages.get(0).left.getStatistics().getCount());
+          assertEquals(1L, storedValuePages.get(1).left.getStatistics().getCount());
           try (Chunk plaintextTime = time.decryptToPlaintext();
               Chunk plaintextValue = value.decryptToPlaintext()) {
-            assertEquals(3, plaintextValue.getHeader().getNumOfPages());
+            assertEquals(2, plaintextTime.getHeader().getNumOfPages());
+            assertEquals(2, plaintextValue.getHeader().getNumOfPages());
             AlignedChunkReader alignedReader =
                 new AlignedChunkReader(plaintextTime, Arrays.asList(plaintextValue));
             BatchData firstPage = alignedReader.nextPageData();
