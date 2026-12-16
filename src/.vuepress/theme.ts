@@ -97,6 +97,7 @@ export default hopeTheme({
   },
 
   plugins: {
+    copyCode: { showInMobile: true },
     docsearch: {},
     sitemap: true,
   },

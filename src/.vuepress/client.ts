@@ -24,7 +24,29 @@ import TsFileStructureTree from './components/TsFileStructureTree.vue';
 import { getDocVersion } from './utils/index.js';
 
 export default defineClientConfig({
-  enhance: ({ app }) => {
+  enhance: ({ app, router }) => {
+    router.beforeEach((to, from) => {
+      if (!to.path.endsWith('/Download/')) return;
+
+      // Hydrate the static language menu before DownloadTabs restores the deep link.
+      if (!from.matched.length && to.hash) return { path: to.path, replace: true };
+
+      // VuePress disables scrollBehavior while updating heading links. Scrolling
+      // back to the top must not erase a selected installation method.
+      if (to.path === from.path && !router.options.scrollBehavior && !to.hash && from.hash) return false;
+    });
+
+    // Changing a download option updates its shareable URL without scrolling past the controls.
+    const scroll = router.options.scrollBehavior;
+    if (scroll) {
+      router.options.scrollBehavior = (to, from, saved) => {
+        if (
+          !saved && to.path === from.path && to.path.endsWith('/Download/') &&
+          to.hash && document.getElementById(to.hash.slice(1))?.closest('.download-tabs')
+        ) return false;
+        return scroll(to, from, saved);
+      };
+    }
     app.component('DocSearch', DocSearch);
     app.component('TsFileStructureTree', TsFileStructureTree);
   },

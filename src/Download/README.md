@@ -1,3 +1,8 @@
+---
+sidebar: false
+toc: false
+---
+
 <!--
 
     Licensed to the Apache Software Foundation (ASF) under one
@@ -30,9 +35,9 @@ Latest release **2.5.1** (Dec 15, 2026) · [GitHub Releases](https://github.com/
 
 ## Quick install
 
-::: tabs
+<DownloadTabs>
 
-@tab Java
+<template #java>
 
 Add this Maven dependency to your project’s `pom.xml`.
 
@@ -46,7 +51,9 @@ Add this Maven dependency to your project’s `pom.xml`.
 
 [Maven Central](https://central.sonatype.com/artifact/org.apache.tsfile/tsfile/2.5.1) · [Java example](../UserGuide/latest/QuickStart/QuickStart.md#writing-process)
 
-@tab Python
+</template>
+
+<template #python>
 
 For Python 3.9–3.14, the prebuilt wheels include the C++ runtime.
 
@@ -56,76 +63,37 @@ python -m pip install tsfile
 
 [PyPI](https://pypi.org/project/tsfile/) · [Python example](../UserGuide/latest/QuickStart/QuickStart-PYTHON.md#writing-process)
 
-@tab C/C++
+</template>
 
-On Ubuntu 22.04 or 24.04, [add the APT repository](#ubuntu-22-04-24-04-apt) first.
+<template #go="{ openCpp }">
 
-```bash:no-line-numbers
-sudo apt install tsfile-dev
-```
-
-On AlmaLinux 9, [add the RPM repository](#almalinux-9-rpm) first.
-
-```bash:no-line-numbers
-sudo dnf install tsfile-devel
-```
-
-Installing the development package also installs the runtime.
-
-[macOS](#macos-12-bash) · [Windows](#windows-powershell) · [Other installation methods](#c-c-sdk-cli)
-
-[C example](../UserGuide/latest/QuickStart/QuickStart-C.md#writing-process) · [C++ example](../UserGuide/latest/QuickStart/QuickStart-CPP.md#writing-process)
-
-@tab Go
-
-Use Go 1.22+ and the [C/C++ development package](#c-c-sdk-cli). Configure cgo as shown in the [Go quick start](../UserGuide/latest/QuickStart/QuickStart-GO.md), then run this command in your project directory containing `go.mod`.
+Use Go 1.22+ and the <a href="#cpp-packages" @click.prevent="openCpp">C/C++ development package</a>. Configure cgo as shown in the [Go quick start](../UserGuide/latest/QuickStart/QuickStart-GO.md), then run this command in your project directory containing `go.mod`.
 
 ```bash:no-line-numbers
 go get github.com/apache/tsfile/go@ac4183efe511
 ```
 
-@tab CLI
+</template>
 
-On Ubuntu 22.04 or 24.04, [add the APT repository](#ubuntu-22-04-24-04-apt) first.
-
-```bash:no-line-numbers
-sudo apt install tsfile-tools
-```
-
-On AlmaLinux 9, [add the RPM repository](#almalinux-9-rpm) first.
-
-```bash:no-line-numbers
-sudo dnf install tsfile-tools
-```
-
-Run `tsfile-cli --version` to check the version.
-
-[macOS](#macos-12-bash) · [Windows](#windows-powershell) · [Other installation methods](#c-c-sdk-cli)
-
-[CLI guide](../UserGuide/latest/Tools/Tsfile-CLI.md#quick-start)
-
-:::
-
-<a id="cpp-checksums"></a><a id="cli-checksums"></a>
-<a id="cpp-packages"></a><a id="cli-packages"></a>
-
-## C/C++ SDK & CLI
+<template #native="{ group, method, option, linux, selectLinux }">
 
 | Platform | x86_64 | ARM64 | Install |
 | --- | --- | --- | --- |
-| Ubuntu 22.04 / 24.04 | [tar.gz][sdk-ubuntu22.04-amd64] | [tar.gz][sdk-ubuntu22.04-arm64] | [APT](#ubuntu-22-04-24-04-apt) · [DEB](#ubuntu-22-04-24-04-deb) |
-| AlmaLinux 9 | [tar.gz][sdk-almalinux9-x86_64] | [tar.gz][sdk-almalinux9-aarch64] | [RPM](#almalinux-9-rpm) |
-| Other Linux (glibc 2.28+) | [tar.gz][sdk-manylinux_2_28-x86_64] | [tar.gz][sdk-manylinux_2_28-aarch64] | [Bash](#linux-glibc-2-28) |
-| macOS 12+ | [tar.gz][sdk-macos12-x86_64] | [tar.gz][sdk-macos12-arm64] | [Bash](#macos-12-bash) · [Homebrew](#macos-homebrew) |
-| Windows (MSVC) | [ZIP][zip-windows-msvc-x86_64] · [tar.gz][sdk-windows-msvc-x86_64] | [ZIP][zip-windows-msvc-arm64] · [tar.gz][sdk-windows-msvc-arm64] | [PowerShell](#windows-powershell) |
+| Linux <select aria-label="Linux distribution" :value="linux" @change="selectLinux(group, $event)"><option value="ubuntu">Ubuntu</option><option value="alma">AlmaLinux</option><option value="other">Other</option></select> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-amd64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-x86_64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-x86_64]</span> | <span v-show="linux === 'ubuntu'">[tar.gz][sdk-ubuntu22.04-arm64]</span><span v-show="linux === 'alma'">[tar.gz][sdk-almalinux9-aarch64]</span><span v-show="linux === 'other'">[tar.gz][sdk-manylinux_2_28-aarch64]</span> | <span v-show="linux === 'ubuntu'"><button v-bind="option('apt')">APT</button> · <button v-bind="option('ubuntu')">DEB</button></span><span v-show="linux === 'alma'"><button v-bind="option('rpm')">RPM</button></span><span v-show="linux === 'other'"><button v-bind="option('sdk')">Bash</button></span> |
+| macOS 12+ | [tar.gz][sdk-macos12-x86_64] | [tar.gz][sdk-macos12-arm64] | <button v-bind="option('macos')">Bash</button> · <button v-bind="option('homebrew')">Homebrew</button> |
+| Windows (MSVC) | [ZIP][zip-windows-msvc-x86_64] · [tar.gz][sdk-windows-msvc-x86_64] | [ZIP][zip-windows-msvc-arm64] · [tar.gz][sdk-windows-msvc-arm64] | <button v-bind="option('windows')">PowerShell</button> |
 
-For manual downloads, append `.sha256` to the download URL to get the SHA-256 checksum.
+<div v-if="group === 'cli'" v-show="!method">
 
-<a id="cpp-apt"></a><a id="cli-apt"></a>
+From the extracted directory, run `.\bin\tsfile-cli.exe --version` on Windows or `./bin/tsfile-cli --version` on Linux and macOS.
 
-### Ubuntu 22.04 / 24.04 (APT)
+</div>
 
-Add the TsFile repository before the first install. This requires `curl` and `ca-certificates`.
+<div :id="group + '-apt'" v-show="method === 'apt'">
+
+**Ubuntu 22.04 / 24.04 · APT**
+
+Add the TsFile APT repository before your first install (requires `curl` and `ca-certificates`)
 
 ```bash:no-line-numbers
 base=https://packages.apache.org/artifactory/tsfile-debian/pool/release/all
@@ -136,22 +104,103 @@ echo "$sha  $deb" | sha256sum -c - &&
 sudo apt install "./$deb" && sudo apt update
 ```
 
-- Development package `sudo apt install tsfile-dev`
-- CLI `sudo apt install tsfile-tools`
+<template v-if="group === 'cli'">
 
-<a id="cpp-rpm"></a><a id="cli-rpm"></a>
+Install the CLI
 
-### AlmaLinux 9 (RPM)
+```bash:no-line-numbers
+sudo apt install tsfile-tools
+```
 
-Add the TsFile repository before the first install.
+</template>
+<template v-else>
+
+Install the development package and its runtime dependency
+
+```bash:no-line-numbers
+sudo apt install tsfile-dev
+```
+
+</template>
+
+</div>
+
+<div :id="group + '-ubuntu'" v-show="method === 'ubuntu'">
+
+**Ubuntu 22.04 / 24.04 · DEB**
+
+<template v-if="group === 'cli'">
+
+Run in an empty directory to download, verify, and install the runtime and CLI for your architecture.
+
+```bash:no-line-numbers
+(
+  set -e
+  arch=$(dpkg --print-architecture)
+  base=https://packages.apache.org/artifactory/tsfile-debian/pool/release
+  suffix=2.5.1-1_$arch.deb
+  for file in tsfile_$suffix tsfile-tools_$suffix; do
+    url="$base/ubuntu22.04-$arch/$file"
+    curl -fsSLO "$url"
+    sha=$(curl -fsSL "$url.sha256")
+    echo "$sha  $file" | sha256sum -c -
+  done
+  sudo apt install ./tsfile_$suffix ./tsfile-tools_$suffix
+)
+```
+
+</template>
+<template v-else>
+
+Run in an empty directory to download, verify, and install the runtime and development package for your architecture.
+
+```bash:no-line-numbers
+(
+  set -e
+  arch=$(dpkg --print-architecture)
+  base=https://packages.apache.org/artifactory/tsfile-debian/pool/release
+  suffix=2.5.1-1_$arch.deb
+  for file in tsfile_$suffix tsfile-dev_$suffix; do
+    url="$base/ubuntu22.04-$arch/$file"
+    curl -fsSLO "$url"
+    sha=$(curl -fsSL "$url.sha256")
+    echo "$sha  $file" | sha256sum -c -
+  done
+  sudo apt install ./tsfile_$suffix ./tsfile-dev_$suffix
+)
+```
+
+</template>
+
+</div>
+
+<div :id="group + '-rpm'" v-show="method === 'rpm'">
+
+**AlmaLinux 9 · RPM**
+
+Add the TsFile RPM repository before your first install
 
 ```bash:no-line-numbers
 repo=https://packages.apache.org/artifactory/tsfile-rpm/release/el9/noarch
 sudo dnf install "$repo/apache-tsfile-release-2.5.1-1.el9.noarch.rpm"
 ```
 
-- Development package `sudo dnf install tsfile-devel`
-- CLI `sudo dnf install tsfile-tools`
+<template v-if="group === 'cli'">
+
+Install the CLI
+
+```bash:no-line-numbers
+sudo dnf install tsfile-tools
+```
+
+</template>
+<template v-else>
+
+Install the development package and its runtime dependency
+
+```bash:no-line-numbers
+sudo dnf install tsfile-devel
+```
 
 Install the runtime only
 
@@ -159,24 +208,13 @@ Install the runtime only
 sudo dnf install tsfile
 ```
 
-<a id="cpp-macos"></a><a id="cli-macos"></a>
+</template>
 
-### macOS 12+ (Bash)
+</div>
 
-Run in an empty directory. The script verifies the SDK and extracts it to `tsfile-sdk`.
+<div :id="group + '-homebrew'" v-show="method === 'homebrew'">
 
-```bash:no-line-numbers
-sdk=macos12-$(uname -m)
-base=https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1
-url="$base/$sdk/tsfile-sdk-$sdk-2.5.1.tar.gz"
-curl -fsSL "$url" -o tsfile.tar.gz && sha=$(curl -fsSL "$url.sha256") &&
-echo "$sha  tsfile.tar.gz" | shasum -a 256 -c - &&
-mkdir tsfile-sdk && tar -xzf tsfile.tar.gz -C tsfile-sdk --strip-components=1
-```
-
-<a id="cpp-homebrew"></a><a id="cli-homebrew"></a>
-
-### macOS (Homebrew)
+**macOS (Homebrew)**
 
 For macOS 26 on Apple Silicon or macOS 15 on Intel.
 
@@ -197,6 +235,12 @@ url=$base/versions/2.5.1/Formula/tsfile.rb
   export PATH="$TSFILE_HOME/bin:$PATH"
 ```
 
+<template v-if="group === 'cli'">
+
+Run `tsfile-cli --version` to check the version.
+
+</template>
+
 <details>
 <summary>Set environment variables for new terminals (optional)</summary>
 
@@ -209,9 +253,52 @@ export PATH="$TSFILE_HOME/bin:$PATH"
 
 </details>
 
-<a id="cpp-windows"></a><a id="cli-windows"></a>
+</div>
 
-### Windows (PowerShell)
+<div :id="group + (method === 'macos' ? '-macos' : '-sdk')" v-show="method === 'sdk' || method === 'macos'">
+
+<strong v-if="method === 'macos'">macOS 12+ · Bash</strong>
+<strong v-else>Other Linux distributions (glibc 2.28+) · Bash</strong>
+
+Run in an empty directory. The SDK is verified and extracted to `tsfile-sdk`.
+
+<div v-show="method === 'macos'">
+
+```bash:no-line-numbers
+sdk=macos12-$(uname -m)
+base=https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1
+url="$base/$sdk/tsfile-sdk-$sdk-2.5.1.tar.gz"
+curl -fsSL "$url" -o tsfile.tar.gz && sha=$(curl -fsSL "$url.sha256") &&
+echo "$sha  tsfile.tar.gz" | shasum -a 256 -c - &&
+mkdir tsfile-sdk && tar -xzf tsfile.tar.gz -C tsfile-sdk --strip-components=1
+```
+
+</div>
+
+<div v-show="method === 'sdk'">
+
+```bash:no-line-numbers
+sdk=manylinux_2_28-$(uname -m)
+base=https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1
+url="$base/$sdk/tsfile-sdk-$sdk-2.5.1.tar.gz"
+curl -fsSL "$url" -o tsfile.tar.gz && sha=$(curl -fsSL "$url.sha256") &&
+echo "$sha  tsfile.tar.gz" | sha256sum -c - &&
+mkdir tsfile-sdk && tar -xzf tsfile.tar.gz -C tsfile-sdk --strip-components=1
+```
+
+</div>
+
+<template v-if="group === 'cli'">
+
+Run `./tsfile-sdk/bin/tsfile-cli --version` to check the version.
+
+</template>
+
+</div>
+
+<div :id="group + '-windows'" v-show="method === 'windows'">
+
+**Windows (PowerShell)**
 
 Run in an empty directory. The script detects your architecture and sets `TSFILE_HOME` and `PATH` for the current session.
 
@@ -233,64 +320,33 @@ Run in an empty directory. The script detects your architecture and sets `TSFILE
 }
 ```
 
+<template v-if="group === 'cli'">
+
+Run `tsfile-cli --version` to check the version.
+
+</template>
+<template v-else>
+
 Use MSVC for the SDK architecture and CMake 3.15+ with `Release` and `/MT`. When deploying your application, place `bin\tsfile.dll` next to the executable.
 
-<a id="cpp-sdk"></a><a id="cli-sdk"></a>
+</template>
 
-### Linux (glibc 2.28+)
+</div>
 
-Run in an empty directory. The script verifies the SDK and extracts it to `tsfile-sdk`.
+<template v-if="group === 'cli'">
 
-```bash:no-line-numbers
-sdk=manylinux_2_28-$(uname -m)
-base=https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1
-url="$base/$sdk/tsfile-sdk-$sdk-2.5.1.tar.gz"
-curl -fsSL "$url" -o tsfile.tar.gz && sha=$(curl -fsSL "$url.sha256") &&
-echo "$sha  tsfile.tar.gz" | sha256sum -c - &&
-mkdir tsfile-sdk && tar -xzf tsfile.tar.gz -C tsfile-sdk --strip-components=1
-```
+[CLI guide](../UserGuide/latest/Tools/Tsfile-CLI.md#quick-start)
 
-<a id="cpp-ubuntu"></a><a id="cli-ubuntu"></a>
+</template>
+<template v-else>
 
-### Ubuntu 22.04 / 24.04 (DEB)
+[C example](../UserGuide/latest/QuickStart/QuickStart-C.md#writing-process) · [C++ example](../UserGuide/latest/QuickStart/QuickStart-CPP.md#writing-process)
 
-Run the script for your package in an empty directory to download and verify the files for your architecture.
+</template>
 
-**C/C++ development package and runtime**
+</template>
 
-```bash:no-line-numbers
-(
-  set -e
-  arch=$(dpkg --print-architecture)
-  base=https://packages.apache.org/artifactory/tsfile-debian/pool/release
-  suffix=2.5.1-1_$arch.deb
-  for file in tsfile_$suffix tsfile-dev_$suffix; do
-    url="$base/ubuntu22.04-$arch/$file"
-    curl -fsSLO "$url"
-    sha=$(curl -fsSL "$url.sha256")
-    echo "$sha  $file" | sha256sum -c -
-  done
-  sudo apt install ./tsfile_$suffix ./tsfile-dev_$suffix
-)
-```
-
-**CLI and runtime**
-
-```bash:no-line-numbers
-(
-  set -e
-  arch=$(dpkg --print-architecture)
-  base=https://packages.apache.org/artifactory/tsfile-debian/pool/release
-  suffix=2.5.1-1_$arch.deb
-  for file in tsfile_$suffix tsfile-tools_$suffix; do
-    url="$base/ubuntu22.04-$arch/$file"
-    curl -fsSLO "$url"
-    sha=$(curl -fsSL "$url.sha256")
-    echo "$sha  $file" | sha256sum -c -
-  done
-  sudo apt install ./tsfile_$suffix ./tsfile-tools_$suffix
-)
-```
+</DownloadTabs>
 
 [sdk-almalinux9-aarch64]: https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1/almalinux9-aarch64/tsfile-sdk-almalinux9-aarch64-2.5.1.tar.gz
 [sdk-almalinux9-x86_64]: https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1/almalinux9-x86_64/tsfile-sdk-almalinux9-x86_64-2.5.1.tar.gz
@@ -304,3 +360,7 @@ Run the script for your package in an empty directory to download and verify the
 [sdk-windows-msvc-x86_64]: https://packages.apache.org/artifactory/tsfile/sdk/release/versions/2.5.1/windows-msvc-x86_64/tsfile-sdk-windows-msvc-x86_64-2.5.1.tar.gz
 [zip-windows-msvc-arm64]: https://packages.apache.org/artifactory/tsfile/windows/release/versions/2.5.1/tsfile-2.5.1-windows-arm64.zip
 [zip-windows-msvc-x86_64]: https://packages.apache.org/artifactory/tsfile/windows/release/versions/2.5.1/tsfile-2.5.1-windows-x86_64.zip
+
+<script setup>
+import DownloadTabs from '@source/.vuepress/components/DownloadTabs.vue'
+</script>

@@ -40,7 +40,7 @@ Go follows your `GOPROXY` settings. The Go module for TsFile 2.5.1 is available 
 ### Option 1: Use the published C/C++ packages (Linux, macOS, Windows)
 
 Install the runtime and development files as described on the
-[download and installation page](../../../Download/README.md#c-c-sdk-cli), for example the SDK archive, the DEB/RPM
+[download and installation page](../../../Download/README.md#cpp-packages), for example the SDK archive, the DEB/RPM
 packages, the Homebrew formula, or the Windows ZIP. Headers are installed under an `include/tsfile` subdirectory,
 so point cgo at that directory and at the library directory of the install prefix:
 

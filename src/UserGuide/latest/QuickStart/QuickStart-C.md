@@ -24,21 +24,21 @@
 
 C/C++ 2.5.1 provides prebuilt runtimes, development packages, and the CLI; **building TsFile with Maven is no longer a prerequisite**.
 Application development requires a C/C++ compiler. The installed CMake package supports CMake 3.11+; selecting the Windows runtime requires CMake 3.15+.
-Running only the CLI does not require a compiler. See the [download and installation page](../../../Download/README.md#c-c-sdk-cli) for all artifacts and checksum instructions.
+Running only the CLI does not require a compiler. See the [download and installation page](../../../Download/README.md#cpp-packages) for all artifacts and checksum instructions.
 
 ### Choose an installation method
 
 | Platform | Packages for C/C++ development | Instructions |
 | --- | --- | --- |
-| Ubuntu 22.04 / 24.04 | `tsfile` + `tsfile-dev` | [Download, verify, and install DEBs](../../../Download/README.md#ubuntu-22-04-24-04-deb) |
-| AlmaLinux 9 | `tsfile` + `tsfile-devel` | [Set up the RPM repository and install](../../../Download/README.md#almalinux-9-rpm) |
-| macOS | Homebrew Formula or SDK archive | [Homebrew installation](../../../Download/README.md#macos-homebrew), including library, headers, and CLI |
+| Ubuntu 22.04 / 24.04 | `tsfile` + `tsfile-dev` | [Download, verify, and install DEBs](../../../Download/README.md#cpp-ubuntu) |
+| AlmaLinux 9 | `tsfile` + `tsfile-devel` | [Set up the RPM repository and install](../../../Download/README.md#cpp-rpm) |
+| macOS | Homebrew Formula or SDK archive | [Homebrew installation](../../../Download/README.md#cpp-homebrew), including library, headers, and CLI |
 | Linux / macOS | Complete SDK archive | Install without changing system directories, as shown below |
-| Windows | Matching-architecture SDK/CLI ZIP | [Windows installation](../../../Download/README.md#windows-powershell); retain the DLL and `bin/` layout |
+| Windows | Matching-architecture SDK/CLI ZIP | [Windows installation](../../../Download/README.md#cpp-windows); retain the DLL and `bin/` layout |
 
 `tsfile-dev` / `tsfile-devel` are development-file packages, not development-release channels. The CLI is in `tsfile-tools`.
 
-On Ubuntu, you can also [add the TsFile APT repository](../../../Download/README.md#ubuntu-22-04-24-04-apt) and install the development package.
+On Ubuntu, you can also [add the TsFile APT repository](../../../Download/README.md#cpp-apt) and install the development package.
 
 ```bash
 sudo apt install tsfile-dev

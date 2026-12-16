@@ -39,7 +39,7 @@ Go 会按 `GOPROXY` 配置获取模块。TsFile 2.5.1 对应的 Go 模块可通�
 
 ### 方式一：使用已发布的 C/C++ 包（Linux、macOS、Windows）
 
-按[下载与安装页面](../../../Download/README.md#c-c-sdk-cli)安装运行库和开发包，可以是 SDK 压缩包、DEB/RPM 包、Homebrew Formula
+按[下载与安装页面](../../../Download/README.md#cpp-packages)安装运行库和开发包，可以是 SDK 压缩包、DEB/RPM 包、Homebrew Formula
 或 Windows ZIP。头文件安装在 `include/tsfile` 子目录下，因此需要把 cgo 的头文件路径指向该目录，库路径指向安装前缀的库目录：
 
 ```bash
