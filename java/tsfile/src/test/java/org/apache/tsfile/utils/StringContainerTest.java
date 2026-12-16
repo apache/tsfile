@@ -113,7 +113,7 @@ public class StringContainerTest {
     assertEquals("dd", a.getSubStringContainer(0, 0).toString());
     assertEquals("cc", a.getSubStringContainer(-1, -1).toString());
     assertEquals("ddeeeeabbbcc", a.getSubStringContainer(-5, -1).toString());
-    assertThrows(IndexOutOfBoundsException.class, () -> a.getSubString(9));
+    assertThrows(IndexOutOfBoundsException.class, () -> a.getSubStringContainer(a.size(), -1));
   }
 
   @Test
