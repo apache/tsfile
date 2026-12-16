@@ -259,8 +259,8 @@ public class Chunk implements AutoCloseable {
    * validation for these unsupported contexts; callers must ensure compatibility.
    *
    * <p>When no type conversion is required, this method does not invoke an aligned reader and
-   * returns the receiver unchanged, or decrypts it independently when {@code
-   * encryptRewrittenChunk} is false.
+   * returns the receiver unchanged, or decrypts it independently when {@code encryptRewrittenChunk}
+   * is false.
    *
    * <p>When {@code encryptRewrittenChunk} is false, the returned chunk contains unencrypted
    * compressed pages suitable for compaction handoff. The source page count is preserved. The
@@ -478,12 +478,7 @@ public class Chunk implements AutoCloseable {
       } else {
         byte[] plaintextPageBody =
             decryptPageBody(
-                source,
-                pageHeader,
-                pageHeader.getCompressedSize(),
-                pageIndex,
-                pageAead,
-                decryptor);
+                source, pageHeader, pageHeader.getCompressedSize(), pageIndex, pageAead, decryptor);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(
             pageHeader.getUncompressedSize(), plaintextChunkData);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(plaintextPageBody.length, plaintextChunkData);

@@ -77,8 +77,7 @@ public class PageBodyEncoderTest {
         };
     for (EncryptParameter target : targets) {
       ByteBuffer input = slicedInput();
-      ByteBuffer encoded =
-          PageBodyEncoder.encryptPageBody(input, input.remaining(), target, 0, -1);
+      ByteBuffer encoded = PageBodyEncoder.encryptPageBody(input, input.remaining(), target, 0, -1);
       assertEquals(2, input.position());
       assertEquals(input.remaining(), encoded.remaining());
       assertArrayEquals(remainingBytes(input), remainingBytes(encoded));

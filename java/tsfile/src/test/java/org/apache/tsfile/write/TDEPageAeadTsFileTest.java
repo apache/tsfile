@@ -361,7 +361,7 @@ public class TDEPageAeadTsFileTest {
         Map<String, List<ChunkMetadata>> metadata =
             reader.readChunkMetadataInDevice(
                 org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
-        try (Chunk time = reader.readMemChunk(metadata.get("").get(0));
+        try (Chunk time = reader.readMemChunk(metadata.get(schema.getMeasurementName()).get(0));
             Chunk value = reader.readMemChunk(metadata.get("s1").get(0))) {
           List<Pair<PageHeader, ByteBuffer>> storedTimePages = readPages(time);
           List<Pair<PageHeader, ByteBuffer>> storedValuePages = readPages(value);
@@ -473,9 +473,10 @@ public class TDEPageAeadTsFileTest {
             reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0))) {
       ByteBuffer sourceData = source.getData().duplicate();
       int offset = 5;
-      byte[] shifted = new byte[offset + sourceData.remaining()];
-      sourceData.get(shifted, offset, sourceData.remaining());
-      ByteBuffer subRange = ByteBuffer.wrap(shifted, offset, sourceData.remaining());
+      int length = sourceData.remaining();
+      byte[] shifted = new byte[offset + length];
+      sourceData.get(shifted, offset, length);
+      ByteBuffer subRange = ByteBuffer.wrap(shifted, offset, length);
       assertTrue(subRange.position() > 0);
       try (Chunk offsetChunk =
               new Chunk(
