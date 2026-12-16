@@ -22,35 +22,33 @@
 
 ## Dependencies and Installation
 
-### Install From Pypi
+### Install from PyPI
 
-1. Platform support:
+TsFile 2.5.1 provides prebuilt wheels for CPython 3.9–3.14. The wheels include the C++ runtime and support the following platforms.
 
-| Platform      | python                           |
-| ------------- | -------------------------------- |
-| Linux_x86_64  | py39, py310, py311, py312, py313 |
-| Linux_aarch64 | py39, py310, py311, py312, py313 |
-| MacOS_arm64   | py39, py310, py311, py312, py313 |
-| MacOS_X86_64  | py39, py310, py311, py312, py313 |
-| Win_amd64     | py39, py310, py311, py312, py313 |
+- Linux (glibc 2.28+) on x86_64 and ARM64
+- macOS 12+ on Apple Silicon and Intel
+- Windows on x86_64
 
-2. Dependencies:
-
-   * numpy >= 1.26.4
-   * pandas >= 2.2.2
-
-3. Use pip to install the latest version from pypi:
-
-```shell
-pip install tsfile
+```bash
+python -m pip install tsfile
 ```
 
-### Install From Wheel File
+pip installs the dependencies automatically. The table lists the minimum versions required by TsFile 2.5.1.
 
-1. Download wheel from pypi: https://pypi.org/project/tsfile/#files
-2. Install the wheel file using the pip install command.
+| Python | NumPy | pandas | PyArrow |
+| --- | --- | --- | --- |
+| 3.9–3.11 | 1.26.4 | 2.0.0 | 16.0 |
+| 3.12 | 1.26.4 | 2.1.1 | 16.0 |
+| 3.13 | 2.1.0 | 2.2.3 | 18.0 |
+| 3.14 | 2.3.2 | 2.3.3 | 22.0 |
+
+### Install from a wheel file
+
+Download the wheel for your Python version, operating system, and architecture from [PyPI](https://pypi.org/project/tsfile/2.5.1/#files). In the download directory, replace the example filename with the name of your wheel.
+
 ```bash
-pip install tsfile.wheel
+python -m pip install ./tsfile-2.5.1-cp314-cp314-macosx_12_0_arm64.whl
 ```
 
 ### Install From Source Code Compilation
@@ -60,10 +58,8 @@ pip install tsfile.wheel
    - Maven >=3.9.6
    - GCC >=4.8.5
    - Make >=4.3
-   - cython >= 3.0.10
-   - numpy >= 1.26.4
-   - pandas >= 2.2.2
-   - setuptools >= 70.0.0
+   - Cython >= 3, setuptools >= 69, wheel
+   - Use the NumPy, pandas, and PyArrow versions for your Python version in the table above.
 
 2. Installation steps
 
@@ -82,17 +78,13 @@ mvn clean install -P with-python -DskipTests
 
   * Linux or Macos:
     ```shell
-    mvnw clean install -P with-python -DskipTests
+    ./mvnw clean install -P with-python -DskipTests
     ```
   * Windows:
     ```shell
     mvnw.cmd clean install -P with-python -DskipTests
     ```
-* After successful compilation, the wheel file will be located in the `tsfile/python/dist` directory and can be installed locally using the pip install command (assuming its name is `tsfile.wheel`).
-```bash
-pip install tsfile.wheel
-```
-
+After the build, open `python/dist` and install the generated `.whl` file as described above.
 
 ## Writing Process
 

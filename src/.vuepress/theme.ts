@@ -89,6 +89,7 @@ export default hopeTheme({
     gfm: true,
     imgLazyload: true,
     math: true,
+    tabs: true,
     highlighter: {
       type: 'shiki',
       theme: 'one-dark-pro',
@@ -96,6 +97,7 @@ export default hopeTheme({
   },
 
   plugins: {
+    copyCode: { showInMobile: true },
     docsearch: {},
     sitemap: true,
   },

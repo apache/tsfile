@@ -22,7 +22,7 @@
 
 ## Installation
 
-C/C++ 2.5.0 provides prebuilt runtimes, development packages, and the CLI; **building TsFile with Maven is no longer a prerequisite**.
+C/C++ 2.5.1 provides prebuilt runtimes, development packages, and the CLI; **building TsFile with Maven is no longer a prerequisite**.
 Application development requires a C/C++ compiler. The installed CMake package supports CMake 3.11+; selecting the Windows runtime requires CMake 3.15+.
 Running only the CLI does not require a compiler. See the [download and installation page](../../../Download/README.md#cpp-packages) for all artifacts and checksum instructions.
 
@@ -31,22 +31,23 @@ Running only the CLI does not require a compiler. See the [download and installa
 | Platform | Packages for C/C++ development | Instructions |
 | --- | --- | --- |
 | Ubuntu 22.04 / 24.04 | `tsfile` + `tsfile-dev` | [Download, verify, and install DEBs](../../../Download/README.md#cpp-ubuntu) |
-| AlmaLinux 9 | `tsfile` + `tsfile-devel` | [Download, verify, and install RPMs](../../../Download/README.md#cpp-rpm) |
+| AlmaLinux 9 | `tsfile` + `tsfile-devel` | [Set up the RPM repository and install](../../../Download/README.md#cpp-rpm) |
 | macOS | Homebrew Formula or SDK archive | [Homebrew installation](../../../Download/README.md#cpp-homebrew), including library, headers, and CLI |
 | Linux / macOS | Complete SDK archive | Install without changing system directories, as shown below |
 | Windows | Matching-architecture SDK/CLI ZIP | [Windows installation](../../../Download/README.md#cpp-windows); retain the DLL and `bin/` layout |
 
 `tsfile-dev` / `tsfile-devel` are development-file packages, not development-release channels. The CLI is in `tsfile-tools`.
-After downloading and verifying the DEB/RPM files, install the local runtime and development packages, for example:
+
+On Ubuntu, you can also [add the TsFile APT repository](../../../Download/README.md#cpp-apt) and install the development package.
 
 ```bash
-# Ubuntu amd64; use matching filenames for arm64
-sudo apt install ./tsfile_2.5.0-1_amd64.deb ./tsfile-dev_2.5.0-1_amd64.deb
+sudo apt install tsfile-dev
 ```
 
+On AlmaLinux 9, add the TsFile repository once as shown above. DNF installs the matching runtime automatically.
+
 ```bash
-# AlmaLinux 9 x86_64; use matching filenames for aarch64
-sudo dnf install ./tsfile-2.5.0-1.el9.x86_64.rpm ./tsfile-devel-2.5.0-1.el9.x86_64.rpm
+sudo dnf install tsfile-devel
 ```
 
 ### Extract an SDK (Linux / macOS)
@@ -55,7 +56,7 @@ Run in an empty directory. Use `macos12-arm64` on Apple Silicon Macs, `macos12-x
 or `manylinux_2_28-x86_64` / `manylinux_2_28-aarch64` on Linux, according to architecture.
 
 ```bash
-VERSION=2.5.0
+VERSION=2.5.1
 PLATFORM=macos12-arm64
 ARCHIVE="tsfile-sdk-${PLATFORM}-${VERSION}.tar.gz"
 URL="https://packages.apache.org/artifactory/tsfile/sdk/release/versions/${VERSION}/${PLATFORM}/${ARCHIVE}"
@@ -73,7 +74,7 @@ export PATH="$TSFILE_HOME/bin:$PATH"
 tsfile-cli --version
 ```
 
-For Homebrew, first import the Formula as described on the download page, then set `TSFILE_HOME="$(brew --prefix local/tsfile250/tsfile)"`.
+For Homebrew, first import the Formula as described on the download page, then set `TSFILE_HOME="$(brew --prefix local/tsfile251/tsfile)"`.
 SDKs contain `include/`, `lib/`, `lib/cmake/TsFile/`, `lib/pkgconfig/`, `bin/`, and `share/`; preserve their relative layout.
 
 ### CMake integration
@@ -83,7 +84,7 @@ Use the installed package's exported target in your project's `CMakeLists.txt`, 
 ```cmake
 cmake_minimum_required(VERSION 3.11)
 project(tsfile_example LANGUAGES C CXX)
-find_package(TsFile 2.5.0 CONFIG REQUIRED)
+find_package(TsFile 2.5.1 CONFIG REQUIRED)
 add_executable(tsfile_example main.c)
 target_link_libraries(tsfile_example PRIVATE TsFile::tsfile)
 ```
@@ -115,7 +116,7 @@ pkg-config --cflags --libs libtsfile
 ### Optional: build from source
 
 Build from source only to change TsFile or customize build options. This requires JDK 17+, CMake, a C++11 compiler, and Make/Ninja;
-the repository supplies a Maven wrapper. The source-built version follows your checked-out branch or commit, not necessarily the 2.5.0 binary packages above.
+the repository supplies a Maven wrapper. The source-built version follows your checked-out branch or commit, not necessarily the 2.5.1 binary packages above.
 
 ```bash
 git clone https://github.com/apache/tsfile.git

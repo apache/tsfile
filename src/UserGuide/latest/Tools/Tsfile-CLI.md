@@ -43,27 +43,27 @@ The CLI supports both tree-model and table-model TsFiles. Normal results go to s
 
 ## Installation and running
 
-Version 2.5.0 provides a prebuilt CLI: **Maven, a JDK, and a C++ compiler are not required to run it**.
+Version 2.5.1 provides a prebuilt CLI: **Maven, a JDK, and a C++ compiler are not required to run it**.
 Choose an installation method below; CLI use does not require the `tsfile-dev` / `tsfile-devel` development packages.
-See the [download and installation page](../../../Download/README.md#cpp-packages) for artifacts, architectures, and verification instructions.
+See the [download and installation page](../../../Download/README.md#cli-packages) for artifacts, architectures, and verification instructions.
 
 ### Ubuntu 22.04 / 24.04
 
-Download and verify the matching-architecture runtime and tools packages from [DEB downloads and installation](../../../Download/README.md#cpp-ubuntu), then install the local files:
+For APT, [add the TsFile repository](../../../Download/README.md#cli-apt) before running these commands.
 
 ```bash
-# amd64 example; use matching filenames for arm64
-sudo apt install ./tsfile_2.5.0-1_amd64.deb ./tsfile-tools_2.5.0-1_amd64.deb
+sudo apt install tsfile-tools
 tsfile-cli --version
 ```
 
+Alternatively, run the [DEB installation script](../../../Download/README.md#cli-ubuntu).
+
 ### AlmaLinux 9
 
-Download and verify the two matching-architecture packages from [RPM downloads and installation](../../../Download/README.md#cpp-rpm):
+Before the first install, [add the TsFile repository](../../../Download/README.md#cli-rpm). DNF installs the matching runtime automatically.
 
 ```bash
-# x86_64 example; use matching filenames for aarch64
-sudo dnf install ./tsfile-2.5.0-1.el9.x86_64.rpm ./tsfile-tools-2.5.0-1.el9.x86_64.rpm
+sudo dnf install tsfile-tools
 tsfile-cli --version
 ```
 
@@ -74,16 +74,18 @@ The Formula is keg-only: do not use `brew link --force` to overwrite other packa
 Published bottles are `arm64_tahoe` for Apple Silicon and `sequoia` for Intel; use an SDK below on other platforms.
 
 ```bash
-brew tap-new --no-git local/tsfile250
-FORMULA="$(brew --repository local/tsfile250)/Formula/tsfile.rb"
-URL=https://packages.apache.org/artifactory/tsfile/homebrew/release/versions/2.5.0/Formula/tsfile.rb
-curl --fail --location "$URL" --output "$FORMULA"
-printf '%s  %s\n' "$(curl --fail --silent --show-error "$URL.sha256")" "$FORMULA" \
-  | shasum -a 256 -c - || exit 1
-brew trust --formula local/tsfile250/tsfile
-brew install --force-bottle local/tsfile250/tsfile
-TSFILE_HOME="$(brew --prefix local/tsfile250/tsfile)"
-export PATH="$TSFILE_HOME/bin:$PATH"
+tap=local/tsfile251
+base=https://packages.apache.org/artifactory/tsfile/homebrew/release
+url=$base/versions/2.5.1/Formula/tsfile.rb
+{ brew tap | grep -Fxq "$tap" || brew tap-new --no-git "$tap"; } &&
+  formula="$(brew --repository "$tap")/Formula/tsfile.rb" &&
+  curl -fsSL "$url" -o "$formula" &&
+  sha=$(curl -fsSL "$url.sha256") &&
+  printf '%s  %s\n' "$sha" "$formula" | shasum -a 256 -c - &&
+  brew trust --formula "$tap/tsfile" &&
+  brew install --force-bottle "$tap/tsfile" &&
+  export TSFILE_HOME="$(brew --prefix "$tap/tsfile")" &&
+  export PATH="$TSFILE_HOME/bin:$PATH"
 tsfile-cli --version
 ```
 
@@ -93,7 +95,7 @@ The standalone SDK also includes the CLI. This example is for Apple Silicon;
 use `manylinux_2_28-x86_64` / `manylinux_2_28-aarch64` on Linux or `macos12-x86_64` on Intel Macs. Run in an empty directory:
 
 ```bash
-VERSION=2.5.0
+VERSION=2.5.1
 PLATFORM=macos12-arm64
 ARCHIVE="tsfile-sdk-${PLATFORM}-${VERSION}.tar.gz"
 URL="https://packages.apache.org/artifactory/tsfile/sdk/release/versions/${VERSION}/${PLATFORM}/${ARCHIVE}"
@@ -113,7 +115,7 @@ tsfile-cli --version
 
 ### Windows
 
-Follow the [Windows ZIP installation steps](../../../Download/README.md#cpp-windows) to download, verify, and extract the matching-architecture package.
+Follow the [Windows ZIP installation steps](../../../Download/README.md#cli-windows) to download, verify, and extract the matching-architecture package.
 The ZIP supplies both `bin/tsfile-cli.exe` and `bin/tsfile.dll`; keep the layout intact and run in PowerShell:
 
 ```powershell

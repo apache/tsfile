@@ -28,12 +28,12 @@ build of TsFile must be available before Go code can be built. There are two way
 - Install the published C/C++ packages or SDK. No C++ build is needed; this works on Linux, macOS, and Windows.
 - Build the C++ library from source. Use this to change TsFile or on a platform without a published package.
 
-The Go module itself is fetched from GitHub in both cases; it is not published to the module proxy yet.
+Go follows your `GOPROXY` settings. The Go module for TsFile 2.5.1 is available through the Go module proxy.
 
 ### Dependencies
 
 - Go >= 1.22 with `CGO_ENABLED=1`
-- A C/C++ toolchain and CMake, needed only when building the native library from source
+- A C compiler for cgo. Building the native library from source also requires a C++ compiler and CMake.
 - JDK >= 17 and Maven, needed only when building the native library from source
 - On Windows, MinGW-w64 is the supported cgo toolchain
 
@@ -45,7 +45,7 @@ packages, the Homebrew formula, or the Windows ZIP. Headers are installed under 
 so point cgo at that directory and at the library directory of the install prefix:
 
 ```bash
-export TSFILE_HOME=/path/to/tsfile-sdk   # or: $(brew --prefix local/tsfile250/tsfile)
+export TSFILE_HOME=/path/to/tsfile-sdk   # or: $(brew --prefix local/tsfile251/tsfile)
 export CGO_CFLAGS="-I$TSFILE_HOME/include/tsfile"
 export CGO_LDFLAGS="-L$TSFILE_HOME/lib -Wl,-rpath,$TSFILE_HOME/lib"
 ```
@@ -60,7 +60,7 @@ On Windows, extract the ZIP and set the same variables in PowerShell. The ZIP sh
 library in `lib\tsfile.lib` that the MinGW linker accepts, so `-ltsfile` resolves through `-L` as usual:
 
 ```powershell
-$env:TSFILE_HOME = "C:\path\to\tsfile-2.5.0-windows-x86_64"
+$env:TSFILE_HOME = "C:\path\to\tsfile-2.5.1-windows-x86_64"
 $env:CGO_CFLAGS = "-I$env:TSFILE_HOME\include\tsfile"
 $env:CGO_LDFLAGS = "-L$env:TSFILE_HOME\lib -ltsfile"
 $env:Path = "$env:TSFILE_HOME\bin;$env:Path"
@@ -102,15 +102,13 @@ Run that `PATH` assignment in every new terminal before building or running Go p
 
 ### Use the module in your project
 
-With the installed packages (option 1), fetch the module directly in your Go project:
+With the installed packages (option 1), run the following command in the directory containing your project’s `go.mod` file.
 
 ```bash
-go get github.com/apache/tsfile/go@develop
-go mod tidy
+go get github.com/apache/tsfile/go@ac4183efe511
 ```
 
-The module has no tagged release yet, so `@develop` resolves to a pseudo-version of the branch head. Record that
-pseudo-version in `go.mod`, or pin a specific commit, for reproducible builds.
+This commit corresponds to TsFile 2.5.1. Go records its pseudo-version in `go.mod`. Import and use `github.com/apache/tsfile/go/tsfile` in your code before running `go mod tidy`. Running it earlier removes the unused dependency.
 
 With a source build (option 2), replace the module with the `go` directory of your checkout; the package then
 finds the headers and the library built next to it:

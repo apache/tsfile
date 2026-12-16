@@ -22,7 +22,7 @@
 
 ## 安装
 
-C/C++ 2.5.0 提供预编译运行库、开发包和 CLI，**不必先用 Maven 编译 TsFile**。
+C/C++ 2.5.1 提供预编译运行库、开发包和 CLI，**不必先用 Maven 编译 TsFile**。
 开发应用需要 C/C++ 编译器。安装包提供的 CMake 配置支持 CMake 3.11+；选择 Windows 运行时需要 CMake 3.15+。只运行 CLI 不需要编译工具链。
 完整下载链接和校验步骤见[下载与安装页面](../../../Download/README.md#cpp-packages)。
 
@@ -31,22 +31,23 @@ C/C++ 2.5.0 提供预编译运行库、开发包和 CLI，**不必先用 Maven �
 | 平台 | 开发 C/C++ 应用 | 说明 |
 | --- | --- | --- |
 | Ubuntu 22.04 / 24.04 | `tsfile` + `tsfile-dev` | [DEB 下载、校验和安装](../../../Download/README.md#cpp-ubuntu) |
-| AlmaLinux 9 | `tsfile` + `tsfile-devel` | [RPM 下载、校验和安装](../../../Download/README.md#cpp-rpm) |
+| AlmaLinux 9 | `tsfile` + `tsfile-devel` | [配置 RPM 软件源并安装](../../../Download/README.md#cpp-rpm) |
 | macOS | Homebrew Formula，或 SDK 压缩包 | [Homebrew 安装](../../../Download/README.md#cpp-homebrew)，包含库、头文件和 CLI |
 | Linux / macOS | 完整 SDK 压缩包 | 适合不修改系统目录的安装，示例见下文 |
 | Windows | 对应架构的 SDK/CLI ZIP | [Windows 安装](../../../Download/README.md#cpp-windows)，保留 DLL 与 `bin/` 布局 |
 
 `tsfile-dev` / `tsfile-devel` 是开发文件包，不是开发版发行；CLI 位于 `tsfile-tools`。
-下载并校验 DEB/RPM 后，可直接安装本地运行库与开发包，例如：
+
+在 Ubuntu 上，也可以先[添加 TsFile APT 软件源](../../../Download/README.md#cpp-apt)，再安装开发包。
 
 ```bash
-# Ubuntu amd64；arm64 使用对应文件名
-sudo apt install ./tsfile_2.5.0-1_amd64.deb ./tsfile-dev_2.5.0-1_amd64.deb
+sudo apt install tsfile-dev
 ```
 
+在 AlmaLinux 9 上，首次安装前按上表添加 TsFile 软件源。DNF 会自动安装匹配的运行库。
+
 ```bash
-# AlmaLinux 9 x86_64；aarch64 使用对应文件名
-sudo dnf install ./tsfile-2.5.0-1.el9.x86_64.rpm ./tsfile-devel-2.5.0-1.el9.x86_64.rpm
+sudo dnf install tsfile-devel
 ```
 
 ### 解压安装 SDK（Linux / macOS）
@@ -55,7 +56,7 @@ sudo dnf install ./tsfile-2.5.0-1.el9.x86_64.rpm ./tsfile-devel-2.5.0-1.el9.x86_
 Linux 根据架构使用 `manylinux_2_28-x86_64` 或 `manylinux_2_28-aarch64`。
 
 ```bash
-VERSION=2.5.0
+VERSION=2.5.1
 PLATFORM=macos12-arm64
 ARCHIVE="tsfile-sdk-${PLATFORM}-${VERSION}.tar.gz"
 URL="https://packages.apache.org/artifactory/tsfile/sdk/release/versions/${VERSION}/${PLATFORM}/${ARCHIVE}"
@@ -73,7 +74,7 @@ export PATH="$TSFILE_HOME/bin:$PATH"
 tsfile-cli --version
 ```
 
-若使用 Homebrew，先按下载页导入 Formula，再设置 `TSFILE_HOME="$(brew --prefix local/tsfile250/tsfile)"`。
+若使用 Homebrew，先按下载页导入 Formula，再设置 `TSFILE_HOME="$(brew --prefix local/tsfile251/tsfile)"`。
 SDK 包含 `include/`、`lib/`、`lib/cmake/TsFile/`、`lib/pkgconfig/`、`bin/` 和 `share/`；保留其相对布局。
 
 ### CMake 集成
@@ -83,7 +84,7 @@ SDK 包含 `include/`、`lib/`、`lib/cmake/TsFile/`、`lib/pkgconfig/`、`bin/`
 ```cmake
 cmake_minimum_required(VERSION 3.11)
 project(tsfile_example LANGUAGES CXX)
-find_package(TsFile 2.5.0 CONFIG REQUIRED)
+find_package(TsFile 2.5.1 CONFIG REQUIRED)
 add_executable(tsfile_example main.cpp)
 target_link_libraries(tsfile_example PRIVATE TsFile::tsfile)
 ```
@@ -115,7 +116,7 @@ pkg-config --cflags --libs libtsfile
 ### 可选：从源码构建
 
 只有需要修改 TsFile 或定制构建选项时才需要源码构建。此时需 JDK 17+、CMake、C++11 编译器和 Make/Ninja；
-Maven 可使用仓库自带的 wrapper。源码构建版本取决于检出的分支或 commit，不等同于上面的 2.5.0 二进制包。
+Maven 可使用仓库自带的 wrapper。源码构建版本取决于检出的分支或 commit，不等同于上面的 2.5.1 二进制包。
 
 ```bash
 git clone https://github.com/apache/tsfile.git
