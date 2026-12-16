@@ -143,6 +143,22 @@ public class ColumnTest {
   }
 
   @Test
+  public void testVariantColumnDerivesNullMaskOnlyWhenNeeded() throws IOException {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 2);
+    builder.writeInt(1);
+    builder.writeLong(2L);
+    VariantColumnEncoder encoder = new VariantColumnEncoder();
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    encoder.writeColumn(new DataOutputStream(bytes), builder.build());
+    Column restored =
+        encoder.readColumn(ByteBuffer.wrap(bytes.toByteArray()), TSDataType.VARIANT, 2);
+    Assert.assertFalse(restored.mayHaveNull());
+    Assert.assertArrayEquals(new boolean[] {false, false}, restored.isNull());
+    Assert.assertEquals(1, restored.getInt(0));
+    Assert.assertEquals(2L, restored.getLong(1));
+  }
+
+  @Test
   public void testVariantColumnExplicitNullRoundTrip() throws IOException {
     VariantColumnBuilder builder = new VariantColumnBuilder(null, 2);
     builder.writeInt(11);
