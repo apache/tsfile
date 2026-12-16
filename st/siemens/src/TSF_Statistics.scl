@@ -1,0 +1,357 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: running statistics (as the Codesys TSF_Statistics.st). Serialised exactly like the standard library:
+   count (uvarint), start and end time, then per type
+   BOOLEAN first, last (1 byte each), sum (int64);
+   INT32 min, max, first, last (int32), sum (int64);
+   INT64 min, max, first, last (int64), sum (double);
+   FLOAT min, max, first, last (float), sum (double);
+   DOUBLE min, max, first, last, sum (double).
+   Differences to Codesys, so that the bytes never depend on the CPU's floating-point unit:
+   FLOAT min, max, first and last are kept as Real (no conversion of NaN values), and the sum
+   treats NaN on the bits: a NaN sum stays, a NaN value becomes the sum (quietened), and a NaN
+   produced by the addition itself (inf + -inf) is the standard NaN, as Java gives it.
+   Needs TSF_Int64.scl, TSF_FloatBits.scl, TSF_Bytes.scl. *)
+
+FUNCTION "TSF_StatsReset" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Stats : "TSF_Stats";
+   END_VAR
+
+BEGIN
+	#Stats.Count := 0;
+	#Stats.StartTime.Hi := 0; #Stats.StartTime.Lo := 0;
+	#Stats.EndTime.Hi := 0; #Stats.EndTime.Lo := 0;
+	#Stats.MinL.Hi := 0; #Stats.MinL.Lo := 0;
+	#Stats.MaxL.Hi := 0; #Stats.MaxL.Lo := 0;
+	#Stats.FirstL.Hi := 0; #Stats.FirstL.Lo := 0;
+	#Stats.LastL.Hi := 0; #Stats.LastL.Lo := 0;
+	#Stats.SumL.Hi := 0; #Stats.SumL.Lo := 0;
+	#Stats.MinD := 0.0;
+	#Stats.MaxD := 0.0;
+	#Stats.FirstD := 0.0;
+	#Stats.LastD := 0.0;
+	#Stats.SumD := 0.0;
+	#Stats.MinIsNaN := FALSE;
+	#Stats.SumIsNaN := FALSE;
+	#Stats.MinR := 0.0;
+	#Stats.MaxR := 0.0;
+	#Stats.FirstR := 0.0;
+	#Stats.LastR := 0.0;
+END_FUNCTION
+
+(* The update functions below do their 64-bit work inline (an FC call costs several
+   microseconds on an S7-1200); each ends with the time part: start time at the first sample,
+   end time, count. *)
+
+FUNCTION "TSF_StatsBool" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Stamp : "TSF_Int64";
+      Value : Bool;
+   END_VAR
+   VAR_IN_OUT
+      Stats : "TSF_Stats";
+   END_VAR
+   VAR_TEMP
+      X : DWord;
+   END_VAR
+
+BEGIN
+	IF #Value THEN
+	    #X := 1;
+	ELSE
+	    #X := 0;
+	END_IF;
+	IF #Stats.Count = 0 THEN
+	    #Stats.FirstL.Hi := 0;
+	    #Stats.FirstL.Lo := #X;
+	    #Stats.StartTime := #Stamp;
+	END_IF;
+	#Stats.LastL.Hi := 0;
+	#Stats.LastL.Lo := #X;
+	IF #Value THEN
+	    #Stats.SumL.Lo := UDINT_TO_DWORD(DWORD_TO_UDINT(#Stats.SumL.Lo) + 1);
+	    IF #Stats.SumL.Lo = 0 THEN
+	        #Stats.SumL.Hi := UDINT_TO_DWORD(DWORD_TO_UDINT(#Stats.SumL.Hi) + 1);   // carry
+	    END_IF;
+	END_IF;
+	#Stats.EndTime := #Stamp;
+	#Stats.Count := #Stats.Count + 1;
+END_FUNCTION
+
+(* INT32 and INT64 values (INT32 sign-extended); the INT64 sum is kept as LReal like the
+   standard library, the value converted with one rounding like Java's (double) of a long:
+   Hi * 2^32 is exact, and so is Lo, so only the sum rounds. *)
+FUNCTION "TSF_StatsLong" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Stamp : "TSF_Int64";
+      Value : "TSF_Int64";
+      IsInt64 : Bool;
+   END_VAR
+   VAR_IN_OUT
+      Stats : "TSF_Stats";
+   END_VAR
+   VAR_TEMP
+      Less : Bool;
+      Lo : UDInt;
+      Hi : UDInt;
+   END_VAR
+
+BEGIN
+	IF #Stats.Count = 0 THEN
+	    #Stats.MinL := #Value;
+	    #Stats.MaxL := #Value;
+	    #Stats.FirstL := #Value;
+	    #Stats.StartTime := #Stamp;
+	ELSE
+	    // signed 64-bit compares
+	    IF #Value.Hi <> #Stats.MinL.Hi THEN
+	        #Less := DWORD_TO_DINT(#Value.Hi) < DWORD_TO_DINT(#Stats.MinL.Hi);
+	    ELSE
+	        #Less := DWORD_TO_UDINT(#Value.Lo) < DWORD_TO_UDINT(#Stats.MinL.Lo);
+	    END_IF;
+	    IF #Less THEN
+	        #Stats.MinL := #Value;
+	    END_IF;
+	    IF #Value.Hi <> #Stats.MaxL.Hi THEN
+	        #Less := DWORD_TO_DINT(#Stats.MaxL.Hi) < DWORD_TO_DINT(#Value.Hi);
+	    ELSE
+	        #Less := DWORD_TO_UDINT(#Stats.MaxL.Lo) < DWORD_TO_UDINT(#Value.Lo);
+	    END_IF;
+	    IF #Less THEN
+	        #Stats.MaxL := #Value;
+	    END_IF;
+	END_IF;
+	#Stats.LastL := #Value;
+	IF #IsInt64 THEN
+	    #Stats.SumD := #Stats.SumD + (DINT_TO_LREAL(DWORD_TO_DINT(#Value.Hi)) * LREAL#4294967296.0
+	        + UDINT_TO_LREAL(DWORD_TO_UDINT(#Value.Lo)));
+	ELSE
+	    #Lo := DWORD_TO_UDINT(#Stats.SumL.Lo) + DWORD_TO_UDINT(#Value.Lo);
+	    #Hi := DWORD_TO_UDINT(#Stats.SumL.Hi) + DWORD_TO_UDINT(#Value.Hi);
+	    IF #Lo < DWORD_TO_UDINT(#Stats.SumL.Lo) THEN
+	        #Hi := #Hi + 1;   // carry
+	    END_IF;
+	    #Stats.SumL.Hi := UDINT_TO_DWORD(#Hi);
+	    #Stats.SumL.Lo := UDINT_TO_DWORD(#Lo);
+	END_IF;
+	#Stats.EndTime := #Stamp;
+	#Stats.Count := #Stats.Count + 1;
+END_FUNCTION
+
+(* Adds a value to SumD (FLOAT and DOUBLE) with Java's NaN results, decided without the CPU's
+   floating-point unit: a NaN sum stays (SumIsNaN), a NaN value becomes the sum with its quiet
+   bit set (NanBits = its DOUBLE bits), and inf + -inf gives the standard NaN
+   16#7FF8000000000000. Only an infinite value needs the bits of the sum, so the usual case is
+   one addition. ValueSignHi: the sign bit of the value (in bit 31). *)
+FUNCTION "TSF_SumAdd" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : LReal;
+      ValueIsNaN : Bool;
+      ValueIsInf : Bool;
+      ValueSignHi : DWord;
+      NanBits : "TSF_Int64";
+   END_VAR
+   VAR_IN_OUT
+      Stats : "TSF_Stats";
+   END_VAR
+   VAR_TEMP
+      Bits : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	IF #Stats.SumIsNaN THEN
+	    RETURN;
+	END_IF;
+	IF #ValueIsNaN THEN
+	    #Bits.Hi := #NanBits.Hi OR 16#00080000;
+	    #Bits.Lo := #NanBits.Lo;
+	    #Stats.SumD := "TSF_BitsToLReal"(Bits := #Bits);
+	    #Stats.SumIsNaN := TRUE;
+	    RETURN;
+	END_IF;
+	IF #ValueIsInf THEN
+	    #Bits := "TSF_LRealToBits"(Value := #Stats.SumD);
+	    IF (#Bits.Hi AND 16#7FFFFFFF) = 16#7FF00000 AND #Bits.Lo = 0
+	        AND ((#Bits.Hi XOR #ValueSignHi) AND 16#80000000) <> 0 THEN
+	        #Bits.Hi := 16#7FF80000;
+	        #Bits.Lo := 0;
+	        #Stats.SumD := "TSF_BitsToLReal"(Bits := #Bits);
+	        #Stats.SumIsNaN := TRUE;
+	        RETURN;
+	    END_IF;
+	END_IF;
+	// finite + finite may overflow to an infinity, never to NaN; inf + finite or the same inf stays
+	#Stats.SumD := #Stats.SumD + #Value;
+END_FUNCTION
+
+(* DOUBLE values. Min and max follow Java: a comparison with NaN is FALSE, so a NaN never
+   replaces them and nothing replaces a NaN taken as the first value (MinIsNaN); NaN is decided
+   on the bits, because comparisons with NaN are not reliable on every target. *)
+FUNCTION "TSF_StatsDouble" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Stamp : "TSF_Int64";
+      Value : LReal;
+      Bits : "TSF_Int64";   // the bits of Value
+   END_VAR
+   VAR_IN_OUT
+      Stats : "TSF_Stats";
+   END_VAR
+   VAR_TEMP
+      ValueNaN : Bool;
+      ValueInf : Bool;
+   END_VAR
+
+BEGIN
+	#ValueNaN := (#Bits.Hi AND 16#7FF00000) = 16#7FF00000 AND ((#Bits.Hi AND 16#000FFFFF) <> 0 OR #Bits.Lo <> 0);
+	#ValueInf := (#Bits.Hi AND 16#7FFFFFFF) = 16#7FF00000 AND #Bits.Lo = 0;
+	IF #Stats.Count = 0 THEN
+	    #Stats.MinD := #Value;
+	    #Stats.MaxD := #Value;
+	    #Stats.FirstD := #Value;
+	    #Stats.MinIsNaN := #ValueNaN;
+	    #Stats.StartTime := #Stamp;
+	ELSIF NOT #ValueNaN AND NOT #Stats.MinIsNaN THEN
+	    IF #Value < #Stats.MinD THEN
+	        #Stats.MinD := #Value;
+	    END_IF;
+	    IF #Value > #Stats.MaxD THEN
+	        #Stats.MaxD := #Value;
+	    END_IF;
+	END_IF;
+	#Stats.LastD := #Value;
+	"TSF_SumAdd"(Value := #Value, ValueIsNaN := #ValueNaN, ValueIsInf := #ValueInf, ValueSignHi := #Bits.Hi,
+	             NanBits := #Bits, Stats := #Stats);
+	#Stats.EndTime := #Stamp;
+	#Stats.Count := #Stats.Count + 1;
+END_FUNCTION
+
+(* FLOAT values: min, max, first and last as Real; the sum widened to LReal (exact); a NaN
+   widened by hand: sign, exponent all ones, mantissa << 29. *)
+FUNCTION "TSF_StatsFloat" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Stamp : "TSF_Int64";
+      Value : Real;
+      Bits : DWord;   // the bits of Value
+   END_VAR
+   VAR_IN_OUT
+      Stats : "TSF_Stats";
+   END_VAR
+   VAR_TEMP
+      ValueNaN : Bool;
+      Wide : LReal;
+      NanBits : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	#ValueNaN := (#Bits AND 16#7F800000) = 16#7F800000 AND (#Bits AND 16#007FFFFF) <> 0;
+	IF #Stats.Count = 0 THEN
+	    #Stats.MinR := #Value;
+	    #Stats.MaxR := #Value;
+	    #Stats.FirstR := #Value;
+	    #Stats.MinIsNaN := #ValueNaN;
+	    #Stats.StartTime := #Stamp;
+	ELSIF NOT #ValueNaN AND NOT #Stats.MinIsNaN THEN
+	    IF #Value < #Stats.MinR THEN
+	        #Stats.MinR := #Value;
+	    END_IF;
+	    IF #Value > #Stats.MaxR THEN
+	        #Stats.MaxR := #Value;
+	    END_IF;
+	END_IF;
+	#Stats.LastR := #Value;
+	IF #ValueNaN THEN
+	    #NanBits.Hi := (#Bits AND 16#80000000) OR 16#7FF00000 OR SHR(IN := #Bits AND 16#007FFFFF, N := 3);
+	    #NanBits.Lo := SHL(IN := #Bits, N := 29);
+	    #Wide := 0.0;
+	ELSE
+	    #NanBits.Hi := 0;
+	    #NanBits.Lo := 0;
+	    #Wide := REAL_TO_LREAL(#Value);
+	END_IF;
+	"TSF_SumAdd"(Value := #Wide, ValueIsNaN := #ValueNaN, ValueIsInf := (#Bits AND 16#7FFFFFFF) = 16#7F800000,
+	             ValueSignHi := #Bits, NanBits := #NanBits, Stats := #Stats);
+	#Stats.EndTime := #Stamp;
+	#Stats.Count := #Stats.Count + 1;
+END_FUNCTION
+
+(* Writes the statistics at Off; returns the offset after them. *)
+FUNCTION "TSF_StatsWrite" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+      DataType : USInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stats : "TSF_Stats";
+   END_VAR
+   VAR_TEMP
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#O := "TSF_PutUvarint"(Off := #Off, Value := #Stats.Count, Block := #Block);
+	#O := "TSF_PutI64"(Off := #O, Value := #Stats.StartTime, Block := #Block);
+	#O := "TSF_PutI64"(Off := #O, Value := #Stats.EndTime, Block := #Block);
+	CASE #DataType OF
+	    0:  // BOOLEAN
+	        #O := "TSF_PutByte"(Off := #O, Value := DWORD_TO_BYTE(#Stats.FirstL.Lo), Block := #Block);
+	        #O := "TSF_PutByte"(Off := #O, Value := DWORD_TO_BYTE(#Stats.LastL.Lo), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.SumL, Block := #Block);
+	    1:  // INT32
+	        #O := "TSF_PutDWord"(Off := #O, Value := #Stats.MinL.Lo, Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := #Stats.MaxL.Lo, Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := #Stats.FirstL.Lo, Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := #Stats.LastL.Lo, Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.SumL, Block := #Block);
+	    2:  // INT64
+	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.MinL, Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.MaxL, Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.FirstL, Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.LastL, Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.SumD), Block := #Block);
+	    3:  // FLOAT
+	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_RealToBits"(Value := #Stats.MinR), Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_RealToBits"(Value := #Stats.MaxR), Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_RealToBits"(Value := #Stats.FirstR), Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_RealToBits"(Value := #Stats.LastR), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.SumD), Block := #Block);
+	    ELSE  // DOUBLE
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.MinD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.MaxD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.FirstD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.LastD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.SumD), Block := #Block);
+	END_CASE;
+	#TSF_StatsWrite := #O;
+END_FUNCTION

@@ -1,0 +1,942 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* Test code: runs the cases of "TSF_TestVectors" and compares with the reference writer,
+   as the Codesys TSF_TestMain.st.
+   Step cases: every step is executed and its result and the status after it are compared
+   (one step per cycle); golden cases also compare the message byte for byte with the golden
+   file. Recording cases: samples from TSF_TestPatterns (MaxSamplesPerCycle per cycle), prepare,
+   CRC-32 per 256-byte window and of the whole message (MaxCrcBytesPerCycle per cycle), compared
+   with the counts and CRCs of the vectors.
+   Timing case: DOUBLE, noisy values, on the 4 KB block with the defaults (time block
+   size 64; Codesys: 16 KB, 128); every "TSF_AppendLReal" is timed with RUNTIME. A first pass
+   counts the samples N that fit; TIMING_RUNS passes with the same samples time them, and every
+   sample of the first N/10 (empty block) and the last N/10 (nearly full) keeps its shortest
+   time. Timing reports the longest and the average of these times and the raw peak (Passed:
+   longest full <= 2 x longest empty; not counted in Summary).
+   Usage: call an instance of "TSF_TestMain" from OB1, set Start; when Summary.Finished, read
+   Summary, Results (step cases), RecResults (recording cases) and Timing in the instance DB.
+   For a failed recording case, FirstBadWindow is the first 256-byte window whose CRC differs:
+   look at those bytes of the message (Writer.SegStart/SegLength, Block4k) in a watch table.
+   Needs the library (src/), TSF_TestTypes.udt, TSF_TestVectors.db, TSF_Crc32.scl and
+   TSF_TestPatterns.scl. *)
+
+(* 1 for TRUE, 0 for FALSE. *)
+FUNCTION "TSF_TestB" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      B : Bool;
+   END_VAR
+
+BEGIN
+	IF #B THEN
+	    #TSF_TestB := 1;
+	ELSE
+	    #TSF_TestB := 0;
+	END_IF;
+END_FUNCTION
+
+(* Number of recording cases (upper bound of "TSF_TestVectors".Rec). *)
+FUNCTION "TSF_TestRecCount" : Int
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Recs : Array[*] of "TSF_VecRecording";
+   END_VAR
+
+BEGIN
+	#TSF_TestRecCount := DINT_TO_INT(UPPER_BOUND(ARR := #Recs, DIM := 1));
+END_FUNCTION
+
+(* Number of step cases (upper bound of "TSF_TestVectors".Cases). *)
+FUNCTION "TSF_TestCaseCount" : Int
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Cases : Array[*] of "TSF_VecStepCase";
+   END_VAR
+
+BEGIN
+	#TSF_TestCaseCount := DINT_TO_INT(UPPER_BOUND(ARR := #Cases, DIM := 1));
+END_FUNCTION
+
+(* Appends one sample given as raw bits with the append function of VType. *)
+FUNCTION "TSF_TestAppend" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      VType : USInt;
+      Stamp : "TSF_Int64";
+      Bits : "TSF_Int64";
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+
+BEGIN
+	CASE #VType OF
+	    0:
+	        #TSF_TestAppend := "TSF_AppendBool"(Timestamp := #Stamp, Value := #Bits.Hi <> 0 OR #Bits.Lo <> 0,
+	                                            Writer := #Writer, Block := #Block);
+	    1:
+	        #TSF_TestAppend := "TSF_AppendDInt"(Timestamp := #Stamp, Value := DWORD_TO_DINT(#Bits.Lo),
+	                                            Writer := #Writer, Block := #Block);
+	    2:
+	        #TSF_TestAppend := "TSF_AppendInt64"(Timestamp := #Stamp, Value := #Bits,
+	                                             Writer := #Writer, Block := #Block);
+	    3:
+	        #TSF_TestAppend := "TSF_AppendReal"(Timestamp := #Stamp, Value := "TSF_BitsToReal"(Bits := #Bits.Lo),
+	                                            Writer := #Writer, Block := #Block);
+	    ELSE
+	        #TSF_TestAppend := "TSF_AppendLReal"(Timestamp := #Stamp, Value := "TSF_BitsToLReal"(Bits := #Bits),
+	                                             Writer := #Writer, Block := #Block);
+	END_CASE;
+END_FUNCTION
+
+(* Executes one step on the writer; Other is a block of another length (Arg = 1). *)
+FUNCTION "TSF_TestDoStep" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      VecStep : "TSF_VecStep";
+      Definition : "TSF_Definition";
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+      Other : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      UseOther : Bool;
+   END_VAR
+
+BEGIN
+	#UseOther := #VecStep.Arg = 1 AND (#VecStep.Op = 2 OR #VecStep.Op = 3);
+	CASE #VecStep.Op OF
+	    1:
+	        #TSF_TestDoStep := "TSF_Init"(Definition := #Definition, Writer := #Writer, Block := #Block);
+	    2:
+	        IF #UseOther THEN
+	            #TSF_TestDoStep := "TSF_TestAppend"(VType := #VecStep.VType, Stamp := #VecStep.Stamp, Bits := #VecStep.Bits,
+	                                                Writer := #Writer, Block := #Other);
+	        ELSE
+	            #TSF_TestDoStep := "TSF_TestAppend"(VType := #VecStep.VType, Stamp := #VecStep.Stamp, Bits := #VecStep.Bits,
+	                                                Writer := #Writer, Block := #Block);
+	        END_IF;
+	    3:
+	        IF #UseOther THEN
+	            #TSF_TestDoStep := "TSF_Prepare"(Writer := #Writer, Block := #Other);
+	        ELSE
+	            #TSF_TestDoStep := "TSF_Prepare"(Writer := #Writer, Block := #Block);
+	        END_IF;
+	    4:
+	        #TSF_TestDoStep := "TSF_SendStarted"(Writer := #Writer, Block := #Block);
+	    5:
+	        #TSF_TestDoStep := "TSF_SendFailed"(TransportError := #VecStep.Arg, Writer := #Writer, Block := #Block);
+	    6:
+	        #TSF_TestDoStep := "TSF_SendConfirmed"(Writer := #Writer, Block := #Block);
+	    ELSE
+	        #TSF_TestDoStep := 16#FFFF;
+	END_CASE;
+END_FUNCTION
+
+(* Records the first difference in Res; returns TRUE if Got = Expected. *)
+FUNCTION "TSF_TestExpect" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      StepNo : Int;
+      Field : USInt;
+      Expected : DWord;
+      Got : DWord;
+   END_VAR
+   VAR_IN_OUT
+      Res : "TSF_TestCase";
+   END_VAR
+
+BEGIN
+	#TSF_TestExpect := #Expected = #Got;
+	IF #Expected <> #Got AND #Res.FirstBadStep < 0 THEN
+	    #Res.FirstBadStep := #StepNo;
+	    #Res.BadField := #Field;
+	    #Res.Expected := #Expected;
+	    #Res.Got := #Got;
+	END_IF;
+END_FUNCTION
+
+(* Compares the result and the status after a step; returns TRUE if all equal. *)
+FUNCTION "TSF_TestCheckStep" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      StepNo : Int;
+      VecStep : "TSF_VecStep";
+      Result : Word;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_Writer";
+      Res : "TSF_TestCase";
+   END_VAR
+   VAR_TEMP
+      Ok : Bool;
+      MsgLength : DInt;
+   END_VAR
+
+BEGIN
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 1, Expected := WORD_TO_DWORD(#VecStep.Result),
+	                        Got := WORD_TO_DWORD(#Result), Res := #Res);
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 2, Expected := USINT_TO_DWORD(#VecStep.State),
+	                        Got := USINT_TO_DWORD(#Writer.State), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 3, Expected := "TSF_TestB"(B := #VecStep.Busy),
+	                        Got := "TSF_TestB"(B := #Writer.Busy), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 4, Expected := "TSF_TestB"(B := #VecStep.Done),
+	                        Got := "TSF_TestB"(B := #Writer.Done), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 5, Expected := "TSF_TestB"(B := #VecStep.Error),
+	                        Got := "TSF_TestB"(B := #Writer.Error), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 6, Expected := WORD_TO_DWORD(#VecStep.ErrorID),
+	                        Got := WORD_TO_DWORD(#Writer.ErrorID), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 7, Expected := "TSF_TestB"(B := #VecStep.Full),
+	                        Got := "TSF_TestB"(B := #Writer.Full), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 8, Expected := UDINT_TO_DWORD(#VecStep.RejectedCount),
+	                        Got := UDINT_TO_DWORD(#Writer.RejectedCount), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 9, Expected := UDINT_TO_DWORD(#VecStep.SampleCount),
+	                        Got := UDINT_TO_DWORD(#Writer.SampleCount), Res := #Res) AND #Ok;
+	// the reference reports no message length outside Prepared and Sending
+	IF #Writer.State = 2 OR #Writer.State = 3 THEN
+	    #MsgLength := #Writer.MsgLength;
+	ELSE
+	    #MsgLength := 0;
+	END_IF;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 10, Expected := DINT_TO_DWORD(#VecStep.MsgLength),
+	                        Got := DINT_TO_DWORD(#MsgLength), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 11, Expected := #VecStep.Crc,
+	                        Got := "TSF_MessageCrc"(Block := #Block, Writer := #Writer), Res := #Res) AND #Ok;
+	#TSF_TestCheckStep := #Ok;
+END_FUNCTION
+
+(* Compares the message with the golden bytes "TSF_TestVectors".Golden[First ..]; returns the
+   first differing message offset, -1 if equal. *)
+FUNCTION "TSF_TestCompareGolden" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      First : Int;
+      Length : Int;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_Writer";
+   END_VAR
+   VAR_TEMP
+      Num : DInt;
+      I : DInt;
+   END_VAR
+
+BEGIN
+	#Num := #Writer.MsgLength;
+	IF INT_TO_DINT(#Length) < #Num THEN
+	    #Num := INT_TO_DINT(#Length);
+	END_IF;
+	FOR #I := 0 TO #Num - 1 DO
+	    IF "TSF_MsgByte"(I := #I, Block := #Block, Writer := #Writer)
+	        <> "TSF_TestVectors".Golden[INT_TO_DINT(#First) + #I] THEN
+	        #TSF_TestCompareGolden := #I;
+	        RETURN;
+	    END_IF;
+	END_FOR;
+	IF #Writer.MsgLength <> INT_TO_DINT(#Length) THEN
+	    #TSF_TestCompareGolden := #Num;
+	ELSE
+	    #TSF_TestCompareGolden := -1;
+	END_IF;
+END_FUNCTION
+
+(* "TSF_CopyMessage" on a prepared golden message: the copy equals the message, and a
+   buffer smaller than the message is refused with 16#8501. BadField 14 result, 15 Length,
+   16 copied byte (Expected = message byte, Got = copied byte), 17 refusal code. *)
+FUNCTION "TSF_TestCopyCheck" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      StepNo : Int;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+      Res : "TSF_TestCase";
+   END_VAR
+   VAR_TEMP
+      CopyBuf : Array[0..255] of Byte;
+      Small : Array[0..15] of Byte;
+      Code : Word;
+      Length : DInt;
+      I : DInt;
+      Ok : Bool;
+      MsgB : Byte;
+   END_VAR
+
+BEGIN
+	#Code := "TSF_CopyMessage"(Length => #Length, Writer := #Writer, Block := #Block, Dest := #CopyBuf);
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 14, Expected := 16#00000000, Got := WORD_TO_DWORD(#Code), Res := #Res);
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 15, Expected := DINT_TO_DWORD(#Writer.MsgLength),
+	                        Got := DINT_TO_DWORD(#Length), Res := #Res) AND #Ok;
+	IF #Ok THEN
+	    FOR #I := 0 TO #Length - 1 DO
+	        #MsgB := "TSF_MsgByte"(I := #I, Block := #Block, Writer := #Writer);
+	        IF #CopyBuf[#I] <> #MsgB THEN
+	            #Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 16, Expected := BYTE_TO_DWORD(#MsgB),
+	                                    Got := BYTE_TO_DWORD(#CopyBuf[#I]), Res := #Res);
+	            EXIT;
+	        END_IF;
+	    END_FOR;
+	END_IF;
+	#Code := "TSF_CopyMessage"(Length => #Length, Writer := #Writer, Block := #Block, Dest := #Small);
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 17, Expected := 16#00008501, Got := WORD_TO_DWORD(#Code), Res := #Res) AND #Ok;
+	#TSF_TestCopyCheck := #Ok;
+END_FUNCTION
+
+(* Initialises the writer for recording case Rec (device root.plc.t1, measurement = case name,
+   default sizes); returns the result of TSF_Init. *)
+FUNCTION "TSF_TestRecInit" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Rec : "TSF_VecRecording";
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Definition : "TSF_Definition";
+   END_VAR
+
+BEGIN
+	#Definition.DevicePath := 'root.plc.t1';
+	#Definition.Measurement := #Rec.CaseName;
+	#Definition.DataType := #Rec.DataType;
+	#Definition.TimeBlockSize := 0;
+	#Definition.TimeAreaShare := 0;
+	#Definition.MaxMessageSize := 0;
+	#TSF_TestRecInit := "TSF_Init"(Definition := #Definition, Writer := #Writer, Block := #Block);
+END_FUNCTION
+
+(* Appends up to MaxCount samples of recording case Rec; returns TRUE (and G.Finished) when the
+   case has all its samples: Count samples, or the first FULL rejection for Count = 0. *)
+FUNCTION "TSF_TestRecordSome" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Rec : "TSF_VecRecording";
+      MaxCount : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+      G : "TSF_PatternState";
+      Res : "TSF_TestCase";
+   END_VAR
+   VAR_TEMP
+      Num : DInt;
+      Code : Word;
+      Ok : Bool;
+   END_VAR
+
+BEGIN
+	FOR #Num := 1 TO #MaxCount DO
+	    IF #Rec.Count > 0 AND #G.K >= #Rec.Count THEN
+	        #G.Finished := TRUE;
+	    ELSIF #G.K >= 2000000 THEN
+	        // the block never got full: same safety limit as StPatterns
+	        #Ok := "TSF_TestExpect"(StepNo := 0, Field := 13, Expected := 0, Got := DINT_TO_DWORD(#G.K), Res := #Res);
+	        #G.Finished := TRUE;
+	    END_IF;
+	    IF #G.Finished THEN
+	        EXIT;
+	    END_IF;
+	    "TSF_PatternNext"(Pattern := #Rec.Pattern, DataType := #Rec.DataType, G := #G);
+	    #Code := "TSF_TestAppend"(VType := #Rec.DataType, Stamp := #G.Stamp, Bits := #G.Bits,
+	                              Writer := #Writer, Block := #Block);
+	    #G.K := #G.K + 1;
+	    IF #Code = 16#8202 AND #Rec.Count = 0 THEN
+	        #G.Finished := TRUE;
+	        EXIT;
+	    END_IF;
+	END_FOR;
+	#TSF_TestRecordSome := #G.Finished;
+END_FUNCTION
+
+(* Window CRCs of a prepared recording, up to MaxBytes per call; compares each finished window
+   with the vectors (Res.FirstBadWindow). Window = next window, CrcState = its CRC state
+   (started by the caller for window 0). Returns TRUE when all windows are done. *)
+FUNCTION "TSF_TestWindowsSome" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Rec : "TSF_VecRecording";
+      MaxBytes : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+      Res : "TSF_TestCase";
+      Window : DInt;
+      CrcState : "TSF_Crc32State";
+   END_VAR
+   VAR_TEMP
+      Budget : DInt;
+      Before : DInt;
+      Windows : DInt;
+      WindowEnd : DInt;
+   END_VAR
+
+BEGIN
+	#Windows := (#Writer.MsgLength + 255) / 256;
+	#Budget := #MaxBytes;
+	WHILE #Budget > 0 AND #Window < #Windows DO
+	    #Before := #CrcState.Pos;
+	    IF "TSF_Crc32Run"(MaxBytesPerCall := #Budget, Block := #Block, Writer := #Writer, CrcState := #CrcState) THEN
+	        #Budget := #Budget - (#CrcState.Pos - #Before);
+	        IF #Window >= INT_TO_DINT(#Rec.WindowCount) THEN
+	            // more windows than expected: MsgLength differs as well
+	            IF #Res.FirstBadWindow < 0 THEN
+	                #Res.FirstBadWindow := #Window;
+	            END_IF;
+	        ELSIF #CrcState.Result <> "TSF_TestVectors".Windows[INT_TO_DINT(#Rec.WindowFirst) + #Window] THEN
+	            IF #Res.FirstBadWindow < 0 THEN
+	                #Res.FirstBadWindow := #Window;
+	            END_IF;
+	        END_IF;
+	        #Window := #Window + 1;
+	        IF #Window < #Windows THEN
+	            #WindowEnd := (#Window + 1) * 256;
+	            IF #WindowEnd > #Writer.MsgLength THEN
+	                #WindowEnd := #Writer.MsgLength;
+	            END_IF;
+	            "TSF_Crc32Start"(FromPos := #Window * 256, EndPos := #WindowEnd, CrcState := #CrcState);
+	        END_IF;
+	    ELSE
+	        #Budget := 0;
+	    END_IF;
+	END_WHILE;
+	#TSF_TestWindowsSome := #Window >= #Windows;
+END_FUNCTION
+
+(* Final comparison of a recording case after its CRCs; returns Res.Passed. *)
+FUNCTION "TSF_TestRecEvaluate" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Rec : "TSF_VecRecording";
+      TotalCrc : DWord;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Res : "TSF_TestCase";
+   END_VAR
+   VAR_TEMP
+      Ok : Bool;
+   END_VAR
+
+BEGIN
+	#Ok := "TSF_TestExpect"(StepNo := 0, Field := 10, Expected := DINT_TO_DWORD(#Rec.MsgLength),
+	                        Got := DINT_TO_DWORD(#Writer.MsgLength), Res := #Res);
+	#Ok := "TSF_TestExpect"(StepNo := 0, Field := 9, Expected := UDINT_TO_DWORD(#Rec.SampleCount),
+	                        Got := UDINT_TO_DWORD(#Writer.SampleCount), Res := #Res);
+	#Ok := "TSF_TestExpect"(StepNo := 0, Field := 8, Expected := UDINT_TO_DWORD(#Rec.RejectedCount),
+	                        Got := UDINT_TO_DWORD(#Writer.RejectedCount), Res := #Res);
+	#Ok := "TSF_TestExpect"(StepNo := 0, Field := 11, Expected := #Rec.Crc, Got := #TotalCrc, Res := #Res);
+	#Res.MsgLength := #Writer.MsgLength;
+	#Res.SampleCount := #Writer.SampleCount;
+	#Res.RejectedCount := #Writer.RejectedCount;
+	#Res.Passed := #Res.FirstBadStep < 0 AND #Res.FirstBadWindow < 0;
+	#Res.Ran := TRUE;
+	#TSF_TestRecEvaluate := #Res.Passed;
+END_FUNCTION
+
+(* Appends up to MaxCount timed noisy DOUBLE samples; returns TRUE at the first FULL rejection.
+   Total = samples that fit (from the first pass, 0 = first pass). Each of the first and the last
+   Window samples keeps its shortest time in EmptyUs / FullUs (index 1 = first sample of the
+   window); Res.Peak... get the longest single measurement. *)
+FUNCTION "TSF_TestTimingSome" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      MaxCount : DInt;
+      Total : DInt;
+      Window : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+      G : "TSF_PatternState";
+      Res : "TSF_TestTiming";
+      EmptyUs : Array[*] of Real;
+      FullUs : Array[*] of Real;
+   END_VAR
+   VAR_TEMP
+      Num : DInt;
+      Mem : LReal;
+      Seconds : LReal;
+      Us : LReal;
+      Code : Word;
+      Value : LReal;
+      Index : DInt;
+   END_VAR
+
+BEGIN
+	FOR #Num := 1 TO #MaxCount DO
+	    IF #G.K >= 2000000 THEN
+	        #Res.FirstBadStep := 0;
+	        #G.Finished := TRUE;
+	        EXIT;
+	    END_IF;
+	    "TSF_PatternNext"(Pattern := 5, DataType := 4, G := #G);
+	    #Value := "TSF_BitsToLReal"(Bits := #G.Bits);
+	    #Seconds := RUNTIME(#Mem);
+	    #Code := "TSF_AppendLReal"(Timestamp := #G.Stamp, Value := #Value, Writer := #Writer, Block := #Block);
+	    #Seconds := RUNTIME(#Mem);
+	    #Us := #Seconds * 1000000.0;
+	    #G.K := #G.K + 1;
+	    IF #Code = 16#8202 THEN
+	        #G.Finished := TRUE;
+	        EXIT;
+	    ELSIF #Code <> 16#0000 THEN
+	        #Res.FirstBadStep := 0;
+	        #Res.Got := #Code;
+	        #G.Finished := TRUE;
+	        EXIT;
+	    END_IF;
+	    IF #Total > 0 THEN
+	        IF #G.K <= #Window THEN
+	            #Index := #G.K;
+	            IF #Us > #Res.PeakAppendUsEmpty THEN
+	                #Res.PeakAppendUsEmpty := #Us;
+	            END_IF;
+	            IF #Index <= UPPER_BOUND(ARR := #EmptyUs, DIM := 1) THEN
+	                IF #Us < REAL_TO_LREAL(#EmptyUs[#Index]) THEN
+	                    #EmptyUs[#Index] := LREAL_TO_REAL(#Us);
+	                END_IF;
+	            END_IF;
+	        ELSIF #G.K > #Total - #Window THEN
+	            #Index := #G.K - (#Total - #Window);
+	            IF #Us > #Res.PeakAppendUsFull THEN
+	                #Res.PeakAppendUsFull := #Us;
+	            END_IF;
+	            IF #Index <= UPPER_BOUND(ARR := #FullUs, DIM := 1) THEN
+	                IF #Us < REAL_TO_LREAL(#FullUs[#Index]) THEN
+	                    #FullUs[#Index] := LREAL_TO_REAL(#Us);
+	                END_IF;
+	            END_IF;
+	        END_IF;
+	    END_IF;
+	END_FOR;
+	#TSF_TestTimingSome := #G.Finished;
+END_FUNCTION
+
+(* Longest and average of the first Count per-sample times. *)
+FUNCTION "TSF_TestTimingStats" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Count : DInt;
+   END_VAR
+   VAR_OUTPUT
+      MaxUs : LReal;
+      AvgUs : LReal;
+   END_VAR
+   VAR_IN_OUT
+      Times : Array[*] of Real;
+   END_VAR
+   VAR_TEMP
+      I : DInt;
+      Last : DInt;
+      Sum : LReal;
+   END_VAR
+
+BEGIN
+	#Last := #Count;
+	IF #Last > UPPER_BOUND(ARR := #Times, DIM := 1) THEN
+	    #Last := UPPER_BOUND(ARR := #Times, DIM := 1);
+	END_IF;
+	#MaxUs := 0.0;
+	#Sum := 0.0;
+	FOR #I := 1 TO #Last DO
+	    #Sum := #Sum + REAL_TO_LREAL(#Times[#I]);
+	    IF REAL_TO_LREAL(#Times[#I]) > #MaxUs THEN
+	        #MaxUs := REAL_TO_LREAL(#Times[#I]);
+	    END_IF;
+	END_FOR;
+	IF #Last > 0 THEN
+	    #AvgUs := #Sum / DINT_TO_LREAL(#Last);
+	ELSE
+	    #AvgUs := 0.0;
+	END_IF;
+END_FUNCTION
+
+(* Fills a block with 16#A5: a byte the writer forgets to write shows up. *)
+FUNCTION "TSF_TestFill" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      I : DInt;
+   END_VAR
+
+BEGIN
+	FOR #I := LOWER_BOUND(ARR := #Block, DIM := 1) TO UPPER_BOUND(ARR := #Block, DIM := 1) DO
+	    #Block[#I] := 16#A5;
+	END_FOR;
+END_FUNCTION
+
+(* A test case result before its run. *)
+FUNCTION "TSF_TestClearCase" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      CaseName : String;   // FC parameters take no length
+   END_VAR
+   VAR_IN_OUT
+      Res : "TSF_TestCase";
+   END_VAR
+
+BEGIN
+	#Res.CaseName := #CaseName;
+	#Res.Ran := FALSE;
+	#Res.Passed := FALSE;
+	#Res.FirstBadStep := -1;
+	#Res.BadField := 0;
+	#Res.Expected := 0;
+	#Res.Got := 0;
+	#Res.FirstBadWindow := -1;
+	#Res.FirstBadByte := -1;
+	#Res.MsgLength := 0;
+	#Res.SampleCount := 0;
+	#Res.RejectedCount := 0;
+END_FUNCTION
+
+FUNCTION_BLOCK "TSF_TestMain"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Start : Bool;   // rising edge: run all cases
+      MaxSamplesPerCycle : DInt := 20;   // work per cycle of the recording and timing cases
+      MaxCrcBytesPerCycle : DInt := 256;
+   END_VAR
+   VAR_OUTPUT
+      Summary : "TSF_TestSummary";
+      Results : Array[1..28] of "TSF_TestCase";   // step cases, as many as "TSF_TestVectors".Cases
+      RecResults : Array[1..30] of "TSF_TestCase";   // recording cases, as many as "TSF_TestVectors".Rec
+      Timing : "TSF_TestTiming";
+   END_VAR
+   VAR
+      StartOld : Bool;   // Start in the previous cycle (edge detection)
+      Phase : Int;   // 0 idle, 1 step case start, 2 step, 3 finished, 4 recording start, 5 recording, 6 window CRCs, 7 total CRC, 8 timing start, 9 timing
+      CaseCount : Int;
+      RecCount : Int;
+      CaseNo : Int;
+      RecNo : Int;
+      StepNo : Int;
+      CaseOk : Bool;
+      VecCase : "TSF_VecStepCase";
+      VecStep : "TSF_VecStep";
+      Definition : "TSF_Definition";
+      Writer : "TSF_Writer";
+      Block4k : Array[0..4095] of Byte;
+      BlockSmall : Array[0..99] of Byte;
+      Other : Array[0..63] of Byte;
+      BlockSize : DInt;
+      Rec : "TSF_VecRecording";
+      Gen : "TSF_PatternState";
+      Code : Word;
+      Window : DInt;
+      WindowEnd : DInt;
+      Crc : "TSF_Crc32State";
+      Finished : Bool;
+      Ok : Bool;
+      Bad : DInt;
+      I : Int;
+      TimingPass : Int;
+      TimingTotal : DInt;
+      TimingWindow : DInt;   // samples timed at the start and at the end (100, at most half)
+      TimingEmptyUs : Array[1..100] of Real;   // shortest time per sample of the first / last window
+      TimingFullUs : Array[1..100] of Real;
+   END_VAR
+   VAR CONSTANT
+      TIMING_RUNS : Int := 5;   // timed runs of the timing case (after the counting run)
+   END_VAR
+
+BEGIN
+	IF #Start AND NOT #StartOld THEN
+	    #CaseCount := "TSF_TestCaseCount"(Cases := "TSF_TestVectors".Cases);
+	    #RecCount := "TSF_TestRecCount"(Recs := "TSF_TestVectors".Rec);
+	    #Summary.Finished := FALSE;
+	    #Summary.Passed := 0;
+	    #Summary.Failed := 0;
+	    FOR #I := 1 TO 28 DO
+	        IF #I <= #CaseCount THEN
+	            "TSF_TestClearCase"(CaseName := "TSF_TestVectors".Cases[#I].CaseName, Res := #Results[#I]);
+	        ELSE
+	            "TSF_TestClearCase"(CaseName := '', Res := #Results[#I]);
+	        END_IF;
+	    END_FOR;
+	    FOR #I := 1 TO 30 DO
+	        IF #I <= #RecCount THEN
+	            "TSF_TestClearCase"(CaseName := "TSF_TestVectors".Rec[#I].CaseName, Res := #RecResults[#I]);
+	        ELSE
+	            "TSF_TestClearCase"(CaseName := '', Res := #RecResults[#I]);
+	        END_IF;
+	    END_FOR;
+	    #Timing.Ran := FALSE;
+	    #Timing.Passed := FALSE;
+	    #Timing.FirstBadStep := -1;
+	    #Timing.Got := 0;
+	    #Timing.SampleCount := 0;
+	    #Timing.RejectedCount := 0;
+	    #Timing.MaxAppendUsEmpty := 0.0;
+	    #Timing.MaxAppendUsFull := 0.0;
+	    #Timing.AvgAppendUsEmpty := 0.0;
+	    #Timing.AvgAppendUsFull := 0.0;
+	    #Timing.PeakAppendUsEmpty := 0.0;
+	    #Timing.PeakAppendUsFull := 0.0;
+	    #TimingPass := 0;
+	    #CaseNo := 1;
+	    #RecNo := 1;
+	    IF #CaseCount > 28 OR #RecCount > 30 THEN
+	        // the vectors were regenerated with more cases: enlarge Results / RecResults
+	        #Summary.Failed := 1;
+	        #Phase := 3;
+	    ELSE
+	        #Phase := 1;
+	    END_IF;
+	END_IF;
+	#StartOld := #Start;
+
+	CASE #Phase OF
+	    1:  // step case: set up
+	        "TSF_ClearWriter"(Writer := #Writer);
+	        #VecCase := "TSF_TestVectors".Cases[#CaseNo];
+	        #BlockSize := #VecCase.BlockSize;
+	        "TSF_TestFill"(Block := #Block4k);
+	        "TSF_TestFill"(Block := #BlockSmall);
+	        #Definition.DevicePath := #VecCase.DevicePath;
+	        #Definition.Measurement := #VecCase.Measurement;
+	        #Definition.DataType := #VecCase.DataType;
+	        #Definition.TimeBlockSize := #VecCase.TimeBlockSize;
+	        #Definition.TimeAreaShare := #VecCase.TimeAreaShare;
+	        #Definition.MaxMessageSize := #VecCase.MaxMessageSize;
+	        #StepNo := 1;
+	        #CaseOk := TRUE;
+	        IF #BlockSize = 4096 OR #BlockSize = 100 THEN
+	            #Phase := 2;
+	        ELSE
+	            #Results[#CaseNo].BadField := 12;
+	            #Results[#CaseNo].Got := DINT_TO_DWORD(#BlockSize);
+	            #CaseOk := FALSE;
+	            #StepNo := #VecCase.StepCount + 1;
+	            #Phase := 2;
+	        END_IF;
+
+	    2:  // step case: one step per cycle, then the result
+	        IF #StepNo <= #VecCase.StepCount THEN
+	            #VecStep := "TSF_TestVectors".Steps[#VecCase.StepFirst + #StepNo - 1];
+	            IF #BlockSize = 4096 THEN
+	                #Code := "TSF_TestDoStep"(VecStep := #VecStep, Definition := #Definition,
+	                                          Writer := #Writer, Block := #Block4k, Other := #Other);
+	                #CaseOk := "TSF_TestCheckStep"(StepNo := #StepNo, VecStep := #VecStep, Result := #Code,
+	                                               Block := #Block4k, Writer := #Writer, Res := #Results[#CaseNo]) AND #CaseOk;
+	                IF #VecStep.Op = 3 AND #VecCase.GoldenLength > 0 AND #Results[#CaseNo].FirstBadByte < 0 THEN
+	                    #Bad := "TSF_TestCompareGolden"(First := #VecCase.GoldenFirst, Length := #VecCase.GoldenLength,
+	                                                    Block := #Block4k, Writer := #Writer);
+	                    IF #Bad >= 0 THEN
+	                        #Results[#CaseNo].FirstBadByte := #Bad;
+	                        #CaseOk := FALSE;
+	                    ELSE
+	                        #CaseOk := "TSF_TestCopyCheck"(StepNo := #StepNo, Writer := #Writer, Block := #Block4k,
+	                                                       Res := #Results[#CaseNo]) AND #CaseOk;
+	                    END_IF;
+	                END_IF;
+	            ELSE
+	                #Code := "TSF_TestDoStep"(VecStep := #VecStep, Definition := #Definition,
+	                                          Writer := #Writer, Block := #BlockSmall, Other := #Other);
+	                #CaseOk := "TSF_TestCheckStep"(StepNo := #StepNo, VecStep := #VecStep, Result := #Code,
+	                                               Block := #BlockSmall, Writer := #Writer, Res := #Results[#CaseNo]) AND #CaseOk;
+	            END_IF;
+	            #StepNo := #StepNo + 1;
+	        ELSE
+	            #Results[#CaseNo].MsgLength := #Writer.MsgLength;
+	            #Results[#CaseNo].SampleCount := #Writer.SampleCount;
+	            #Results[#CaseNo].RejectedCount := #Writer.RejectedCount;
+	            #Results[#CaseNo].Passed := #CaseOk;
+	            #Results[#CaseNo].Ran := TRUE;
+	            IF #CaseOk THEN
+	                #Summary.Passed := #Summary.Passed + 1;
+	            ELSE
+	                #Summary.Failed := #Summary.Failed + 1;
+	            END_IF;
+	            IF #CaseNo < #CaseCount THEN
+	                #CaseNo := #CaseNo + 1;
+	                #Phase := 1;
+	            ELSE
+	                #Phase := 4;
+	            END_IF;
+	        END_IF;
+
+	    3:
+	        #Summary.Finished := TRUE;
+	        #Phase := 0;
+
+	    4:  // recording case: init, generator
+	        #Rec := "TSF_TestVectors".Rec[#RecNo];
+	        #BlockSize := #Rec.BlockSize;
+	        "TSF_ClearWriter"(Writer := #Writer);
+	        "TSF_TestFill"(Block := #Block4k);
+	        "TSF_PatternStart"(Seed := #Rec.Seed, G := #Gen);
+	        "TSF_Crc32Start"(FromPos := 0, EndPos := 0, CrcState := #Crc);
+	        IF #BlockSize <> 4096 THEN
+	            #RecResults[#RecNo].BadField := 12;
+	            #RecResults[#RecNo].FirstBadStep := 0;
+	            #RecResults[#RecNo].Got := DINT_TO_DWORD(#BlockSize);
+	            #Phase := 7;
+	        ELSE
+	            #Code := "TSF_TestRecInit"(Rec := #Rec, Writer := #Writer, Block := #Block4k);
+	            IF "TSF_TestExpect"(StepNo := 0, Field := 1, Expected := 0, Got := WORD_TO_DWORD(#Code),
+	                                Res := #RecResults[#RecNo]) THEN
+	                #Phase := 5;
+	            ELSE
+	                #Phase := 7;
+	            END_IF;
+	        END_IF;
+
+	    5:  // samples, MaxSamplesPerCycle per cycle; then prepare
+	        #Finished := "TSF_TestRecordSome"(Rec := #Rec, MaxCount := #MaxSamplesPerCycle, Writer := #Writer,
+	                                          Block := #Block4k, G := #Gen, Res := #RecResults[#RecNo]);
+	        IF #Finished THEN
+	            #Code := "TSF_Prepare"(Writer := #Writer, Block := #Block4k);
+	            IF "TSF_TestExpect"(StepNo := 0, Field := 1, Expected := 0, Got := WORD_TO_DWORD(#Code),
+	                                Res := #RecResults[#RecNo]) THEN
+	                #Window := 0;
+	                #WindowEnd := 256;
+	                IF #WindowEnd > #Writer.MsgLength THEN
+	                    #WindowEnd := #Writer.MsgLength;
+	                END_IF;
+	                "TSF_Crc32Start"(FromPos := 0, EndPos := #WindowEnd, CrcState := #Crc);
+	                #Phase := 6;
+	            ELSE
+	                #Phase := 7;
+	            END_IF;
+	        END_IF;
+
+	    6:  // window CRCs
+	        #Finished := "TSF_TestWindowsSome"(Rec := #Rec, MaxBytes := #MaxCrcBytesPerCycle, Writer := #Writer,
+	                                           Block := #Block4k, Res := #RecResults[#RecNo], Window := #Window,
+	                                           CrcState := #Crc);
+	        IF #Finished THEN
+	            "TSF_Crc32Start"(FromPos := 0, EndPos := #Writer.MsgLength, CrcState := #Crc);
+	            #Phase := 7;
+	        END_IF;
+
+	    7:  // CRC of the whole message, then the comparison
+	        IF #BlockSize = 4096 THEN
+	            #Finished := "TSF_Crc32Run"(MaxBytesPerCall := #MaxCrcBytesPerCycle, Block := #Block4k,
+	                                        Writer := #Writer, CrcState := #Crc);
+	        ELSE
+	            #Finished := TRUE;
+	        END_IF;
+	        IF #Finished THEN
+	            IF "TSF_TestRecEvaluate"(Rec := #Rec, TotalCrc := #Crc.Result, Writer := #Writer,
+	                                     Res := #RecResults[#RecNo]) THEN
+	                #Summary.Passed := #Summary.Passed + 1;
+	            ELSE
+	                #Summary.Failed := #Summary.Failed + 1;
+	            END_IF;
+	            IF #RecNo < #RecCount THEN
+	                #RecNo := #RecNo + 1;
+	                #Phase := 4;
+	            ELSE
+	                #Phase := 8;
+	            END_IF;
+	        END_IF;
+
+	    8:  // timing case: pass 1 counts, the next TIMING_RUNS passes time
+	        IF #TimingPass = 0 THEN
+	            #TimingPass := 1;
+	            #TimingTotal := 0;
+	        ELSE
+	            IF #TimingPass = 1 THEN
+	                #TimingTotal := #Gen.K - 1;
+	                // windows of 100 samples (at most half of all): on the 4 KB block a tenth
+	                // (47) is shorter than a time block (64), so only the full window would
+	                // contain an append that closes one
+	                #TimingWindow := #TimingTotal / 2;
+	                IF #TimingWindow > 100 THEN
+	                    #TimingWindow := 100;
+	                END_IF;
+	                FOR #I := 1 TO 100 DO
+	                    #TimingEmptyUs[#I] := 1.0E9;
+	                    #TimingFullUs[#I] := 1.0E9;
+	                END_FOR;
+	            END_IF;
+	            #TimingPass := #TimingPass + 1;
+	        END_IF;
+	        "TSF_ClearWriter"(Writer := #Writer);
+	        #Definition.DevicePath := 'root.plc.t1';
+	        #Definition.Measurement := 'timing_double';
+	        #Definition.DataType := 4;
+	        #Definition.TimeBlockSize := 0;   // automatic: 64 on the 4 KB block
+	        #Definition.TimeAreaShare := 0;
+	        #Definition.MaxMessageSize := 0;
+	        #Code := "TSF_Init"(Definition := #Definition, Writer := #Writer, Block := #Block4k);
+	        "TSF_PatternStart"(Seed := 16#2545F491, G := #Gen);
+	        IF #Code = 16#0000 THEN
+	            #Phase := 9;
+	        ELSE
+	            #Timing.FirstBadStep := 0;
+	            #Timing.Got := #Code;
+	            #TimingPass := 0;
+	            #Timing.Ran := TRUE;
+	            #Phase := 3;
+	        END_IF;
+
+	    9:
+	        #Finished := "TSF_TestTimingSome"(MaxCount := #MaxSamplesPerCycle, Total := #TimingTotal,
+	                                          Window := #TimingWindow, Writer := #Writer,
+	                                          Block := #Block4k, G := #Gen, Res := #Timing,
+	                                          EmptyUs := #TimingEmptyUs, FullUs := #TimingFullUs);
+	        IF #Finished AND #TimingPass <= #TIMING_RUNS AND #Timing.FirstBadStep < 0 THEN
+	            #Phase := 8;
+	        ELSIF #Finished THEN
+	            #TimingPass := 0;
+	            "TSF_TestTimingStats"(Count := #TimingWindow, MaxUs => #Timing.MaxAppendUsEmpty,
+	                                  AvgUs => #Timing.AvgAppendUsEmpty, Times := #TimingEmptyUs);
+	            "TSF_TestTimingStats"(Count := #TimingWindow, MaxUs => #Timing.MaxAppendUsFull,
+	                                  AvgUs => #Timing.AvgAppendUsFull, Times := #TimingFullUs);
+	            #Timing.SampleCount := #Writer.SampleCount;
+	            #Timing.RejectedCount := #Writer.RejectedCount;
+	            #Timing.Passed := #Timing.FirstBadStep < 0 AND #Timing.MaxAppendUsEmpty > 0.0
+	                AND #Timing.MaxAppendUsFull <= 2.0 * #Timing.MaxAppendUsEmpty;
+	            #Timing.Ran := TRUE;
+	            #Phase := 3;
+	        END_IF;
+	END_CASE;
+END_FUNCTION_BLOCK

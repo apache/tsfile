@@ -1,0 +1,310 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: file layout (as the Codesys TSF_Layout.st).
+   Header = fields 1-11 with the size fields written as 0 at init and patched at prepare;
+   tail = fields 14-22 with logical file offsets (the message is sent as three segments).
+   Needs TSF_Types.udt, TSF_Bytes.scl, TSF_Names.scl, TSF_Statistics.scl. *)
+
+(* Bytes of the statistics after count, start and end time. *)
+FUNCTION "TSF_StatsValueBytes" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      DataType : USInt;
+   END_VAR
+
+BEGIN
+	CASE #DataType OF
+	    0:
+	        #TSF_StatsValueBytes := 10;  // BOOLEAN: first, last, sum
+	    1, 3:
+	        #TSF_StatsValueBytes := 24;  // INT32, FLOAT: 4 x 4 + sum 8
+	    ELSE
+	        #TSF_StatsValueBytes := 40;  // INT64, DOUBLE: 4 x 8 + sum 8
+	END_CASE;
+END_FUNCTION
+
+(* Smallest value area that holds one worst-case sample. *)
+FUNCTION "TSF_MinValueArea" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      DataType : USInt;
+   END_VAR
+
+BEGIN
+	CASE #DataType OF
+	    0:
+	        #TSF_MinValueArea := 7;
+	    1:
+	        #TSF_MinValueArea := 16;
+	    2:
+	        #TSF_MinValueArea := 24;
+	    3:
+	        #TSF_MinValueArea := 11;
+	    ELSE
+	        #TSF_MinValueArea := 19;
+	END_CASE;
+END_FUNCTION
+
+(* Default time-area share in percent. *)
+FUNCTION "TSF_DefaultShare" : USInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      DataType : USInt;
+   END_VAR
+
+BEGIN
+	CASE #DataType OF
+	    0:
+	        #TSF_DefaultShare := 75;
+	    1:
+	        #TSF_DefaultShare := 50;
+	    2:
+	        #TSF_DefaultShare := 40;
+	    ELSE
+	        #TSF_DefaultShare := 60;   // FLOAT, DOUBLE
+	END_CASE;
+END_FUNCTION
+
+(* Encoding code: RLE (2) for BOOLEAN, TS_2DIFF (4) for INT32/INT64, GORILLA (8) else. *)
+FUNCTION "TSF_EncodingCode" : Byte
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      DataType : USInt;
+   END_VAR
+
+BEGIN
+	CASE #DataType OF
+	    0:
+	        #TSF_EncodingCode := 16#02;
+	    1, 2:
+	        #TSF_EncodingCode := 16#04;
+	    ELSE
+	        #TSF_EncodingCode := 16#08;
+	END_CASE;
+END_FUNCTION
+
+(* Characters of the first device id segment (the table name) of a checked path. *)
+FUNCTION "TSF_TableNameLen" : Int
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Path : String[254];
+   END_VAR
+   VAR_TEMP
+      Wanted : Int;
+      Dots : Int;
+      I : Int;
+   END_VAR
+
+BEGIN
+	IF "TSF_PathLevels"(Path := #Path) = 3 THEN
+	    #Wanted := 2;
+	ELSE
+	    #Wanted := 3;
+	END_IF;
+	#Dots := 0;
+	FOR #I := 0 TO LEN(#Path) - 1 DO
+	    IF #Path[#I + 1] = '.' THEN
+	        #Dots := #Dots + 1;
+	        IF #Dots = #Wanted THEN
+	            #TSF_TableNameLen := #I;
+	            RETURN;
+	        END_IF;
+	    END_IF;
+	END_FOR;
+	#TSF_TableNameLen := LEN(#Path);
+END_FUNCTION
+
+(* Bytes of the tail. MeasurementChars and TableNameChars without the length byte;
+   DeviceIdSize = serialised device id; StatsSize = statistics bytes. *)
+FUNCTION "TSF_TailSize" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      MeasurementChars : DInt;
+      TableNameChars : DInt;
+      DeviceIdSize : DInt;
+      StatsSize : DInt;
+   END_VAR
+   VAR_TEMP
+      M : DInt;
+      T : DInt;
+   END_VAR
+
+BEGIN
+	#M := 1 + #MeasurementChars;
+	#T := 1 + #TableNameChars;
+	#TSF_TailSize := 1                                   // separator
+	    + (1 + #M + 1 + 1 + #StatsSize)                  // timeseries metadata
+	    + 8                                              // chunk metadata
+	    + (1 + #M + 8 + 8 + 1)                           // measurement index node
+	    + (1 + #T + 1 + #DeviceIdSize + 8 + 8 + 1)       // table index + device node
+	    + 1 + 8 + 4 + 6;                                 // schemas, metaOffset, size, magic
+END_FUNCTION
+
+(* Writes the magic bytes 'TsFile'; returns the offset after them. *)
+FUNCTION "TSF_PutMagic" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#O := "TSF_PutByte"(Off := #Off, Value := 16#54, Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#73, Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#46, Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#69, Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#6C, Block := #Block);
+	#TSF_PutMagic := "TSF_PutByte"(Off := #O, Value := 16#65, Block := #Block);
+END_FUNCTION
+
+(* Writes fields 1-11 with zero sizes and records the header positions in the writer;
+   returns the end of the header. Definition must be checked. *)
+FUNCTION "TSF_WriteHeader" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Definition : "TSF_Definition";
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_Writer";
+   END_VAR
+   VAR_TEMP
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#O := "TSF_PutMagic"(Off := 0, Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#04, Block := #Block);   // version
+	#O := "TSF_PutByte"(Off := #O, Value := 16#00, Block := #Block);   // chunk group header
+	#Writer.DevicePos := #O;
+	#O := "TSF_PutDeviceId"(Off := #O, Path := #Definition.DevicePath, Block := #Block);
+	#Writer.DeviceLen := #O - #Writer.DevicePos;
+	#Writer.ChunkHeaderOffset := #O;
+	#O := "TSF_PutByte"(Off := #O, Value := 16#05, Block := #Block);   // chunk with only one page
+	#Writer.MeasurementPos := #O;
+	#O := "TSF_PutZstr"(Off := #O, Text := #Definition.Measurement, FromPos := 0,
+	                    Length := LEN(#Definition.Measurement), Block := #Block);
+	#Writer.MeasurementLen := #O - #Writer.MeasurementPos;
+	#O := "TSF_PutUvarint3"(Off := #O, Value := 0, Block := #Block);   // chunk data size
+	#O := "TSF_PutByte"(Off := #O, Value := USINT_TO_BYTE(#Definition.DataType), Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#00, Block := #Block);   // uncompressed
+	#O := "TSF_PutByte"(Off := #O, Value := "TSF_EncodingCode"(DataType := #Definition.DataType), Block := #Block);
+	#O := "TSF_PutUvarint3"(Off := #O, Value := 0, Block := #Block);   // page uncompressed size
+	#O := "TSF_PutUvarint3"(Off := #O, Value := 0, Block := #Block);   // page compressed size
+	#TSF_WriteHeader := "TSF_PutUvarint3"(Off := #O, Value := 0, Block := #Block);   // time stream length
+END_FUNCTION
+
+(* Fills in the size fields. *)
+FUNCTION "TSF_PatchSizes" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      TimeLength : DInt;
+      ValueLength : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_Writer";
+   END_VAR
+   VAR_TEMP
+      ChunkDataSize : DInt;
+      PageSize : DInt;
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#ChunkDataSize := #Writer.MeasurementPos + #Writer.MeasurementLen;
+	#PageSize := 3 + #TimeLength + #ValueLength;
+	#O := "TSF_PutUvarint3"(Off := #ChunkDataSize + 12, Value := #TimeLength, Block := #Block);
+	#O := "TSF_PutUvarint3"(Off := #ChunkDataSize + 6, Value := #PageSize, Block := #Block);
+	#O := "TSF_PutUvarint3"(Off := #ChunkDataSize + 9, Value := #PageSize, Block := #Block);
+	#O := "TSF_PutUvarint3"(Off := #ChunkDataSize, Value := 6 + #PageSize, Block := #Block);
+END_FUNCTION
+
+(* Writes fields 14-22 at Writer.TailStart. MetaOffset = logical file offset of the tail
+   (lengths of segments 1 and 2). Returns the end of the tail. *)
+FUNCTION "TSF_WriteTail" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      MetaOffset : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_Writer";
+   END_VAR
+   VAR_TEMP
+      O : DInt;
+      TimeseriesOffset : DInt;
+      MeasurementNodeOffset : DInt;
+      FileMetadataStart : DInt;
+      FileMetadataOffset : DInt;
+      TableNameLen : DInt;
+   END_VAR
+
+BEGIN
+	#O := "TSF_PutByte"(Off := #Writer.TailStart, Value := 16#02, Block := #Block);   // 14: separator
+	// 15: timeseries metadata
+	#TimeseriesOffset := #MetaOffset + (#O - #Writer.TailStart);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#00, Block := #Block);
+	#O := "TSF_CopyBytes"(Src := #Writer.MeasurementPos, Dst := #O, Length := #Writer.MeasurementLen, Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := USINT_TO_BYTE(#Writer.DataType), Block := #Block);
+	#O := "TSF_PutUvarint"(Off := #O, Value := 8, Block := #Block);
+	#O := "TSF_StatsWrite"(Off := #O, DataType := #Writer.DataType, Block := #Block, Stats := #Writer.Stats);
+	// 16: chunk metadata: offset of the chunk header (segment 1 starts at file offset 0)
+	#O := "TSF_PutI64"(Off := #O, Value := "TSF_I64FromDInt"(Value := #Writer.ChunkHeaderOffset), Block := #Block);
+	// 17: measurement index node
+	#MeasurementNodeOffset := #MetaOffset + (#O - #Writer.TailStart);
+	#O := "TSF_PutUvarint"(Off := #O, Value := 1, Block := #Block);
+	#O := "TSF_CopyBytes"(Src := #Writer.MeasurementPos, Dst := #O, Length := #Writer.MeasurementLen, Block := #Block);
+	#O := "TSF_PutI64"(Off := #O, Value := "TSF_I64FromDInt"(Value := #TimeseriesOffset), Block := #Block);
+	// end offset = end of the timeseries metadata = start of this node
+	#O := "TSF_PutI64"(Off := #O, Value := "TSF_I64FromDInt"(Value := #MeasurementNodeOffset), Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#03, Block := #Block);   // leaf measurement
+	// 18: file metadata: table index with one device node
+	#FileMetadataStart := #O;
+	#FileMetadataOffset := #MetaOffset + (#O - #Writer.TailStart);
+	#O := "TSF_PutUvarint"(Off := #O, Value := 1, Block := #Block);
+	// table name = first segment of the device id in the header (after its 1-byte count)
+	#TableNameLen := 1 + BYTE_TO_DINT("TSF_GetByte"(Off := #Writer.DevicePos + 1, Block := #Block)) / 2;
+	#O := "TSF_CopyBytes"(Src := #Writer.DevicePos + 1, Dst := #O, Length := #TableNameLen, Block := #Block);
+	#O := "TSF_PutUvarint"(Off := #O, Value := 1, Block := #Block);
+	#O := "TSF_CopyBytes"(Src := #Writer.DevicePos, Dst := #O, Length := #Writer.DeviceLen, Block := #Block);
+	#O := "TSF_PutI64"(Off := #O, Value := "TSF_I64FromDInt"(Value := #MeasurementNodeOffset), Block := #Block);
+	// end offset = end of the measurement node = start of the file metadata
+	#O := "TSF_PutI64"(Off := #O, Value := "TSF_I64FromDInt"(Value := #FileMetadataOffset), Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#01, Block := #Block);   // leaf device
+	#O := "TSF_PutUvarint"(Off := #O, Value := 0, Block := #Block);    // 19: no table schemas
+	#O := "TSF_PutI64"(Off := #O, Value := "TSF_I64FromDInt"(Value := #MetaOffset), Block := #Block);   // 20
+	#O := "TSF_PutDWord"(Off := #O, Value := DINT_TO_DWORD(#O - #FileMetadataStart), Block := #Block);  // 21: size of 18-20
+	#TSF_WriteTail := "TSF_PutMagic"(Off := #O, Block := #Block);   // 22
+END_FUNCTION

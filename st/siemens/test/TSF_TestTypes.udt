@@ -1,0 +1,166 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* Test types, as the Codesys TSF_TestTypes.st with
+   64-bit values as "TSF_Int64"; values in "TSF_TestVectors" (TSF_TestVectors.db). The strings
+   are as long as the longest generated value needs (names 26, paths 127 characters), which
+   keeps the vector block small enough for an S7-1200. Needs "TSF_Int64" (TSF_Int64.udt). *)
+
+(* A recording case: samples computed by TSF_TestPatterns, expected results from the
+   reference writer. *)
+TYPE "TSF_VecRecording"
+VERSION : 0.1
+   STRUCT
+      CaseName : String[31];
+      Pattern : USInt;   // 1 single, 2 regular, 3 irregular, 4 constant, 5 noisy, 6 fill
+      DataType : USInt;
+      BlockSize : DInt;
+      Seed : DWord;
+      Count : DInt;   // number of samples, 0 = until full
+      MsgLength : DInt;
+      SampleCount : UDInt;
+      RejectedCount : UDInt;
+      Crc : DWord;
+      WindowFirst : Int;   // window CRCs: Windows[WindowFirst .. WindowFirst + WindowCount - 1]
+      WindowCount : Int;
+   END_STRUCT;
+
+END_TYPE
+
+(* A step case: definition, block size and the steps Steps[StepFirst .. StepFirst + StepCount - 1]. *)
+TYPE "TSF_VecStepCase"
+VERSION : 0.1
+   STRUCT
+      CaseName : String[31];
+      DevicePath : String[127];
+      Measurement : String[63];
+      DataType : USInt;
+      TimeBlockSize : USInt;
+      TimeAreaShare : USInt;
+      MaxMessageSize : DInt;
+      BlockSize : DInt;
+      StepFirst : Int;
+      StepCount : Int;
+      GoldenFirst : Int;   // golden cases: expected message Golden[GoldenFirst ..], else 0
+      GoldenLength : Int;
+   END_STRUCT;
+
+END_TYPE
+
+(* One step with its expected result and status. *)
+TYPE "TSF_VecStep"
+VERSION : 0.1
+   STRUCT
+      Op : USInt;   // 1 INIT, 2 APPEND, 3 PREPARE, 4 SEND_STARTED, 5 SEND_FAILED, 6 SEND_CONFIRMED
+      VType : USInt;   // APPEND: append function by data type code
+      Stamp : "TSF_Int64";   // APPEND: timestamp and raw value bits
+      Bits : "TSF_Int64";
+      Arg : DWord;   // SEND_FAILED: transport error; APPEND/PREPARE: 1 = pass a block of another length
+      Result : Word;
+      State : USInt;
+      Busy : Bool;
+      Done : Bool;
+      Error : Bool;
+      ErrorID : Word;
+      Full : Bool;
+      RejectedCount : UDInt;
+      SampleCount : UDInt;
+      MsgLength : DInt;
+      Crc : DWord;
+   END_STRUCT;
+
+END_TYPE
+
+(* Result of one test case. *)
+TYPE "TSF_TestCase"
+VERSION : 0.1
+   STRUCT
+      CaseName : String[31];
+      Ran : Bool;
+      Passed : Bool;
+      FirstBadStep : Int;   // first step whose result or status differs, -1 = none; recording cases use 0
+      BadField : USInt;   // 1 Result, 2 State, 3 Busy, 4 Done, 5 Error, 6 ErrorID, 7 Full, 8 RejectedCount, 9 SampleCount, 10 MsgLength, 11 Crc, 12 block size not supported, 13 block never full, 14-17 "TSF_CopyMessage" (result, Length, copied byte, refusal)
+      Expected : DWord;   // all compared values fit 32 bits
+      Got : DWord;
+      FirstBadWindow : DInt;   // recording cases: first 256-byte window whose CRC differs, -1 = none
+      FirstBadByte : DInt;   // golden cases: first message byte that differs, -1 = none
+      MsgLength : DInt;
+      SampleCount : UDInt;
+      RejectedCount : UDInt;
+   END_STRUCT;
+
+END_TYPE
+
+(* Result of the timing case, in microseconds, for the first 100 samples (empty
+   block) and the last 100 (nearly full). Every sample is timed in several runs and keeps its
+   shortest time: Max = longest append, Avg = average append; Peak = longest single measurement
+   including interruptions. *)
+TYPE "TSF_TestTiming"
+VERSION : 0.1
+   STRUCT
+      Ran : Bool;
+      Passed : Bool;
+      FirstBadStep : Int;   // 0 = an unexpected result, -1 = none
+      Got : Word;   // that result
+      SampleCount : UDInt;
+      RejectedCount : UDInt;
+      MaxAppendUsEmpty : LReal;
+      MaxAppendUsFull : LReal;
+      AvgAppendUsEmpty : LReal;
+      AvgAppendUsFull : LReal;
+      PeakAppendUsEmpty : LReal;
+      PeakAppendUsFull : LReal;
+   END_STRUCT;
+
+END_TYPE
+
+TYPE "TSF_TestSummary"
+VERSION : 0.1
+   STRUCT
+      Finished : Bool;
+      Passed : Int;
+      Failed : Int;
+   END_STRUCT;
+
+END_TYPE
+
+(* CRC-32 over a range of the message, processed over several calls (TSF_Crc32.scl). *)
+TYPE "TSF_Crc32State"
+VERSION : 0.1
+   STRUCT
+      Crc : DWord;   // running value (not yet XORed)
+      Pos : DInt;   // next logical message offset
+      EndPos : DInt;   // end of the range
+      Done : Bool;
+      Result : DWord;   // final CRC, valid when Done
+   END_STRUCT;
+
+END_TYPE
+
+(* Generator state of one recording case (TSF_TestPatterns.scl). *)
+TYPE "TSF_PatternState"
+VERSION : 0.1
+   STRUCT
+      Rng : DWord;   // xorshift32 state, never 0
+      K : DInt;   // index of the next sample
+      Stamp : "TSF_Int64";   // the sample computed by TSF_PatternNext
+      Bits : "TSF_Int64";
+      Finished : Bool;
+   END_STRUCT;
+
+END_TYPE

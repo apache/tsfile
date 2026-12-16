@@ -545,6 +545,13 @@
                 <module>java</module>
             </modules>
         </profile>
+        <!-- The Structured Text PLC writer's Java reference writer (st/); needs with-java. -->
+        <profile>
+            <id>with-st</id>
+            <modules>
+                <module>st/reference-writer</module>
+            </modules>
+        </profile>
         <!-- Build the c++ version of TsFile -->
         <profile>
             <id>with-cpp</id>
