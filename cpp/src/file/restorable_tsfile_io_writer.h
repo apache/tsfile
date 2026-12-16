@@ -91,8 +91,9 @@ class RestorableTsFileIOWriter : public TsFileIOWriter {
      *
      * A normally-closed file is writable here: its metadata tail is removed in
      * place, the schema and chunk metadata it described are recovered from the
-     * chunks themselves, and close() regenerates the tail from what was
-     * appended. An incomplete file is recovered exactly as
+     * chunks themselves, and closing the higher-level writer regenerates
+     * the tail from what was appended (RestorableTsFileIOWriter::close()
+     * alone only releases resources). An incomplete file is recovered exactly as
      * open(file_path, true) recovers it, so a file that never got a footer
      * still appends instead of failing.
      *
@@ -194,6 +195,11 @@ class RestorableTsFileIOWriter : public TsFileIOWriter {
     bool can_write_;
     bool append_on_complete_;
     TsFileProperties recovered_properties_;
+    // Table schemas recovered from a complete file's footer, seeded into
+    // the writer schema before finalization so appended rows keep the
+    // original table/column names and TAG categories (#923).
+    Schema::TableSchemasMap recovered_schemas_;
+    bool schema_seeded_from_footer_ = false;
 
     std::set<std::shared_ptr<IDeviceID>, IDeviceIDComparator> aligned_devices_;
     common::PageArena self_check_arena_;

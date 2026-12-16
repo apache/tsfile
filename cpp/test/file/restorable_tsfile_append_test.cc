@@ -113,6 +113,25 @@ static int CountRowsInWindow(TsFileTreeReader& reader,
     return count;
 }
 
+/** All (timestamp, float value) rows for one tree series, in returned order. */
+static std::vector<std::pair<int64_t, float>> ReadTreeRows(
+    TsFileTreeReader& reader, const std::string& device_id,
+    const std::string& measurement_id) {
+    std::vector<std::pair<int64_t, float>> rows;
+    ResultSet* result = nullptr;
+    int ret = reader.query({device_id}, {measurement_id}, INT64_MIN,
+                           INT64_MAX, result);
+    if (ret != E_OK || result == nullptr) {
+        return rows;
+    }
+    for (auto it = result->iterator(); it.hasNext(); it.next()) {
+        rows.emplace_back(it.get_timestamp(),
+                          it.get_float(measurement_id));
+    }
+    reader.destroy_query_data_set(result);
+    return rows;
+}
+
 class RestorableTsFileAppendTest : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -346,10 +365,21 @@ TEST_F(RestorableTsFileAppendTest, RepeatedAppendCloseCycles) {
 
         TsFileTreeReader reader;
         ASSERT_EQ(reader.open(file_name_), E_OK);
-        EXPECT_EQ(
-            CountRowsInWindow(reader, {"d1"}, {"s1"}, INT64_MIN, INT64_MAX),
-            cycle + 2)
-            << "cycle " << cycle;
+        // Exact rows, not just the count: the initial file holds t=1 with
+        // value 1, and each cycle appends t=cycle+2 with the same value.
+        std::vector<std::pair<int64_t, float>> expected;
+        expected.emplace_back(1, 1.0f);
+        for (int done = 0; done <= cycle; ++done) {
+            expected.emplace_back(done + 2, static_cast<float>(done + 2));
+        }
+        auto rows = ReadTreeRows(reader, "d1", "s1");
+        ASSERT_EQ(rows.size(), expected.size()) << "cycle " << cycle;
+        for (size_t i = 0; i < expected.size(); ++i) {
+            EXPECT_EQ(rows[i].first, expected[i].first)
+                << "cycle " << cycle << " row " << i;
+            EXPECT_FLOAT_EQ(rows[i].second, expected[i].second)
+                << "cycle " << cycle << " row " << i;
+        }
         reader.close();
     }
 }
@@ -392,13 +422,14 @@ TEST_F(RestorableTsFileAppendTest, TableAppendKeepsOldRowsAndAddsNew) {
 
     {
         TsFileTableWriter table_writer2(&rw);
-        std::vector<std::string> value_col = {"__level1", "value"};
+        // The recovered schema keeps the original TAG name "device".
+        std::vector<std::string> value_col = {"device", "value"};
         std::vector<TSDataType> value_types = {STRING, DOUBLE};
         Tablet tablet2(value_col, value_types, 5);
         tablet2.set_table_name("test_table");
         for (int i = 0; i < 5; ++i) {
             tablet2.add_timestamp(i, static_cast<int64_t>(i + 10));
-            tablet2.add_value(i, "__level1", "device1");
+            tablet2.add_value(i, "device", "device1");
             tablet2.add_value(i, "value", (i + 10) * 1.1);
         }
         ASSERT_EQ(table_writer2.write_table(tablet2), E_OK);
@@ -410,7 +441,7 @@ TEST_F(RestorableTsFileAppendTest, TableAppendKeepsOldRowsAndAddsNew) {
     TsFileReader table_reader;
     ASSERT_EQ(table_reader.open(file_name_), E_OK);
     ResultSet* tmp_result_set = nullptr;
-    ASSERT_EQ(table_reader.query("test_table", {"__level1", "value"}, 0, 10000,
+    ASSERT_EQ(table_reader.query("test_table", {"device", "value"}, 0, 10000,
                                  tmp_result_set, nullptr),
               E_OK);
     auto* table_result_set = static_cast<TableResultSet*>(tmp_result_set);

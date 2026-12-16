@@ -501,6 +501,24 @@ static int recover_chunk_statistic(
         }
         idx++;
     }
+    // In strict (append) mode the page must decode completely: a truncated
+    // page (e.g. a PLAIN FLOAT page cut short) must be rejected, not
+    // silently recorded with fewer values than its timestamps promise.
+    if (strict) {
+        bool incomplete = false;
+        for (size_t row = idx; row < num_times; row++) {
+            if (bitmap_is_valid(row)) {
+                incomplete = true;
+                break;
+            }
+        }
+        if (incomplete) {
+            DecoderFactory::free(value_decoder);
+            compressor->after_uncompress(uncompressed_buf);
+            CompressorFactory::free(compressor);
+            return common::E_TSFILE_CORRUPTED;
+        }
+    }
     DecoderFactory::free(value_decoder);
     compressor->after_uncompress(uncompressed_buf);
     CompressorFactory::free(compressor);
@@ -631,7 +649,11 @@ int RestorableTsFileIOWriter::adopt_recovered_file(
     if (ret != E_OK) {
         return ret;
     }
-    tsfile_properties_ = recovered_properties_;
+    // Merge recovered properties without losing the timestamp policy
+    // init() just recorded from the active config (Java selfCheck merge).
+    for (const auto& property : recovered_properties_) {
+        tsfile_properties_.emplace(property.first, property.second);
+    }
 
     // --- Restore write_stream_ logical position from existing file size ---
     const int64_t restored_size = write_file_->get_position();
@@ -764,7 +786,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
         // this footer really is one this class can append behind.
         const int64_t tail_len = MAGIC_STRING_TSFILE_LEN + 4;  // magic + i32
         char size_buf[4];
-        ret = reader.read(static_cast<int32_t>(file_size - tail_len), size_buf,
+        ret = reader.read(file_size - tail_len, size_buf,
                           4, read_len);
         if (ret != E_OK || read_len != 4) {
             reader.close();
@@ -782,7 +804,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
         }
         std::vector<char> meta_body(static_cast<size_t>(meta_size));
         ret =
-            reader.read(static_cast<int32_t>(meta_body_start), meta_body.data(),
+            reader.read(meta_body_start, meta_body.data(),
                         static_cast<int32_t>(meta_size), read_len);
         if (ret != E_OK || read_len != static_cast<int32_t>(meta_size)) {
             reader.close();
@@ -815,6 +837,11 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
         }
         metadata_start = tsfile_meta.meta_offset_;
         recovered_properties_ = tsfile_meta.tsfile_properties_;
+        // Preserve the footers table schemas (names and TAG/FIELD
+        // categories) so appended rows keep the original schema instead
+        // of the synthesized __levelN names (#923).
+        recovered_schemas_ = tsfile_meta.table_schemas_;
+        schema_seeded_from_footer_ = true;
         // The footer offset and the exact-consumption scan below are the
         // validity checks; no particular byte at the cut is required (#923).
         scan_limit = metadata_start;
@@ -1000,6 +1027,14 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
     }
 
     flush_chunk_group();
+    // Seed recovered schemas from the footer before finalizing, so the
+    // scan-built schemas inherit the original table/column names and
+    // TAG categories instead of synthesized __levelN columns (#923).
+    if (schema_seeded_from_footer_) {
+        for (auto& entry : recovered_schemas_) {
+            get_schema()->register_table_schema(entry.second);
+        }
+    }
     get_schema()->finalize_table_schemas();
     reader.close();
 
