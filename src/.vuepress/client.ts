@@ -24,22 +24,7 @@ import TsFileStructureTree from './components/TsFileStructureTree.vue';
 import { getDocVersion } from './utils/index.js';
 
 export default defineClientConfig({
-  enhance: ({ app, router }) => {
-    // Keep download links out of the static language menu until hydration is complete.
-    router.beforeEach((to, from) => {
-      if (!to.path.endsWith('/Download/')) return;
-      if (to.hash && !from.matched.length) return { path: to.path, replace: true };
-      // VuePress clears heading hashes on scroll, but these identify install choices.
-      if (to.path === from.path && !router.options.scrollBehavior && !to.hash && from.hash) return false;
-    });
-    // Changing a package should keep the platform selector in view.
-    const scroll = router.options.scrollBehavior;
-    if (scroll) router.options.scrollBehavior = (to, from, saved) => {
-      if (!saved && to.path === from.path && to.path.endsWith('/Download/') &&
-          document.getElementById(to.hash.slice(1))?.closest('.download-tabs')) return false;
-      return scroll(to, from, saved);
-    };
-
+  enhance: ({ app }) => {
     app.component('DocSearch', DocSearch);
     app.component('TsFileStructureTree', TsFileStructureTree);
   },

@@ -24,21 +24,21 @@
 
 C/C++ 2.5.1 提供预编译运行库、开发包和 CLI，**不必先用 Maven 编译 TsFile**。
 开发应用需要 C/C++ 编译器。安装包提供的 CMake 配置支持 CMake 3.11+；选择 Windows 运行时需要 CMake 3.15+。只运行 CLI 不需要编译工具链。
-完整下载链接和校验步骤见[下载与安装页面](../../../Download/README.md#cpp-packages)。
+完整下载链接和校验步骤见[下载与安装页面](../../../Download/README.md#c-c-sdk-cli)。
 
 ### 选择安装方式
 
 | 平台 | 开发 C/C++ 应用 | 说明 |
 | --- | --- | --- |
-| Ubuntu 22.04 / 24.04 | `tsfile` + `tsfile-dev` | [DEB 下载、校验和安装](../../../Download/README.md#cpp-ubuntu) |
-| AlmaLinux 9 | `tsfile` + `tsfile-devel` | [配置 RPM 软件源并安装](../../../Download/README.md#cpp-rpm) |
-| macOS | Homebrew Formula，或 SDK 压缩包 | [Homebrew 安装](../../../Download/README.md#cpp-homebrew)，包含库、头文件和 CLI |
+| Ubuntu 22.04 / 24.04 | `tsfile` + `tsfile-dev` | [DEB 下载、校验和安装](../../../Download/README.md#ubuntu-22-04-24-04-deb) |
+| AlmaLinux 9 | `tsfile` + `tsfile-devel` | [配置 RPM 软件源并安装](../../../Download/README.md#almalinux-9-rpm) |
+| macOS | Homebrew Formula，或 SDK 压缩包 | [Homebrew 安装](../../../Download/README.md#macos-homebrew)，包含库、头文件和 CLI |
 | Linux / macOS | 完整 SDK 压缩包 | 适合不修改系统目录的安装，示例见下文 |
-| Windows | 对应架构的 SDK/CLI ZIP | [Windows 安装](../../../Download/README.md#cpp-windows)，保留 DLL 与 `bin/` 布局 |
+| Windows | 对应架构的 SDK/CLI ZIP | [Windows 安装](../../../Download/README.md#windows-powershell)，保留 DLL 与 `bin/` 布局 |
 
 `tsfile-dev` / `tsfile-devel` 是开发文件包，不是开发版发行；CLI 位于 `tsfile-tools`。
 
-在 Ubuntu 上，也可以先[添加 TsFile APT 软件源](../../../Download/README.md#cpp-apt)，再安装开发包。
+在 Ubuntu 上，也可以先[添加 TsFile APT 软件源](../../../Download/README.md#ubuntu-22-04-24-04-apt)，再安装开发包。
 
 ```bash
 sudo apt install tsfile-dev

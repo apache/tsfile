@@ -45,22 +45,22 @@ The CLI supports both tree-model and table-model TsFiles. Normal results go to s
 
 Version 2.5.1 provides a prebuilt CLI: **Maven, a JDK, and a C++ compiler are not required to run it**.
 Choose an installation method below; CLI use does not require the `tsfile-dev` / `tsfile-devel` development packages.
-See the [download and installation page](../../../Download/README.md#cli-packages) for artifacts, architectures, and verification instructions.
+See the [download and installation page](../../../Download/README.md#c-c-sdk-cli) for artifacts, architectures, and verification instructions.
 
 ### Ubuntu 22.04 / 24.04
 
-For APT, [add the TsFile repository](../../../Download/README.md#cli-apt) before running these commands.
+For APT, [add the TsFile repository](../../../Download/README.md#ubuntu-22-04-24-04-apt) before running these commands.
 
 ```bash
 sudo apt install tsfile-tools
 tsfile-cli --version
 ```
 
-Alternatively, run the [DEB installation script](../../../Download/README.md#cli-ubuntu).
+Alternatively, run the [DEB installation script](../../../Download/README.md#ubuntu-22-04-24-04-deb).
 
 ### AlmaLinux 9
 
-Before the first install, [add the TsFile repository](../../../Download/README.md#cli-rpm). DNF installs the matching runtime automatically.
+Before the first install, [add the TsFile repository](../../../Download/README.md#almalinux-9-rpm). DNF installs the matching runtime automatically.
 
 ```bash
 sudo dnf install tsfile-tools
@@ -115,7 +115,7 @@ tsfile-cli --version
 
 ### Windows
 
-Follow the [Windows ZIP installation steps](../../../Download/README.md#cli-windows) to download, verify, and extract the matching-architecture package.
+Follow the [Windows ZIP installation steps](../../../Download/README.md#windows-powershell) to download, verify, and extract the matching-architecture package.
 The ZIP supplies both `bin/tsfile-cli.exe` and `bin/tsfile.dll`; keep the layout intact and run in PowerShell:
 
 ```powershell
