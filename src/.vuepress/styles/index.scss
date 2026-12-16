@@ -32,6 +32,13 @@
   }
 }
 
+// Only download tabs reserve space for copy buttons on touch screens.
+@media (hover: none), (max-width: 419px) {
+  .vp-copy-code-button:not(.download-tabs *) {
+    display: none;
+  }
+}
+
 @media (max-width: 768px) {
   // Keep release links on one line inside the theme's scrollable table.
   .theme-hope-content:has(.download-tabs) > table:first-of-type :is(th, td) {
