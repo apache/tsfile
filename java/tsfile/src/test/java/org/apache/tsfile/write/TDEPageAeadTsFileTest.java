@@ -381,6 +381,111 @@ public class TDEPageAeadTsFileTest {
   }
 
   @Test
+  public void testWriteAlignedEmptyMiddlePlaintextPageToTdeTarget() throws Exception {
+    TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+    int previousMaxPointsInPage = config.getMaxNumberOfPointsInPage();
+    config.setMaxNumberOfPointsInPage(1);
+    try {
+      VectorMeasurementSchema schema =
+          new VectorMeasurementSchema(
+              "d1", new String[] {"s1"}, new TSDataType[] {TSDataType.INT64});
+      AlignedChunkWriterImpl sourceWriter = new AlignedChunkWriterImpl(schema);
+      sourceWriter.write(1L, 10L, false);
+      sourceWriter.write(1L);
+      sourceWriter.write(2L, 0L, true);
+      sourceWriter.write(2L);
+      sourceWriter.write(3L, 30L, false);
+      sourceWriter.write(3L);
+      sourceWriter.sealCurrentPage();
+
+      TimeChunkWriter timeWriter = sourceWriter.getTimeChunkWriter();
+      ValueChunkWriter valueWriter = sourceWriter.getValueChunkWriterByIndex(0);
+      assertEquals(3, timeWriter.getNumOfPages());
+      assertEquals(3, valueWriter.getNumOfPages());
+      List<Pair<PageHeader, ByteBuffer>> timePages =
+          readPages(
+              new Chunk(
+                  new ChunkHeader(
+                      schema.getMeasurementName(),
+                      timeWriter.getByteBuffer().capacity(),
+                      TSDataType.VECTOR,
+                      schema.getTimeCompressor(),
+                      schema.getTimeTSEncoding(),
+                      timeWriter.getNumOfPages()),
+                  timeWriter.getByteBuffer(),
+                  null,
+                  timeWriter.getStatistics()));
+      List<Pair<PageHeader, ByteBuffer>> valuePages =
+          readPages(
+              new Chunk(
+                  new ChunkHeader(
+                      valueWriter.getMeasurementId(),
+                      valueWriter.getByteBuffer().capacity(),
+                      valueWriter.getDataType(),
+                      valueWriter.getCompressionType(),
+                      valueWriter.getEncodingType(),
+                      valueWriter.getNumOfPages()),
+                  valueWriter.getByteBuffer(),
+                  null,
+                  valueWriter.getStatistics()));
+      assertEquals(3, timePages.size());
+      assertEquals(3, valuePages.size());
+      assertTrue(valuePages.get(0).left.getUncompressedSize() > 0);
+      assertEquals(0, valuePages.get(1).left.getUncompressedSize());
+      assertEquals(0, valuePages.get(1).right.remaining());
+      assertTrue(valuePages.get(2).left.getUncompressedSize() > 0);
+
+      try (EncryptParameter parameter =
+              TestAeadEncryptionProvider.createParameter(
+                  new byte[16], new byte[EncryptParameter.FILE_CRYPTO_ID_LENGTH]);
+          TsFileIOWriter writer = new TsFileIOWriter(file, parameter)) {
+        writer.startChunkGroup(
+            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        AlignedChunkWriterImpl targetWriter = new AlignedChunkWriterImpl(schema, parameter);
+        for (int i = 0; i < timePages.size(); i++) {
+          targetWriter.writePlaintextPageHeaderAndDataIntoTimeBuff(
+              timePages.get(i).right, timePages.get(i).left);
+          targetWriter.writePlaintextPageHeaderAndDataIntoValueBuff(
+              valuePages.get(i).right, valuePages.get(i).left, 0);
+        }
+        targetWriter.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        Map<String, List<ChunkMetadata>> metadata =
+            reader.readChunkMetadataInDevice(
+                org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
+        try (Chunk time = reader.readMemChunk(metadata.get(schema.getMeasurementName()).get(0));
+            Chunk value = reader.readMemChunk(metadata.get("s1").get(0))) {
+          List<Pair<PageHeader, ByteBuffer>> storedValuePages = readPages(value);
+          assertEquals(3, storedValuePages.size());
+          assertTrue(storedValuePages.get(0).left.getUncompressedSize() > 0);
+          assertEquals(0, storedValuePages.get(1).left.getUncompressedSize());
+          assertTrue(storedValuePages.get(2).left.getUncompressedSize() > 0);
+          try (Chunk plaintextTime = time.decryptToPlaintext();
+              Chunk plaintextValue = value.decryptToPlaintext()) {
+            assertEquals(3, plaintextValue.getHeader().getNumOfPages());
+            AlignedChunkReader alignedReader =
+                new AlignedChunkReader(plaintextTime, Arrays.asList(plaintextValue));
+            BatchData firstPage = alignedReader.nextPageData();
+            assertTrue(firstPage.hasCurrent());
+            assertEquals(10L, ((TsPrimitiveType[]) firstPage.currentValue())[0].getLong());
+            assertTrue(alignedReader.hasNextSatisfiedPage());
+            BatchData lastPage = alignedReader.nextPageData();
+            assertTrue(lastPage.hasCurrent());
+            assertEquals(30L, ((TsPrimitiveType[]) lastPage.currentValue())[0].getLong());
+            assertFalse(alignedReader.hasNextSatisfiedPage());
+          }
+        }
+      }
+    } finally {
+      config.setMaxNumberOfPointsInPage(previousMaxPointsInPage);
+    }
+  }
+
+  @Test
   public void testLegacyEncryptedChunkDecryptsToPlaintext() throws Exception {
     MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
     byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);

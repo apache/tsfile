@@ -277,10 +277,16 @@ public class ValueChunkWriter {
 
   /**
    * Writes a compressed but unencrypted page body using the target chunk encryption context. The
-   * page body is encrypted by this writer according to the target encryption mode.
+   * page body is encrypted by this writer according to the target encryption mode. Empty aligned
+   * value pages are written as an empty page marker without encryption.
    */
   public void writePlaintextPageHeaderAndDataIntoBuff(
       ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
+    if (plaintextPageHeader.getUncompressedSize() == 0) {
+      writePageHeaderAndDataIntoBuffInternal(
+          ByteBuffer.allocate(0), new PageHeader(0, 0, null));
+      return;
+    }
     ByteBuffer pageData =
         PageBodyEncoder.encryptPageBody(
             compressedPlaintextPageData,
