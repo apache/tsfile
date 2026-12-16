@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <fstream>
@@ -189,7 +190,33 @@ TEST_F(TsFileWriterTest, EmptyDeviceMeasurementIsIncludedInBloomFilter) {
     ASSERT_EQ(reader.get_tsfile_meta(meta), E_OK);
     ASSERT_NE(meta->bloom_filter_, nullptr);
     ASSERT_FALSE(meta->bloom_filter_->is_empty());
-    EXPECT_TRUE(meta->bloom_filter_->contains(String("", 0), String("s1", 2)));
+    // Check the literal on-disk key independently of the path builder used by
+    // both add_path_entry and contains.
+    ByteStream serialized(64, MOD_DEFAULT);
+    ASSERT_EQ(meta->bloom_filter_->serialize_to(serialized), E_OK);
+    uint32_t byte_count, bit_count, hash_count, bytes_read;
+    ASSERT_EQ(SerializationUtil::read_var_uint(byte_count, serialized), E_OK);
+    ASSERT_LE(byte_count, serialized.remaining_size());
+    std::vector<uint8_t> bits(byte_count);
+    ASSERT_EQ(serialized.read_buf(bits.data(), byte_count, bytes_read), E_OK);
+    ASSERT_EQ(bytes_read, byte_count);
+    ASSERT_EQ(SerializationUtil::read_var_uint(bit_count, serialized), E_OK);
+    ASSERT_EQ(SerializationUtil::read_var_uint(hash_count, serialized), E_OK);
+    ASSERT_GT(bit_count, 1u);
+    ASSERT_GT(hash_count, 0u);
+    // Use the on-disk format's seeds, also used by the Java Bloom filter.
+    constexpr std::array<int32_t, 8> seeds = {5, 7, 11, 19, 31, 37, 43, 59};
+    ASSERT_LE(hash_count, seeds.size());
+    const String key(".s1",
+                     sizeof(".s1"));  // HashFunction drops the final NUL.
+    for (uint32_t i = 0; i < hash_count; ++i) {
+        HashFunction hash;
+        hash.init(bit_count, seeds[i]);
+        const uint32_t bit = hash.hash(key);
+        ASSERT_LT(bit / 8, bits.size());
+        EXPECT_NE(bits[bit / 8] & (1u << (bit % 8)), 0u)
+            << "missing bit " << bit;
+    }
 
     const auto rows = ReadRows(file_name_, {Path("s1")});
     ASSERT_EQ(rows.size(), 1u);
@@ -239,6 +266,36 @@ TEST_F(TsFileWriterTest, RetryCloseAfterBloomFilterInsertionFailure) {
     ASSERT_EQ(rows.size(), 2u);
     EXPECT_EQ(rows[0].second, (std::vector<std::string>{"1", "11"}));
     EXPECT_EQ(rows[1].second, (std::vector<std::string>{"2", "12"}));
+}
+
+TEST_F(TsFileWriterTest, FailedIndexBuildsKeepMetadataMemoryStable) {
+    std::vector<std::string> measurements;
+    for (int i = 0; i < 128; ++i) {
+        measurements.push_back("s" + std::to_string(i));
+        ASSERT_EQ(tsfile_writer_->register_timeseries(
+                      "device", MeasurementSchema(measurements.back(), INT64,
+                                                  PLAIN, UNCOMPRESSED)),
+                  E_OK);
+    }
+    for (int64_t time = 1; time <= 4; ++time) {
+        TsRecord record(time, "device");
+        for (const auto& name : measurements) {
+            ASSERT_EQ(record.add_point(name, time), E_OK);
+        }
+        ASSERT_EQ(tsfile_writer_->write_record(record), E_OK);
+        ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    }
+
+    const int64_t baseline = tsfile_writer_->calculate_meta_mem_size();
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        common::enable_injection("bloom_filter_add_path_oom", 0);
+        const int ret = tsfile_writer_->close();
+        common::disable_injection("bloom_filter_add_path_oom");
+        ASSERT_EQ(ret, E_OOM);
+        EXPECT_EQ(tsfile_writer_->calculate_meta_mem_size(), baseline)
+            << "after failed close attempt " << attempt + 1;
+    }
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
 }
 
 TEST_F(TsFileWriterTest, WriteDiffDataType) {

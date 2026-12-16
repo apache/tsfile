@@ -17,7 +17,7 @@
 #
 import numpy as np
 import pytest
-from tsfile import Field
+from tsfile import Field, RowRecord
 from tsfile import Tablet
 from tsfile.constants import *
 from tsfile.schema import *
@@ -126,6 +126,32 @@ def test_tablet_column_changes_keep_shared_input_types_intact():
     assert second.get_data_type_list() == [TSDataType.INT32]
     second.add_value_by_name("a", 0, 11)
     assert second.get_value_by_name("a", 0) == 11
+
+
+def test_row_record_add_field():
+    row = RowRecord("root.device1", 1)
+    other = RowRecord("root.device1", 2)
+
+    row.add_field("s1", 42, TSDataType.INT64)
+    row.add_field("s2", True, TSDataType.BOOLEAN)
+
+    assert other.get_fields_num() == 0
+    assert row.get_fields_num() == 2
+    assert [
+        (field.get_field_name(), field.get_value(), field.get_data_type())
+        for field in row.get_fields()
+    ] == [("s1", 42, TSDataType.INT64), ("s2", True, TSDataType.BOOLEAN)]
+
+
+@pytest.mark.parametrize("initial", [[], [Field("s0", 1, TSDataType.INT32)]])
+def test_row_record_add_field_with_supplied_list(initial):
+    fields = initial.copy()
+    row = RowRecord("root.device1", 1, fields)
+    row.add_field("s1", 42, TSDataType.INT64)
+
+    assert row.get_fields() is fields
+    assert fields[:-1] == initial
+    assert fields[-1].get_value() == 42
 
 
 def test_field():

@@ -110,6 +110,9 @@ void StringArrayDeviceID::init_prefix_segments() {
         delete prefix_segment;
     }
     prefix_segments_.clear();
+    if (segments_.empty()) {
+        return;
+    }
 
 #ifdef ENABLE_ANTLR4
     auto splits = storage::PathNodesGenerator::invokeParser(*segments_[0]);

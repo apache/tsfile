@@ -231,11 +231,8 @@ class TsFileWriter {
     // broken by appending older data.
     bool enforce_recovered_last_time_order_ = false;
     bool table_aligned_ = true;
-    // Set once a partial-write failure leaves the per-column chunk writers
-    // out of sync (e.g. parallel aligned tablet write where one task fails
-    // mid-way while others succeed).  Subsequent write/flush/close calls
-    // refuse to operate so that the on-disk file isn't sealed with row
-    // counts that disagree between time and value columns.
+    // A partial write left the column writers out of sync or a partial
+    // footer could not be rolled back. Refuse further writes and closes.
     bool unrecoverable_ = false;
     // Test-only accessor for the unrecoverable contract: real triggers
     // (parallel task failure, out-of-order timestamps across multiple chunk

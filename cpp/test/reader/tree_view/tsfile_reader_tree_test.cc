@@ -185,6 +185,42 @@ TEST_F(TsFileTreeReaderTest, ReadTreeByTable) {
     reader.close();
 }
 
+TEST_F(TsFileTreeReaderTest, QueryTableOnTreeEmptyDevice) {
+    TsFileTreeWriter writer(&write_file_);
+    std::string device_id;
+    MeasurementSchema schema("s1", INT32);
+    ASSERT_EQ(E_OK, writer.register_timeseries(device_id, &schema));
+    TsRecord record(device_id, 10);
+    ASSERT_EQ(E_OK, record.add_point("s1", int32_t{42}));
+    ASSERT_EQ(E_OK, writer.write(record));
+    ASSERT_EQ(E_OK, writer.flush());
+    ASSERT_EQ(E_OK, writer.close());
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    for (const auto& measurements :
+         std::vector<std::vector<std::string>>{{}, {"s1"}}) {
+        SCOPED_TRACE(::testing::PrintToString(measurements));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(E_OK, reader.query_table_on_tree(measurements, INT64_MIN,
+                                                   INT64_MAX, result));
+        ASSERT_NE(nullptr, result);
+        auto metadata = result->get_metadata();
+        ASSERT_EQ(2u, metadata->get_column_count());
+        EXPECT_EQ("s1", metadata->get_column_name(2));
+        bool has_next = false;
+        ASSERT_EQ(E_OK, result->next(has_next));
+        ASSERT_TRUE(has_next);
+        EXPECT_EQ(10, result->get_value<int64_t>(1));
+        EXPECT_EQ(42, result->get_value<int32_t>(2));
+        ASSERT_EQ(E_OK, result->next(has_next));
+        EXPECT_FALSE(has_next);
+        reader.destroy_query_data_set(result);
+    }
+    ASSERT_EQ(E_OK, reader.close());
+    remove(file_name_.c_str());
+}
+
 TEST_F(TsFileTreeReaderTest, ReadTreeByTableIrrergular) {
     TsFileTreeWriter writer(&write_file_);
     std::vector<std::string> device_ids = {"root.db1.t1",

@@ -53,8 +53,15 @@ buffered rows before closing as demonstrated by the maintained examples. Check
 the return value of `close()` before treating the file as complete. It also
 reports errors encountered while writing the Bloom filter and file index.
 If building the Bloom filter fails, the writer discards the partial index.
+Repeated Bloom insertion failures on the same flushed data reuse the writer's
+retained chunk metadata.
 After the cause is resolved, you can retry `close()` directly or append more
 rows before retrying.
+If the sink fails while writing the footer, `close()` returns the write error.
+The writer truncates the partial footer and seeks to the end of the chunk data.
+After a successful rollback, you can append rows or retry `close()` directly.
+If truncating or seeking fails, subsequent writes, `flush()`, `close()` and
+both `add_tsfile_property()` overloads return `E_DATA_INCONSISTENCY`.
 When adding a DATE by numeric column index, `Tablet::add_value` returns
 `E_OUT_OF_RANGE` for an invalid index before converting the `std::tm` value.
 Copying a `TableSchema` allocates storage for the copied columns and can throw
@@ -85,7 +92,12 @@ or tree measurement names longer than 1 MiB.
 
 A single measurement such as `s1` can use an empty device name (`""`).
 Register and write it with that device name, then query it with `Path("s1")`.
+This query also reads an empty device written by Java. If a file contains both
+the C++ zero-segment device ID and Java's single empty-string segment, the
+query selects the zero-segment ID.
 The writer includes `.s1` in the file's Bloom filter, matching Java.
+`TsFileReader::query_table_on_tree` can also read this measurement. An empty
+device name contributes zero device-path columns to the result.
 
 ## Guidance
 
@@ -95,5 +107,3 @@ The writer includes `.s1` in the file's Bloom filter, matching Java.
   close/free requirements. Table result rows reuse string storage; copy values
   needed after advancing the result set.
 - Use `cpp/examples/cpp_examples/` as executable API documentation.
-- Verify with `./mvnw -P with-cpp clean verify` or the checkout's documented
-  `cpp/build.sh` flow.

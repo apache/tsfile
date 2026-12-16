@@ -292,6 +292,7 @@ def test_write_arrow_all_datatypes():
 
         assert list(df["int32_col"]) == list(range(n))
         assert list(df["int64_col"]) == [i * 10 for i in range(n)]
+        assert list(df["date_col"]) == batch.column("date_col").to_pylist()
         for i in range(n):
             assert df["bool_col"].iloc[i] == (i % 2 == 0)
             assert abs(df["double_col"].iloc[i] - i * 1.1) < 1e-9
