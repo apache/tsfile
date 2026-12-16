@@ -34,6 +34,7 @@
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
 #include "table_query_test_reader.h"
+#include "utils/injection.h"
 #include "writer/tsfile_table_writer.h"
 #include "writer/tsfile_writer.h"
 
@@ -915,48 +916,34 @@ TEST(TableFieldRegexpTest, BindValidationStatisticsNonAlignedAndTsBlock) {
 // unmatched.
 TEST(TableFieldRegexpTest,
      RuntimeRegexErrorPropagatesFromEvaluationAndQueries) {
-    // Probe only on standard libraries that enforce runtime std::regex_error
-    // limits (libc++ error_complexity and MSVC error_stack). Other standard
-    // libraries such as libstdc++ run non-memoized DFS without throwing
-    // std::regex_error at match time, so skip them instead of running an
-    // exponential backtracking pattern.
-#if defined(_LIBCPP_VERSION)
-    const std::vector<std::pair<std::string, std::string>> probes{
-        {"^(a+)+b$", std::string(16, 'a') + "c"}};
-#elif defined(_MSC_VER)
-    const std::vector<std::pair<std::string, std::string>> probes{
-        {"^(a|b)+c$", std::string(1200, 'a')}};
-#else
-    const std::vector<std::pair<std::string, std::string>> probes;
-#endif
-    std::string pattern;
-    std::string trigger_value;
-    for (const auto& probe : probes) {
-        try {
-            const std::regex compiled(probe.first);
-            (void)std::regex_search(probe.second.data(),
-                                    probe.second.data() + probe.second.size(),
-                                    compiled);
-        } catch (const std::regex_error&) {
-            pattern = probe.first;
-            trigger_value = probe.second;
-            break;
-        }
-    }
-    if (pattern.empty()) {
-        GTEST_SKIP()
-            << "std::regex_search did not throw std::regex_error for probes";
-    }
-
     struct LibInit {
         LibInit() { libtsfile_init(); }
         ~LibInit() { libtsfile_destroy(); }
     } lib_init;
 
+    struct InjectionGuard {
+        explicit InjectionGuard(const char* point, int count_down = 0)
+            : point_(point) {
+            common::enable_injection(point_, count_down);
+        }
+        ~InjectionGuard() { disable(); }
+        void disable() {
+            if (active_) {
+                common::disable_injection(point_);
+                active_ = false;
+            }
+        }
+        const char* point_;
+        bool active_ = true;
+    };
+
     TableSchema schema(
         "t", {{"id", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::TAG},
               {"v", INT32, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
               {"status", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+
+    const std::string pattern = "^ok$";
+    const std::string value = "ok";
 
     std::vector<Expression::Ptr> predicates;
     predicates.push_back(Expression::regexp("status", pattern, false));
@@ -977,12 +964,11 @@ TEST(TableFieldRegexpTest,
     ASSERT_TRUE(appender.add_row());
     int64_t ts0 = 0;
     appender.append(0, reinterpret_cast<const char*>(&ts0), sizeof(ts0));
-    appender.append(1, trigger_value.data(),
-                    static_cast<uint32_t>(trigger_value.size()));
+    appender.append(1, value.data(), static_cast<uint32_t>(value.size()));
 
     const uint8_t notnull = 0x80;
-    const String string_val(const_cast<char*>(trigger_value.data()),
-                            static_cast<uint32_t>(trigger_value.size()));
+    const String string_val(const_cast<char*>(value.data()),
+                            static_cast<uint32_t>(value.size()));
     FieldFilter::ColumnView view;
     view.name = "status";
     view.type = STRING;
@@ -991,13 +977,64 @@ TEST(TableFieldRegexpTest,
     view.notnull_bitmap_size = 1;
     view.value_count = 1;
 
+    // Inject std::regex_error directly instead of relying on STL-specific
+    // backtracking limits: libstdc++ has no runtime match limit and MSVC's
+    // recursive error_stack probe overflows the 1 MiB stack under Debug+ASan.
     for (const auto& expr : predicates) {
         FieldFilter::Ptr filter;
         ASSERT_EQ(E_OK, FieldFilter::bind(*expr, schema, filter));
         SelectionMask mask;
-        EXPECT_EQ(E_INVALID_ARG, filter->evaluate(block, {"status"}, mask));
-        EXPECT_EQ(E_INVALID_ARG, filter->evaluate_columns({view}, 1, mask));
+        {
+            InjectionGuard injection("field_filter_regex_error", 0);
+            EXPECT_EQ(E_INVALID_ARG, filter->evaluate(block, {"status"}, mask));
+            EXPECT_EQ(E_INVALID_ARG, filter->evaluate_columns({view}, 1, mask));
+        }
     }
+
+#if defined(_LIBCPP_VERSION)
+    // Also exercise an uninjected std::regex_search runtime error on libc++,
+    // which enforces a non-recursive complexity limit.
+    {
+        const std::string complex_pattern = "^(a+)+b$";
+        const std::string trigger_value = std::string(16, 'a') + "c";
+        bool stdlib_threw = false;
+        try {
+            const std::regex compiled(complex_pattern);
+            (void)std::regex_search(trigger_value.data(),
+                                    trigger_value.data() + trigger_value.size(),
+                                    compiled);
+        } catch (const std::regex_error&) {
+            stdlib_threw = true;
+        }
+        if (stdlib_threw) {
+            TsBlock complex_block(&tuple, 1);
+            ASSERT_EQ(E_OK, complex_block.init());
+            RowAppender complex_appender(&complex_block);
+            ASSERT_TRUE(complex_appender.add_row());
+            complex_appender.append(0, reinterpret_cast<const char*>(&ts0),
+                                    sizeof(ts0));
+            complex_appender.append(
+                1, trigger_value.data(),
+                static_cast<uint32_t>(trigger_value.size()));
+            const String trigger_str(
+                const_cast<char*>(trigger_value.data()),
+                static_cast<uint32_t>(trigger_value.size()));
+            FieldFilter::ColumnView complex_view = view;
+            complex_view.string_values = &trigger_str;
+
+            FieldFilter::Ptr filter;
+            ASSERT_EQ(E_OK,
+                      FieldFilter::bind(
+                          *Expression::regexp("status", complex_pattern, false),
+                          schema, filter));
+            SelectionMask mask;
+            EXPECT_EQ(E_INVALID_ARG,
+                      filter->evaluate(complex_block, {"status"}, mask));
+            EXPECT_EQ(E_INVALID_ARG,
+                      filter->evaluate_columns({complex_view}, 1, mask));
+        }
+    }
+#endif
 
 #ifdef _WIN32
     const auto process_id = static_cast<uint64_t>(_getpid());
@@ -1021,8 +1058,8 @@ TEST(TableFieldRegexpTest,
         }
     } cleanup{aligned_path, nonaligned_path};
 
-    // Aligned file with two chunks: chunk 0 holds a normal row, chunk 1 holds
-    // the triggering row so both first-read and mid-stream failures are tested.
+    // Aligned file with two chunks so both first-read (fail_after=0) and
+    // mid-stream chunk 1 (fail_after=1) failures are covered.
     {
         WriteFile file;
         int flags = O_WRONLY | O_CREAT | O_TRUNC;
@@ -1049,15 +1086,14 @@ TEST(TableFieldRegexpTest,
             ASSERT_EQ(E_OK, tablet.add_timestamp(0, 1));
             ASSERT_EQ(E_OK, tablet.add_value(0, "id", "d0"));
             ASSERT_EQ(E_OK, tablet.add_value(0, "v", int32_t(20)));
-            ASSERT_EQ(E_OK,
-                      tablet.add_value(0, "status", trigger_value.c_str()));
+            ASSERT_EQ(E_OK, tablet.add_value(0, "status", "later"));
             ASSERT_EQ(E_OK, writer.write_table(tablet));
             ASSERT_EQ(E_OK, writer.flush());
         }
         ASSERT_EQ(E_OK, writer.close());
     }
 
-    // Non-aligned file with the triggering row.
+    // Non-aligned file with one row.
     {
         WriteFile file;
         int flags = O_WRONLY | O_CREAT | O_TRUNC;
@@ -1076,9 +1112,8 @@ TEST(TableFieldRegexpTest,
         ASSERT_EQ(E_OK, writer.register_timeseries("t.d0", measurements));
         TsRecord rec(1, "t.d0");
         rec.add_point("v", int32_t(20));
-        rec.add_point("status",
-                      String(const_cast<char*>(trigger_value.data()),
-                             static_cast<uint32_t>(trigger_value.size())));
+        rec.add_point("status", String(const_cast<char*>(value.data()),
+                                       static_cast<uint32_t>(value.size())));
         ASSERT_EQ(E_OK, writer.write_record(rec));
         ASSERT_EQ(E_OK, writer.flush());
         ASSERT_EQ(E_OK, writer.close());
@@ -1086,7 +1121,8 @@ TEST(TableFieldRegexpTest,
 
     auto verify_error = [&](TsFileReader& reader, bool by_row, int batch_size,
                             int64_t start_time, int64_t end_time,
-                            const Expression& expr) {
+                            const Expression& expr, int fail_after) {
+        InjectionGuard injection("field_filter_regex_error", fail_after);
         ResultSet* rs = nullptr;
         ASSERT_EQ(E_OK, by_row
                             ? reader.queryByRow("t", {"v"}, 0, -1, rs, nullptr,
@@ -1101,6 +1137,8 @@ TEST(TableFieldRegexpTest,
                 ASSERT_NE(nullptr, out);
             }
             EXPECT_EQ(E_INVALID_ARG, ret);
+            // Disable injection before re-reading to verify error latching.
+            injection.disable();
             EXPECT_EQ(E_INVALID_ARG, rs->get_next_tsblock(out));
         } else {
             bool has_next = false;
@@ -1108,6 +1146,8 @@ TEST(TableFieldRegexpTest,
             }
             EXPECT_EQ(E_INVALID_ARG, ret);
             EXPECT_FALSE(has_next);
+            // Disable injection before re-reading to verify error latching.
+            injection.disable();
             EXPECT_EQ(E_INVALID_ARG, rs->next(has_next));
             EXPECT_FALSE(has_next);
         }
@@ -1119,11 +1159,12 @@ TEST(TableFieldRegexpTest,
     for (const auto& expr : predicates) {
         for (int batch_size : {-1, 1, 4}) {
             for (bool by_row : {false, true}) {
-                verify_error(aligned_reader, by_row, batch_size, 0, 1, *expr);
+                verify_error(aligned_reader, by_row, batch_size, 0, 1, *expr,
+                             1);
                 if (!by_row) {
                     // Start directly on chunk 1 (first-read failure).
-                    verify_error(aligned_reader, false, batch_size, 1, 1,
-                                 *expr);
+                    verify_error(aligned_reader, false, batch_size, 1, 1, *expr,
+                                 0);
                 }
             }
         }
@@ -1135,8 +1176,8 @@ TEST(TableFieldRegexpTest,
     for (const auto& expr : predicates) {
         for (int batch_size : {-1, 4}) {
             for (bool by_row : {false, true}) {
-                verify_error(nonaligned_reader, by_row, batch_size, 0, 1,
-                             *expr);
+                verify_error(nonaligned_reader, by_row, batch_size, 0, 1, *expr,
+                             0);
             }
         }
     }

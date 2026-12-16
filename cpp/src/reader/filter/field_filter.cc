@@ -25,6 +25,9 @@
 #include <utility>
 
 #include "common/statistic.h"
+#ifdef ENABLE_TEST
+#include "utils/injection.h"
+#endif
 
 namespace storage {
 namespace {
@@ -256,6 +259,13 @@ int evaluate_value(const Expression& expr, common::TSDataType type,
         const char* end = begin + (data != nullptr ? len : 0);
         const bool expect_match = (expr.type_ == REGEXP) != negated;
         try {
+#ifdef ENABLE_TEST
+            using common::g_all_inject_points;
+            using common::InjectPoint;
+            DBUG_EXECUTE_IF("field_filter_regex_error",
+                            throw std::regex_error(
+                                std::regex_constants::error_complexity););
+#endif
             satisfied =
                 std::regex_search(begin, end, *expr.operand_->pattern) ==
                 expect_match;
