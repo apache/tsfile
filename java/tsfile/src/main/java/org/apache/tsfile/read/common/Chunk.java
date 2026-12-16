@@ -242,8 +242,20 @@ public class Chunk implements AutoCloseable {
   }
 
   /**
-   * Rewrites an aligned value chunk. The receiver and {@code timeChunk} must both be encrypted or
-   * both be unencrypted; mixed encryption states are not supported.
+   * Rewrites an aligned value chunk while preserving encryption. The receiver and {@code timeChunk}
+   * must use a compatible encryption context: both plaintext, or both encrypted with the same
+   * Page-AEAD file context or the same legacy encryption algorithm and key. The underlying aligned
+   * reader decrypts time and value pages with the time chunk's encryption parameter, so mixed
+   * Page-AEAD/legacy encryption, Page-AEAD chunks with different file contexts, and legacy-encrypted
+   * chunks with different algorithms or keys are not supported. This method does not perform
+   * additional defensive validation for these unsupported contexts; callers must ensure
+   * compatibility.
+   *
+   * <p>When no type conversion is required, this method does not invoke an aligned reader and
+   * returns the receiver unchanged. The receiver chunk is consumed and closed when a new chunk is
+   * returned. The {@code timeChunk} argument is read-only and remains owned by the caller; it must
+   * stay alive while the returned value chunk is used. The receiver remains owned by the caller only
+   * when this method returns it unchanged.
    */
   public Chunk rewrite(TSDataType newType, Chunk timeChunk) throws IOException {
     return rewrite(newType, timeChunk, true);

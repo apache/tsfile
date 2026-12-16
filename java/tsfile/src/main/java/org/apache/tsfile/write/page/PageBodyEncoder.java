@@ -126,9 +126,8 @@ public final class PageBodyEncoder {
       return false;
     }
     String type = parameter.getType();
-    return type == null
-        || "UNENCRYPTED".equals(type)
-        || "org.apache.tsfile.encrypt.UNENCRYPTED".equals(type);
+    return type != null
+        && ("UNENCRYPTED".equals(type) || "org.apache.tsfile.encrypt.UNENCRYPTED".equals(type));
   }
 
   private static ByteBuffer encryptPageBody(
