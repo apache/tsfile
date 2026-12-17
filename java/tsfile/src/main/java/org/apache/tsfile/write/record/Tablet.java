@@ -559,13 +559,7 @@ public class Tablet implements Accountable {
   /** Reset Tablet to the default state - set the rowSize to 0 and reset bitMaps */
   public void reset() {
     this.rowSize = 0;
-    if (values != null) {
-      for (int i = 0; i < values.length; i++) {
-        if (values[i] != null) {
-          Type.fromTsDataType(schemas.get(i).getType()).resetArray(values[i]);
-        }
-      }
-    }
+    // TODO consider Variant
     if (bitMaps != null) {
       for (BitMap bitMap : bitMaps) {
         if (bitMap == null) {

@@ -395,11 +395,6 @@ public class VariantType extends AbstractType {
   }
 
   @Override
-  public void resetArray(Object array) {
-    ((VariantArray) array).reset();
-  }
-
-  @Override
   public Object arrayCopyOf(Object array, int newLength) {
     return ((VariantArray) array).copyOf(newLength);
   }

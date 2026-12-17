@@ -261,9 +261,6 @@ public interface Type {
     System.arraycopy(source, sourceOffset, target, targetOffset, length);
   }
 
-  /** Resets {@code array} to the empty state without reallocating it. */
-  default void resetArray(Object array) {}
-
   /** Copies {@code array}, truncating or padding it to {@code newLength}. */
   default Object arrayCopyOf(Object array, int newLength) {
     throw new UnsupportedOperationException(getClass().getName());
