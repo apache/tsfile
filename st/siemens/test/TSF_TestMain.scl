@@ -128,10 +128,14 @@ VERSION : 0.1
    END_VAR
 
 BEGIN
-	#UseOther := #VecStep.Arg = 1 AND (#VecStep.Op = 2 OR #VecStep.Op = 3);
+	#UseOther := #VecStep.Arg = 1 AND #VecStep.Op >= 1 AND #VecStep.Op <= 3;
 	CASE #VecStep.Op OF
 	    1:
-	        #TSF_TestDoStep := "TSF_Init"(Definition := #Definition, Writer := #Writer, Block := #Block);
+	        IF #UseOther THEN
+	            #TSF_TestDoStep := "TSF_Init"(Definition := #Definition, Writer := #Writer, Block := #Other);
+	        ELSE
+	            #TSF_TestDoStep := "TSF_Init"(Definition := #Definition, Writer := #Writer, Block := #Block);
+	        END_IF;
 	    2:
 	        IF #UseOther THEN
 	            #TSF_TestDoStep := "TSF_TestAppend"(VType := #VecStep.VType, Stamp := #VecStep.Stamp, Bits := #VecStep.Bits,
@@ -645,7 +649,7 @@ VERSION : 0.1
    END_VAR
    VAR_OUTPUT
       Summary : "TSF_TestSummary";
-      Results : Array[1..38] of "TSF_TestCase";   // step cases, as many as "TSF_TestVectors".Cases
+      Results : Array[1..39] of "TSF_TestCase";   // step cases, as many as "TSF_TestVectors".Cases
       RecResults : Array[1..30] of "TSF_TestCase";   // recording cases, as many as "TSF_TestVectors".Rec
       Timing : "TSF_TestTiming";
    END_VAR
@@ -693,7 +697,7 @@ BEGIN
 	    #Summary.Finished := FALSE;
 	    #Summary.Passed := 0;
 	    #Summary.Failed := 0;
-	    FOR #I := 1 TO 38 DO
+	    FOR #I := 1 TO 39 DO
 	        IF #I <= #CaseCount THEN
 	            "TSF_TestClearCase"(CaseName := "TSF_TestVectors".Cases[#I].CaseName, Res := #Results[#I]);
 	        ELSE
@@ -722,7 +726,7 @@ BEGIN
 	    #TimingPass := 0;
 	    #CaseNo := 1;
 	    #RecNo := 1;
-	    IF #CaseCount > 38 OR #RecCount > 30 THEN
+	    IF #CaseCount > 39 OR #RecCount > 30 THEN
 	        // the vectors were regenerated with more cases: enlarge Results / RecResults
 	        #Summary.Failed := 1;
 	        #Phase := 3;

@@ -41,6 +41,8 @@ VAR_GLOBAL CONSTANT
     TSF_E_BAD_TIME_BLOCK_SIZE : WORD := 16#8106;
     TSF_E_BAD_TIME_AREA_SHARE : WORD := 16#8107;
     TSF_E_BAD_MAX_MESSAGE_SIZE : WORD := 16#8108;
+    (* init of a locked writer: release or unlock it first *)
+    TSF_E_LOCKED : WORD := 16#810C;
     TSF_E_REJECTED_BUSY : WORD := 16#8201;
     TSF_E_REJECTED_FULL : WORD := 16#8202;
     TSF_E_REJECTED_TIME_ORDER : WORD := 16#8203;
@@ -49,8 +51,10 @@ VAR_GLOBAL CONSTANT
     TSF_E_NOT_RECORDING : WORD := 16#8302;
     TSF_E_NOT_PREPARED : WORD := 16#8401;
     TSF_E_NOT_LOCKED : WORD := 16#8402;
-    (* TSF_CopyMessage *)
+    (* TSF_CopyMessage; 16#8502: a block move failed (Siemens only, the Codesys copy cannot fail
+       once the buffer is large enough) *)
     TSF_E_BUFFER_TOO_SMALL : WORD := 16#8501;
+    TSF_E_COPY_FAILED : WORD := 16#8502;
     TSF_E_BLOCK_CHANGED : WORD := 16#8F01;
     TSF_E_NOT_INITIALISED : WORD := 16#8F02;
 

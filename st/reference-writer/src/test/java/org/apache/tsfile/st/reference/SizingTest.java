@@ -84,7 +84,9 @@ public class SizingTest {
       for (int n : new int[] {1, 10, 100, 1000}) {
         int size = Sizing.blockSizeFor(n, def);
         assertTrue(Sizing.samplesFor(size, def) >= n);
-        assertTrue(Sizing.samplesFor(size - 1, def) < n || n == 1);
+        if (n > 1) {
+          assertTrue(Sizing.samplesFor(size - 1, def) < n);
+        }
         for (Samples p :
             new Samples[] {Samples.noisy(t, n, 5), Samples.extremeTimesRepeated(t, n)}) {
           SeriesBlock s = new SeriesBlock(new byte[size], def);
@@ -160,6 +162,83 @@ public class SizingTest {
             new SeriesBlock(new byte[size], def);
           }
         }
+      }
+    }
+  }
+
+  /** The reviewer's example: a block the writer refuses as too large gets no capacity. */
+  @Test
+  public void samplesForRefusesTooLargeBlock() {
+    SeriesDefinition def = new SeriesDefinition("root.plc.d1", "temp", DataType.INT32);
+    assertThrows(IllegalArgumentException.class, () -> new SeriesBlock(new byte[4194304], def));
+    assertThrows(IllegalArgumentException.class, () -> Sizing.samplesFor(4194304, def));
+  }
+
+  /** A block the writer refuses as too small gets no capacity either. */
+  @Test
+  public void samplesForRefusesTooSmallBlock() {
+    for (DataType t : DataType.values()) {
+      SeriesDefinition def = new SeriesDefinition("root.plc.d1", "temp", t);
+      int smallest = smallestAccepted(def);
+      assertThrows(
+          t.toString(), IllegalArgumentException.class, () -> Sizing.samplesFor(smallest - 1, def));
+    }
+  }
+
+  /** The reviewer's example: no block size for zero or a negative number of samples. */
+  @Test
+  public void blockSizeForRefusesNonPositiveSamples() {
+    SeriesDefinition def = new SeriesDefinition("root.plc.d1", "temp", DataType.INT32);
+    assertThrows(IllegalArgumentException.class, () -> Sizing.blockSizeFor(0, def));
+    assertThrows(IllegalArgumentException.class, () -> Sizing.blockSizeFor(-1, def));
+  }
+
+  /**
+   * Around both limits, with and without a maximum message size: the capacity helper refuses
+   * exactly the blocks the writer refuses, and an accepted block takes the samples it promises.
+   */
+  @Test(timeout = 60000)
+  public void samplesForAgreesWithTheWriter() {
+    for (DataType t : DataType.values()) {
+      for (int maxMessage : new int[] {0, 4096}) {
+        SeriesDefinition def = new SeriesDefinition("root.plc.d1", "temp", t, 0, 0, maxMessage);
+        int smallest = smallestAccepted(def);
+        int largest = Sizing.headerSize(def) + Sizing.tailReserve(def) + SeriesBlock.MAX_DATA_SPACE;
+        for (int base : new int[] {smallest, largest}) {
+          for (int size = base - 2; size <= base + 2; size++) {
+            String what = t + " max " + maxMessage + " size " + size;
+            boolean accepted = accepts(size, def);
+            int samples;
+            try {
+              samples = Sizing.samplesFor(size, def);
+            } catch (IllegalArgumentException e) {
+              assertTrue(what + ": refused although the writer accepts it", !accepted);
+              continue;
+            }
+            assertTrue(what + ": answered although the writer refuses it", accepted);
+            if (base == smallest) {
+              SeriesBlock s = new SeriesBlock(new byte[size], def);
+              Samples.noisy(t, samples, 7).appendTo(s);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private static boolean accepts(int size, SeriesDefinition def) {
+    try {
+      new SeriesBlock(new byte[size], def);
+      return true;
+    } catch (IllegalArgumentException e) {
+      return false;
+    }
+  }
+
+  private static int smallestAccepted(SeriesDefinition def) {
+    for (int size = 1; ; size++) {
+      if (accepts(size, def)) {
+        return size;
       }
     }
   }

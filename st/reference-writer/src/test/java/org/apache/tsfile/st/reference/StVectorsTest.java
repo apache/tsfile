@@ -106,7 +106,15 @@ public class StVectorsTest {
       switch (s.op) {
         case StPatterns.INIT:
           s.result = w.init(c.def, c.blockSize);
-          accepted = s.result == StModel.OK ? new Samples(StModel.dataType(c.def.dataType)) : null;
+          if (s.arg == 1 && s.result != StModel.LOCKED_INIT) {
+            // the model has no second block: init on it is only modelled where it is refused
+            throw new IllegalStateException(
+                c.name + ": init with the other block on an unlocked writer");
+          }
+          if (s.result != StModel.LOCKED_INIT) {
+            accepted =
+                s.result == StModel.OK ? new Samples(StModel.dataType(c.def.dataType)) : null;
+          }
           break;
         case StPatterns.APPEND:
           s.result = w.append(s.vtype, s.time, s.bits, s.arg == 1);
@@ -543,5 +551,30 @@ public class StVectorsTest {
       b.append("END_DATA_BLOCK\n");
       return b.toString();
     }
+  }
+
+  /** A locked writer refuses init with either block; message and state stay; release frees it. */
+  @Test
+  public void initIsRefusedWhileLocked() throws IOException {
+    StPatterns.StepCase c = null;
+    for (StPatterns.StepCase s : StPatterns.stepCases()) {
+      if (s.name.equals("lock_init")) {
+        c = s;
+      }
+    }
+    assertTrue("lock_init exists", c != null);
+    runSteps(c);
+    int n = c.steps.size();
+    StPatterns.Step locked = c.steps.get(n - 5);
+    for (StPatterns.Step s : c.steps.subList(n - 4, n - 2)) {
+      assertEquals(0x810C, s.result);
+      assertEquals(3, s.state);
+      assertEquals(locked.msgLength, s.msgLength);
+      assertEquals(locked.crc, s.crc);
+      assertEquals(false, s.error);
+    }
+    assertEquals(StModel.OK, c.steps.get(n - 2).result);
+    assertEquals(StModel.OK, c.steps.get(n - 1).result);
+    assertEquals(1, c.steps.get(n - 1).state);
   }
 }

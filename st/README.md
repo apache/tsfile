@@ -180,7 +180,9 @@ Rules:
 - Lifecycle: `TSF_Prepare` closes the message (Recording → Prepared); `TSF_Lock` marks it as in
   use by whatever copies or sends it (Prepared → Locked); `TSF_Release` empties the block after
   the message was delivered (Locked → Recording, `Done` set); `TSF_Unlock` returns the same
-  message to Prepared, for another attempt (Error and ErrorID are not changed). The writer knows
+  message to Prepared, for another attempt (Error and ErrorID are not changed). Init starts over
+  in any state but Locked: a locked writer refuses it with `16#810C` and keeps its message, so
+  release or unlock it first. The writer knows
   nothing about the transport; what the program does between lock and release is its own
   business, and it keeps its own error information.
 - The message starts a few bytes into the block: the prepare writes the size fields of the head
@@ -350,11 +352,13 @@ Measured with the Java reference writer (the same bytes as the PLC), 10 KB block
 
 `16#0000` OK. Init: `16#8101` block too small, `16#8102` block too large, `16#8103` bad device
 path, `16#8104` bad measurement, `16#8105` bad data type, `16#8106` bad time block size, `16#8107`
-bad time-area share, `16#8108` bad maximum message size. Append: `16#8201` busy, `16#8202` full,
+bad time-area share, `16#8108` bad maximum message size, `16#810C` writer locked (release or
+unlock it first). Append: `16#8201` busy, `16#8202` full,
 `16#8203` time order, `16#8204` wrong type. Prepare: `16#8301` nothing recorded, `16#8302` not
 recording. Lock, unlock and release: `16#8401` not prepared, `16#8402` not locked (`16#8403` is no
 longer used). Copy
-(`TSF_CopyMessage`): `16#8501` buffer too small. Any call:
+(`TSF_CopyMessage`): `16#8501` buffer too small, `16#8502` a block move failed (Siemens only;
+the Codesys and TwinCAT copy cannot fail once the buffer is large enough). Any call:
 `16#8F01` block changed, `16#8F02` not initialised.
 
 ## Running the tests

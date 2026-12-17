@@ -73,34 +73,9 @@ public final class SeriesBlock {
     this.def = def.resolvedFor(block.length);
     this.type = this.def.dataType();
     this.layout = new Layout(this.def);
-    int size = def.usableSize(block.length);
-    int headerSize = layout.headerSize();
-    int tailReserve = layout.tailReserve();
-    int dataSpace = size - headerSize - tailReserve;
-    if (dataSpace > MAX_DATA_SPACE) {
-      throw new IllegalArgumentException(
-          "Data space of "
-              + dataSpace
-              + " bytes exceeds the limit of "
-              + MAX_DATA_SPACE
-              + " bytes; use a smaller block or a maximum message size");
-    }
+    int dataSpace = checkBlock(this.def, block.length);
     int timeArea = (int) ((long) dataSpace * def.timeAreaShare() / 100);
     int valueArea = dataSpace - timeArea;
-    if (dataSpace <= 0 || timeArea < minTimeArea() || valueArea < minValueArea(type)) {
-      throw new IllegalArgumentException(
-          "Block of "
-              + size
-              + " bytes is too small for one sample: header "
-              + headerSize
-              + ", tail reserve "
-              + tailReserve
-              + ", needs at least "
-              + minTimeArea()
-              + " bytes time area and "
-              + minValueArea(type)
-              + " bytes value area");
-    }
     this.headerEnd = layout.writeHeader(block);
     this.valueStart = headerEnd + timeArea;
     this.tailStart = valueStart + valueArea;
@@ -116,6 +91,48 @@ public final class SeriesBlock {
             : null;
     this.booleans = type == DataType.BOOLEAN ? new RleBoolean(block, valueStart, tailStart) : null;
     this.stats = new Statistics(type);
+  }
+
+  /**
+   * Checks that a block of {@code blockLength} bytes is accepted for {@code resolved} (a definition
+   * resolved for that length) and returns its data space. The constructor and {@link
+   * Sizing#samplesFor} both use it, so they accept the same blocks.
+   *
+   * @throws IllegalArgumentException if the block is too small for one sample, or its data space
+   *     exceeds {@link #MAX_DATA_SPACE}
+   */
+  static int checkBlock(SeriesDefinition resolved, int blockLength) {
+    Layout layout = new Layout(resolved);
+    int size = resolved.usableSize(blockLength);
+    int headerSize = layout.headerSize();
+    int tailReserve = layout.tailReserve();
+    int dataSpace = size - headerSize - tailReserve;
+    if (dataSpace > MAX_DATA_SPACE) {
+      throw new IllegalArgumentException(
+          "Data space of "
+              + dataSpace
+              + " bytes exceeds the limit of "
+              + MAX_DATA_SPACE
+              + " bytes; use a smaller block or a maximum message size");
+    }
+    int timeArea = (int) ((long) dataSpace * resolved.timeAreaShare() / 100);
+    int valueArea = dataSpace - timeArea;
+    DataType type = resolved.dataType();
+    if (dataSpace <= 0 || timeArea < minTimeArea() || valueArea < minValueArea(type)) {
+      throw new IllegalArgumentException(
+          "Block of "
+              + size
+              + " bytes is too small for one sample: header "
+              + headerSize
+              + ", tail reserve "
+              + tailReserve
+              + ", needs at least "
+              + minTimeArea()
+              + " bytes time area and "
+              + minValueArea(type)
+              + " bytes value area");
+    }
+    return dataSpace;
   }
 
   static int minTimeArea() {

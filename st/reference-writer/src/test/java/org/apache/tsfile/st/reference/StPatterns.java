@@ -519,6 +519,11 @@ final class StPatterns {
     notInit.append(DataType.DOUBLE, T0, 1.0).op(PREPARE).op(LOCK);
     cases.add(notInit);
 
+    // init is refused while locked, with either block; allowed again after release
+    StepCase l5 = lifecycle("lock_init");
+    regular(l5, 3, T0);
+    l5.op(PREPARE).op(LOCK).op(INIT).op(INIT, 1).op(RELEASE);
+    cases.add(l5.op(INIT));
     return cases;
   }
 

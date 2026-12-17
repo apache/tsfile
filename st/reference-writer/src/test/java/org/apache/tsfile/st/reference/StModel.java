@@ -47,6 +47,7 @@ final class StModel {
   static final int NOT_LOCKED = 0x8402;
   static final int BLOCK_CHANGED = 0x8F01;
   static final int NOT_INITIALISED = 0x8F02;
+  static final int LOCKED_INIT = 0x810C;
 
   /** PLC state codes (State field). */
   static final int UNINITIALISED = 0;
@@ -93,7 +94,11 @@ final class StModel {
     return block;
   }
 
+  /** As TSF_Init: refused while locked (first check, nothing changes), else starts over. */
   int init(Definition d, int blockLength) {
+    if (series != null && series.status().state() == State.LOCKED) {
+      return LOCKED_INIT;
+    }
     int code = validate(d, blockLength);
     if (code == OK) {
       block = new byte[blockLength];

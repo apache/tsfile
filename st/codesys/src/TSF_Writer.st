@@ -125,8 +125,10 @@ TSF_ResetData := TRUE;
 END_FUNCTION
 
 (* Checks the definition and the block, writes the header and prepares the areas. Allowed in
-   any state; starts over. Check order: data type, time block size, time-area share, maximum
-   message size, device path, measurement, block too large, block too small. *)
+   any state but locked, and starts over; a locked writer is refused with TSF_E_LOCKED and
+   nothing changes (release or unlock it first). Check order: locked, data type, time block
+   size, time-area share, maximum message size, device path, measurement, block too large,
+   block too small. *)
 FUNCTION TSF_Init : WORD
 VAR_IN_OUT
     Writer : TSF_Writer;
@@ -149,6 +151,10 @@ VAR
     ValueArea : DINT;
     HeaderEnd : DINT;
 END_VAR
+IF Writer.State = TSF_LOCKED THEN
+    TSF_Init := TSF_E_LOCKED;
+    RETURN;
+END_IF
 Writer := Empty;
 Code := TSF_OK;
 IF Definition.DataType > TSF_DOUBLE THEN
@@ -521,7 +527,8 @@ END_FUNCTION
    on, for transports that need the message in one piece. Length := MsgLength. Only in
    Prepared or Locked; the writer is not changed. Refusals return the code only (Error/ErrorID are
    not set, except by the checks every function does: 16#8F01, 16#8F02): 16#8401 no prepared
-   message, 16#8501 Dest smaller than the message. *)
+   message, 16#8501 Dest smaller than the message. The byte loop cannot fail once Dest is large
+   enough, so TSF_E_COPY_FAILED (16#8502, Siemens) is never returned here. *)
 FUNCTION TSF_CopyMessage : WORD
 VAR_IN_OUT
     Writer : TSF_Writer;

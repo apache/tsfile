@@ -101,15 +101,14 @@ public final class Sizing {
 
   /**
    * Samples a block of {@code blockSize} bytes is guaranteed to accept, whatever the timestamps and
-   * values (all samples in one message), or 0 if the block is too small.
+   * values (all samples in one message).
+   *
+   * @throws IllegalArgumentException if the writer refuses a block of that size (too small for one
+   *     sample, or a data space above {@link SeriesBlock#MAX_DATA_SPACE})
    */
   public static int samplesFor(int blockSize, SeriesDefinition definition) {
     SeriesDefinition def = definition.resolvedFor(blockSize);
-    int size = def.usableSize(blockSize);
-    int dataSpace = size - headerSize(def) - tailReserve(def);
-    if (dataSpace <= 0) {
-      return 0;
-    }
+    int dataSpace = SeriesBlock.checkBlock(def, blockSize);
     long timeArea = (long) dataSpace * def.timeAreaShare() / 100;
     long valueArea = dataSpace - timeArea;
     int lo = 0;
@@ -129,10 +128,13 @@ public final class Sizing {
    * Smallest block size that guarantees {@code samples} samples (see {@link #samplesFor}); the
    * writer accepts every size it returns.
    *
-   * @throws IllegalArgumentException if no block within the maximum message size and {@link
-   *     SeriesBlock#MAX_DATA_SPACE} holds that many samples
+   * @throws IllegalArgumentException if {@code samples} is not positive, or no block within the
+   *     maximum message size and {@link SeriesBlock#MAX_DATA_SPACE} holds that many samples
    */
   public static int blockSizeFor(int samples, SeriesDefinition def) {
+    if (samples <= 0) {
+      throw new IllegalArgumentException("Number of samples must be positive: " + samples);
+    }
     if (def.timeBlockSize() != SeriesDefinition.AUTO_TIME_BLOCK_SIZE) {
       return blockSizeForFixed(samples, def);
     }
@@ -165,7 +167,7 @@ public final class Sizing {
     }
     int largest = largestBlock(def);
     for (int size = Math.min(smallest, largest); size <= largest; size++) {
-      if (samplesFor(size, def) >= samples) {
+      if (capacity(size, def) >= samples) {
         return size;
       }
     }
@@ -197,7 +199,7 @@ public final class Sizing {
   /** Fixed time block size: {@link #samplesFor} grows with the size, so search it binary. */
   private static int blockSizeForFixed(int samples, SeriesDefinition def) {
     int largest = largestBlock(def);
-    if (samplesFor(largest, def) < samples) {
+    if (capacity(largest, def) < samples) {
       throw unreachable(samples, def, largest);
     }
     int lo =
@@ -207,12 +209,21 @@ public final class Sizing {
     int hi = largest;
     while (lo < hi) {
       int mid = (lo + hi) >>> 1;
-      if (samplesFor(mid, def) >= samples) {
+      if (capacity(mid, def) >= samples) {
         hi = mid;
       } else {
         lo = mid + 1;
       }
     }
     return lo;
+  }
+
+  /** {@link #samplesFor}, with 0 for a block the writer refuses (for the searches above). */
+  private static int capacity(int blockSize, SeriesDefinition def) {
+    try {
+      return samplesFor(blockSize, def);
+    } catch (IllegalArgumentException e) {
+      return 0;
+    }
   }
 }

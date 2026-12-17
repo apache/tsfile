@@ -21,8 +21,8 @@
 VAR_GLOBAL CONSTANT
     REC_COUNT : INT := 32;
     WINDOW_COUNT : INT := 290;
-    CASE_COUNT : INT := 38;
-    STEP_COUNT : INT := 215;
+    CASE_COUNT : INT := 39;
+    STEP_COUNT : INT := 225;
     GOLDEN_COUNT : INT := 1085;
     T0 : LWORD := 16#0000019AF232B200;
     WINDOW : DINT := 256;
@@ -336,7 +336,12 @@ VAR_GLOBAL CONSTANT
          DevicePath := 'root.plc.t1',
          Measurement := 'not_initialised',
          DataType := 4, TimeBlockSize := 0, TimeAreaShare := 0, MaxMessageSize := 0, BlockSize := 4096,
-         StepFirst := 213, StepCount := 3, GoldenFirst := 0, GoldenLength := 0)
+         StepFirst := 213, StepCount := 3, GoldenFirst := 0, GoldenLength := 0),
+        (Name := 'lock_init',
+         DevicePath := 'root.plc.t1',
+         Measurement := 'lock_init',
+         DataType := 4, TimeBlockSize := 0, TimeAreaShare := 0, MaxMessageSize := 0, BlockSize := 4096,
+         StepFirst := 216, StepCount := 10, GoldenFirst := 0, GoldenLength := 0)
     ];
 
     Steps : ARRAY[1..STEP_COUNT] OF TSF_VecStep := [
@@ -769,7 +774,27 @@ VAR_GLOBAL CONSTANT
         (Op := 3, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000000, Result := 16#8F02,
          State := 0, Busy := FALSE, Done := FALSE, Error := TRUE, ErrorID := 16#8F02, Full := FALSE, RejectedCount := 0, SampleCount := 0, MsgLength := 0, Crc := 16#00000000),
         (Op := 4, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000000, Result := 16#8F02,
-         State := 0, Busy := FALSE, Done := FALSE, Error := TRUE, ErrorID := 16#8F02, Full := FALSE, RejectedCount := 0, SampleCount := 0, MsgLength := 0, Crc := 16#00000000)
+         State := 0, Busy := FALSE, Done := FALSE, Error := TRUE, ErrorID := 16#8F02, Full := FALSE, RejectedCount := 0, SampleCount := 0, MsgLength := 0, Crc := 16#00000000),
+        (Op := 1, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000000, Result := 16#0000,
+         State := 1, Busy := FALSE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 0, MsgLength := 0, Crc := 16#00000000),
+        (Op := 2, VType := 4, Stamp := 16#0000019AF232B200, Bits := 16#4034000000000000, Arg := 16#00000000, Result := 16#0000,
+         State := 1, Busy := FALSE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 1, MsgLength := 0, Crc := 16#00000000),
+        (Op := 2, VType := 4, Stamp := 16#0000019AF232B5E8, Bits := 16#4034000000000000, Arg := 16#00000000, Result := 16#0000,
+         State := 1, Busy := FALSE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 2, MsgLength := 0, Crc := 16#00000000),
+        (Op := 2, VType := 4, Stamp := 16#0000019AF232B9D0, Bits := 16#4034000000000000, Arg := 16#00000000, Result := 16#0000,
+         State := 1, Busy := FALSE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 3, MsgLength := 0, Crc := 16#00000000),
+        (Op := 3, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000000, Result := 16#0000,
+         State := 2, Busy := TRUE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 3, MsgLength := 242, Crc := 16#6EFC44E9),
+        (Op := 4, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000000, Result := 16#0000,
+         State := 3, Busy := TRUE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 3, MsgLength := 242, Crc := 16#6EFC44E9),
+        (Op := 1, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000000, Result := 16#810C,
+         State := 3, Busy := TRUE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 3, MsgLength := 242, Crc := 16#6EFC44E9),
+        (Op := 1, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000001, Result := 16#810C,
+         State := 3, Busy := TRUE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 3, MsgLength := 242, Crc := 16#6EFC44E9),
+        (Op := 6, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000000, Result := 16#0000,
+         State := 1, Busy := FALSE, Done := TRUE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 0, MsgLength := 0, Crc := 16#00000000),
+        (Op := 1, VType := 0, Stamp := 16#0000000000000000, Bits := 16#0000000000000000, Arg := 16#00000000, Result := 16#0000,
+         State := 1, Busy := FALSE, Done := FALSE, Error := FALSE, ErrorID := 16#0000, Full := FALSE, RejectedCount := 0, SampleCount := 0, MsgLength := 0, Crc := 16#00000000)
     ];
 
     Golden : ARRAY[1..GOLDEN_COUNT] OF BYTE := [

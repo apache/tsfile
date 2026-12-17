@@ -78,10 +78,14 @@ END_VAR
 VAR
     UseOther : BOOL;
 END_VAR
-UseOther := VecStep.Arg = 1 AND (VecStep.Op = 2 OR VecStep.Op = 3);
+UseOther := VecStep.Arg = 1 AND VecStep.Op >= 1 AND VecStep.Op <= 3;
 CASE VecStep.Op OF
     1:
-        TSF_TestDoStep := TSF_Init(Writer, Block, Definition);
+        IF UseOther THEN
+            TSF_TestDoStep := TSF_Init(Writer, Other, Definition);
+        ELSE
+            TSF_TestDoStep := TSF_Init(Writer, Block, Definition);
+        END_IF
     2:
         IF UseOther THEN
             TSF_TestDoStep := TSF_TestAppend(Writer, Other, VecStep.VType, LWORD_TO_LINT(VecStep.Stamp), VecStep.Bits);
