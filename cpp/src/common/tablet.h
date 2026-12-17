@@ -143,12 +143,12 @@ class Tablet {
            int max_rows = DEFAULT_MAX_ROWS)
         : max_row_num_(max_rows),
           insert_target_name_(device_id),
-          schema_vec_(schema_vec),
+          schema_vec_(std::move(schema_vec)),
           timestamps_(nullptr),
           value_matrix_(nullptr),
           bitmaps_(nullptr) {
         ASSERT(device_id.size() >= 1);
-        ASSERT(schema_vec != NULL);
+        ASSERT(schema_vec_ != NULL);
         ASSERT(max_rows > 0 && max_rows < (1 << 30));
         if (max_rows < 0) {
             ASSERT(false);

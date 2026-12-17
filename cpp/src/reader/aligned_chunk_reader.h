@@ -25,7 +25,7 @@
 #include "compress/compressor.h"
 #include "encoding/decoder.h"
 #include "file/random_access_read_file.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/filter.h"
 #include "reader/ichunk_reader.h"
 
@@ -43,12 +43,16 @@ enum class PagePassType { SKIP, FULL_PASS, BOUNDARY };
 // Metadata collected per page during the chunk scan phase.
 struct ChunkPageInfo {
     PagePassType pass_type = PagePassType::SKIP;
+    bool needs_field_mask = false;
     // File offsets of compressed data for time and each value column.
     int64_t time_file_offset = 0;
     uint32_t time_compressed_size = 0;
     uint32_t time_uncompressed_size = 0;
     int32_t row_begin = 0;  // inclusive
     int32_t row_end = 0;    // exclusive
+    // Row index of this page's first retained row in the chunk reader's output
+    // stream. Filled by build_page_plan() once the whole plan is known.
+    int32_t out_row_begin = 0;
     std::vector<int64_t> value_file_offsets;
     std::vector<uint32_t> value_compressed_sizes;
     std::vector<uint32_t> value_uncompressed_sizes;
@@ -65,10 +69,23 @@ struct PageDecodedState {
     common::PageArena predecode_pa;
     int32_t predecoded_count = 0;
     int32_t predecoded_read_pos = 0;
+    // Non-null when the page was decoded straight into the destination TsBlock
+    // column buffer (see AlignedChunkReader::prepare_direct_decode()). Aliases
+    // memory owned by the Vector; predecoded_values stays empty in that case.
+    char* direct_values = nullptr;
+
+    // Where this slot's fixed-length values live: the direct view when present,
+    // otherwise the slot's own buffer.
+    char* values() {
+        return direct_values != nullptr ? direct_values
+                                        : predecoded_values.data();
+    }
 };
 
 // Per-value-column state for multi-value AlignedChunkReader.
 struct ValueColumnState {
+    ~ValueColumnState();
+
     ChunkMeta* chunk_meta = nullptr;
     ChunkHeader chunk_header;
     Decoder* decoder = nullptr;
@@ -124,7 +141,7 @@ class AlignedChunkReader : public IChunkReader {
           cur_value_index(-1) {}
     int init(RandomAccessReadFile* read_file, common::String m_name,
              common::TSDataType data_type, Filter* time_filter) override;
-    void set_field_filter(AlignedFieldFilter* field_filter) {
+    void set_field_filter(const FieldFilter* field_filter) {
         field_filter_ = field_filter;
     }
     bool field_filter_applied() const {
@@ -152,7 +169,8 @@ class AlignedChunkReader : public IChunkReader {
 
     // Multi-value: load one time chunk + N value chunks.
     int load_by_aligned_meta_multi(ChunkMeta* time_meta,
-                                   const std::vector<ChunkMeta*>& value_metas);
+                                   const std::vector<ChunkMeta*>& value_metas,
+                                   bool field_all_match = false);
 
     // In multi-value mode a hard read/decode error remains terminal until
     // reset(). E_OVERFLOW and end-of-stream do not poison the reader.
@@ -176,6 +194,18 @@ class AlignedChunkReader : public IChunkReader {
     }
 
     bool is_multi_value_mode() const { return multi_value_mode_; }
+
+#ifdef ENABLE_TEST
+    // Pages scattered by the bulk-copy path so far (FULL_PASS pages and
+    // BOUNDARY pages a contiguous time filter proves fully matched).
+    size_t TEST_bulk_page_count() const { return bulk_page_count_; }
+    size_t TEST_field_mask_evaluations() const {
+        return field_mask_evaluations_;
+    }
+    // Leading pages of the current plan that decode straight into the
+    // destination block's column buffers (see prepare_direct_decode()).
+    size_t TEST_direct_page_end() const { return direct_page_end_; }
+#endif
 
 #ifdef ENABLE_THREADS
     // Set external thread pool for parallel decode (not owned).
@@ -225,6 +255,15 @@ class AlignedChunkReader : public IChunkReader {
                value_in_.has_remaining();
     }
 
+    // True when a non-empty value-page bitmap does not cover @row. An empty
+    // bitmap means the page carried no values (every row is null). Otherwise
+    // the page's declared row count is authoritative: rows in the last
+    // bitmap byte's padding bits are rejected too.
+    FORCE_INLINE bool value_row_out_of_bitmap(int64_t row) const {
+        return !value_page_col_notnull_bitmap_.empty() &&
+               row >= static_cast<int64_t>(value_page_data_num_);
+    }
+
     int decode_tv_buf_into_tsblock_by_datatype(common::ByteStream& time_in,
                                                common::ByteStream& value_in,
                                                common::TsBlock* ret_tsblock,
@@ -254,7 +293,7 @@ class AlignedChunkReader : public IChunkReader {
     int get_next_page_multi_impl(common::TsBlock* ret_tsblock,
                                  Filter* oneshoot_filter, common::PageArena& pa,
                                  int& row_offset);
-    int validate_page_slot(size_t page_idx) const;
+    int validate_page_slot(size_t page_idx, bool output_columns_skipped) const;
     int get_next_page_multi_serial(common::TsBlock* ret_tsblock, Filter* filter,
                                    common::PageArena& pa, int& row_offset);
     int skip_cur_page_multi();
@@ -274,6 +313,7 @@ class AlignedChunkReader : public IChunkReader {
                               common::RowAppender& row_appender, Filter* filter,
                               common::PageArena* pa);
     int build_page_plan(Filter* filter, int& row_offset);
+    bool prepare_direct_decode(common::TsBlock* tsblock, Filter* filter);
     void build_filter_column_mask();
     int evaluate_page_field_mask(size_t page_idx);
     int decode_output_columns_for_page(size_t page_idx);
@@ -312,7 +352,8 @@ class AlignedChunkReader : public IChunkReader {
     Compressor* time_compressor_;
     Compressor* value_compressor_;
     Filter* time_filter_;
-    AlignedFieldFilter* field_filter_ = nullptr;
+    const FieldFilter* field_filter_ = nullptr;
+    bool chunk_field_all_match_ = false;
 
     Decoder* time_decoder_;
     Decoder* value_decoder_;
@@ -344,7 +385,23 @@ class AlignedChunkReader : public IChunkReader {
     size_t current_page_plan_index_ = 0;
     std::vector<bool> filter_column_mask_;
     SelectionMask current_page_field_mask_;
-    bool current_page_field_mask_valid_ = false;
+
+    // Direct decode: pages [0, direct_page_end_) are decoded straight into the
+    // destination Vector memory instead of a per-page staging buffer. See
+    // prepare_direct_decode().
+    size_t direct_page_end_ = 0;
+    int32_t direct_base_row_ = 0;
+    common::TsBlock* direct_tsblock_ = nullptr;
+    // Per value column: byte offset in the Vector's buffer where the next
+    // decoded value goes. TsBlock columns store non-null values compactly
+    // (RowIterator advances offsets only for non-null rows), so this advances
+    // by the non-null count of each page, not by its row index.
+    std::vector<size_t> direct_col_off_;
+
+#ifdef ENABLE_TEST
+    size_t bulk_page_count_ = 0;
+    size_t field_mask_evaluations_ = 0;
+#endif
 
 #ifdef ENABLE_THREADS
     common::ThreadPool* decode_pool_ = nullptr;  // borrowed, not owned

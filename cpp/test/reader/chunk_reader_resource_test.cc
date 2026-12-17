@@ -29,6 +29,12 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "common/allocator/alloc_base.h"
 #include "common/config/config.h"
 #include "common/tablet.h"
@@ -180,6 +186,17 @@ class AlignedReaderFailureTest : public ::testing::Test {
             "_" +
             std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()) +
+            "_" + std::to_string([] {
+#ifdef _WIN32
+                return static_cast<uint64_t>(_getpid());
+#else
+                return static_cast<uint64_t>(getpid());
+#endif
+            }()) +
+            "_" + std::to_string([] {
+                static std::atomic<uint64_t> counter{0};
+                return counter.fetch_add(1);
+            }()) +
             ".tsfile";
         WriteFile file;
         int flags = O_WRONLY | O_CREAT | O_TRUNC;
@@ -260,9 +277,12 @@ class AlignedReaderFailureTest : public ::testing::Test {
         }
         const auto target_offset = payload_offset(
             file, target == "time" ? time : values.at(target), page_number);
-        auto filter =
-            AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::GE,
-                                        AlignedFieldFilter::Literal::int64(3));
+        FieldFilter::Ptr filter;
+        ASSERT_EQ(common::E_OK,
+                  FieldFilter::bind(
+                      *Expression::compare("v", Expression::CompareOp::GE,
+                                           Expression::Literal::int64(3)),
+                      *schema_, filter));
         auto* reader = allocate_reader(&file);
         ASSERT_NE(reader, nullptr);
         // The production reader uses placement new and explicit destroy().
@@ -408,8 +428,7 @@ TEST_F(AlignedReaderFailureTest, CloseIsSafeBeforeAndAfterExhaustion) {
             auto device = std::make_shared<StringArrayDeviceID>(
                 std::vector<std::string>{"t"});
             DeviceQueryTask task(device, names, mapping, nullptr, schema_);
-            SingleDeviceTsBlockReader reader(&task, 7, nullptr, &io, nullptr,
-                                             nullptr);
+            SingleDeviceTsBlockReader reader(&io);
             ASSERT_EQ(reader.init(&task, 7, nullptr, nullptr), E_OK);
             if (exhaust) {
                 int rows = 0;

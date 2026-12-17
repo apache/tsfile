@@ -111,33 +111,18 @@ FORCE_INLINE float int_to_float(int32_t i) {
     return my_fi.f_;
 }
 
+// Match Java's Float.floatToIntBits for serialized values and SPRINTZ block
+// bases.
+FORCE_INLINE int32_t float_to_int_canonical(float f) {
+    return UNLIKELY(f != f) ? 0x7fc00000 : float_to_int(f);
+}
+
 FORCE_INLINE void float_to_bytes(float f, uint8_t bytes[4]) {
-    /*
-     * See:
-     * floatToBytes in BytesUtils.java of IoTDB project and
-     * Java_java_lang_Float_intBitsToFloat in JDK project
-     */
-    if (UNLIKELY(f != f)) {  // this is NaN
-        // IEEE754: 0x7FC00000 for NanN
-        bytes[0] = 0x7F;
-        bytes[1] = 0xC0;
-        bytes[2] = 0x00;
-        bytes[3] = 0x00;
-        return;
-    }
-
-    // follow jdk implementation style.
-    union {
-        int i;
-        float f;
-    } u;
-
-    u.f = f;
-
-    bytes[3] = (uint8_t)(u.i);
-    bytes[2] = (uint8_t)(u.i >> 8);
-    bytes[1] = (uint8_t)(u.i >> 16);
-    bytes[0] = (uint8_t)(u.i >> 24);
+    const uint32_t bits = static_cast<uint32_t>(float_to_int_canonical(f));
+    bytes[3] = static_cast<uint8_t>(bits);
+    bytes[2] = static_cast<uint8_t>(bits >> 8);
+    bytes[1] = static_cast<uint8_t>(bits >> 16);
+    bytes[0] = static_cast<uint8_t>(bits >> 24);
 }
 
 FORCE_INLINE float bytes_to_float(uint8_t bytes[4]) {
@@ -180,30 +165,22 @@ FORCE_INLINE double long_to_double(int64_t l) {
     return my_dl.d_;
 }
 
+// Match Java's Double.doubleToLongBits for serialized values and SPRINTZ block
+// bases.
+FORCE_INLINE int64_t double_to_long_canonical(double d) {
+    return UNLIKELY(d != d) ? INT64_C(0x7ff8000000000000) : double_to_long(d);
+}
+
 FORCE_INLINE void double_to_bytes(double d, uint8_t bytes[8]) {
-    if (UNLIKELY(d != d)) {
-        // NaN, 0x7FF8000000000000L
-        memset(bytes, 0, 8);
-        bytes[0] = 0x7F;
-        bytes[1] = 0xF8;
-        return;
-    }
-    // follow jdk implementation style.
-    union {
-        long long l;
-        double d;
-    } u;
-
-    u.d = d;
-
-    bytes[7] = (uint8_t)u.l;
-    bytes[6] = (uint8_t)(u.l >> 8);
-    bytes[5] = (uint8_t)(u.l >> 16);
-    bytes[4] = (uint8_t)(u.l >> 24);
-    bytes[3] = (uint8_t)(u.l >> 32);
-    bytes[2] = (uint8_t)(u.l >> 40);
-    bytes[1] = (uint8_t)(u.l >> 48);
-    bytes[0] = (uint8_t)(u.l >> 56);
+    const uint64_t bits = static_cast<uint64_t>(double_to_long_canonical(d));
+    bytes[7] = static_cast<uint8_t>(bits);
+    bytes[6] = static_cast<uint8_t>(bits >> 8);
+    bytes[5] = static_cast<uint8_t>(bits >> 16);
+    bytes[4] = static_cast<uint8_t>(bits >> 24);
+    bytes[3] = static_cast<uint8_t>(bits >> 32);
+    bytes[2] = static_cast<uint8_t>(bits >> 40);
+    bytes[1] = static_cast<uint8_t>(bits >> 48);
+    bytes[0] = static_cast<uint8_t>(bits >> 56);
 }
 
 FORCE_INLINE double bytes_to_double(uint8_t bytes[8]) {
@@ -420,7 +397,7 @@ class ByteStream {
         uint32_t write_len = 0;
         while (write_len < len) {
             if (RET_FAIL(prepare_space())) {
-                std::cout << "write_buf error " << ret << std::endl;
+                std::cout << "write_buf error " << ret << '\n';
                 return ret;
             }
             uint32_t remainder = page_size_ - (total_size_.load() & page_mask_);
@@ -873,12 +850,8 @@ class SerializationUtil {
     }
 
     FORCE_INLINE static int read_ui8(uint8_t& ui8, ByteStream& in) {
-        int ret = common::E_OK;
-        char buf[1];
         uint32_t read_len = 0;
-        ret = in.read_buf(buf, 1, read_len);
-        ui8 = (uint8_t)buf[0];
-        return ret;
+        return in.read_buf(&ui8, 1, read_len);
     }
     FORCE_INLINE static int read_ui16(uint16_t& ui16, ByteStream& in) {
         int ret = common::E_OK;
@@ -1241,25 +1214,37 @@ class SerializationUtil {
         str = nullptr;
         int ret = common::E_OK;
         int32_t len = 0;
-        int32_t read_len = 0;
         if (RET_FAIL(read_var_int(len, in))) {
             return ret;
         } else {
             if (len == storage::NO_STR_TO_READ) {
                 return ret;
+            } else if (len < 0) {
+                return E_OUT_OF_RANGE;
+            } else if (len == 0) {
+                str = new std::string();
+            } else if (static_cast<uint64_t>(len) > in.remaining_size()) {
+                // Reject a corrupt length before resize() zero-fills it: a
+                // bad 4-byte field could otherwise request a 2 GiB string
+                // that is thrown away as soon as the read fails.
+                return E_BUF_NOT_ENOUGH;
             } else {
-                char* tmp_buf =
-                    static_cast<char*>(mem_alloc(len, in.get_mid()));
-                if (tmp_buf == nullptr) return E_OOM;
-                if (RET_FAIL(in.read_buf(tmp_buf, len, read_len))) {
-                    mem_free(tmp_buf);
+                // Read straight into the string's own buffer instead of a
+                // temporary mem_alloc'd buffer that is copied and freed right
+                // away. One allocation per segment instead of three.
+                std::string* tmp_str = new std::string();
+                tmp_str->resize(static_cast<size_t>(len));
+                uint32_t read_len = 0;
+                if (RET_FAIL(
+                        in.read_buf(reinterpret_cast<uint8_t*>(&(*tmp_str)[0]),
+                                    static_cast<uint32_t>(len), read_len))) {
+                    delete tmp_str;
                     return ret;
-                } else if (len != read_len) {
-                    mem_free(tmp_buf);
+                } else if (static_cast<uint32_t>(len) != read_len) {
+                    delete tmp_str;
                     ret = E_BUF_NOT_ENOUGH;
                 } else {
-                    str = new std::string(tmp_buf, len);
-                    mem_free(tmp_buf);
+                    str = tmp_str;
                 }
             }
         }
@@ -1271,6 +1256,21 @@ class SerializationUtil {
         int32_t len = 0;
         int32_t read_len = 0;
         if (RET_FAIL(read_var_int(len, in))) {
+        } else if (len < 0) {
+            // A var-int length is zigzag-encoded and can decode to any
+            // negative value. Reject it before it is used as an allocation
+            // size and array index. write_var_str never emits a negative
+            // length; write_var_char_ptr's NO_STR_TO_READ sentinel belongs to
+            // read_var_char_ptr.
+            ret = E_TSFILE_CORRUPTED;
+        } else if (static_cast<uint64_t>(len) > in.remaining_size()) {
+            // Reject a length the stream cannot satisfy before allocating it,
+            // so a corrupt field cannot request a multi-GiB buffer that is
+            // discarded as soon as the read fails. E_PARTIAL_READ is what the
+            // read below used to return here; chunk/page header parsing
+            // relies on it to retry with a larger file window (see
+            // deserialize_buf_not_enough()).
+            ret = common::E_PARTIAL_READ;
         } else {
             char* tmp_buf =
                 static_cast<char*>(mem_alloc(len + 1, in.get_mid()));
@@ -1298,6 +1298,12 @@ class SerializationUtil {
         int ret = common::E_OK;
         int32_t len = 0;
         if (RET_FAIL(read_i32(len, in))) {
+        } else if (len < 0) {
+            // A fixed-width length field can hold a negative value; reject it
+            // before using it as an allocation size and array index.
+            ret = E_TSFILE_CORRUPTED;
+        } else if (static_cast<uint64_t>(len) > in.remaining_size()) {
+            ret = common::E_PARTIAL_READ;
         } else {
             int32_t read_len = 0;
             char* tmp_buf =
@@ -1328,6 +1334,12 @@ class SerializationUtil {
         int32_t len = 0;
         int32_t read_len = 0;
         if (RET_FAIL(read_i32(len, in))) {
+        } else if (len < 0 ||
+                   static_cast<uint64_t>(len) > in.remaining_size()) {
+            // A truncated length is what read_buf() used to report here; keep
+            // E_PARTIAL_READ so callers that grow their read window on
+            // deserialize_buf_not_enough() still retry.
+            ret = len < 0 ? E_TSFILE_CORRUPTED : common::E_PARTIAL_READ;
         } else {
             char* buf = (char*)pa->alloc(len);
             if (IS_NULL(buf)) {
@@ -1358,6 +1370,12 @@ class SerializationUtil {
         int32_t len = 0;
         int32_t read_len = 0;
         if (RET_FAIL(read_var_int(len, in))) {
+        } else if (len < 0 ||
+                   static_cast<uint64_t>(len) > in.remaining_size()) {
+            // A truncated length is what read_buf() used to report here; keep
+            // E_PARTIAL_READ so callers that grow their read window on
+            // deserialize_buf_not_enough() still retry.
+            ret = len < 0 ? E_TSFILE_CORRUPTED : common::E_PARTIAL_READ;
         } else {
             char* buf = (char*)pa->alloc(len);
             if (IS_NULL(buf)) {

@@ -20,14 +20,19 @@ name: Go unit tests
 on:
   pull_request:
     paths:
+      - "codecov.yml"
       - "go/**"
       - "cpp/src/cwrapper/**"
       - ".github/workflows/unit-test-go.yml"
+      - "!**.md"
   push:
     branches: [develop]
     paths:
+      - "codecov.yml"
       - "go/**"
       - "cpp/src/cwrapper/**"
+      - ".github/workflows/unit-test-go.yml"
+      - "!**.md"
 
 jobs:
   test:
@@ -38,7 +43,7 @@ jobs:
         include:
           - os: ubuntu-22.04
             toolchain: native
-          - os: macos-14
+          - os: macos-latest
             toolchain: native
           # MinGW is the native cgo toolchain on Windows. Keep the runner
           # pinned to the same image used by the repository's C++ MinGW job.
@@ -51,7 +56,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6.0.1
+      - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: "17"
@@ -83,12 +88,12 @@ jobs:
         run: |
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             if [[ "${{ matrix.toolchain }}" == "msvc" ]]; then
-              ./mvnw.cmd -P with-cpp -Dcpp.toolchain=msvc -Dbuild.type=Release -DskipTests -Dspotless.skip=true package
+              ./mvnw.cmd -P with-cpp -Dcpp.toolchain=msvc -Dbuild.type=Release -Dbuild.test=OFF -DskipTests -Dspotless.skip=true package
             else
-              ./mvnw.cmd -P with-cpp -Dcpp.toolchain=mingw -Dbuild.type=Release -DskipTests -Dspotless.skip=true package
+              ./mvnw.cmd -P with-cpp -Dcpp.toolchain=mingw -Dbuild.type=Release -Dbuild.test=OFF -DskipTests -Dspotless.skip=true package
             fi
           else
-            ./mvnw -P with-cpp -DskipTests -Dspotless.skip=true package
+            ./mvnw -P with-cpp -Dbuild.test=OFF -DskipTests -Dspotless.skip=true package
           fi
       - name: Expose Windows native libraries
         if: matrix.toolchain == 'mingw'
@@ -100,11 +105,33 @@ jobs:
           Write-Host "Added native library paths: $nativeLib and C:\mingw64\bin"
       - name: Test Go API
         if: matrix.toolchain != 'msvc'
+        shell: bash
         working-directory: go
         run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            # Load the runtime used to build libtsfile before Git Bash's bundled DLLs.
+            export PATH="/c/mingw64/bin:$PATH"
+          fi
           go vet ./...
-          go test ./...
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            go test -coverpkg=./tsfile -covermode=atomic -coverprofile=coverage.out ./...
+          else
+            go test ./...
+          fi
           go test -race ./...
+
+      - name: Upload Go coverage to Codecov
+        if: >-
+          runner.os == 'Linux' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == 'apache/tsfile')
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: go
+          files: go/coverage.out
+          disable_search: true
+          fail_ci_if_error: true
+
       - name: Verify MSVC native build
         if: matrix.toolchain == 'msvc'
         shell: pwsh

@@ -29,7 +29,7 @@
 #include "file/random_access_read_file.h"
 #include "file/tsfile_io_reader.h"
 #include "reader/chunk_reader.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/filter.h"
 #include "utils/util_define.h"
 
@@ -64,9 +64,9 @@ class TsFileSeriesScanIterator {
              const std::string& measurement_name,
              RandomAccessReadFile* read_file, Filter* time_filter,
              common::PageArena& data_pa,
-             AlignedFieldFilter* field_filter = nullptr) {
+             const FieldFilter* field_filter = nullptr) {
         ASSERT(read_file != nullptr);
-        device_id_ = device_id;
+        device_id_ = std::move(device_id);
         measurement_name_ = measurement_name;
         read_file_ = read_file;
         time_filter_ = time_filter;
@@ -94,6 +94,20 @@ class TsFileSeriesScanIterator {
     }
     void set_max_block_rows(uint32_t max_block_rows) {
         max_block_rows_ = max_block_rows;
+    }
+
+    // Optional factory for the output TsBlock. A device-ordered scan reads one
+    // series at a time and would otherwise allocate (and fault in) a fresh
+    // block plus all its per-column buffers for every device. The factory is
+    // handed the exact layout the block must have and may return a matching
+    // block that is reused across series; returning nullptr makes the iterator
+    // allocate a new one. The iterator resets a returned block before use.
+    using TsBlockFactory = common::TsBlock* (*)(void* ctx,
+                                                const common::TupleDesc& desc,
+                                                uint32_t max_block_rows);
+    void set_tsblock_factory(TsBlockFactory factory, void* ctx) {
+        tsblock_factory_ = factory;
+        tsblock_factory_ctx_ = ctx;
     }
 
     /** Current row offset/limit after chunk/page skip; used to sync with QDS
@@ -128,8 +142,7 @@ class TsFileSeriesScanIterator {
     // Multi-value: number of value columns in the TsBlock
     uint32_t get_value_column_count() const {
         if (is_multi_value_ && chunk_reader_) {
-            auto* acr = static_cast<AlignedChunkReader*>(chunk_reader_);
-            return acr->get_value_column_count();
+            return itimeseries_index_->get_value_column_count();
         }
         return 1;
     }
@@ -207,6 +220,8 @@ class TsFileSeriesScanIterator {
     FORCE_INLINE ChunkMeta* get_current_chunk_meta() {
         return chunk_meta_cursor_.get();
     }
+    FieldFilter::StatisticsMatch classify_multi_chunk(
+        ChunkMeta* time, const std::vector<ChunkMeta*>& values) const;
     bool should_skip_chunk_by_time(ChunkMeta* cm, int64_t min_time_hint);
     bool should_skip_chunk_by_offset(ChunkMeta* cm);
     bool should_skip_aligned_chunk_by_offset(ChunkMeta* time_cm,
@@ -215,6 +230,8 @@ class TsFileSeriesScanIterator {
         ChunkMeta* time_cm, const std::vector<ChunkMeta*>& value_cms);
     common::TsBlock* alloc_tsblock();
     common::TsBlock* alloc_tsblock_multi();
+    // Reuse a block supplied by tsblock_factory_, or allocate a new one.
+    common::TsBlock* alloc_or_reuse_tsblock();
 
    private:
     RandomAccessReadFile* read_file_;
@@ -235,7 +252,7 @@ class TsFileSeriesScanIterator {
     common::TupleDesc tuple_desc_;
     common::TsBlock* tsblock_;
     Filter* time_filter_;
-    AlignedFieldFilter* field_filter_;
+    const FieldFilter* field_filter_;
     // Keeps the arena-backed index alive until the chunk reader has released
     // every pointer into it. Empty for the legacy path-owned metadata arena.
     std::shared_ptr<PreparedSeries> prepared_;
@@ -247,6 +264,8 @@ class TsFileSeriesScanIterator {
     uint32_t max_block_rows_;
     int row_offset_;
     int row_limit_;
+    TsBlockFactory tsblock_factory_ = nullptr;
+    void* tsblock_factory_ctx_ = nullptr;
 };
 
 }  // end namespace storage

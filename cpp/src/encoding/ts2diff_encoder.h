@@ -23,12 +23,15 @@
 #include <sys/types.h>
 
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <type_traits>
 #include <vector>
 
 #include "common/allocator/alloc_base.h"
 #include "common/allocator/byte_stream.h"
+#include "encode_utils.h"
 #include "encoder.h"
 #include "ts2diff_wire_format.h"
 
@@ -55,13 +58,13 @@ struct SIMDOps<int32_t> {
                                   vec);
         }
         for (; i < size; ++i) {
-            arr[i] -= min_val;
+            arr[i] = wrapping_sub(arr[i], min_val);
         }
     }
 #else
     static void rebase(int32_t* arr, int32_t min_val, size_t size) {
         for (size_t i = 0; i < size; ++i) {
-            arr[i] -= min_val;
+            arr[i] = wrapping_sub(arr[i], min_val);
         }
     }
 #endif
@@ -81,13 +84,13 @@ struct SIMDOps<int64_t> {
                                      vec);
         }
         for (; i < size; ++i) {
-            arr[i] -= min_val;
+            arr[i] = wrapping_sub(arr[i], min_val);
         }
     }
 #else
     static void rebase(int64_t* arr, int64_t min_val, size_t size) {
         for (size_t i = 0; i < size; ++i) {
-            arr[i] -= min_val;
+            arr[i] = wrapping_sub(arr[i], min_val);
         }
     }
 #endif
@@ -98,7 +101,9 @@ class TS2DIFFEncoder : public Encoder {
    public:
     TS2DIFFEncoder() { init(); }
 
-    ~TS2DIFFEncoder() { destroy(); }
+    // Qualified call: destroy() is virtual, but a destructor must not
+    // dispatch to derived overrides.
+    ~TS2DIFFEncoder() { TS2DIFFEncoder::destroy(); }
 
     void reset() override { write_index_ = -1; }
 
@@ -124,16 +129,17 @@ class TS2DIFFEncoder : public Encoder {
     }
 
     void write_bits(int64_t value, int bits, common::ByteStream& out_stream) {
+        const uint64_t pattern = static_cast<uint64_t>(value);
         while (bits > 0) {
             int shift = bits - bits_left_;
             if (shift >= 0) {
                 buffer_ |=
-                    (uint8_t)((value >> shift) & ((1 << bits_left_) - 1));
+                    (uint8_t)((pattern >> shift) & ((1 << bits_left_) - 1));
                 bits -= bits_left_;
                 bits_left_ = 0;
             } else {
                 shift = bits_left_ - bits;
-                buffer_ |= (uint8_t)(value << shift);
+                buffer_ |= (uint8_t)(pattern << shift);
                 bits_left_ -= bits;
                 bits = 0;
             }
@@ -157,15 +163,12 @@ class TS2DIFFEncoder : public Encoder {
         }
     }
 
-    void rebase_arr(int i) { delta_arr_[i] = delta_arr_[i] - delta_arr_min_; }
+    void rebase_arr(int i) {
+        delta_arr_[i] = wrapping_sub(delta_arr_[i], delta_arr_min_);
+    }
 
-    // Java-compatible bit width: the maximum width over the *rebased*
-    // deltas, not the width of (max - min).  When the raw deltas wrap
-    // (e.g. two adjacent raw IEEE bit patterns whose difference
-    // overflows the integer type), (max - min) itself wraps negative and
-    // its width would be 0, silently discarding every delta in the
-    // block.  Mirrors Java calculateBitWidthsForDeltaBlockBuffer, which
-    // widens each rebased delta individually.
+    // Compute the maximum width over the unsigned rebased deltas. A
+    // signed (max - min) can overflow and yield a zero-width block.
     int cal_bit_width_rebased() {
         typedef typename std::make_unsigned<T>::type UT;
         UT max_rebased = 0;
@@ -273,7 +276,7 @@ int TS2DIFFEncoder<T>::do_encode(T value, common::ByteStream& out_stream) {
         return common::E_OK;
     }
     // Calculate the delta between the current value and the previous_value_
-    T delta = value - previous_value_;
+    T delta = wrapping_sub(value, previous_value_);
     previous_value_ = value;
     if (write_index_ == 0) {
         delta_arr_max_ = delta;
@@ -419,7 +422,8 @@ inline int TS2DIFFEncoder<int32_t>::encode_batch(
 
         // ── Adjacent difference: delta[i] = values[i] - values[i-1] ──
         // First delta uses previous_value_
-        delta_arr_[write_index_] = values[offset] - previous_value_;
+        delta_arr_[write_index_] =
+            wrapping_sub(values[offset], previous_value_);
 
         uint32_t i = 1;
 #ifdef ENABLE_SIMD
@@ -437,7 +441,7 @@ inline int TS2DIFFEncoder<int32_t>::encode_batch(
 #endif
         for (; i < batch; i++) {
             delta_arr_[write_index_ + i] =
-                values[offset + i] - values[offset + i - 1];
+                wrapping_sub(values[offset + i], values[offset + i - 1]);
         }
         previous_value_ = values[offset + batch - 1];
 
@@ -515,7 +519,8 @@ inline int TS2DIFFEncoder<int64_t>::encode_batch(
         uint32_t batch = std::min(count - offset, space);
 
         // Adjacent difference
-        delta_arr_[write_index_] = values[offset] - previous_value_;
+        delta_arr_[write_index_] =
+            wrapping_sub(values[offset], previous_value_);
 
         uint32_t i = 1;
 #ifdef ENABLE_SIMD
@@ -533,7 +538,7 @@ inline int TS2DIFFEncoder<int64_t>::encode_batch(
 #endif
         for (; i < batch; i++) {
             delta_arr_[write_index_ + i] =
-                values[offset + i] - values[offset + i - 1];
+                wrapping_sub(values[offset + i], values[offset + i - 1]);
         }
         previous_value_ = values[offset + batch - 1];
 
@@ -576,44 +581,18 @@ int TS2DIFFEncoder<T>::encode_batch(const int64_t* values, uint32_t count,
     return Encoder::encode_batch(values, count, out);
 }
 
-// Java Math.round(x) == floor(x + 0.5) (ties go towards +infinity),
-// unlike std::lround's ties-away-from-zero (-2.5 -> -2, not -3).
-// Math.round saturates at the integer limits; a plain static_cast of the
-// boundary value (e.g. INT64_MAX rounding up from below, or 2^63 passing
-// the <= (double)INT64_MAX gate) would be undefined behaviour, so the
-// conversion clamps first.  The 64-bit upper bound is compared against
-// 2^63 rather than (double)INT64_MAX, which rounds up to 2^63 and would
-// let exactly 2^63 through; the lower limits are exactly representable.
-template <typename Int>
-inline Int java_round(double x) {
-    const double r = std::floor(x + 0.5);
-    if (sizeof(Int) < 8) {
-        if (r > static_cast<double>(std::numeric_limits<Int>::max())) {
-            return std::numeric_limits<Int>::max();
-        }
-    } else if (r >= 9223372036854775808.0) {  // 2^63
-        return std::numeric_limits<Int>::max();
-    }
-    if (r < static_cast<double>(std::numeric_limits<Int>::min())) {
-        return std::numeric_limits<Int>::min();
-    }
-    return static_cast<Int>(r);
-}
-
 class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
    public:
     FloatTS2DIFFEncoder()
-        : max_point_number_(2),  // Java Ts2Diff builder default via
-                                 // initFromProps -> TSFileConfig
-                                 // floatPrecision
+        : max_point_number_(2),
           max_point_value_(100.0),
           page_blocks_(1024, common::MOD_TS2DIFF_OBJ, false) {}
     int do_encode(float value, common::ByteStream& out_stream) {
         int32_t value_int = convert_float_to_int(value);
         return TS2DIFFEncoder<int32_t>::do_encode(value_int, out_stream);
     }
-    // The wire value is self-describing; tests use this to exercise
-    // maxPointNumber = 0 pages (Form 1 leading 0x00 byte).
+    // Set once when the writer creates the encoder. Each non-empty page
+    // carries its own precision, which survives reset().
     void set_max_point_number(int mpn) {
         max_point_number_ = mpn;
         max_point_value_ = mpn <= 0 ? 1.0 : std::pow(10.0, mpn);
@@ -648,14 +627,14 @@ class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
                 return common::float_to_int(value);
             }
             underflow_flags_.push_back(0);
-            return java_round<int32_t>(value);
+            return round_ties_up<int32_t>(value);
         }
         if (std::isnan(value)) {
             underflow_flags_.push_back(-1);
             return common::float_to_int(value);
         }
         underflow_flags_.push_back(1);
-        return java_round<int32_t>(scaled);
+        return round_ties_up<int32_t>(scaled);
     }
     bool has_overflow() const {
         for (int8_t f : underflow_flags_) {
@@ -670,8 +649,8 @@ class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
     int max_point_number_;
     double max_point_value_;
     std::vector<int8_t> underflow_flags_;
-    // Java FloatEncoder emits the page metadata (maxPointNumber and, when
-    // needed, the page-wide overflow bitmaps) once per page, followed by a
+    // Each page stores its precision (maxPointNumber) and, when
+    // needed, the overflow bitmaps. These are followed by a
     // continuous sequence of integer TS_2DIFF blocks.  The integer encoder
     // flushes a complete 129-value block on its own whenever it fills, so
     // those blocks are buffered here and emitted, metadata first, when the
@@ -682,9 +661,7 @@ class FloatTS2DIFFEncoder : public TS2DIFFEncoder<int32_t> {
 class DoubleTS2DIFFEncoder : public TS2DIFFEncoder<int64_t> {
    public:
     DoubleTS2DIFFEncoder()
-        : max_point_number_(2),  // Java Ts2Diff builder default via
-                                 // initFromProps -> TSFileConfig
-                                 // floatPrecision
+        : max_point_number_(2),
           max_point_value_(100.0),
           page_blocks_(1024, common::MOD_TS2DIFF_OBJ, false) {}
     int do_encode(double value, common::ByteStream& out_stream) {
@@ -724,14 +701,14 @@ class DoubleTS2DIFFEncoder : public TS2DIFFEncoder<int64_t> {
                 return common::double_to_long(value);
             }
             underflow_flags_.push_back(0);
-            return java_round<int64_t>(value);
+            return round_ties_up<int64_t>(value);
         }
         if (std::isnan(value)) {
             underflow_flags_.push_back(-1);
             return common::double_to_long(value);
         }
         underflow_flags_.push_back(1);
-        return java_round<int64_t>(scaled);
+        return round_ties_up<int64_t>(scaled);
     }
     bool has_overflow() const {
         for (int8_t f : underflow_flags_) {
@@ -858,10 +835,11 @@ FORCE_INLINE int DoubleTS2DIFFEncoder::encode(double value,
     return do_encode(value, out);
 }
 
-// Java FloatEncoder page layout:
-//   no overflow:   [maxPointNumber varint][block 1][block 2]...
-//   overflow:      [overflow marker varint][pageValueCount varint]
-//                  [page-wide bitmap(s)][maxPointNumber varint][blocks...]
+// FLOAT/DOUBLE page layout:
+// All-scaled pages normally start with [maxPointNumber varint][blocks...].
+// Overflow or a reserved precision uses [marker][pageValueCount][bitmap(s)]
+// [maxPointNumber][blocks...]. An all-scaled page at either reserved precision
+// uses the scaled-overflow marker and marks every value in the scaled bitmap.
 // The integer encoder triggers flush() whenever a 129-value block fills
 // (write_index_ == block_size_, reachable only from do_encode); those
 // blocks are buffered in page_blocks_ without any float metadata.  When
@@ -887,7 +865,12 @@ FORCE_INLINE int FloatTS2DIFFEncoder::flush(common::ByteStream& out_stream) {
         return common::E_OK;
     }
     const int num_values = static_cast<int>(underflow_flags_.size());
-    if (has_overflow()) {
+    // The two largest precisions collide with the leading overflow tags.
+    // Write these precisions after the bitmap, even for all-zero pages,
+    // so readers can distinguish them from the tags.
+    if (has_overflow() ||
+        max_point_number_ >=
+            static_cast<int>(float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW)) {
         std::vector<uint8_t> scaled_bitmap(
             static_cast<size_t>(num_values / 8 + 1), 0);
         std::vector<uint8_t> raw_bits_bitmap(
@@ -905,8 +888,8 @@ FORCE_INLINE int FloatTS2DIFFEncoder::flush(common::ByteStream& out_stream) {
             }
         }
         if (RET_FAIL(common::SerializationUtil::write_var_uint(
-                has_raw_bits ? ts2diff_java_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
-                             : ts2diff_java_detail::FLAG_SCALED_VALUE_OVERFLOW,
+                has_raw_bits ? float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
+                             : float_page_detail::FLAG_SCALED_VALUE_OVERFLOW,
                 out_stream))) {
             return ret;
         }
@@ -957,7 +940,9 @@ FORCE_INLINE int DoubleTS2DIFFEncoder::flush(common::ByteStream& out_stream) {
         return common::E_OK;
     }
     const int num_values = static_cast<int>(underflow_flags_.size());
-    if (has_overflow()) {
+    if (has_overflow() ||
+        max_point_number_ >=
+            static_cast<int>(float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW)) {
         std::vector<uint8_t> scaled_bitmap(
             static_cast<size_t>(num_values / 8 + 1), 0);
         std::vector<uint8_t> raw_bits_bitmap(
@@ -975,8 +960,8 @@ FORCE_INLINE int DoubleTS2DIFFEncoder::flush(common::ByteStream& out_stream) {
             }
         }
         if (RET_FAIL(common::SerializationUtil::write_var_uint(
-                has_raw_bits ? ts2diff_java_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
-                             : ts2diff_java_detail::FLAG_SCALED_VALUE_OVERFLOW,
+                has_raw_bits ? float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
+                             : float_page_detail::FLAG_SCALED_VALUE_OVERFLOW,
                 out_stream))) {
             return ret;
         }

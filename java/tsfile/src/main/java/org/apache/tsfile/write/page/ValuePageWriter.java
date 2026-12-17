@@ -62,6 +62,8 @@ public class ValuePageWriter {
 
   private int size;
 
+  private int lastPageDataSize;
+
   private final PublicBAOS bitmapOut;
 
   private static final int MASK = 1 << 7;
@@ -69,14 +71,7 @@ public class ValuePageWriter {
   private static final byte[] NULL_BITMAP_BATCH = new byte[1024];
 
   public ValuePageWriter(Encoder valueEncoder, ICompressor compressor, TSDataType dataType) {
-    this.valueOut = new PublicBAOS();
-    this.bitmap = 0;
-    this.size = 0;
-    this.bitmapOut = new PublicBAOS();
-    this.valueEncoder = valueEncoder;
-    this.statistics = Statistics.getStatsByType(dataType);
-    this.compressor = compressor;
-    this.encryptParam = EncryptUtils.getEncryptParameter();
+    this(valueEncoder, compressor, dataType, EncryptUtils.getEncryptParameter());
   }
 
   public ValuePageWriter(
@@ -84,7 +79,40 @@ public class ValuePageWriter {
       ICompressor compressor,
       TSDataType dataType,
       EncryptParameter encryptParam) {
-    this.valueOut = new PublicBAOS();
+    this(valueEncoder, compressor, dataType, encryptParam, new PublicBAOS());
+  }
+
+  /** Creates a page writer with an initial capacity in bytes for the encoded values buffer. */
+  public ValuePageWriter(
+      Encoder valueEncoder,
+      ICompressor compressor,
+      TSDataType dataType,
+      int valueOutInitialCapacity) {
+    this(
+        valueEncoder,
+        compressor,
+        dataType,
+        EncryptUtils.getEncryptParameter(),
+        valueOutInitialCapacity);
+  }
+
+  /** Creates a page writer with explicit encryption and an initial encoded values capacity. */
+  public ValuePageWriter(
+      Encoder valueEncoder,
+      ICompressor compressor,
+      TSDataType dataType,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity) {
+    this(valueEncoder, compressor, dataType, encryptParam, new PublicBAOS(valueOutInitialCapacity));
+  }
+
+  private ValuePageWriter(
+      Encoder valueEncoder,
+      ICompressor compressor,
+      TSDataType dataType,
+      EncryptParameter encryptParam,
+      PublicBAOS valueOut) {
+    this.valueOut = valueOut;
     this.bitmap = 0;
     this.size = 0;
     this.bitmapOut = new PublicBAOS();
@@ -407,6 +435,7 @@ public class ValuePageWriter {
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first, int pageIndex)
       throws IOException {
+    lastPageDataSize = 0;
     if (size == 0) {
       return 0;
     } else if (statistics.getCount() == 0) {
@@ -420,6 +449,7 @@ public class ValuePageWriter {
         PageBodyEncoder.encode(
             pageData, uncompressedSize, compressor, encryptParam, pageIndex, chunkOrdinal);
     int pageBodySize = pageBody.remaining();
+    lastPageDataSize = pageBodySize;
 
     // write the page header to IOWriter
     int sizeWithoutStatistic = 0;
@@ -438,6 +468,10 @@ public class ValuePageWriter {
     pageBuffer.write(pageBody.array(), pageBody.arrayOffset() + pageBody.position(), pageBodySize);
     logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
     return sizeWithoutStatistic;
+  }
+
+  public int getLastPageDataSize() {
+    return lastPageDataSize;
   }
 
   /**

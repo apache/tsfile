@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -79,6 +80,10 @@ class DoubleSprintzEncoder : public SprintzEncoder {
         values_.push_back(value);
 
         if (values_.size() == (size_t)block_size_ + 1) {
+            // Seed prediction with the same NaN representation bit_pack()
+            // writes.
+            values_[0] = common::long_to_double(
+                common::double_to_long_canonical(values_[0]));
             fire_pred_.reset();
             for (int i = 1; i <= block_size_; ++i) {
                 convert_buffer_[i - 1] = predict(values_[i], values_[i - 1]);
@@ -151,16 +156,28 @@ class DoubleSprintzEncoder : public SprintzEncoder {
         int64_t prev_bits = common::double_to_long(prev);
         int64_t raw_pred = 0;
         if (predict_method_ == "delta") {
-            raw_pred = curr_bits - prev_bits;
+            raw_pred = static_cast<int64_t>(static_cast<uint64_t>(curr_bits) -
+                                            static_cast<uint64_t>(prev_bits));
         } else if (predict_method_ == "fire") {
             int64_t pred = fire_pred_.predict(prev_bits);
-            int64_t err = curr_bits - pred;
+            int64_t err = static_cast<int64_t>(
+                static_cast<uint64_t>(curr_bits) - static_cast<uint64_t>(pred));
             fire_pred_.train(prev_bits, curr_bits, err);
             raw_pred = err;
         } else {
             ASSERT(false);
         }
-        return (raw_pred <= 0) ? -2 * raw_pred : 2 * raw_pred - 1;
+        // Residuals are modular; map in unsigned arithmetic so that sign
+        // changes in the IEEE bit pattern cannot overflow.
+        if (raw_pred == std::numeric_limits<int64_t>::min()) {
+            return static_cast<int64_t>(std::numeric_limits<uint64_t>::max());
+        }
+        if (raw_pred <= 0) {
+            return static_cast<int64_t>(uint64_t(2) *
+                                        static_cast<uint64_t>(-raw_pred));
+        }
+        return static_cast<int64_t>(
+            uint64_t(2) * static_cast<uint64_t>(raw_pred) - 1);
     }
 
    private:

@@ -115,6 +115,11 @@ To build tsfile, use Maven which automatically detects and uses the appropriate 
 mvn clean verify -P with-cpp
 ```
 
+Compilation runs one job per CPU core under `./mvnw` (the wrapper exports
+`CMAKE_BUILD_PARALLEL_LEVEL`); a plain `mvn` invocation falls back to 4 jobs.
+Set `-Dcmake.build.parallel.level=N` or `CMAKE_BUILD_PARALLEL_LEVEL` to choose
+the job count, and `bash build.sh -j=N` for the direct CMake build.
+
 **Toolchain Selection:**
 
 Maven will automatically select the compiler based on your platform:
@@ -340,14 +345,26 @@ cmake .. -DENABLE_THREADS=OFF  # disable — all thread code is stripped at comp
 ```cpp
 #include "common/global.h"
 
-// Enable or disable parallel write at runtime (auto-disabled on single-core machines)
-storage::set_parallel_write_enabled(true);
+// Enable or disable the parallel write / read paths at runtime.  The flags are
+// consulted on every write and when a query opens its iterators.
+common::set_parallel_write_enabled(true);
+common::set_parallel_read_enabled(true);
 
-// Set the number of worker threads (must be called before creating TsFileWriter)
-storage::set_write_thread_count(4);
+// Resize the global worker pool (1..64).  Takes effect immediately when the
+// library has been initialized; do not call it while any reader, writer or
+// result set is in use.
+common::set_thread_count(4);
 ```
 
-By default, parallel write is enabled when the machine has more than one CPU core, and the thread count is set to the number of hardware cores (capped at 64).
+The C API exposes the same switches as
+`tsfile_set_parallel_read_enabled()`, `tsfile_set_parallel_write_enabled()` and
+`tsfile_set_thread_count()` (plus the matching getters); the Python binding
+has `set_parallel_read_enabled()`, `set_parallel_write_enabled()` and
+`set_thread_count()`.
+
+Parallel read and write are enabled by default with a 6-thread pool.  With
+`ENABLE_THREADS=OFF` the setters only record the values and the parallel paths
+are compiled out.
 
 ### Local File Read Backend
 
@@ -375,6 +392,53 @@ supported regular files and falls back to `pread` if mapping is not available.
 not be modified or truncated while a mapped reader is open. After a mapping is
 created successfully, the original file descriptor is closed; the mapping
 itself remains valid until the reader closes.
+
+### Object Storage Read Backend
+
+With `ENABLE_S3=ON` (the default) and libcurl 7.42 or newer available at configure time, the
+SDK can read a TsFile directly from S3-compatible object storage (AWS S3,
+Alibaba Cloud OSS, MinIO, ...) with signed HTTP range requests. Check
+`s3_support_available()` when the build environment is unknown.
+
+```cpp
+#include "file/cached_random_access_read_file.h"
+#include "file/s3_random_access_read_file.h"
+#include "reader/tsfile_reader.h"
+
+storage::S3Options options;
+options.endpoint = "https://s3.oss-cn-beijing.aliyuncs.com";  // or AWS/MinIO
+options.path_style = false;          // Alibaba OSS uses virtual-hosted addressing
+options.bucket = "bucket";
+options.key = "path/example.tsfile";
+options.access_key_id = "...";       // empty pair => anonymous access
+options.secret_access_key = "...";
+options.region = "cn-beijing";       // derived from the endpoint when empty
+std::string error;
+std::unique_ptr<storage::RandomAccessReadFile> source =
+    storage::open_s3_read_file(options, &error);
+
+storage::ReadCacheOptions cache;
+cache.prefetch_threads = 4;          // background grouped range GETs
+source = storage::make_cached_read_file(std::move(source), cache);
+
+storage::TsFileReader reader;
+reader.open(std::move(source));
+```
+
+Opening requires a strong ETag. Every range GET uses it with `If-Match`.
+A 206 response must identify the requested offsets and object size in
+`Content-Range`. For a 200 response the reader consumes the prefix through the
+requested range and ends the transfer there. Single-thread builds perform
+read-ahead synchronously. Reopen the reader to read a replacement object. The cache capacity includes in-flight range buffers and blocks held by active reads.
+When the budget is full, a new cache miss waits for space. Sequential read-ahead grows up to the
+configured limit (0–64 extra blocks), subject to capacity and transfer-size limits.
+
+Opening reports signing failures and HTTP problems through `error`, and
+`read()` retries transient failures `max_retries` times before returning a
+read error. The block cache wrapper is optional but strongly recommended for
+remote sources. Set the bucket's signing region explicitly for custom and S3 Transfer Acceleration endpoints. HTTP 408 and 429 are
+retryable; other 4xx responses end the request immediately. See `ReadCacheOptions` for block size, capacity and
+read-ahead.
 
 ## Use TsFile
 

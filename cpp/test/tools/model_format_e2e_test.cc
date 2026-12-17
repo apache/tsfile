@@ -586,6 +586,31 @@ TEST(IndependentFixtures, MultiTableCorruptionStopsExportAfterFirstObject) {
     std::remove(path.c_str());
 }
 
+TEST(IndependentFixtures, TagRegexpMatchesWholeUtf8ByteStrings) {
+    const auto input = tsfile_cli_test::unique_temp_path("tag_regexp", ".csv");
+    const auto file =
+        tsfile_cli_test::unique_temp_path("tag_regexp", ".tsfile");
+    {
+        std::ofstream csv(input, std::ios::binary);
+        csv << u8"time,site,v\n1,\u897f,1\n2,\U0001f600,2\n"
+               u8"3,\u897f\U0001f600,3\n4,A,4\n5,AB,5\n";
+    }
+    expect_cli_exact({"write", "--table", "t", "--tag", "site", "STRING",
+                      "--field", "v", "INT64", "-i", input, "-o", file},
+                     0, "", "");
+    const auto cat = [&](const char* pattern) {
+        return std::vector<std::string>{
+            "cat",    "-t",    "t",  "--tag-filter", "site",
+            "regexp", pattern, "-f", "csv",          file};
+    };
+    expect_cli_exact(cat("."), 0, "time,site,v\n4,A,4\n", "");
+    expect_cli_exact(cat(".."), 0, "time,site,v\n5,AB,5\n", "");
+    expect_cli_exact(cat(u8"\u897f\U0001f600"), 0,
+                     u8"time,site,v\n3,\u897f\U0001f600,3\n", "");
+    std::remove(input.c_str());
+    std::remove(file.c_str());
+}
+
 TEST(IndependentFixtures, NullableTagsHaveExactPredicateResults) {
     const std::string path =
         tsfile_cli_test::write_nullable_tag_filter_fixture();
@@ -609,6 +634,8 @@ TEST(IndependentFixtures, NullableTagsHaveExactPredicateResults) {
     expect_cli_exact(cat({"id1", "neq", "dev_a"}), 0,
                      "time,id1,s1\n1,\"\",20\n4,dev_b,50\n2,null,30\n", "");
     expect_cli_exact(cat({"id1", "regexp", "dev"}), 0, "time,id1,s1\n", "");
+    expect_cli_exact(cat({"id1", "regexp", "dev|dev_b"}), 0,
+                     "time,id1,s1\n4,dev_b,50\n", "");
     expect_cli_exact(cat({"id1", "regexp", "dev_.*"}), 0,
                      "time,id1,s1\n3,dev_a,40\n4,dev_b,50\n", "");
 

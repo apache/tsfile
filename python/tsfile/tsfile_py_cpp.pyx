@@ -20,10 +20,12 @@ from datetime import date as date_type
 from .date_utils import parse_date_to_int
 from .tsfile_cpp cimport *
 
+import numbers
 import os
 import pandas as pd
 import numpy as np
 
+from libc.stdint cimport UINT32_MAX
 from libc.stdlib cimport free
 from libc.stdlib cimport malloc
 from libc.string cimport strdup
@@ -75,12 +77,14 @@ cdef object from_c_column_schema(ColumnSchema schema):
     return ColumnSchemaPy(column_name, data_type, category_type)
 
 cdef object from_c_table_schema(TableSchema schema):
+    """Convert a by-value C schema. The caller keeps ownership of the C data
+    and releases it after this returns (see get_table_schema and
+    tsfile_free_table_schema_array)."""
     cdef int i
     table_name = schema.table_name.decode('utf-8')
     columns = []
     for i in range(schema.column_num):
         columns.append(from_c_column_schema(schema.column_schemas[i]))
-    free_c_table_schema(&schema)
     return TableSchemaPy(table_name, columns)
 
 cdef object from_c_timeseries_schema(TimeseriesSchema schema):
@@ -91,12 +95,14 @@ cdef object from_c_timeseries_schema(TimeseriesSchema schema):
     return TimeseriesSchemaPy(timeseries_name, data_type, encoding, compression)
 
 cdef object from_c_device_schema(DeviceSchema schema):
+    """Convert a by-value C schema. The caller keeps ownership of the C data
+    and releases it after this returns (see
+    tsfile_free_device_schema_array)."""
     cdef int i
     device_name = schema.device_name.decode('utf-8')
     timeseries = []
     for i in range(schema.timeseries_num):
         timeseries.append(from_c_timeseries_schema(schema.timeseries_schema[i]))
-    free_c_device_schema(&schema)
     return DeviceSchemaPy(device_name, timeseries)
 
 # Convert from python to c struct
@@ -128,6 +134,7 @@ cdef dict TS_ENCODING_MAP = {
     TSEncodingPy.SPRINTZ: TSEncoding.TS_ENCODING_SPRINTZ,
     TSEncodingPy.RLBE: TSEncoding.TS_ENCODING_RLBE,
     TSEncodingPy.CAMEL: TSEncoding.TS_ENCODING_CAMEL,
+    TSEncodingPy.ALP: TSEncoding.TS_ENCODING_ALP,
 }
 
 cdef dict COMPRESSION_TYPE_MAP = {
@@ -176,54 +183,75 @@ cdef CompressionType to_c_compression_type(object compression_type):
 
 cdef TimeseriesSchema * to_c_timeseries_schema(object py_schema):
     cdef TimeseriesSchema * c_schema
+    cdef TSDataType data_type
+    cdef TSEncoding encoding
+    cdef CompressionType compression
+    # Convert before allocating: a conversion error must not leak the schema.
+    if py_schema.data_type is None:
+        raise ValueError("data_type cannot be None")
+    if py_schema.encoding_type is None:
+        raise ValueError("encoding_type cannot be None")
+    if py_schema.compression_type is None:
+        raise ValueError("compression_type cannot be None")
+    data_type = to_c_data_type(py_schema.data_type)
+    encoding = to_c_encoding_type(py_schema.encoding_type)
+    compression = to_c_compression_type(py_schema.compression_type)
     c_schema = <TimeseriesSchema *> malloc(sizeof(TimeseriesSchema))
     c_schema.timeseries_name = strdup(py_schema.timeseries_name.encode('utf-8'))
-    if py_schema.data_type is not None:
-        c_schema.data_type = to_c_data_type(py_schema.data_type)
-    else:
-        raise ValueError("data_type cannot be None")
-    if py_schema.encoding_type is not None:
-        c_schema.encoding = to_c_encoding_type(py_schema.encoding_type)
-    else:
-        raise ValueError("encoding_type cannot be None")
-    if py_schema.compression_type is not None:
-        c_schema.compression = to_c_compression_type(py_schema.compression_type)
-    else:
-        raise ValueError("compression_type cannot be None")
+    c_schema.data_type = data_type
+    c_schema.encoding = encoding
+    c_schema.compression = compression
     return c_schema
 
 cdef DeviceSchema * to_c_device_schema(object py_schema):
     cdef DeviceSchema * c_schema
+    cdef Py_ssize_t i
+    cdef list names = []
+    cdef list data_types = []
+    cdef list encodings = []
+    cdef list compressions = []
+    # Convert before allocating so a bad timeseries entry cannot leak the
+    # partially built device schema.
+    for timeseries in py_schema.timeseries_list:
+        names.append(timeseries.timeseries_name.encode('utf-8'))
+        data_types.append(to_c_data_type(timeseries.data_type))
+        encodings.append(to_c_encoding_type(timeseries.encoding_type))
+        compressions.append(to_c_compression_type(timeseries.compression_type))
     c_schema = <DeviceSchema *> malloc(sizeof(DeviceSchema))
     c_schema.device_name = strdup(py_schema.device_name.encode('utf-8'))
-    c_schema.timeseries_num = len(py_schema.timeseries_list)
+    c_schema.timeseries_num = len(names)
     c_schema.timeseries_schema = <TimeseriesSchema *> malloc(c_schema.timeseries_num * sizeof(TimeseriesSchema))
     for i in range(c_schema.timeseries_num):
-        c_schema.timeseries_schema[i].timeseries_name = strdup(
-            py_schema.timeseries_list[i].timeseries_name.encode('utf-8'))
-        c_schema.timeseries_schema[i].data_type = to_c_data_type(py_schema.timeseries_list[i].data_type)
-        c_schema.timeseries_schema[i].encoding = to_c_encoding_type(py_schema.timeseries_list[i].encoding_type)
-        c_schema.timeseries_schema[i].compression = to_c_compression_type(py_schema.timeseries_list[i].compression_type)
+        c_schema.timeseries_schema[i].timeseries_name = strdup(names[i])
+        c_schema.timeseries_schema[i].data_type = <TSDataType>data_types[i]
+        c_schema.timeseries_schema[i].encoding = <TSEncoding>encodings[i]
+        c_schema.timeseries_schema[i].compression = <CompressionType>compressions[i]
     return c_schema
 
 cdef ColumnSchema * to_c_column_schema(object py_schema):
     cdef ColumnSchema * c_schema
+    cdef TSDataType data_type = to_c_data_type(py_schema.data_type)
     c_schema = <ColumnSchema *> malloc(sizeof(ColumnSchema))
-    c_schema.data_type = to_c_data_type(py_schema.data_type)
+    c_schema.data_type = data_type
     c_schema.column_category = py_schema.category
     c_schema.column_name = strdup(py_schema.column_name.encode('utf-8'))
     return c_schema
 
 cdef TableSchema * to_c_table_schema(object py_schema):
     cdef TableSchema * c_schema
+    cdef Py_ssize_t i
+    cdef list columns = py_schema.columns
+    cdef list names = [column.column_name.encode('utf-8') for column in columns]
+    cdef list categories = [to_c_category_type(column.category) for column in columns]
+    cdef list data_types = [to_c_data_type(column.data_type) for column in columns]
     c_schema = <TableSchema *> malloc(sizeof(TableSchema))
     c_schema.table_name = strdup(py_schema.table_name.encode('utf-8'))
-    c_schema.column_num = len(py_schema.columns)
+    c_schema.column_num = len(columns)
     c_schema.column_schemas = <ColumnSchema *> malloc(c_schema.column_num * sizeof(ColumnSchema))
     for i in range(c_schema.column_num):
-        c_schema.column_schemas[i].column_name = strdup(py_schema.columns[i].column_name.encode('utf-8'))
-        c_schema.column_schemas[i].column_category = to_c_category_type(py_schema.columns[i].category)
-        c_schema.column_schemas[i].data_type = to_c_data_type(py_schema.columns[i].data_type)
+        c_schema.column_schemas[i].column_name = strdup(names[i])
+        c_schema.column_schemas[i].column_category = <ColumnCategory>categories[i]
+        c_schema.column_schemas[i].data_type = <TSDataType>data_types[i]
     return c_schema
 
 cdef Tablet to_c_tablet(object tablet):
@@ -766,6 +794,24 @@ cdef void free_c_device_schema(DeviceSchema * c_schema):
         free_c_timeseries_schema(&(c_schema.timeseries_schema[i]))
     free(c_schema.timeseries_schema)
 
+# The helpers above free only the contents. They are used for schemas built by
+# to_c_*_schema, where this extension owns both the allocation and the
+# deallocation. Reader-owned schemas are released through the C API instead
+# (free_table_schema / tsfile_free_*_schema_array), so the allocator and the
+# deallocator stay in the same module. These variants also release the struct
+# itself and are used by writer callers.
+cdef void free_c_timeseries_schema_allocated(TimeseriesSchema * c_schema):
+    free_c_timeseries_schema(c_schema)
+    free(c_schema)
+
+cdef void free_c_device_schema_allocated(DeviceSchema * c_schema):
+    free_c_device_schema(c_schema)
+    free(c_schema)
+
+cdef void free_c_table_schema_allocated(TableSchema * c_schema):
+    free_c_table_schema(c_schema)
+    free(c_schema)
+
 cdef void free_c_tablet(Tablet tablet):
     free_tablet(&tablet)
 
@@ -776,7 +822,7 @@ cdef void free_c_row_record(TsRecord record):
 cdef TsFileWriter tsfile_writer_new_c(object pathname, uint64_t memory_threshold) except NULL:
     cdef ErrorCode errno = 0
     cdef TsFileWriter writer = NULL
-    cdef bytes encoded_path = PyUnicode_AsUTF8String(pathname)
+    cdef bytes encoded_path = os.fsencode(pathname)
     cdef const char * c_path = encoded_path
     writer = _tsfile_writer_new(c_path, memory_threshold, &errno)
     check_error(errno)
@@ -838,6 +884,22 @@ cdef PreparedSeriesHandle tsfile_reader_prepare_series_with_time_owner_c(
     check_error(code, b"Failed to prepare aligned Dataset Index locator")
     return prepared
 
+cdef PreparedSeriesHandle tsfile_reader_prepare_table_series_c(
+        TsFileReader reader, object table_name, object column_name,
+        TagFilterHandle tag_filter) except NULL:
+    cdef ErrorCode code = 0
+    cdef bytes table_bytes = table_name.encode('utf-8')
+    cdef bytes column_bytes = column_name.encode('utf-8')
+    cdef const char * c_table = table_bytes
+    cdef const char * c_column = column_bytes
+    cdef PreparedSeriesHandle prepared
+    with nogil:
+        prepared = tsfile_reader_prepare_table_series(
+            reader, c_table, c_column, tag_filter, &code
+        )
+    check_error(code, b"Failed to prepare table series")
+    return prepared
+
 cdef ResultSet tsfile_reader_query_prepared_c(
         TsFileReader reader, PreparedSeriesHandle prepared,
         int64_t start_time, int64_t end_time, int offset, int limit):
@@ -846,6 +908,19 @@ cdef ResultSet tsfile_reader_query_prepared_c(
     with nogil:
         result = tsfile_reader_query_prepared(
             reader, prepared, start_time, end_time, offset, limit, &code)
+    check_error(code, b"Failed to query prepared series")
+    return result
+
+cdef ResultSet tsfile_reader_query_prepared_ex_c(
+        TsFileReader reader, PreparedSeriesHandle prepared,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        uint32_t block_rows):
+    cdef ErrorCode code = 0
+    cdef ResultSet result
+    with nogil:
+        result = tsfile_reader_query_prepared_ex(
+            reader, prepared, start_time, end_time, offset, limit,
+            block_rows, &code)
     check_error(code, b"Failed to query prepared series")
     return result
 
@@ -871,6 +946,14 @@ cpdef object get_tsfile_config():
         "string_encoding_type_": TSEncodingPy(int(g_config_value_.string_encoding_type_)),
         "default_compression_type_": CompressorPy(int(g_config_value_.default_compression_type_)),
         "file_read_backend_": FileReadBackendPy(int(tsfile_get_file_read_backend())),
+        "allow_non_decreasing_timestamps_": g_config_value_.allow_non_decreasing_timestamps_,
+        "read_cache_enabled_": bool(g_config_value_.read_cache_enabled_),
+        "read_cache_block_size_": g_config_value_.read_cache_block_size_,
+        "read_cache_capacity_": g_config_value_.read_cache_capacity_,
+        "read_cache_max_readahead_blocks_": g_config_value_.read_cache_max_readahead_blocks_,
+        "parallel_read_enabled_": bool(g_config_value_.parallel_read_enabled_),
+        "parallel_write_enabled_": bool(g_config_value_.parallel_write_enabled_),
+        "thread_count_": g_config_value_.thread_count_,
     }
 
 cpdef object get_file_read_backend():
@@ -883,6 +966,49 @@ cpdef void set_file_read_backend(object backend):
         raise TypeError(f"Unsupported FileReadBackend: {backend}")
     check_error(tsfile_set_file_read_backend(<int32_t> int(backend.value)))
 
+cpdef void set_parallel_read_enabled(bint enabled):
+    """Enable/disable the parallel read path.
+
+    Applies to every subsequent read. Set it before starting queries; the
+    flag is read without synchronization.
+    """
+    check_error(tsfile_set_parallel_read_enabled(<int32_t> enabled))
+
+cpdef bint get_parallel_read_enabled():
+    """Return whether the parallel read path is enabled."""
+    return tsfile_get_parallel_read_enabled() != 0
+
+cpdef void set_parallel_write_enabled(bint enabled):
+    """Enable/disable the parallel write path.
+
+    Applies to every subsequent write. Same concurrency rule as
+    set_parallel_read_enabled().
+    """
+    check_error(tsfile_set_parallel_write_enabled(<int32_t> enabled))
+
+cpdef bint get_parallel_write_enabled():
+    """Return whether the parallel write path is enabled."""
+    return tsfile_get_parallel_write_enabled() != 0
+
+cpdef void set_thread_count(object count):
+    """Set the size of the global worker thread pool (1..64).
+
+    Takes effect immediately. Must not be called while any reader, writer or
+    result set is in use. Accepts any Python integer-like value and raises
+    InvalidArgumentError outside [1, 64] (instead of OverflowError from the
+    int32 conversion).
+    """
+    _check_int(count)
+    if count < 1 or count > 64:
+        raise InvalidArgumentError(
+            context=f"thread count must be in [1, 64], got {count}"
+        )
+    check_error(tsfile_set_thread_count(<int32_t> count))
+
+cpdef int32_t get_thread_count():
+    """Return the configured worker thread count."""
+    return tsfile_get_thread_count()
+
 cpdef void set_tsfile_config(dict new_config):
     if "file_read_backend_" in new_config and not isinstance(
         new_config["file_read_backend_"], FileReadBackendPy
@@ -890,6 +1016,15 @@ cpdef void set_tsfile_config(dict new_config):
         raise TypeError(
             f"Unsupported FileReadBackend: {new_config['file_read_backend_']}"
         )
+    if "parallel_read_enabled_" in new_config:
+        _check_bool(new_config["parallel_read_enabled_"])
+        set_parallel_read_enabled(new_config["parallel_read_enabled_"])
+    if "parallel_write_enabled_" in new_config:
+        _check_bool(new_config["parallel_write_enabled_"])
+        set_parallel_write_enabled(new_config["parallel_write_enabled_"])
+    if "thread_count_" in new_config:
+        _check_int(new_config["thread_count_"])
+        set_thread_count(new_config["thread_count_"])
     if "tsblock_mem_inc_step_size_" in new_config:
         _check_uint32(new_config["tsblock_mem_inc_step_size_"])
         g_config_value_.tsblock_max_memory_ = new_config["tsblock_mem_inc_step_size_"]
@@ -971,6 +1106,22 @@ cpdef void set_tsfile_config(dict new_config):
         check_error(code)
     if "file_read_backend_" in new_config:
         set_file_read_backend(new_config["file_read_backend_"])
+    if "allow_non_decreasing_timestamps_" in new_config:
+        _check_bool(new_config["allow_non_decreasing_timestamps_"])
+        set_allow_non_decreasing_timestamps(
+            <bint> new_config["allow_non_decreasing_timestamps_"])
+    if "read_cache_enabled_" in new_config:
+        _check_bool(new_config["read_cache_enabled_"])
+        g_config_value_.read_cache_enabled_ = <bint> new_config["read_cache_enabled_"]
+    if "read_cache_block_size_" in new_config:
+        _check_uint32(new_config["read_cache_block_size_"])
+        g_config_value_.read_cache_block_size_ = new_config["read_cache_block_size_"]
+    if "read_cache_capacity_" in new_config:
+        _check_uint32(new_config["read_cache_capacity_"])
+        g_config_value_.read_cache_capacity_ = new_config["read_cache_capacity_"]
+    if "read_cache_max_readahead_blocks_" in new_config:
+        _check_uint32(new_config["read_cache_max_readahead_blocks_"])
+        g_config_value_.read_cache_max_readahead_blocks_ = new_config["read_cache_max_readahead_blocks_"]
 
 cdef _check_uint32(value):
     if not isinstance(value, int) or value < 0 or value > 0xFFFFFFFF:
@@ -983,6 +1134,12 @@ cdef _check_double(value):
 cdef _check_bool(value):
     if not isinstance(value, bool):
         raise TypeError(f"Expected bool, got {type(value)}")
+
+cdef _check_int(value):
+    # Accept integer-like values (numpy integers, IntEnum) but not bool, which
+    # is an int subclass and not a meaningful thread count.
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise TypeError(f"Expected int, got {type(value)}")
 
 # Register table and device
 cdef ErrorCode tsfile_writer_register_device_py_cpp(TsFileWriter writer, DeviceSchema *schema):
@@ -1008,32 +1165,45 @@ cdef bint tsfile_result_set_is_null_by_name_c(ResultSet result_set, object name)
     cdef const char * c_name = encoded_name
     return tsfile_result_set_is_null_by_name(result_set, c_name)
 
-cdef ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
-                                           int64_t start_time, int64_t end_time):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
+cdef ResultSet query_table_with_filters_c(
+        TsFileReader reader, object table_name, object column_list, bint by_row,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        ExpressionHandle tag_filter, ExpressionHandle field_filter, int batch_size) except NULL:
+    cdef bytes table = table_name.encode('utf-8')
+    # Keep the encoded names alive while the native query borrows their bytes.
+    cdef list names = [name.encode('utf-8') for name in column_list]
+    cdef char** columns = NULL
+    cdef uint32_t i, count
     cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
+    cdef ResultSet result
+    if len(names) > UINT32_MAX:
+        raise OverflowError("Too many table columns")
+    count = len(names)
+    if count:
+        columns = <char**>malloc(sizeof(char*) * count)
+        if columns == NULL:
+            raise MemoryError("Failed to allocate table query columns")
     try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table(reader, table_name_c, columns, column_num, start_time, end_time, &code)
+        for i in range(count):
+            columns[i] = <bytes>names[i]
+        if by_row:
+            result = tsfile_query_table_by_row_with_filters(
+                reader, table, columns, count, offset, limit,
+                tag_filter, field_filter, batch_size, &code)
+        else:
+            result = tsfile_query_table_with_filters(
+                reader, table, columns, count, start_time, end_time, offset,
+                limit, tag_filter, field_filter, batch_size, &code)
         check_error(code)
         return result
     finally:
-        if columns != NULL:
-            for i in range(column_num):
-                free(<void *> columns[i])
-                columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+        free(columns)
+
+cdef ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
+                                           int64_t start_time, int64_t end_time):
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, NULL, NULL, 0)
+
 
 cdef ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object column_list,
                                                    int64_t start_time, int64_t end_time):
@@ -1114,66 +1284,16 @@ cdef ResultSet tsfile_reader_query_table_by_row_c(TsFileReader reader,
                                                    int offset, int limit,
                                                    void* tag_filter,
                                                    int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef ErrorCode code = 0
+    return query_table_with_filters_c(reader, table_name, column_list,
+        True, 0, 0, offset, limit, tag_filter, NULL, batch_size)
 
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for table by-row query columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-
-        result = tsfile_reader_query_table_by_row(reader,
-                                                   table_name_c, columns, column_num,
-                                                   offset, limit, tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
 
 cdef ResultSet tsfile_reader_query_table_batch_c(TsFileReader reader, object table_name, object column_list,
                                                  int64_t start_time, int64_t end_time, void* tag_filter,
                                                  int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_batch(reader, table_name_c, columns,
-                                          column_num, start_time, end_time,
-                                          tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, tag_filter, NULL, batch_size)
+
 
 cdef ResultSet tsfile_reader_query_paths_c(TsFileReader reader, object device_name, object sensor_list,
                                            int64_t start_time,
@@ -1209,31 +1329,9 @@ cdef ResultSet tsfile_reader_query_table_with_tag_filter_c(TsFileReader reader, 
                                                                object column_list, int64_t start_time,
                                                                int64_t end_time, void* tag_filter,
                                                                int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_with_tag_filter(reader, table_name_c, columns, column_num,
-                                                     start_time, end_time, tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                free(<void *> columns[i])
-                columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, tag_filter, NULL, batch_size)
+
 
 cdef object get_table_schema(TsFileReader reader, object table_name):
     cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
@@ -1243,7 +1341,12 @@ cdef object get_table_schema(TsFileReader reader, object table_name):
     code = tsfile_reader_get_table_schema_checked(
         reader, table_name_c, &schema)
     check_error(code)
-    return from_c_table_schema(schema)
+    try:
+        return from_c_table_schema(schema)
+    finally:
+        # Release through the C API so the allocator and the deallocator live
+        # in the same module (see tsfile_free_buffer).
+        free_table_schema(schema)
 
 cdef object get_all_table_schema(TsFileReader reader):
     cdef uint32_t table_num = 0
@@ -1253,11 +1356,16 @@ cdef object get_all_table_schema(TsFileReader reader):
 
     table_schemas = {}
     schemas = tsfile_reader_get_all_table_schemas_with_error(reader, &table_num, &error_code)
-    check_error(error_code)
-    for i in range(table_num):
-        schema_py = from_c_table_schema(schemas[i])
-        table_schemas.update([(schema_py.get_table_name(), schema_py)])
-    free(schemas)
+    try:
+        check_error(error_code)
+        for i in range(table_num):
+            schema_py = from_c_table_schema(schemas[i])
+            table_schemas.update([(schema_py.get_table_name(), schema_py)])
+    finally:
+        # Frees every element's contents and the array itself inside the C
+        # wrapper, including when conversion fails mid-loop. table_num is zero
+        # (and schemas NULL) when the C call reported an error.
+        tsfile_free_table_schema_array(schemas, table_num)
     return table_schemas
 
 cdef object get_all_timeseries_schema(TsFileReader reader):
@@ -1269,11 +1377,13 @@ cdef object get_all_timeseries_schema(TsFileReader reader):
     device_schemas = {}
     error_code = tsfile_reader_get_all_timeseries_schemas_checked(
         reader, &schemas, &device_num)
-    check_error(error_code)
-    for i in range(device_num):
-        schema_py = from_c_device_schema(schemas[i])
-        device_schemas.update([(schema_py.get_device_name(), schema_py)])
-    free(schemas)
+    try:
+        check_error(error_code)
+        for i in range(device_num):
+            schema_py = from_c_device_schema(schemas[i])
+            device_schemas.update([(schema_py.get_device_name(), schema_py)])
+    finally:
+        tsfile_free_device_schema_array(schemas, device_num)
     return device_schemas
 
 cdef object _c_str_to_py_utf8_or_none(char* p):

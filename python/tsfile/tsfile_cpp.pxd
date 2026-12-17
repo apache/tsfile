@@ -18,6 +18,7 @@
 
 #cython: language_level=3
 from libc.stdint cimport uint16_t, uint32_t, int32_t, int64_t, uint64_t, uint8_t
+from libcpp cimport bool as cppbool
 
 ctypedef int32_t ErrorCode
 
@@ -72,6 +73,7 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
         TS_ENCODING_SPRINTZ = 12,
         TS_ENCODING_RLBE = 13,
         TS_ENCODING_CAMEL = 14,
+        TS_ENCODING_ALP = 15,
         TS_ENCODING_INVALID = 255
 
     ctypedef enum CompressionType:
@@ -230,8 +232,15 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
 
     ErrorCode tsfile_set_file_read_backend(int32_t backend)
     TsFileReadBackend tsfile_get_file_read_backend()
+    ErrorCode tsfile_set_parallel_read_enabled(int32_t enabled)
+    int tsfile_get_parallel_read_enabled()
+    ErrorCode tsfile_set_parallel_write_enabled(int32_t enabled)
+    int tsfile_get_parallel_write_enabled()
+    ErrorCode tsfile_set_thread_count(int32_t count)
+    int32_t tsfile_get_thread_count()
 
-    ctypedef void * TagFilterHandle
+    ctypedef void * ExpressionHandle
+    ctypedef ExpressionHandle TagFilterHandle
 
     # reader：new and close
     TsFileReader tsfile_reader_new(const char * pathname, ErrorCode * err_code);
@@ -312,15 +321,27 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
         TsFileReader reader, const TsFilePreparedLocator * locator,
         PreparedSeriesHandle aligned_time_owner, bint trust_index,
         ErrorCode * err_code) nogil
+    PreparedSeriesHandle tsfile_reader_prepare_table_series(
+        TsFileReader reader, const char * table_name, const char * column_name,
+        TagFilterHandle tag_filter, ErrorCode * err_code) nogil
     void tsfile_prepared_series_free(PreparedSeriesHandle prepared)
     ResultSet tsfile_reader_query_prepared(
         TsFileReader reader, PreparedSeriesHandle prepared,
         int64_t start_time, int64_t end_time, int offset, int limit,
         ErrorCode * err_code) nogil
+    ResultSet tsfile_reader_query_prepared_ex(
+        TsFileReader reader, PreparedSeriesHandle prepared,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        uint32_t block_rows, ErrorCode * err_code) nogil
     ResultSet tsfile_reader_query_prepared_multi(
         TsFileReader reader, const PreparedSeriesHandle * prepared,
         uint32_t prepared_count, int64_t start_time, int64_t end_time,
         int offset, int limit, ErrorCode * err_code) nogil
+    ResultSet tsfile_reader_query_prepared_multi_ex(
+        TsFileReader reader, const PreparedSeriesHandle * prepared,
+        uint32_t prepared_count, int64_t start_time, int64_t end_time,
+        int offset, int limit, uint32_t block_rows,
+        ErrorCode * err_code) nogil
 
     ResultSet tsfile_query_table_on_tree(TsFileReader reader,
                          char** columns, uint32_t column_num,
@@ -379,6 +400,13 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
     void tsfile_free_device_id_array(DeviceID * devices,
                                       uint32_t length);
 
+    void free_table_schema(TableSchema schema);
+    void free_device_schema(DeviceSchema schema);
+    void tsfile_free_table_schema_array(TableSchema * schemas,
+                                        uint32_t length);
+    void tsfile_free_device_schema_array(DeviceSchema * schemas,
+                                         uint32_t length);
+
     ErrorCode tsfile_reader_get_timeseries_metadata_all(
         TsFileReader reader, DeviceTimeseriesMetadataMap * out_map);
     ErrorCode tsfile_reader_get_timeseries_metadata_for_devices(
@@ -392,20 +420,60 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
     void tsfile_free_tsfile_properties(TsFileProperty * properties,
                                        uint32_t length);
 
-    # Tag filter types and functions
+    ctypedef enum ExpressionOp:
+        TS_OPERATOR_EQ
+        TS_OPERATOR_NEQ
+        TS_OPERATOR_LT
+        TS_OPERATOR_LTEQ
+        TS_OPERATOR_GT
+        TS_OPERATOR_GTEQ
+        TS_OPERATOR_REGEXP
+        TS_OPERATOR_NOT_REGEXP
+        TS_OPERATOR_IS_NULL
+        TS_OPERATOR_IS_NOT_NULL
 
+    ctypedef union ExpressionValue:
+        cppbool boolean
+        int64_t integer
+        double real
+        const char* string
 
-    ctypedef enum TagFilterOp:
-        TAG_FILTER_EQ = 0,
-        TAG_FILTER_NEQ = 1,
-        TAG_FILTER_LT = 2,
-        TAG_FILTER_LTEQ = 3,
-        TAG_FILTER_GT = 4,
-        TAG_FILTER_GTEQ = 5,
-        TAG_FILTER_REGEXP = 6,
-        TAG_FILTER_NOT_REGEXP = 7,
-        TAG_FILTER_IS_NULL = 8,
-        TAG_FILTER_IS_NOT_NULL = 9,
+    ctypedef struct ExpressionLiteral:
+        TSDataType type
+        ExpressionValue value
+        size_t string_length
+
+    ErrorCode tsfile_expression_create(const char* column, ExpressionOp op,
+                                       const ExpressionLiteral* value, ExpressionHandle* out)
+    ErrorCode tsfile_expression_between(const char* column, const ExpressionLiteral* lower,
+                                        const ExpressionLiteral* upper, cppbool is_not,
+                                        ExpressionHandle* out)
+    ExpressionHandle tsfile_expression_and(ExpressionHandle left, ExpressionHandle right)
+    ExpressionHandle tsfile_expression_or(ExpressionHandle left, ExpressionHandle right)
+    ExpressionHandle tsfile_expression_not(ExpressionHandle child)
+    void tsfile_expression_free(ExpressionHandle expression)
+
+    ResultSet tsfile_query_table_with_filters(
+        TsFileReader reader, const char* table_name, char** columns, uint32_t column_num,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        ExpressionHandle tag_filter, ExpressionHandle field_filter, int batch_size, ErrorCode* err_code)
+    ResultSet tsfile_query_table_by_row_with_filters(
+        TsFileReader reader, const char* table_name, char** columns, uint32_t column_num,
+        int offset, int limit, ExpressionHandle tag_filter, ExpressionHandle field_filter,
+        int batch_size, ErrorCode* err_code)
+
+    # Legacy TAG names from the C header.
+    ctypedef ExpressionOp TagFilterOp
+    const TagFilterOp TAG_FILTER_EQ
+    const TagFilterOp TAG_FILTER_NEQ
+    const TagFilterOp TAG_FILTER_LT
+    const TagFilterOp TAG_FILTER_LTEQ
+    const TagFilterOp TAG_FILTER_GT
+    const TagFilterOp TAG_FILTER_GTEQ
+    const TagFilterOp TAG_FILTER_REGEXP
+    const TagFilterOp TAG_FILTER_NOT_REGEXP
+    const TagFilterOp TAG_FILTER_IS_NULL
+    const TagFilterOp TAG_FILTER_IS_NOT_NULL
 
     TagFilterHandle tsfile_tag_filter_create(TsFileReader reader,
                                              const char* table_name,
@@ -454,9 +522,11 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
     float tsfile_result_set_get_value_by_index_float(ResultSet result_set, uint32_t column_index);
     double tsfile_result_set_get_value_by_index_double(ResultSet result_set, uint32_t column_index);
     char * tsfile_result_set_get_value_by_index_string(ResultSet result_set, uint32_t column_index);
+    ErrorCode tsfile_result_set_get_value_by_index_binary(ResultSet result_set, uint32_t column_index, uint8_t ** out_value, uint32_t * out_length);
 
     ResultSetMetaData tsfile_result_set_get_metadata(ResultSet result_set);
     void free_result_set_meta_data(ResultSetMetaData result_set_meta_data);
+    void tsfile_free_buffer(void * buffer);
 
     # Arrow structures
     ctypedef struct ArrowSchema:
@@ -509,7 +579,7 @@ cdef extern from "common/config/config.h" namespace "common":
         uint8_t time_compress_type_
         int32_t chunk_group_size_threshold_
         int32_t record_count_for_next_mem_check_
-        bint encrypt_flag_
+        cppbool encrypt_flag_
         uint8_t boolean_encoding_type_;
         uint8_t int32_encoding_type_;
         uint8_t int64_encoding_type_;
@@ -517,6 +587,14 @@ cdef extern from "common/config/config.h" namespace "common":
         uint8_t double_encoding_type_;
         uint8_t string_encoding_type_;
         uint8_t default_compression_type_;
+        cppbool allow_non_decreasing_timestamps_;
+        cppbool parallel_read_enabled_;
+        cppbool parallel_write_enabled_;
+        int32_t thread_count_;
+        cppbool read_cache_enabled_;
+        uint32_t read_cache_block_size_;
+        uint32_t read_cache_capacity_;
+        uint32_t read_cache_max_readahead_blocks_;
 
 cdef extern from "common/global.h" namespace "common":
     ConfigValue g_config_value_
@@ -525,3 +603,4 @@ cdef extern from "common/global.h" namespace "common":
     int set_global_time_data_type(uint8_t data_type);
     int set_global_time_encoding(uint8_t encoding);
     int set_global_time_compression(uint8_t compression);
+    void set_allow_non_decreasing_timestamps(bint enabled);

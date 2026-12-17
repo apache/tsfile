@@ -23,17 +23,14 @@
 #include <cstdint>
 
 namespace storage {
-namespace ts2diff_java_detail {
+namespace float_page_detail {
 
-// FLOAT/DOUBLE TS_2DIFF page markers, shared by the encoder and the decoder
-// so a single definition describes the wire format.  See
-// cpp/docs/ts2diff-float-double-wire-format.md.
-constexpr uint32_t FLAG_ORIGINAL_VALUE_OVERFLOW =
-    2147483646u;  // Integer.MAX_VALUE - 1
-constexpr uint32_t FLAG_SCALED_VALUE_OVERFLOW =
-    2147483647u;  // Integer.MAX_VALUE
+// FLOAT/DOUBLE page markers shared by TS_2DIFF and RLE encoders and decoders.
+// See cpp/docs/ts2diff-float-double-wire-format.md.
+constexpr uint32_t FLAG_ORIGINAL_VALUE_OVERFLOW = 2147483646u;  // INT32_MAX - 1
+constexpr uint32_t FLAG_SCALED_VALUE_OVERFLOW = 2147483647u;    // INT32_MAX
 
-}  // namespace ts2diff_java_detail
+}  // namespace float_page_detail
 }  // namespace storage
 
 #endif  // ENCODING_TS2DIFF_WIRE_FORMAT_H

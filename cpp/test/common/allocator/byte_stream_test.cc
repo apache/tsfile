@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -81,6 +81,41 @@ TEST_F(ByteStreamTest, VarStringPreservesEmbeddedNulls) {
         ASSERT_EQ(actual, expected);
     }
     ASSERT_EQ(byte_stream_->remaining_size(), 0);
+}
+
+TEST_F(ByteStreamTest, VarStringRejectsNegativeLength) {
+    // Var-int lengths are zigzag-encoded, so a crafted stream can decode to
+    // any negative value. -1 (zigzag 1) used to write tmp_buf[-1]; every
+    // negative length must be rejected before it reaches mem_alloc / indexing.
+    for (uint8_t encoded : {1, 3, 5}) {
+        byte_stream_->reset();
+        write_to_stream(&encoded, 1);
+        std::string str = "unchanged";
+        EXPECT_EQ(SerializationUtil::read_var_str(str, *byte_stream_),
+                  E_TSFILE_CORRUPTED);
+        EXPECT_EQ(str, "unchanged");
+    }
+}
+
+TEST_F(ByteStreamTest, VarStringRejectsLengthBeyondStream) {
+    ASSERT_EQ(SerializationUtil::write_var_int(100, *byte_stream_), E_OK);
+    write_to_stream(reinterpret_cast<const uint8_t*>("ab"), 2);
+    std::string str;
+    // E_PARTIAL_READ keeps the chunk/page-header retry path working.
+    EXPECT_EQ(SerializationUtil::read_var_str(str, *byte_stream_),
+              E_PARTIAL_READ);
+}
+
+TEST_F(ByteStreamTest, FixedStringRejectsNegativeLength) {
+    ASSERT_EQ(SerializationUtil::write_i32(-1, *byte_stream_), E_OK);
+    std::string str = "unchanged";
+    EXPECT_EQ(SerializationUtil::read_str(str, *byte_stream_),
+              E_TSFILE_CORRUPTED);
+    EXPECT_EQ(str, "unchanged");
+
+    byte_stream_->reset();
+    ASSERT_EQ(SerializationUtil::write_i32(100, *byte_stream_), E_OK);
+    EXPECT_EQ(SerializationUtil::read_str(str, *byte_stream_), E_PARTIAL_READ);
 }
 
 TEST_F(ByteStreamTest, WriteReadTest) {
@@ -268,6 +303,11 @@ TEST_F(SerializationUtilTest, WriteReadUI8) {
     EXPECT_EQ(SerializationUtil::read_ui8(value_read, *byte_stream_),
               common::E_OK);
     EXPECT_EQ(value_to_write, value_read);
+
+    value_read = 0xa5;
+    EXPECT_EQ(SerializationUtil::read_ui8(value_read, *byte_stream_),
+              common::E_PARTIAL_READ);
+    EXPECT_EQ(0xa5, value_read);
 }
 
 TEST_F(SerializationUtilTest, WriteReadUI16) {
@@ -432,6 +472,55 @@ TEST(OptionalAtomicStorageTest, BackingStorageIsRealAtomic) {
     EXPECT_EQ(oa.load(), 50u);
     EXPECT_EQ(oa.atomic_faa(1), 50u);
     EXPECT_EQ(oa.load(), 51u);
+}
+
+// The write path drains a ByteStream page by page via Consumer::get_next_buf().
+// Its exact-multiple branch (a stream whose total size is a multiple of the
+// page size) decides whether the last page is full, and had no coverage; a
+// regression there would silently truncate or over-read the final page.
+TEST(ByteStreamConsumerTest, DrainsExactPageMultiplesAndPartialTails) {
+    constexpr uint32_t kPageSize = 1024;
+    struct Case {
+        uint32_t total;
+        std::vector<uint32_t> expected_lens;
+    };
+    const std::vector<Case> cases = {
+        {0, {}},
+        {1, {1}},
+        {kPageSize - 1, {kPageSize - 1}},
+        {kPageSize, {kPageSize}},
+        {kPageSize + 1, {kPageSize, 1}},
+        {2 * kPageSize, {kPageSize, kPageSize}},
+        {3 * kPageSize, {kPageSize, kPageSize, kPageSize}},
+        {3 * kPageSize + 17, {kPageSize, kPageSize, kPageSize, 17}},
+    };
+
+    for (const auto& test_case : cases) {
+        SCOPED_TRACE(::testing::Message() << "total=" << test_case.total);
+        ByteStream stream(kPageSize, MOD_DEFAULT,
+                          /*enable_atomic=*/true);
+        std::vector<uint8_t> payload(test_case.total);
+        for (uint32_t i = 0; i < test_case.total; i++) {
+            payload[i] = static_cast<uint8_t>((i * 13 + 5) & 0xff);
+        }
+        if (test_case.total > 0) {
+            ASSERT_EQ(stream.write_buf(payload.data(), test_case.total), E_OK);
+        }
+
+        ByteStream::Consumer consumer(stream);
+        std::vector<uint32_t> lens;
+        std::vector<uint8_t> drained;
+        while (true) {
+            ByteStream::Buffer buf = consumer.get_next_buf(stream);
+            if (buf.buf_ == nullptr) {
+                break;
+            }
+            lens.push_back(buf.len_);
+            drained.insert(drained.end(), buf.buf_, buf.buf_ + buf.len_);
+        }
+        EXPECT_EQ(lens, test_case.expected_lens);
+        EXPECT_EQ(drained, payload);
+    }
 }
 
 }  // namespace common

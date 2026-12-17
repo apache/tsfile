@@ -17,6 +17,8 @@
 #
 
 import os
+import subprocess
+import sys
 from datetime import date
 
 import numpy as np
@@ -135,6 +137,64 @@ def test_row_record_write_and_read():
     finally:
         if os.path.exists("record_write_and_read.tsfile"):
             os.remove("record_write_and_read.tsfile")
+
+
+def test_alp_encoding_round_trip():
+    assert TSEncoding.ALP == 15
+
+    file_path = "alp_encoding_round_trip.tsfile"
+    try:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+        writer = TsFileWriter(file_path)
+        writer.register_timeseries(
+            "root.alp",
+            TimeseriesSchema(
+                "f", TSDataType.FLOAT, TSEncoding.ALP, Compressor.UNCOMPRESSED
+            ),
+        )
+        writer.register_timeseries(
+            "root.alp",
+            TimeseriesSchema(
+                "d", TSDataType.DOUBLE, TSEncoding.ALP, Compressor.UNCOMPRESSED
+            ),
+        )
+
+        row_count = 32
+        for i in range(row_count):
+            writer.write_row_record(
+                RowRecord(
+                    "root.alp",
+                    i,
+                    [
+                        Field("f", i * 0.1, TSDataType.FLOAT),
+                        Field("d", i * 0.1, TSDataType.DOUBLE),
+                    ],
+                )
+            )
+        writer.close()
+
+        reader = TsFileReader(file_path)
+        result = reader.query_timeseries("root.alp", ["f", "d"], 0, 100)
+        values = []
+        while result.next():
+            values.append(
+                (
+                    result.get_value_by_index(2),
+                    result.get_value_by_index(3),
+                )
+            )
+        result.close()
+        reader.close()
+
+        assert len(values) == row_count
+        for i, (f, d) in enumerate(values):
+            assert f == pytest.approx(i * 0.1, abs=1e-6)
+            assert d == pytest.approx(i * 0.1, abs=1e-12)
+    finally:
+        if os.path.exists(file_path):
+            os.remove(file_path)
 
 
 def test_tree_query_to_dataframe_variants():
@@ -412,6 +472,51 @@ def test_tablet_write_and_read():
             os.remove("tablet_write_and_read.tsfile")
 
 
+def test_tablet_remove_and_add_column_round_trip(tmp_path):
+    path = str(tmp_path / "changed_columns.tsfile")
+    table = TableSchema(
+        "readings",
+        [ColumnSchema("b", TSDataType.INT32), ColumnSchema("c", TSDataType.INT32)],
+    )
+    tablet = Tablet(["a", "b"], [TSDataType.INT32, TSDataType.INT32], 1)
+    tablet.add_timestamp(0, 1)
+    tablet.add_value_by_name("a", 0, 11)
+    tablet.add_value_by_name("b", 0, 22)
+    tablet.remove_column("a")
+    tablet.add_column("c", TSDataType.INT32)
+
+    with TsFileTableWriter(path, table) as writer:
+        writer.write_table(tablet)
+
+    with TsFileReader(path) as reader:
+        with reader.query_table("readings", ["b", "c"], 1, 1) as result:
+            assert result.next()
+            assert result.get_value_by_name("b") == 22
+            assert result.is_null_by_name("c")
+            assert not result.next()
+
+
+def test_tablet_added_mixed_case_column_round_trip(tmp_path):
+    path = str(tmp_path / "mixed_case_column.tsfile")
+    dtype = TSDataType.INT32
+    table = TableSchema(
+        "readings", [ColumnSchema("base", dtype), ColumnSchema("value", dtype)]
+    )
+    tablet = Tablet(["base"], [dtype], 1)
+    tablet.add_column("VaLuE", dtype)
+    tablet.add_timestamp(0, 1)
+    tablet.add_value_by_index(0, 0, 11)
+    tablet.add_value_by_index(1, 0, 42)
+
+    with TsFileTableWriter(path, table) as writer:
+        writer.write_table(tablet)
+    with TsFileReader(path) as reader:
+        with reader.query_table("readings", ["base", "value"], 1, 1) as result:
+            assert result.next()
+            assert result.get_value_by_name("base") == 11
+            assert result.get_value_by_name("value") == 42
+
+
 def test_table_writer_and_reader():
     table = TableSchema(
         "test_table",
@@ -669,6 +774,132 @@ def test_file_read_backend_configuration_and_query_equivalence():
             os.remove(file_name)
 
 
+def test_parallel_switches_and_thread_count():
+    from tsfile import (
+        InvalidArgumentError,
+        get_parallel_read_enabled,
+        get_parallel_write_enabled,
+        get_thread_count,
+        get_tsfile_config,
+        set_parallel_read_enabled,
+        set_parallel_write_enabled,
+        set_thread_count,
+        set_tsfile_config,
+    )
+
+    original_read = get_parallel_read_enabled()
+    original_write = get_parallel_write_enabled()
+    original_threads = get_thread_count()
+
+    file_name = "parallel_switches_python_test.tsfile"
+    table = TableSchema(
+        "parallel_table",
+        [
+            ColumnSchema("device", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("value", TSDataType.INT64, ColumnCategory.FIELD),
+        ],
+    )
+    devices = 4
+    rows_per_device = 500
+
+    def read_rows():
+        rows = []
+        with TsFileReader(file_name) as reader:
+            with reader.query_table(
+                "parallel_table", ["device", "value"], 0, rows_per_device - 1
+            ) as result:
+                while result.next():
+                    rows.append(
+                        (
+                            result.get_value_by_name(TIME_COLUMN),
+                            result.get_value_by_name("device"),
+                            result.get_value_by_name("value"),
+                        )
+                    )
+        return rows
+
+    try:
+        for invalid in (0, -1, 65, 2**40):
+            with pytest.raises(InvalidArgumentError):
+                set_thread_count(invalid)
+        set_thread_count(4)
+        assert get_thread_count() == 4
+
+        # The switches are readable and also reachable through the config dict.
+        set_parallel_read_enabled(False)
+        assert get_parallel_read_enabled() is False
+        assert get_tsfile_config()["parallel_read_enabled_"] is False
+        set_tsfile_config({"parallel_read_enabled_": True})
+        assert get_parallel_read_enabled() is True
+        with pytest.raises(TypeError):
+            set_tsfile_config({"thread_count_": True})
+
+        expected = [
+            (row, f"device{device}", row * 3)
+            for device in range(devices)
+            for row in range(rows_per_device)
+        ]
+        for write_parallel in (False, True):
+            set_parallel_write_enabled(write_parallel)
+            if os.path.exists(file_name):
+                os.remove(file_name)
+            with TsFileTableWriter(file_name, table) as writer:
+                tablet = Tablet(
+                    ["device", "value"],
+                    [TSDataType.STRING, TSDataType.INT64],
+                    devices * rows_per_device,
+                )
+                index = 0
+                for device in range(devices):
+                    for row in range(rows_per_device):
+                        tablet.add_timestamp(index, row)
+                        tablet.add_value_by_name("device", index, f"device{device}")
+                        tablet.add_value_by_name("value", index, row * 3)
+                        index += 1
+                writer.write_table(tablet)
+
+            set_parallel_read_enabled(False)
+            serial_rows = read_rows()
+            set_parallel_read_enabled(True)
+            parallel_rows = read_rows()
+            assert parallel_rows == serial_rows
+            assert serial_rows == expected
+    finally:
+        set_parallel_read_enabled(original_read)
+        set_parallel_write_enabled(original_write)
+        set_thread_count(original_threads)
+        if os.path.exists(file_name):
+            os.remove(file_name)
+
+
+def test_parallel_toggles_apply_before_first_use():
+    # Lazy initialization used to assign both switches to true, undoing any
+    # setting made before the first reader/writer existed.  A fresh process is
+    # the only way to exercise that ordering from Python.
+    script = """
+import tsfile
+tsfile.set_parallel_read_enabled(False)
+tsfile.set_parallel_write_enabled(False)
+tsfile.set_thread_count(3)
+try:
+    tsfile.TsFileReader("missing_before_init.tsfile")
+except Exception:
+    pass
+print(
+    tsfile.get_parallel_read_enabled(),
+    tsfile.get_parallel_write_enabled(),
+    tsfile.get_thread_count(),
+)
+"""
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    assert out == ["False", "False", "3"]
+
+
 def test_tsfile_to_df():
     table = TableSchema(
         "test_table",
@@ -923,3 +1154,98 @@ def test_tree_all_datatype_query_to_dataframe_variants():
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     pytest.main(["test_write_and_read.py::test_row_record_write_and_read", "-s", "-v"])
+
+
+def test_read_cache_config_keys():
+    from tsfile import get_tsfile_config, set_tsfile_config
+
+    original = get_tsfile_config()
+    cache_keys = (
+        "read_cache_enabled_",
+        "read_cache_block_size_",
+        "read_cache_capacity_",
+        "read_cache_max_readahead_blocks_",
+    )
+    assert set(cache_keys) <= set(original)
+    try:
+        set_tsfile_config(
+            {
+                "read_cache_enabled_": False,
+                "read_cache_block_size_": 1 << 20,
+                "read_cache_capacity_": 64 * 1024 * 1024,
+                "read_cache_max_readahead_blocks_": 4,
+            }
+        )
+        config = get_tsfile_config()
+        assert config["read_cache_enabled_"] is False
+        assert config["read_cache_block_size_"] == 1 << 20
+        assert config["read_cache_capacity_"] == 64 * 1024 * 1024
+        assert config["read_cache_max_readahead_blocks_"] == 4
+        with pytest.raises(TypeError):
+            set_tsfile_config({"read_cache_enabled_": 1})
+        with pytest.raises(TypeError):
+            set_tsfile_config({"read_cache_block_size_": -1})
+        with pytest.raises(TypeError):
+            set_tsfile_config({"read_cache_capacity_": 1 << 40})
+    finally:
+        set_tsfile_config({key: original[key] for key in cache_keys})
+
+
+def test_float_nan_inf_write_and_read():
+    import struct
+
+    file_path = "float_nan_inf_write_and_read.tsfile"
+    specials = [float("nan"), float("inf"), float("-inf")]
+    expected_bits = [0x7FC00000, 0x7F800000, 0xFF800000]
+
+    def f32_bits(value):
+        return struct.unpack("<I", struct.pack("<f", float(value)))[0]
+
+    try:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+        writer = TsFileWriter(file_path)
+        writer.register_timeseries(
+            "root.float_special",
+            TimeseriesSchema(
+                "f_alp", TSDataType.FLOAT, TSEncoding.ALP, Compressor.UNCOMPRESSED
+            ),
+        )
+        writer.register_timeseries(
+            "root.float_special",
+            TimeseriesSchema("f_plain", TSDataType.FLOAT, TSEncoding.PLAIN),
+        )
+
+        for i, value in enumerate(specials):
+            writer.write_row_record(
+                RowRecord(
+                    "root.float_special",
+                    i,
+                    [
+                        Field("f_alp", value, TSDataType.FLOAT),
+                        Field("f_plain", value, TSDataType.FLOAT),
+                    ],
+                )
+            )
+        writer.close()
+
+        reader = TsFileReader(file_path)
+        result = reader.query_timeseries(
+            "root.float_special", ["f_alp", "f_plain"], 0, 10
+        )
+        read_back = []
+        while result.next():
+            read_back.append(
+                (result.get_value_by_index(2), result.get_value_by_index(3))
+            )
+        result.close()
+        reader.close()
+
+        assert len(read_back) == len(specials)
+        for i, (alp, plain) in enumerate(read_back):
+            assert f32_bits(alp) == expected_bits[i]
+            assert f32_bits(plain) == expected_bits[i]
+    finally:
+        if os.path.exists(file_path):
+            os.remove(file_path)

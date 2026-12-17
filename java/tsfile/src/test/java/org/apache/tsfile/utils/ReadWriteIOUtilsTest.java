@@ -19,19 +19,24 @@
 package org.apache.tsfile.utils;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.read.reader.TsFileInput;
 
 import org.junit.Assert;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -44,6 +49,113 @@ import static org.junit.Assert.fail;
 public class ReadWriteIOUtilsTest {
 
   protected static final int DEFAULT_BUFFER_SIZE = 4096;
+
+  @Test
+  public void testDataOutputStreamWritesMatchOutputStreamFormat() throws IOException {
+    ByteArrayOutputStream reference = new ByteArrayOutputStream();
+    ByteArrayOutputStream actual = new ByteArrayOutputStream();
+    try (DataOutputStream stream = new DataOutputStream(actual)) {
+      for (byte value : new byte[] {Byte.MIN_VALUE, -1, 0, Byte.MAX_VALUE}) {
+        ReadWriteIOUtils.write(value, reference);
+        Assert.assertEquals(Byte.BYTES, ReadWriteIOUtils.write(value, stream));
+      }
+      for (short value : new short[] {Short.MIN_VALUE, -1, 0, Short.MAX_VALUE}) {
+        ReadWriteIOUtils.write(value, reference);
+        Assert.assertEquals(Short.BYTES, ReadWriteIOUtils.write(value, stream));
+      }
+      for (int value : new int[] {Integer.MIN_VALUE, -1, 0, Integer.MAX_VALUE}) {
+        ReadWriteIOUtils.write(value, reference);
+        Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.write(value, stream));
+      }
+      for (long value : new long[] {Long.MIN_VALUE, -1, 0, Long.MAX_VALUE}) {
+        ReadWriteIOUtils.write(value, reference);
+        Assert.assertEquals(Long.BYTES, ReadWriteIOUtils.write(value, stream));
+      }
+      for (float value :
+          new float[] {
+            -0.0f,
+            0.0f,
+            Float.MIN_VALUE,
+            Float.MAX_VALUE,
+            Float.NEGATIVE_INFINITY,
+            Float.POSITIVE_INFINITY,
+            Float.intBitsToFloat(0x7fa12345)
+          }) {
+        ReadWriteIOUtils.write(value, reference);
+        Assert.assertEquals(Float.BYTES, ReadWriteIOUtils.write(value, stream));
+      }
+      for (double value :
+          new double[] {
+            -0.0,
+            0.0,
+            Double.MIN_VALUE,
+            Double.MAX_VALUE,
+            Double.NEGATIVE_INFINITY,
+            Double.POSITIVE_INFINITY,
+            Double.longBitsToDouble(0x7ff123456789abcdL)
+          }) {
+        ReadWriteIOUtils.write(value, reference);
+        Assert.assertEquals(Double.BYTES, ReadWriteIOUtils.write(value, stream));
+      }
+      for (Binary value : new Binary[] {Binary.EMPTY_VALUE, new Binary(new byte[] {0, -1, 1, 0})}) {
+        ReadWriteIOUtils.write(value, reference);
+        Assert.assertEquals(
+            Integer.BYTES + value.getLength(), ReadWriteIOUtils.write(value, stream));
+      }
+      Assert.assertEquals(reference.size(), stream.size());
+    }
+    Assert.assertArrayEquals(reference.toByteArray(), actual.toByteArray());
+  }
+
+  @Test
+  public void testOutputStreamOverloadsUseDataOutputStreamFastPath() throws IOException {
+    ByteArrayOutputStream reference = new ByteArrayOutputStream();
+    writeOutputStreamValues(reference);
+
+    ByteArrayOutputStream actual = new ByteArrayOutputStream();
+    OutputStream outputStream = new DataOutputStream(actual);
+    writeOutputStreamValues(outputStream);
+
+    Assert.assertArrayEquals(reference.toByteArray(), actual.toByteArray());
+  }
+
+  @Test
+  public void testOutputStreamOverloadsPreserveDataOutputStreamSubclassBehavior()
+      throws IOException {
+    ByteArrayOutputStream reference = new ByteArrayOutputStream();
+    writeOutputStreamValues(reference);
+
+    ByteArrayOutputStream actual = new ByteArrayOutputStream();
+    CountingDataOutputStream dataOutputStream = new CountingDataOutputStream(actual);
+    writeOutputStreamValues(dataOutputStream);
+
+    Assert.assertEquals(9, dataOutputStream.byteArrayWriteCount);
+    Assert.assertArrayEquals(reference.toByteArray(), actual.toByteArray());
+  }
+
+  private static void writeOutputStreamValues(OutputStream outputStream) throws IOException {
+    ReadWriteIOUtils.write((short) 0x1234, outputStream);
+    ReadWriteIOUtils.write(0x12345678, outputStream);
+    ReadWriteIOUtils.write(0x123456789ABCDEFL, outputStream);
+    ReadWriteIOUtils.write(Float.intBitsToFloat(0x7fa12345), outputStream);
+    ReadWriteIOUtils.write(Double.longBitsToDouble(0x7ff123456789abcdL), outputStream);
+    ReadWriteIOUtils.write(new Binary(new byte[] {0, -1, 1, 0}), outputStream);
+    ReadWriteIOUtils.write(String.valueOf(42), outputStream);
+  }
+
+  private static final class CountingDataOutputStream extends DataOutputStream {
+    private int byteArrayWriteCount;
+
+    private CountingDataOutputStream(OutputStream outputStream) {
+      super(outputStream);
+    }
+
+    @Override
+    public void write(byte[] bytes) throws IOException {
+      byteArrayWriteCount++;
+      super.write(bytes);
+    }
+  }
 
   @Test
   public void testReadLongFromFragmentedStream() throws IOException {
@@ -71,6 +183,363 @@ public class ReadWriteIOUtilsTest {
     for (int length = 0; length < Long.BYTES; length++) {
       InputStream input = new ByteArrayInputStream(new byte[length]);
       Assert.assertThrows(EOFException.class, () -> ReadWriteIOUtils.readLong(input));
+    }
+  }
+
+  @Test
+  public void testFixedWidthReadersFromFragmentedStream() throws IOException {
+    byte[] shortBytes = ByteBuffer.allocate(Short.BYTES).putShort((short) 0x1234).array();
+    Assert.assertEquals(
+        (short) 0x1234, ReadWriteIOUtils.readShort(new FragmentedInputStream(shortBytes, 2)));
+
+    byte[] intBytes = ByteBuffer.allocate(Integer.BYTES).putInt(0x12345678).array();
+    Assert.assertEquals(
+        0x12345678, ReadWriteIOUtils.readInt(new FragmentedInputStream(intBytes, 3)));
+
+    byte[] floatBytes = ByteBuffer.allocate(Float.BYTES).putFloat(1.25F).array();
+    Assert.assertEquals(
+        1.25F, ReadWriteIOUtils.readFloat(new FragmentedInputStream(floatBytes, 3)), 0.0F);
+
+    byte[] doubleBytes = ByteBuffer.allocate(Double.BYTES).putDouble(1.25D).array();
+    Assert.assertEquals(
+        1.25D, ReadWriteIOUtils.readDouble(new FragmentedInputStream(doubleBytes, 3)), 0.0D);
+  }
+
+  @Test
+  public void testFixedWidthReadersFromDataInputStream() throws IOException {
+    ByteBuffer encoded =
+        ByteBuffer.allocate(Short.BYTES + Integer.BYTES + Long.BYTES + Float.BYTES + Double.BYTES);
+    encoded.putShort((short) 0x1234);
+    encoded.putInt(0x12345678);
+    encoded.putLong(0x123456789ABCDEFL);
+    encoded.putFloat(1.25F);
+    encoded.putDouble(-2.5D);
+    BulkReadTrackingInputStream underlying = new BulkReadTrackingInputStream(encoded.array());
+    InputStream input = new DataInputStream(underlying);
+
+    Assert.assertEquals((short) 0x1234, ReadWriteIOUtils.readShort(input));
+    Assert.assertEquals(0x12345678, ReadWriteIOUtils.readInt(input));
+    Assert.assertEquals(0x123456789ABCDEFL, ReadWriteIOUtils.readLong(input));
+    Assert.assertEquals(1.25F, ReadWriteIOUtils.readFloat(input), 0.0F);
+    Assert.assertEquals(-2.5D, ReadWriteIOUtils.readDouble(input), 0.0D);
+    Assert.assertTrue(underlying.bulkReadCount > 0);
+    Assert.assertEquals(0, underlying.singleByteReadCount);
+    Assert.assertEquals(-1, input.read());
+  }
+
+  @Test
+  public void testFixedWidthDataInputStreamReaderHandlesShortAndZeroReads() throws IOException {
+    int expectedInt = 0x12345678;
+    InputStream intInput =
+        new DataInputStream(
+            new FragmentedInputStream(
+                ByteBuffer.allocate(Integer.BYTES).putInt(expectedInt).array(), 2));
+    Assert.assertEquals(expectedInt, ReadWriteIOUtils.readInt(intInput));
+    Assert.assertEquals(-1, intInput.read());
+
+    long expectedLong = 0x123456789ABCDEFL;
+    InputStream longInput =
+        new DataInputStream(
+            new FragmentedInputStream(
+                ByteBuffer.allocate(Long.BYTES).putLong(expectedLong).array(), 3));
+    Assert.assertEquals(expectedLong, BytesUtils.readLong(longInput));
+    Assert.assertEquals(-1, longInput.read());
+  }
+
+  @Test
+  public void testFixedWidthDataInputStreamReaderSupportsReentrancy() throws IOException {
+    long expected = 0x123456789ABCDEFL;
+    ReentrantInputStream underlying =
+        new ReentrantInputStream(ByteBuffer.allocate(Long.BYTES).putLong(expected).array());
+
+    Assert.assertEquals(expected, ReadWriteIOUtils.readLong(new DataInputStream(underlying)));
+    Assert.assertEquals(0x76543210, underlying.nestedInt);
+  }
+
+  @Test
+  public void testDataInputStreamTruncationMatchesInputStreamBehavior() {
+    assertDataInputStreamTruncationMatches(input -> ReadWriteIOUtils.readShort(input), Short.BYTES);
+    assertDataInputStreamTruncationMatches(input -> ReadWriteIOUtils.readInt(input), Integer.BYTES);
+    assertDataInputStreamTruncationMatches(input -> ReadWriteIOUtils.readFloat(input), Float.BYTES);
+    assertDataInputStreamTruncationMatches(
+        input -> ReadWriteIOUtils.readDouble(input), Double.BYTES);
+    assertDataInputStreamTruncationMatches(input -> ReadWriteIOUtils.readLong(input), Long.BYTES);
+  }
+
+  @Test
+  public void testDataInputStreamSubclassSingleByteReadsArePreserved() throws IOException {
+    int expected = 0x12345678;
+    SingleByteReadTrackingDataInputStream input =
+        new SingleByteReadTrackingDataInputStream(
+            new FragmentedInputStream(
+                ByteBuffer.allocate(Integer.BYTES).putInt(expected).array(), Integer.BYTES));
+
+    Assert.assertEquals(expected, ReadWriteIOUtils.readInt(input));
+    Assert.assertTrue(input.singleByteReadCount > 0);
+    Assert.assertEquals(-1, input.read());
+  }
+
+  @Test
+  public void testFloatingPointReadersPreserveBigEndianDecoding() {
+    for (ByteOrder order : new ByteOrder[] {ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN}) {
+      byte[] floatBytes = ByteBuffer.allocate(Float.BYTES).order(order).putFloat(-123.5F).array();
+      ByteBuffer floatBuffer = ByteBuffer.wrap(floatBytes).order(order);
+      Assert.assertEquals(
+          BytesUtils.bytesToFloat(floatBytes), ReadWriteIOUtils.readFloat(floatBuffer), 0.0F);
+
+      byte[] doubleBytes =
+          ByteBuffer.allocate(Double.BYTES).order(order).putDouble(9876.125D).array();
+      ByteBuffer doubleBuffer = ByteBuffer.wrap(doubleBytes).order(order);
+      Assert.assertEquals(
+          BytesUtils.bytesToDouble(doubleBytes), ReadWriteIOUtils.readDouble(doubleBuffer), 0.0D);
+    }
+  }
+
+  @Test
+  public void testFloatingPointReadersPreserveNaNBitsAndBufferPosition() {
+    int floatNaNBits = 0x7fc12345;
+    byte[] floatBytes = ByteBuffer.allocate(Float.BYTES).putInt(floatNaNBits).array();
+    ByteBuffer floatBuffer = ByteBuffer.wrap(floatBytes);
+    Assert.assertEquals(
+        floatNaNBits, Float.floatToRawIntBits(ReadWriteIOUtils.readFloat(floatBuffer)));
+    Assert.assertEquals(Float.BYTES, floatBuffer.position());
+
+    long doubleNaNBits = 0x7ff8123456789abcL;
+    byte[] doubleBytes = ByteBuffer.allocate(Double.BYTES).putLong(doubleNaNBits).array();
+    ByteBuffer doubleBuffer = ByteBuffer.wrap(doubleBytes);
+    Assert.assertEquals(
+        doubleNaNBits, Double.doubleToRawLongBits(ReadWriteIOUtils.readDouble(doubleBuffer)));
+    Assert.assertEquals(Double.BYTES, doubleBuffer.position());
+
+    ByteBuffer truncatedFloat = ByteBuffer.allocate(Float.BYTES);
+    truncatedFloat.position(1);
+    Assert.assertThrows(
+        BufferUnderflowException.class, () -> ReadWriteIOUtils.readFloat(truncatedFloat));
+    Assert.assertEquals(1, truncatedFloat.position());
+
+    ByteBuffer truncatedDouble = ByteBuffer.allocate(Double.BYTES);
+    truncatedDouble.position(1);
+    Assert.assertThrows(
+        BufferUnderflowException.class, () -> ReadWriteIOUtils.readDouble(truncatedDouble));
+    Assert.assertEquals(1, truncatedDouble.position());
+  }
+
+  @Test
+  public void testStringReadersFromFragmentedStream() throws IOException {
+    String expected = "fragmented-中文-value";
+
+    ByteArrayOutputStream fixedLengthBytes = new ByteArrayOutputStream();
+    ReadWriteIOUtils.write(expected, fixedLengthBytes);
+    Assert.assertEquals(
+        expected,
+        ReadWriteIOUtils.readString(new FragmentedInputStream(fixedLengthBytes.toByteArray(), 2)));
+
+    ByteArrayOutputStream varIntBytes = new ByteArrayOutputStream();
+    ReadWriteIOUtils.writeVar(expected, varIntBytes);
+    Assert.assertEquals(
+        expected,
+        ReadWriteIOUtils.readVarIntString(new FragmentedInputStream(varIntBytes.toByteArray(), 2)));
+  }
+
+  @Test
+  public void testReadBytesFromFragmentedStream() throws IOException {
+    byte[] expected = new byte[] {1, 2, 3, 4};
+    Assert.assertArrayEquals(
+        expected, ReadWriteIOUtils.readBytes(new FragmentedInputStream(expected, 2), 4));
+  }
+
+  @Test
+  public void testReadAsPossibleDoesNotPerformExtraRead() throws IOException {
+    TsFileInput input = Mockito.mock(TsFileInput.class);
+    ByteBuffer buffer = ByteBuffer.allocate(Integer.BYTES);
+    Mockito.when(input.read(buffer, 0L))
+        .thenAnswer(
+            invocation -> {
+              buffer.put(new byte[] {1, 2, 3, 4});
+              return Integer.BYTES;
+            });
+
+    Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.readAsPossible(input, 0L, buffer));
+    Mockito.verify(input, Mockito.times(1)).read(buffer, 0L);
+  }
+
+  @Test
+  public void testReadAsPossibleRetriesZeroAtPosition() throws IOException {
+    TsFileInput input = Mockito.mock(TsFileInput.class);
+    ByteBuffer buffer = ByteBuffer.allocate(Integer.BYTES);
+    Mockito.when(input.read(buffer, 7L))
+        .thenReturn(0)
+        .thenAnswer(
+            invocation -> {
+              buffer.put(new byte[] {1, 2, 3, 4});
+              return Integer.BYTES;
+            });
+
+    Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.readAsPossible(input, 7L, buffer));
+    Mockito.verify(input, Mockito.times(2)).read(buffer, 7L);
+  }
+
+  @Test
+  public void testReadAsPossibleRetriesZeroAtCurrentPosition() throws IOException {
+    TsFileInput input = Mockito.mock(TsFileInput.class);
+    ByteBuffer buffer = ByteBuffer.allocate(Integer.BYTES);
+    Mockito.when(input.read(buffer))
+        .thenReturn(0)
+        .thenAnswer(
+            invocation -> {
+              buffer.put(new byte[] {1, 2, 3, 4});
+              return Integer.BYTES;
+            });
+
+    Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.readAsPossible(input, buffer));
+    Mockito.verify(input, Mockito.times(2)).read(buffer);
+  }
+
+  @Test
+  public void testReadAsPossibleRetriesZeroForLimitedRead() throws IOException {
+    TsFileInput input = Mockito.mock(TsFileInput.class);
+    ByteBuffer buffer = ByteBuffer.allocate(2 * Integer.BYTES);
+    Mockito.when(input.read(buffer, 11L))
+        .thenReturn(0)
+        .thenAnswer(
+            invocation -> {
+              buffer.put(new byte[] {1, 2, 3, 4});
+              return Integer.BYTES;
+            });
+
+    Assert.assertEquals(Integer.BYTES, ReadWriteIOUtils.readAsPossible(input, buffer, 11L, 4));
+    Assert.assertEquals(2 * Integer.BYTES, buffer.limit());
+    Mockito.verify(input, Mockito.times(2)).read(buffer, 11L);
+  }
+
+  @Test
+  public void testFixedWidthReadersRejectEveryTruncatedLength() {
+    for (int length = 0; length < Integer.BYTES; length++) {
+      final byte[] truncated = new byte[length];
+      Assert.assertThrows(
+          IOException.class, () -> ReadWriteIOUtils.readInt(new ByteArrayInputStream(truncated)));
+    }
+    for (int length = 0; length < Short.BYTES; length++) {
+      final byte[] truncated = new byte[length];
+      Assert.assertThrows(
+          IOException.class, () -> ReadWriteIOUtils.readShort(new ByteArrayInputStream(truncated)));
+    }
+    for (int length = 0; length < Float.BYTES; length++) {
+      final byte[] truncated = new byte[length];
+      Assert.assertThrows(
+          IOException.class, () -> ReadWriteIOUtils.readFloat(new ByteArrayInputStream(truncated)));
+    }
+    for (int length = 0; length < Double.BYTES; length++) {
+      final byte[] truncated = new byte[length];
+      Assert.assertThrows(
+          IOException.class,
+          () -> ReadWriteIOUtils.readDouble(new ByteArrayInputStream(truncated)));
+    }
+  }
+
+  @Test
+  public void testSingleByteReadersRejectEof() {
+    InputStream input = new ByteArrayInputStream(new byte[0]);
+    Assert.assertThrows(EOFException.class, () -> ReadWriteIOUtils.readByte(input));
+    Assert.assertThrows(EOFException.class, () -> ReadWriteIOUtils.readBool(input));
+    Assert.assertThrows(EOFException.class, () -> ReadWriteIOUtils.readBoolean(input));
+  }
+
+  private static void assertDataInputStreamTruncationMatches(
+      InputStreamReadOperation readOperation, int width) {
+    for (int length = 0; length < width; length++) {
+      byte[] truncated = new byte[length];
+      IOException expected =
+          Assert.assertThrows(
+              IOException.class, () -> readOperation.read(new ByteArrayInputStream(truncated)));
+      IOException actual =
+          Assert.assertThrows(
+              IOException.class,
+              () -> readOperation.read(new DataInputStream(new ByteArrayInputStream(truncated))));
+      Assert.assertEquals(expected.getClass(), actual.getClass());
+      Assert.assertEquals(expected.getMessage(), actual.getMessage());
+    }
+  }
+
+  private interface InputStreamReadOperation {
+    Object read(InputStream inputStream) throws IOException;
+  }
+
+  private static final class SingleByteReadTrackingDataInputStream extends DataInputStream {
+    private int singleByteReadCount;
+
+    private SingleByteReadTrackingDataInputStream(InputStream inputStream) {
+      super(inputStream);
+    }
+
+    @Override
+    public int read() throws IOException {
+      singleByteReadCount++;
+      return super.read();
+    }
+  }
+
+  private static final class FragmentedInputStream extends ByteArrayInputStream {
+    private final int maxReadLength;
+    private boolean returnZeroOnce = true;
+
+    private FragmentedInputStream(byte[] bytes, int maxReadLength) {
+      super(bytes);
+      this.maxReadLength = maxReadLength;
+    }
+
+    @Override
+    public synchronized int read(byte[] bytes, int offset, int length) {
+      if (returnZeroOnce) {
+        returnZeroOnce = false;
+        return 0;
+      }
+      return super.read(bytes, offset, Math.min(length, maxReadLength));
+    }
+  }
+
+  private static final class BulkReadTrackingInputStream extends ByteArrayInputStream {
+    private int bulkReadCount;
+    private int singleByteReadCount;
+
+    private BulkReadTrackingInputStream(byte[] bytes) {
+      super(bytes);
+    }
+
+    @Override
+    public synchronized int read(byte[] bytes, int offset, int length) {
+      bulkReadCount++;
+      return super.read(bytes, offset, length);
+    }
+
+    @Override
+    public synchronized int read() {
+      singleByteReadCount++;
+      return super.read();
+    }
+  }
+
+  private static final class ReentrantInputStream extends ByteArrayInputStream {
+    private int nestedInt;
+    private boolean reentered;
+
+    private ReentrantInputStream(byte[] bytes) {
+      super(bytes);
+    }
+
+    @Override
+    public synchronized int read(byte[] bytes, int offset, int length) {
+      if (!reentered) {
+        reentered = true;
+        byte[] nestedBytes = ByteBuffer.allocate(Integer.BYTES).putInt(0x76543210).array();
+        try {
+          nestedInt =
+              ReadWriteIOUtils.readInt(new DataInputStream(new ByteArrayInputStream(nestedBytes)));
+        } catch (IOException e) {
+          throw new AssertionError(e);
+        }
+      }
+      return super.read(bytes, offset, length);
     }
   }
 

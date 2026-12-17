@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -18,19 +18,20 @@
  */
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <memory>
 #include <random>
 #include <utility>
 
+#include "../table_query_test_reader.h"
 #include "common/record.h"
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "file/local_random_access_read_file.h"
 #include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
-#include "reader/filter/tag_filter.h"
+#include "reader/expression.h"
 #include "reader/filter/time_operator.h"
-#include "reader/table_query_executor.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
 #include "writer/chunk_writer.h"
@@ -126,9 +127,18 @@ class TsFileTableReaderTest : public ::testing::Test {
                                              static_cast<int64_t>(i));
                             break;
                         case TSDataType::STRING:
-                            tablet.add_value(row_index,
-                                             column_schema->measurement_name_,
-                                             literal_str);
+                            if (device_num > 1 &&
+                                column_schema->measurement_name_ == "id1") {
+                                std::string id_value =
+                                    "device_id_" + std::to_string(i);
+                                tablet.add_value(
+                                    row_index, column_schema->measurement_name_,
+                                    id_value.c_str());
+                            } else {
+                                tablet.add_value(
+                                    row_index, column_schema->measurement_name_,
+                                    literal_str);
+                            }
                             break;
                         default:
                             break;
@@ -157,11 +167,12 @@ class TsFileTableReaderTest : public ::testing::Test {
         ASSERT_EQ(ret, common::E_OK);
 
         ResultSet* tmp_result_set = nullptr;
-        Filter* tag_filter =
-            TagFilterBuilder(table_schema).eq("id0", "device_id");
+        auto tag_filter =
+            Expression::compare("id0", Expression::CompareOp::EQ,
+                                Expression::Literal::string("device_id"));
         ret = reader.query(table_schema->get_table_name(),
                            table_schema->get_measurement_names(), 0, end_time,
-                           tmp_result_set, tag_filter);
+                           tmp_result_set, tag_filter.get(), nullptr);
         auto* table_result_set = (TableResultSet*)tmp_result_set;
         char* literal = new char[std::strlen("device_id") + 1];
         std::strcpy(literal, "device_id");
@@ -178,21 +189,43 @@ class TsFileTableReaderTest : public ::testing::Test {
                                   (row_num / points_per_device) % device_num);
                         break;
                     case TSDataType::STRING:
-                        ASSERT_EQ(table_result_set
-                                      ->get_value<common::String*>(
-                                          column_schema->measurement_name_)
-                                      ->compare(literal_str),
-                                  0);
+                        if (device_num > 1 &&
+                            column_schema->measurement_name_ == "id1") {
+                            std::string expected =
+                                "device_id_" +
+                                std::to_string((row_num / points_per_device) %
+                                               device_num);
+                            ASSERT_EQ(table_result_set
+                                          ->get_value<common::String*>(
+                                              column_schema->measurement_name_)
+                                          ->to_std_string(),
+                                      expected);
+                        } else {
+                            ASSERT_EQ(table_result_set
+                                          ->get_value<common::String*>(
+                                              column_schema->measurement_name_)
+                                          ->compare(literal_str),
+                                      0);
+                        }
                         break;
                     default:
                         break;
                 }
             }
             for (int i = 2; i <= 6; i++) {
-                ASSERT_EQ(
-                    table_result_set->get_value<common::String*>(i)->compare(
-                        literal_str),
-                    0);
+                if (device_num > 1 && i == 3) {
+                    std::string expected =
+                        "device_id_" +
+                        std::to_string((row_num / points_per_device) %
+                                       device_num);
+                    ASSERT_EQ(table_result_set->get_value<common::String*>(i)
+                                  ->to_std_string(),
+                              expected);
+                } else {
+                    ASSERT_EQ(table_result_set->get_value<common::String*>(i)
+                                  ->compare(literal_str),
+                              0);
+                }
             }
             for (int i = 7; i <= 11; i++) {
                 ASSERT_EQ(table_result_set->get_value<int64_t>(i),
@@ -208,7 +241,6 @@ class TsFileTableReaderTest : public ::testing::Test {
         delete[] literal;
         ASSERT_EQ(reader.close(), common::E_OK);
         delete table_schema;
-        delete tag_filter;
     }
 };
 
@@ -310,9 +342,8 @@ TEST_P(TsFileTableReaderTimeFilterTest, QueryContinuesAfterEmptyPageInChunk) {
     ASSERT_EQ(writer.flush(), common::E_OK);
     ASSERT_EQ(writer.close(), common::E_OK);
 
-    LocalRandomAccessReadFile read_file;
-    ASSERT_EQ(read_file.open(file_name_), common::E_OK);
-    TableQueryExecutor executor(&read_file);
+    TableQueryTestReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
     for (int column_count : {1, 2}) {
         std::vector<std::string> columns{"s0"};
         if (column_count == 2) columns.push_back("s1");
@@ -326,10 +357,12 @@ TEST_P(TsFileTableReaderTimeFilterTest, QueryContinuesAfterEmptyPageInChunk) {
             // page is decoded with no matching rows rather than skipped.
             // The second filter also checks exhaustion after two empty pages.
             ResultSet* raw_result = nullptr;
-            ASSERT_EQ(executor.query(table_schema->get_table_name(), columns,
-                                     new TimeIn(selected_times, false), nullptr,
-                                     nullptr, raw_result),
-                      common::E_OK);
+            ASSERT_EQ(
+                reader.query_table(
+                    table_schema->get_table_name(), columns,
+                    std::unique_ptr<Filter>(new TimeIn(selected_times, false)),
+                    0, -1, raw_result, nullptr, nullptr, -1),
+                common::E_OK);
             std::unique_ptr<ResultSet> result(raw_result);
             ASSERT_NE(result, nullptr);
             std::vector<int64_t> actual_times;
@@ -350,6 +383,253 @@ TEST_P(TsFileTableReaderTimeFilterTest, QueryContinuesAfterEmptyPageInChunk) {
             EXPECT_EQ(actual_times, expected_times);
         }
     }
+}
+
+// A query without a time bound is a TimeBetween spanning the full int64
+// range.  The chunk reader recognises it, returns every row of a boundary
+// page without evaluating the predicate row by row, and still applies OFFSET
+// to the filtered, device-ordered row stream.
+TEST_P(TsFileTableReaderTimeFilterTest, UnboundedTimeFilterReturnsAllRows) {
+    std::unique_ptr<TableSchema> table_schema(gen_table_schema(0));
+    TsFileTableWriter writer(&write_file_, table_schema.get());
+    constexpr int kDevices = 2;
+    constexpr int kRowsPerDevice = 10;
+    constexpr int kChunks = 3;
+    for (int chunk = 0; chunk < kChunks; ++chunk) {
+        Tablet tablet(table_schema->get_table_name(),
+                      table_schema->get_measurement_names(),
+                      table_schema->get_data_types(),
+                      table_schema->get_column_categories(),
+                      kDevices * kRowsPerDevice);
+        int index = 0;
+        for (int device = 0; device < kDevices; ++device) {
+            const std::string tag = "d" + std::to_string(device);
+            for (int row = 0; row < kRowsPerDevice; ++row) {
+                const int64_t time = chunk * kRowsPerDevice + row;
+                ASSERT_EQ(tablet.add_timestamp(index, time), common::E_OK);
+                for (int c = 0; c < 5; ++c) {
+                    const std::string name = "id" + std::to_string(c);
+                    ASSERT_EQ(tablet.add_value(index, name, tag.c_str()),
+                              common::E_OK);
+                }
+                for (int c = 0; c < 5; ++c) {
+                    const std::string name = "s" + std::to_string(c);
+                    ASSERT_EQ(tablet.add_value(index, name, int64_t(device)),
+                              common::E_OK);
+                }
+                ++index;
+            }
+        }
+        ASSERT_EQ(writer.write_table(tablet), common::E_OK);
+        // Each flush ends a chunk; with the page limit above every chunk
+        // holds a single page, so the planner's decoded times are reused by
+        // the lazy decode instead of decoding the page twice.
+        ASSERT_EQ(writer.flush(), common::E_OK);
+    }
+    ASSERT_EQ(writer.close(), common::E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+
+    std::vector<std::pair<int64_t, int64_t>> all_rows;
+    for (int device = 0; device < kDevices; ++device) {
+        for (int chunk = 0; chunk < kChunks; ++chunk) {
+            for (int row = 0; row < kRowsPerDevice; ++row) {
+                all_rows.emplace_back(chunk * kRowsPerDevice + row, device);
+            }
+        }
+    }
+
+    // Selecting several value columns uses the aligned multi-value reader,
+    // which is where the page planner and the unbounded shortcut live.
+    const std::vector<std::string> query_columns{"s0", "s1", "s2", "s3", "s4"};
+    auto collect = [&](int64_t start_time, int64_t end_time, int offset,
+                       int limit) {
+        ResultSet* result = nullptr;
+        EXPECT_EQ(reader.query(table_schema->get_table_name(), query_columns,
+                               start_time, end_time, offset, limit, result),
+                  common::E_OK);
+        if (result == nullptr) {
+            ADD_FAILURE() << "query returned no result set";
+            return std::vector<std::pair<int64_t, int64_t>>();
+        }
+        std::vector<std::pair<int64_t, int64_t>> rows;
+        bool has_next = false;
+        int ret = common::E_OK;
+        while ((ret = result->next(has_next)) == common::E_OK && has_next) {
+            const int64_t device = result->get_value<int64_t>("s0");
+            for (const auto& name : query_columns) {
+                EXPECT_EQ(result->get_value<int64_t>(name), device);
+            }
+            rows.emplace_back(result->get_value<int64_t>(1), device);
+        }
+        EXPECT_EQ(ret, common::E_OK);
+        reader.destroy_query_data_set(result);
+        return rows;
+    };
+
+    const int64_t min_time = std::numeric_limits<int64_t>::min();
+    const int64_t max_time = std::numeric_limits<int64_t>::max();
+    EXPECT_EQ(collect(min_time, max_time, 0, -1), all_rows);
+    const std::vector<std::pair<int64_t, int64_t>> offset_window(
+        all_rows.begin() + 7, all_rows.begin() + 15);
+    EXPECT_EQ(collect(min_time, max_time, 7, 8), offset_window);
+
+    std::vector<std::pair<int64_t, int64_t>> in_window;
+    for (const auto& row : all_rows) {
+        if (row.first >= 5 && row.first <= 14) in_window.push_back(row);
+    }
+    EXPECT_EQ(collect(5, 14, 0, -1), in_window);
+    const std::vector<std::pair<int64_t, int64_t>> offset_in_window(
+        in_window.begin() + 3, in_window.begin() + 7);
+    EXPECT_EQ(collect(5, 14, 3, 4), offset_in_window);
+
+    EXPECT_TRUE(collect(1000, 2000, 0, -1).empty());
+
+    ASSERT_EQ(reader.close(), common::E_OK);
+}
+
+// The unbounded shortcut must only fire for a plain TimeBetween; its negation
+// accepts no rows and must stay empty even though the bounds are full-range.
+TEST_P(TsFileTableReaderTimeFilterTest, NotBetweenFullRangeReturnsNoRows) {
+    std::unique_ptr<TableSchema> table_schema(gen_table_schema(0));
+    TsFileTableWriter writer(&write_file_, table_schema.get());
+    auto tablet = gen_tablet(table_schema.get(), 0, 1, 10);
+    ASSERT_EQ(writer.write_table(tablet), common::E_OK);
+    ASSERT_EQ(writer.flush(), common::E_OK);
+    ASSERT_EQ(writer.close(), common::E_OK);
+
+    TableQueryTestReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+
+    const int64_t min_time = std::numeric_limits<int64_t>::min();
+    const int64_t max_time = std::numeric_limits<int64_t>::max();
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query_table(table_schema->get_table_name(),
+                                 std::vector<std::string>{"s0", "s1"},
+                                 std::unique_ptr<Filter>(new TimeBetween(
+                                     min_time, max_time, /*not_between=*/true)),
+                                 0, -1, result, nullptr, nullptr, -1),
+              common::E_OK);
+    ASSERT_NE(nullptr, result);
+    bool has_next = false;
+    int ret = common::E_OK;
+    int rows = 0;
+    while ((ret = result->next(has_next)) == common::E_OK && has_next) {
+        ++rows;
+    }
+    EXPECT_EQ(ret, common::E_OK);
+    EXPECT_EQ(rows, 0);
+    reader.destroy_query_data_set(result);
+}
+
+// Regression for #1038: a page whose rows are all rejected by the time filter
+// must not end the series.  Requesting the never-written measurement "ghost"
+// (and omitting "v" on one device) forces the per-column aligned read path,
+// where a decode that produced no rows used to be reported as
+// E_NO_MORE_DATA, so the rest of the chunk — including the matching final
+// page — was skipped.
+TEST_P(TsFileTableReaderTimeFilterTest,
+       TimeInContinuesAfterFullyFilteredAlignedPage) {
+    g_config_value_.page_writer_max_point_num_ = 5;
+    g_config_value_.tsblock_max_memory_ = 4096;
+
+    std::vector<ColumnSchema> columns;
+    columns.emplace_back("id", STRING, UNCOMPRESSED, PLAIN,
+                         ColumnCategory::TAG);
+    for (const char* name : {"v", "w", "ghost"}) {
+        columns.emplace_back(name, INT64, UNCOMPRESSED, PLAIN,
+                             ColumnCategory::FIELD);
+    }
+    TableSchema table_schema("t", columns);
+    TsFileTableWriter writer(&write_file_, &table_schema);
+    for (int chunk = 0; chunk < 3; ++chunk) {
+        for (int device = 0; device < 3; ++device) {
+            const bool has_v = device != 1;
+            std::vector<std::string> names{"id", "w"};
+            std::vector<TSDataType> types{STRING, INT64};
+            std::vector<ColumnCategory> categories{ColumnCategory::TAG,
+                                                   ColumnCategory::FIELD};
+            if (has_v) {
+                names.emplace_back("v");
+                types.push_back(INT64);
+                categories.push_back(ColumnCategory::FIELD);
+            }
+            Tablet tablet("t", names, types, categories, 7);
+            for (int row = 0; row < 7; ++row) {
+                const int64_t time = chunk * 7 + row;
+                ASSERT_EQ(tablet.add_timestamp(row, time), common::E_OK);
+                const std::string id = "d" + std::to_string(device);
+                ASSERT_EQ(tablet.add_value(row, "id", id.c_str()),
+                          common::E_OK);
+                if (time % 3 != 0) {
+                    ASSERT_EQ(tablet.add_value(row, "w",
+                                               int64_t(device * 1000 + time)),
+                              common::E_OK);
+                }
+                if (has_v && time % 4 != 0) {
+                    ASSERT_EQ(tablet.add_value(row, "v",
+                                               int64_t(device * 100 + time)),
+                              common::E_OK);
+                }
+            }
+            ASSERT_EQ(writer.write_table(tablet), common::E_OK);
+            // Each flush ends a chunk; the third one has no successor chunk.
+            ASSERT_EQ(writer.flush(), common::E_OK);
+        }
+    }
+    ASSERT_EQ(writer.close(), common::E_OK);
+
+    TableQueryTestReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+    const std::vector<std::string> query_columns{"v", "ghost", "w", "v"};
+    auto collect_times = [&](std::unique_ptr<Filter> time_filter,
+                             std::vector<int64_t>& times) {
+        ResultSet* result = nullptr;
+        ASSERT_EQ(reader.query_table("t", query_columns, std::move(time_filter),
+                                     0, -1, result, nullptr, nullptr, -1),
+                  common::E_OK);
+        bool has_next = false;
+        int ret = common::E_OK;
+        while ((ret = result->next(has_next)) == common::E_OK && has_next) {
+            times.push_back(result->get_value<int64_t>(1));
+        }
+        EXPECT_EQ(ret, common::E_OK);
+        reader.destroy_query_data_set(result);
+    };
+
+    const std::vector<std::vector<int64_t>> selected_time_lists{
+        // Fully filtered pages in earlier chunks (with successors) and in the
+        // final chunk followed by the matching page [19, 20].
+        {0, 2, 3, 6, 7, 10, 13, 19, 20},
+        // Only the matching page of the final chunk is selected.
+        {19, 20},
+        // Matching rows in the first chunk only; every later page is empty.
+        {0}};
+    for (const auto& selected_times : selected_time_lists) {
+        SCOPED_TRACE(::testing::Message()
+                     << "parallel=" << GetParam() << ", selected_times="
+                     << ::testing::PrintToString(selected_times));
+        std::vector<int64_t> times;
+        collect_times(
+            std::unique_ptr<Filter>(new TimeIn(selected_times, false)), times);
+        std::vector<int64_t> expected;
+        for (int device = 0; device < 3; ++device) {
+            expected.insert(expected.end(), selected_times.begin(),
+                            selected_times.end());
+        }
+        EXPECT_EQ(times, expected);
+    }
+
+    // All-matching control: every row of every device is returned.
+    std::vector<int64_t> times;
+    collect_times(nullptr, times);
+    EXPECT_EQ(times.size(), 63u);
+
+    // No-matching control: the series is empty and still terminates.
+    times.clear();
+    collect_times(std::unique_ptr<Filter>(new TimeIn({100}, false)), times);
+    EXPECT_TRUE(times.empty());
 }
 
 INSTANTIATE_TEST_SUITE_P(SerialAndParallel, TsFileTableReaderTimeFilterTest,
@@ -1274,10 +1554,11 @@ TEST_F(TsFileTableReaderTest, DirectLookupSingleTagColumn) {
     ASSERT_EQ(reader.open(file_name_), common::E_OK);
 
     ResultSet* tmp_result_set = nullptr;
-    Filter* tag_filter = TagFilterBuilder(table_schema).eq("tag", "dev2");
+    auto tag_filter = Expression::compare("tag", Expression::CompareOp::EQ,
+                                          Expression::Literal::string("dev2"));
     std::vector<std::string> cols = {"tag", "val"};
     int ret = reader.query("single_tag_table", cols, 0, 1000000, tmp_result_set,
-                           tag_filter);
+                           tag_filter.get(), nullptr);
     ASSERT_EQ(ret, common::E_OK);
     auto* table_result_set = (TableResultSet*)tmp_result_set;
 
@@ -1297,7 +1578,6 @@ TEST_F(TsFileTableReaderTest, DirectLookupSingleTagColumn) {
     reader.destroy_query_data_set(table_result_set);
     ASSERT_EQ(reader.close(), common::E_OK);
     delete table_schema;
-    delete tag_filter;
 }
 
 TEST_F(TsFileTableReaderTest, DirectLookupNonExistDevice) {
@@ -1333,10 +1613,12 @@ TEST_F(TsFileTableReaderTest, DirectLookupNonExistDevice) {
     ASSERT_EQ(reader.open(file_name_), common::E_OK);
 
     ResultSet* tmp_result_set = nullptr;
-    Filter* tag_filter = TagFilterBuilder(table_schema).eq("tag", "non_exist");
+    auto tag_filter =
+        Expression::compare("tag", Expression::CompareOp::EQ,
+                            Expression::Literal::string("non_exist"));
     std::vector<std::string> cols = {"tag", "val"};
     int ret = reader.query("single_tag_table", cols, 0, 1000000, tmp_result_set,
-                           tag_filter);
+                           tag_filter.get(), nullptr);
     ASSERT_EQ(ret, common::E_OK);
     auto* table_result_set = (TableResultSet*)tmp_result_set;
 
@@ -1350,7 +1632,6 @@ TEST_F(TsFileTableReaderTest, DirectLookupNonExistDevice) {
     reader.destroy_query_data_set(table_result_set);
     ASSERT_EQ(reader.close(), common::E_OK);
     delete table_schema;
-    delete tag_filter;
 }
 
 TEST_F(TsFileTableReaderTest, MultiTagColumnFilterOnSecondTag) {
@@ -1409,10 +1690,11 @@ TEST_F(TsFileTableReaderTest, MultiTagColumnFilterOnSecondTag) {
     ASSERT_EQ(reader.open(file_name_), common::E_OK);
 
     ResultSet* tmp_result_set = nullptr;
-    Filter* tag_filter = TagFilterBuilder(table_schema).eq("device", "dev_c");
+    auto tag_filter = Expression::compare("device", Expression::CompareOp::EQ,
+                                          Expression::Literal::string("dev_c"));
     std::vector<std::string> cols = {"region", "device", "val"};
     int ret = reader.query("multi_tag_table", cols, 0, 1000000, tmp_result_set,
-                           tag_filter);
+                           tag_filter.get(), nullptr);
     ASSERT_EQ(ret, common::E_OK);
     auto* table_result_set = (TableResultSet*)tmp_result_set;
 
@@ -1426,5 +1708,56 @@ TEST_F(TsFileTableReaderTest, MultiTagColumnFilterOnSecondTag) {
     reader.destroy_query_data_set(table_result_set);
     ASSERT_EQ(reader.close(), common::E_OK);
     delete table_schema;
-    delete tag_filter;
+}
+
+TEST_F(TsFileTableReaderTest,
+       TagEqualityIncludesDevicesWithAndWithoutTrailingTag) {
+    TableSchema schema("t", {{"site", STRING, ColumnCategory::TAG},
+                             {"line", STRING, ColumnCategory::TAG},
+                             {"v", INT64, ColumnCategory::FIELD}});
+    {
+        TsFileTableWriter writer(&write_file_, &schema);
+        Tablet partial("t", {"site", "v"}, {STRING, INT64},
+                       {ColumnCategory::TAG, ColumnCategory::FIELD}, 1);
+        ASSERT_EQ(E_OK, partial.add_timestamp(0, 1));
+        ASSERT_EQ(E_OK, partial.add_value(0, "site", "A"));
+        ASSERT_EQ(E_OK, partial.add_value(0, "v", int64_t(101)));
+        ASSERT_EQ(E_OK, writer.write_table(partial));
+
+        Tablet full("t", schema.get_measurement_names(),
+                    schema.get_data_types(), schema.get_column_categories(), 2);
+        for (int i = 0; i < 2; ++i) {
+            ASSERT_EQ(E_OK, full.add_timestamp(i, i + 2));
+            ASSERT_EQ(E_OK, full.add_value(i, "site", i == 0 ? "A" : "C"));
+            ASSERT_EQ(E_OK, full.add_value(i, "line", "B"));
+            ASSERT_EQ(E_OK, full.add_value(i, "v", int64_t(102 + i)));
+        }
+        ASSERT_EQ(E_OK, writer.write_table(full));
+        ASSERT_EQ(E_OK, writer.close());
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    auto site = Expression::compare("site", Expression::CompareOp::EQ,
+                                    Expression::Literal::string("A"));
+    auto line = Expression::compare("line", Expression::CompareOp::EQ,
+                                    Expression::Literal::string("B"));
+    std::shared_ptr<PreparedSeries> prepared;
+    EXPECT_EQ(E_NOT_SUPPORT,
+              reader.prepare_table_series("t", "v", site.get(), prepared));
+    EXPECT_FALSE(prepared);
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK, reader.queryByRow("t", {"v"}, 0, -1, rows, site.get()));
+    std::vector<int64_t> values;
+    bool more = false;
+    int ret;
+    while ((ret = rows->next(more)) == E_OK && more)
+        values.push_back(rows->get_value<int64_t>(2));
+    EXPECT_EQ(E_OK, ret);
+    EXPECT_EQ((std::vector<int64_t>{101, 102}), values);
+    reader.destroy_query_data_set(rows);
+    auto complete = Expression::and_filter(std::move(site), std::move(line));
+    EXPECT_EQ(E_OK,
+              reader.prepare_table_series("t", "v", complete.get(), prepared));
+    EXPECT_TRUE(prepared);
 }

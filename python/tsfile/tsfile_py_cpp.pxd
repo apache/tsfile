@@ -39,6 +39,9 @@ cdef public api void free_c_table_schema(TableSchema* c_schema)
 cdef public api void free_c_column_schema(ColumnSchema* c_schema)
 cdef public api void free_c_timeseries_schema(TimeseriesSchema* c_schema)
 cdef public api void free_c_device_schema(DeviceSchema* c_schema)
+cdef public api void free_c_timeseries_schema_allocated(TimeseriesSchema* c_schema)
+cdef public api void free_c_device_schema_allocated(DeviceSchema* c_schema)
+cdef public api void free_c_table_schema_allocated(TableSchema* c_schema)
 cdef public api void free_c_tablet(Tablet tablet)
 cdef public api void free_c_row_record(TsRecord record)
 cdef public api TsFileWriter tsfile_writer_new_c(object pathname, uint64_t memory_threshold) except NULL
@@ -48,14 +51,24 @@ cdef public api PreparedSeriesHandle tsfile_reader_prepare_series_c(
 cdef public api PreparedSeriesHandle tsfile_reader_prepare_series_with_time_owner_c(
     TsFileReader reader, object locator,
     PreparedSeriesHandle aligned_time_owner, bint trust_index) except NULL
+cdef public api PreparedSeriesHandle tsfile_reader_prepare_table_series_c(
+    TsFileReader reader, object table_name, object column_name,
+    TagFilterHandle tag_filter) except NULL
 cdef public api ResultSet tsfile_reader_query_prepared_c(
     TsFileReader reader, PreparedSeriesHandle prepared, int64_t start_time,
     int64_t end_time, int offset, int limit)
+cdef public api ResultSet tsfile_reader_query_prepared_ex_c(
+    TsFileReader reader, PreparedSeriesHandle prepared, int64_t start_time,
+    int64_t end_time, int offset, int limit, uint32_t block_rows)
 cdef public api ErrorCode tsfile_writer_register_device_py_cpp(TsFileWriter writer, DeviceSchema *schema)
 cdef public api ErrorCode tsfile_writer_register_timeseries_py_cpp(TsFileWriter writer, object device_name,
                                                         TimeseriesSchema *schema)
 cdef public api ErrorCode tsfile_writer_register_table_py_cpp(TsFileWriter writer, TableSchema *schema)
 cdef public api bint tsfile_result_set_is_null_by_name_c(ResultSet result_set, object name)
+cdef ResultSet query_table_with_filters_c(
+        TsFileReader reader, object table_name, object column_list, bint by_row,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        ExpressionHandle tag_filter, ExpressionHandle field_filter, int batch_size) except NULL
 cdef public api ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
                                             int64_t start_time, int64_t end_time)
 cdef public api ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object column_list,
@@ -89,3 +102,9 @@ cpdef public api object get_tsfile_config()
 cpdef public api void set_tsfile_config(dict new_config)
 cpdef public api object get_file_read_backend()
 cpdef public api void set_file_read_backend(object backend)
+cpdef public api void set_parallel_read_enabled(bint enabled)
+cpdef public api bint get_parallel_read_enabled()
+cpdef public api void set_parallel_write_enabled(bint enabled)
+cpdef public api bint get_parallel_write_enabled()
+cpdef public api void set_thread_count(object count)
+cpdef public api int32_t get_thread_count()

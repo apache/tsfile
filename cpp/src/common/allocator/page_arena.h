@@ -21,6 +21,7 @@
 #define COMMON_ALLOCATOR_PAGE_ARENA_H
 
 #include <cstddef>
+#include <memory>
 
 #include "alloc_base.h"
 
@@ -84,13 +85,12 @@ class PageArena {
         }
         INLINE char* alloc(uint32_t size,
                            size_t alignment = alignof(std::max_align_t)) {
-            auto current = reinterpret_cast<uintptr_t>(cur_alloc_);
-            uintptr_t aligned = (current + alignment - 1) & ~(alignment - 1);
-            char* ret = reinterpret_cast<char*>(aligned);
-            if (ret + size > page_end_) {
+            void* ptr = cur_alloc_;
+            size_t space = static_cast<size_t>(page_end_ - cur_alloc_);
+            if (std::align(alignment, size, ptr, space) == nullptr) {
                 return nullptr;
             }
-
+            char* ret = static_cast<char*>(ptr);
             cur_alloc_ = ret + size;
             return ret;
         }

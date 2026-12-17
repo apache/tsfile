@@ -19,12 +19,15 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -41,6 +44,12 @@
 #include "reader/tsfile_reader.h"
 #include "utils/injection.h"
 #include "writer/tsfile_table_writer.h"
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -106,11 +115,19 @@ class TableReadFailureTest
         storage::libtsfile_init();
         saved_index_degree_ = common::g_config_value_.max_degree_of_index_node_;
         ASSERT_EQ(storage::set_max_degree_of_index_node(2), common::E_OK);
+        // Parallel CTest processes can seed from the same clock tick.
+#ifdef _WIN32
+        const auto process_id = static_cast<uint64_t>(_getpid());
+#else
+        const auto process_id = static_cast<uint64_t>(getpid());
+#endif
+        static std::atomic<uint64_t> filename_counter{0};
         filename_ =
             "table_read_failure_" +
             std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()) +
-            ".tsfile";
+            "_" + std::to_string(process_id) + "_" +
+            std::to_string(filename_counter.fetch_add(1)) + ".tsfile";
         storage::WriteFile file;
         int flags = O_WRONLY | O_CREAT | O_TRUNC;
 #ifdef _WIN32
@@ -180,10 +197,13 @@ class TableReadFailureTest
             reader.open(std::unique_ptr<storage::RandomAccessReadFile>(source)),
             common::E_OK);
         out.open_reads = source->reads;
-        storage::TagEq eq(1, "d0");
+        using storage::Expression;
+        auto eq = Expression::compare("id0", Expression::CompareOp::EQ,
+                                      Expression::Literal::string("d0"));
         storage::ResultSet* result = nullptr;
-        out.ret = reader.query("test", {"id0", "value"}, 0, INT64_MAX, result,
-                               filter ? &eq : nullptr, batch_size);
+        out.ret =
+            reader.query("test", {"id0", "value"}, 0, INT64_MAX, result,
+                         filter ? eq.get() : nullptr, nullptr, batch_size);
         if (out.ret == common::E_OK) {
             ASSERT_NE(result, nullptr);
             bool next = false;
@@ -220,6 +240,56 @@ class TableReadFailureTest
     std::string filename_;
     uint32_t saved_index_degree_ = 0;
 };
+
+TEST_P(TableReadFailureTest, CTableQueriesTranslateExceptionsAndCanRetry) {
+    class ThrowingFile : public FailingReadFile {
+       public:
+        using FailingReadFile::FailingReadFile;
+        int error = common::E_OK;
+        int64_t file_size() const override {
+            if (error == common::E_OOM) throw std::bad_alloc();
+            if (error == common::E_FILE_READ_ERR)
+                throw std::runtime_error("file size");
+            return FailingReadFile::file_size();
+        }
+    };
+
+    char name[] = "value";
+    char* columns[] = {name};
+    auto tag = storage::Expression::compare(
+        "id0", storage::Expression::CompareOp::EQ,
+        storage::Expression::Literal::string("d0"));
+    auto check =
+        [&](const std::function<ResultSet(TsFileReader, ERRNO*)>& query) {
+            storage::TsFileReader reader;
+            auto* file = new ThrowingFile(bytes_);
+            ASSERT_EQ(reader.open(
+                          std::unique_ptr<storage::RandomAccessReadFile>(file)),
+                      common::E_OK);
+            ERRNO error = common::E_OK;
+            for (int failure : {common::E_OOM, common::E_FILE_READ_ERR}) {
+                file->error = failure;
+                EXPECT_EQ(query(&reader, &error), nullptr);
+                EXPECT_EQ(error, failure);
+            }
+            file->error = common::E_OK;
+            ResultSet result = query(&reader, &error);
+            ASSERT_EQ(error, common::E_OK);
+            ASSERT_NE(result, nullptr);
+            free_tsfile_result_set(&result);
+        };
+    check([&](TsFileReader reader, ERRNO* error) {
+        return tsfile_reader_query_table_by_row(reader, "test", columns, 1, 0,
+                                                -1, tag.get(), 0, error);
+    });
+    for (auto query :
+         {tsfile_query_table_batch, tsfile_query_table_with_tag_filter}) {
+        check([&](TsFileReader reader, ERRNO* error) {
+            return query(reader, "test", columns, 1, 0, INT64_MAX, tag.get(), 0,
+                         error);
+        });
+    }
+}
 
 TEST_P(TableReadFailureTest, EveryReadFailureReachesCaller) {
     for (bool filter : {false, true}) {
@@ -840,17 +910,17 @@ TEST_P(TableReadFailureTest, NullTagOperatorsAcceptNullValues) {
             }
             ASSERT_EQ(ret, common::E_OK);
             ASSERT_NE(filter, nullptr);
-            storage::ResultSet* result = nullptr;
-            ret = reader.query("test", {"value"}, 0, INT64_MAX, result,
-                               static_cast<storage::Filter*>(filter));
+            char value_column[] = "value";
+            char* columns[] = {value_column};
+            auto result = tsfile_query_table_with_tag_filter(
+                &reader, "test", columns, 1, 0, INT64_MAX, filter, 0, &ret);
             EXPECT_EQ(ret, common::E_OK);
             int rows = 0;
-            bool next = false;
             if (result != nullptr) {
-                while ((ret = result->next(next)) == common::E_OK && next) {
+                while (tsfile_result_set_next(result, &ret)) {
                     ++rows;
                 }
-                reader.destroy_query_data_set(result);
+                free_tsfile_result_set(&result);
             }
             tsfile_tag_filter_free(filter);
             EXPECT_EQ(ret, common::E_OK);

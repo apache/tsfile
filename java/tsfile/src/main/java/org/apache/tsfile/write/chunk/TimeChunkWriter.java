@@ -35,6 +35,7 @@ import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
+import org.apache.tsfile.write.page.PageBodyEncoder;
 import org.apache.tsfile.write.page.TimePageWriter;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 
@@ -63,6 +64,8 @@ public class TimeChunkWriter {
   private PublicBAOS pageBuffer;
 
   private int numOfPages;
+
+  private long pageDataSize;
 
   /** write data into current page */
   private TimePageWriter pageWriter;
@@ -208,6 +211,7 @@ public class TimeChunkWriter {
       } else {
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
       }
+      pageDataSize += pageWriter.getLastPageDataSize();
 
       // update statistics of this chunk
       numOfPages++;
@@ -226,6 +230,37 @@ public class TimeChunkWriter {
       throw new org.apache.tsfile.exception.encrypt.EncryptException(
           Messages.get("error.write.aead_raw_page_copy_unsupported"));
     }
+    writePageHeaderAndDataIntoBuffInternal(data, header);
+  }
+
+  /**
+   * Writes a compressed but unencrypted page body using the target chunk encryption context. The
+   * page body is encrypted by this writer according to the target encryption mode.
+   */
+  public void writePlaintextPageHeaderAndDataIntoBuff(
+      ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
+    ByteBuffer pageData =
+        PageBodyEncoder.encryptPageBody(
+            compressedPlaintextPageData,
+            plaintextPageHeader.getUncompressedSize(),
+            encryptParam,
+            numOfPages,
+            chunkOrdinal);
+    PageHeader pageHeader = plaintextPageHeader;
+    if (pageData != compressedPlaintextPageData) {
+      pageHeader =
+          new PageHeader(
+              plaintextPageHeader.getUncompressedSize(),
+              pageData.remaining(),
+              plaintextPageHeader.getStatistics());
+      pageHeader.setModified(plaintextPageHeader.isModified());
+    }
+    writePageHeaderAndDataIntoBuffInternal(pageData, pageHeader);
+  }
+
+  /** Page serialization hook for subclasses that need to track the written page layout. */
+  protected void writePageHeaderAndDataIntoBuffInternal(ByteBuffer data, PageHeader header)
+      throws PageException {
     // write the page header to pageBuffer
     try {
       logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
@@ -261,6 +296,7 @@ public class TimeChunkWriter {
     }
     numOfPages++;
     // write page content to temp PBAOS
+    pageDataSize += data.remaining();
     try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
       channel.write(data);
     } catch (IOException e) {
@@ -274,6 +310,7 @@ public class TimeChunkWriter {
 
     // reinit this chunk writer
     pageBuffer.reset();
+    pageDataSize = 0;
     numOfPages = 0;
     sizeWithoutStatistic = 0;
     firstPageStatistics = null;
@@ -352,7 +389,7 @@ public class TimeChunkWriter {
     long dataOffset = writer.getPos();
 
     // write all pages of this column
-    writer.writeBytesToStream(pageBuffer);
+    writer.writeBytesToStream(pageBuffer, pageDataSize);
 
     int dataSize = (int) (writer.getPos() - dataOffset);
     if (dataSize != pageBuffer.size()) {

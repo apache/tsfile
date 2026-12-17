@@ -106,6 +106,23 @@ TEST_F(LocalRandomAccessReadFileTest, PreadIsTheDefaultBackend) {
     EXPECT_EQ(common::get_file_read_backend(), common::FileReadBackend::PREAD);
 }
 
+TEST_F(LocalRandomAccessReadFileTest, DestroyCallsOverriddenClose) {
+    struct TrackingFile : storage::LocalRandomAccessReadFile {
+        bool closed_open_file = false;
+
+        void close() override {
+            closed_open_file = is_opened();
+            LocalRandomAccessReadFile::close();
+        }
+    } file;
+
+    ASSERT_EQ(file.open(file_name_), common::E_OK);
+    storage::LocalRandomAccessReadFile& base = file;
+    base.destroy();
+    EXPECT_TRUE(file.closed_open_file);
+    EXPECT_FALSE(file.is_opened());
+}
+
 TEST_F(LocalRandomAccessReadFileTest, PreadPreservesPositionedReadBehavior) {
     ASSERT_EQ(common::set_file_read_backend(common::FileReadBackend::PREAD),
               common::E_OK);

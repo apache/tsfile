@@ -76,3 +76,7 @@ tsfile = [
     "libwinpthread-1.dll",
     "licenses/*"
 ]
+
+[tool.coverage.run]
+plugins = ["Cython.Coverage"]
+include = ["tsfile/*"]

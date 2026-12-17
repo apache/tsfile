@@ -15,18 +15,32 @@ on:
       - develop
       - iotdb
       - rc/*
-    paths-ignore:
-      - 'docs/**'
-      - 'java/**'
+    paths:
+      - '.github/workflows/unit-test-python-msvc.yml'
+      - '.mvn/**'
+      - 'mvnw'
+      - 'mvnw.cmd'
+      - 'pom.xml'
+      - 'python/**'
+      - 'cpp/**'
+      - '!cpp/docs/**'
+      - '!**.md'
   pull_request:
     branches:
       - develop
       - dev/*
       - iotdb
       - rc/*
-    paths-ignore:
-      - 'docs/**'
-      - 'java/**'
+    paths:
+      - '.github/workflows/unit-test-python-msvc.yml'
+      - '.mvn/**'
+      - 'mvnw'
+      - 'mvnw.cmd'
+      - 'pom.xml'
+      - 'python/**'
+      - 'cpp/**'
+      - '!cpp/docs/**'
+      - '!**.md'
   # Enable manually starting builds.
   workflow_dispatch:
 
@@ -61,7 +75,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6.0.1
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: corretto
           java-version: 17

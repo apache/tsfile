@@ -28,7 +28,10 @@
 #include <string>
 #include <utility>
 
+#include "common/config/config.h"
+#include "common/global.h"
 #include "file/random_access_read_file.h"
+#include "python_reader_source.h"
 #include "reader/tsfile_reader.h"
 #include "utils/errno_define.h"
 
@@ -294,6 +297,11 @@ void* create_tsfile_reader_from_python_file(PyObject* source,
         }
         std::unique_ptr<storage::RandomAccessReadFile> random_access_read_file(
             new PythonRandomAccessReadFile(source, size, source_name(source)));
+        const auto cache_options = tsfile_python::read_cache_options();
+        if (cache_options.capacity_bytes > 0) {
+            random_access_read_file.reset(new tsfile_python::PythonReaderSource(
+                std::move(random_access_read_file), cache_options));
+        }
         std::unique_ptr<storage::TsFileReader> reader(
             new storage::TsFileReader());
         *error_code = reader->open(std::move(random_access_read_file));

@@ -28,8 +28,8 @@
 #include "common/global.h"
 #include "common/schema.h"
 #include "common/tsfile_common.h"
+#include "random_access_write_file.h"
 #include "reader/bloom_filter.h"
-#include "write_file.h"
 
 namespace storage {
 
@@ -56,7 +56,13 @@ class TsFileIOWriter {
     typedef DeviceNodeMap::iterator DeviceNodeMapIterator;
 
    public:
-    static const uint32_t WRITE_STREAM_PAGE_SIZE = 512;  // FIXME
+    // Pending bytes drain to the file one page at a time, so this is both the
+    // write() granularity and the per-flush allocation unit. 512 bytes turned
+    // a chunk flush into dozens of tiny write() syscalls and page allocations;
+    // 64 KiB keeps a chunk's data in one or two pages without wasting much
+    // memory on the trailing page.
+    static constexpr uint32_t WRITE_STREAM_PAGE_SIZE = 64 * 1024;
+
    public:
     TsFileIOWriter()
         : meta_allocator_(),
@@ -85,7 +91,7 @@ class TsFileIOWriter {
         }
     }
     ~TsFileIOWriter() { destroy(); }
-    int init(WriteFile* write_file);
+    int init(RandomAccessWriteFile* write_file);
     void destroy();
 
     void set_generate_table_schema(bool generate_table_schema);
@@ -109,8 +115,9 @@ class TsFileIOWriter {
     int end_flush_chunk(Statistic* chunk_statistic);
     int end_flush_chunk_group(bool is_aligned = false);
     int end_file();
+    bool footer_rollback_failed() const { return footer_rollback_failed_; }
 
-    FORCE_INLINE std::string get_file_path() { return file_->get_file_path(); }
+    FORCE_INLINE std::string get_file_path() { return file_->file_path(); }
     FORCE_INLINE std::shared_ptr<Schema> get_schema() { return schema_; }
     int64_t get_meta_size() const;
 
@@ -153,13 +160,13 @@ class TsFileIOWriter {
                                        std::shared_ptr<MetaIndexNode>& ret_node,
                                        MetaIndexNodeType node_type);
     int add_cur_index_node_to_queue(
-        std::shared_ptr<MetaIndexNode> node,
+        const std::shared_ptr<MetaIndexNode>& node,
         common::SimpleList<std::shared_ptr<MetaIndexNode>>* queue) const;
     int alloc_meta_index_node_queue(
         FileIndexWritingMemManager& wmm,
         common::SimpleList<std::shared_ptr<MetaIndexNode>>*& queue);
     int add_device_node(DeviceNodeMap& device_map,
-                        std::shared_ptr<IDeviceID> device_id,
+                        const std::shared_ptr<IDeviceID>& device_id,
                         common::SimpleList<std::shared_ptr<MetaIndexNode>>*
                             measurement_index_node_queue,
                         FileIndexWritingMemManager& wmm);
@@ -184,10 +191,6 @@ class TsFileIOWriter {
         DeviceNodeMap& device_metadata_index_map);
 
     int write_separator_marker(int64_t& meta_offset);
-
-    // for bloom filter
-    int init_bloom_filter(BloomFilter& filter);
-    int32_t get_path_count(common::SimpleList<ChunkGroupMeta*>& cgm_list);
 
     // for open file
     void add_ts_time_index_entry(TimeseriesIndex& ts_index);
@@ -239,7 +242,7 @@ class TsFileIOWriter {
         chunk_group_meta_index_;
     bool use_prev_alloc_cgm_;  // chunk group meta
     std::shared_ptr<IDeviceID> cur_device_name_;
-    WriteFile* file_;
+    RandomAccessWriteFile* file_;
     bool write_file_created_;
     bool generate_table_schema_;
     std::shared_ptr<Schema> schema_;
@@ -248,8 +251,8 @@ class TsFileIOWriter {
     std::string encrypt_key_;
     TsFileProperties tsfile_properties_;
     bool is_aligned_;
-    /** Recovery only: absolute file offset at which write_stream_ logically
-     * begins.  Normal (non-recovery) path keeps this at 0. */
+    bool footer_rollback_failed_ = false;
+    /** Absolute file offset at which the pending write stream begins. */
     int64_t file_base_offset_ = 0;
 
     friend class RestorableTsFileIOWriter;  // uses push_chunk_group_meta

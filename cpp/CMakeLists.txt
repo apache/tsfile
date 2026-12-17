@@ -155,21 +155,20 @@ if (ENABLE_MEM_STAT)
 endif ()
 
 
+# Sanitizer configuration. Declared before the build-type block because the
+# Release flags below must know whether LTO may be used.
+option(ENABLE_ASAN "Enable Address Sanitizer" OFF)
+set(TSFILE_SANITIZER_CHECKS "address,undefined"
+        CACHE STRING
+        "Sanitizer checks passed to -fsanitize= when ENABLE_ASAN is ON (for example 'address' or 'address,undefined')")
+
 if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
 endif ()
 
-if (NOT DEFINED CMAKE_BUILD_PARALLEL_LEVEL)
-    include(ProcessorCount)
-    ProcessorCount(N)
-    if (N EQUAL 0)
-        set(N 1)
-    endif ()
-    set(CMAKE_BUILD_PARALLEL_LEVEL ${N} CACHE STRING "Number of parallel build jobs")
-    message("CMAKE BUILD PARALLEL LEVEL: ${CMAKE_BUILD_PARALLEL_LEVEL} (auto-detected)")
-else ()
-    message("CMAKE BUILD PARALLEL LEVEL: ${CMAKE_BUILD_PARALLEL_LEVEL} (from environment)")
-endif ()
+# Build parallelism is set by the driver, not here: `cmake --build` honors only the
+# CMAKE_BUILD_PARALLEL_LEVEL environment variable (never a cache variable of that
+# name), so the Maven build passes --parallel and build.sh passes -j instead.
 
 message("CMAKE BUILD TYPE " ${CMAKE_BUILD_TYPE})
 # Tune Release builds for the build-host CPU (-march=native). OFF by default:
@@ -212,7 +211,11 @@ else ()
             # (see TSFILE_ENABLE_NATIVE_ARCH above): the default target for the
             # deployment platform is the portable baseline, and on macOS arm64
             # it still includes +crc so snappy's fast path stays available.
-            if (MINGW OR WIN32)
+            if (ENABLE_ASAN)
+                # LTO loses the stack frames sanitizer reports need, and its
+                # additional optimization pipeline complicates symbolization.
+                set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3")
+            elseif (MINGW OR WIN32)
                 set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3")
             elseif (TSFILE_ENABLE_NATIVE_ARCH)
                 set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -march=native -flto")
@@ -229,11 +232,8 @@ else ()
 endif ()
 message("CMAKE DEBUG: CMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}")
 
-# disable asan by default.
-option(ENABLE_ASAN "Enable Address Sanitizer" OFF)
-
 if (ENABLE_ASAN)
-    message("Address Sanitizer is enabled.")
+    message("Address Sanitizer is enabled: checks=${TSFILE_SANITIZER_CHECKS}")
     if (MSVC)
         # MSVC ships AddressSanitizer; it requires Visual Studio 2019 16.9 or
         # newer (MSVC_VERSION >= 1928). Only the address sanitizer is available
@@ -259,14 +259,24 @@ if (ENABLE_ASAN)
         endforeach ()
         add_link_options(/INCREMENTAL:NO /DEBUG)
     elseif (NOT WIN32)
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address,undefined -fno-omit-frame-pointer")
-
-        if (NOT APPLE)
-            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -static-libasan")
-            set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address,undefined -static-libasan -static-libubsan")
-        else ()
-            set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address,undefined")
-        endif ()
+        # Every TsFile target (libtsfile, the tools, the test executable) is
+        # compiled with instrumentation, and every binary that contains
+        # instrumented code links the sanitizer runtime dynamically: a macOS
+        # dylib cannot carry unresolved __asan_* symbols, and embedding a
+        # private runtime in both libtsfile and the executable is unsupported.
+        #
+        # Compile flags set here do not survive the CMAKE_CXX_FLAGS reset before
+        # add_subdirectory(third_party); they are stored in
+        # TSFILE_SANITIZER_COMPILE_FLAGS and re-applied for the TsFile targets
+        # once the bundled third-party code is configured (so that code stays
+        # uninstrumented). Link flags set here persist.
+        set(TSFILE_SANITIZER_COMPILE_FLAGS
+                "-fsanitize=${TSFILE_SANITIZER_CHECKS} -fno-omit-frame-pointer -g")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TSFILE_SANITIZER_COMPILE_FLAGS}")
+        set(CMAKE_SHARED_LINKER_FLAGS
+                "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=${TSFILE_SANITIZER_CHECKS}")
+        set(CMAKE_EXE_LINKER_FLAGS
+                "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=${TSFILE_SANITIZER_CHECKS}")
     else ()
         message(WARNING
             "ENABLE_ASAN on Windows is only supported with the MSVC toolchain; "
@@ -285,7 +295,7 @@ endif ()
 option(BUILD_TOOLS "Build the tsfile command-line tools" ON)
 message("cmake using: BUILD_TOOLS=${BUILD_TOOLS}")
 
-option(BUILD_BENCHMARK "Build the read-backend benchmark" OFF)
+option(BUILD_BENCHMARK "Build the file-backend benchmarks" OFF)
 message("cmake using: BUILD_BENCHMARK=${BUILD_BENCHMARK}")
 
 option(ENABLE_ANTLR4 "Enable ANTLR4 runtime" ON)
@@ -373,6 +383,30 @@ if (ENABLE_SIMD)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/SIMDeDependency.cmake)
 endif()
 
+# Native S3/OSS object-storage reads need an HTTP client with TLS. libcurl is
+# optional: when it is missing the Python and C++ APIs still exist but report
+# that native object-storage support was not built. find_package(CURL) only
+# defines the CURL::libcurl target on CMake 3.12 and newer, so the CMake 3.11
+# baseline keeps the feature disabled rather than relying on a target that the
+# link step cannot resolve.
+option(ENABLE_S3 "Enable native S3/OSS reads when libcurl is available" ON)
+message("cmake using: ENABLE_S3=${ENABLE_S3}")
+set(TSFILE_S3_ENABLED OFF)
+if (ENABLE_S3)
+    find_package(CURL 7.42 QUIET)
+    if (CURL_FOUND AND TARGET CURL::libcurl)
+        message(STATUS "native S3/OSS reads: enabled (libcurl ${CURL_VERSION_STRING})")
+        add_definitions(-DTSFILE_ENABLE_S3)
+        set(TSFILE_S3_ENABLED ON)
+    elseif (CURL_FOUND)
+        message(STATUS "native S3/OSS reads: disabled (CMake does not define CURL::libcurl)")
+    else ()
+        message(STATUS "native S3/OSS reads: disabled (libcurl not found)")
+    endif ()
+else ()
+    message(STATUS "native S3/OSS reads: disabled by ENABLE_S3=OFF")
+endif ()
+
 # All libs will be stored here, including libtsfile, compress-encoding lib.
 set(LIBRARY_OUTPUT_PATH ${PROJECT_BINARY_DIR}/lib)
 
@@ -396,6 +430,14 @@ else ()
             "$ENV{CXXFLAGS} -Wall -std=c++${TSFILE_CXX_STANDARD}")
 endif ()
 add_subdirectory(third_party)
+
+# third_party intentionally rebuilds with a minimal CMAKE_CXX_FLAGS so bundled
+# projects do not inherit TsFile's warning flags. Re-apply the sanitizer
+# instrumentation for the TsFile targets that follow; without it TsFile sources
+# would link the sanitizer runtime but carry no compiler-inserted checks.
+if (ENABLE_ASAN AND NOT MSVC AND NOT WIN32)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TSFILE_SANITIZER_COMPILE_FLAGS}")
+endif ()
 
 # CMake 3.11 cannot call target_link_libraries() on object-library targets, but
 # directory-level link_libraries() initializes both their usage requirements
@@ -428,6 +470,9 @@ endif ()
 if (ENABLE_SIMD)
     list(APPEND _TSFILE_PROJECT_DEPENDENCIES TsFile::SIMDe)
 endif ()
+if (TSFILE_S3_ENABLED)
+    list(APPEND _TSFILE_PROJECT_DEPENDENCIES TsFile::CURL)
+endif ()
 
 if (NOT "${_TSFILE_PROJECT_DEPENDENCIES}" STREQUAL "")
     get_property(_TSFILE_BASE_LINK_LIBRARIES
@@ -446,6 +491,43 @@ if (BUILD_BENCHMARK)
             ${PROJECT_SRC_DIR})
     target_link_libraries(read_backend_benchmark PRIVATE
             tsfile Threads::Threads)
+
+    add_executable(write_backend_benchmark
+            bench_mark/bench_mark_src/write_backend_benchmark.cc)
+    target_include_directories(write_backend_benchmark PRIVATE
+            ${PROJECT_SRC_DIR})
+    target_link_libraries(write_backend_benchmark PRIVATE
+            tsfile Threads::Threads)
+
+    add_executable(alp_vs_gorilla_benchmark
+            bench_mark/alp_vs_gorilla_benchmark.cc)
+    target_include_directories(alp_vs_gorilla_benchmark PRIVATE
+            ${PROJECT_SRC_DIR})
+    target_link_libraries(alp_vs_gorilla_benchmark PRIVATE
+            tsfile Threads::Threads)
+
+    add_executable(gorilla_v1_batch_decode_benchmark
+            bench_mark/gorilla_v1_batch_decode_benchmark.cc)
+    target_include_directories(gorilla_v1_batch_decode_benchmark PRIVATE
+            ${PROJECT_SRC_DIR})
+    target_link_libraries(gorilla_v1_batch_decode_benchmark PRIVATE
+            tsfile Threads::Threads)
+
+    add_executable(sprintz_batch_decode_benchmark
+            bench_mark/sprintz_batch_decode_benchmark.cc)
+    target_include_directories(sprintz_batch_decode_benchmark PRIVATE
+            ${PROJECT_SRC_DIR})
+    target_link_libraries(sprintz_batch_decode_benchmark PRIVATE
+            tsfile Threads::Threads)
+
+    if (ENABLE_SIMD)
+        add_executable(alp_avx2_benchmark
+                bench_mark/alp_avx2_benchmark.cc)
+        target_include_directories(alp_avx2_benchmark PRIVATE
+                ${PROJECT_SRC_DIR})
+        target_link_libraries(alp_avx2_benchmark PRIVATE
+                tsfile Threads::Threads)
+    endif ()
 endif ()
 if (BUILD_TOOLS)
     add_subdirectory(tools)

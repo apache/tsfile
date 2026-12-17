@@ -17,67 +17,29 @@
     under the License.
 -->
 
-# C++ Build and Parallel Write
+# C++ Build and Parallel I/O
 
-## Shared or Static libtsfile
-
-`TSFILE_BUILD_SHARED` selects the library kind and defaults to `ON`.
-
-```sh
-# Maven profile: shared default or static override
-./mvnw clean verify -P with-cpp
-./mvnw clean verify -P with-cpp -Dtsfile.build.shared=OFF
-
-# Direct CMake static build
-cmake -S cpp -B cpp/build/static \
-  -DTSFILE_BUILD_SHARED=OFF -DBUILD_TEST=OFF
-cmake --build cpp/build/static --target tsfile
-
-# Repository wrapper
-cd cpp && bash build.sh --build-static
-```
-
-Use a separate build directory when switching library kind. A direct MSVC
-consumer of the static archive must define `TSFILE_STATIC`; consumers of the
-exported CMake target inherit the required definition. Verify the artifact in
-`cpp/target/build/lib` for Maven or the selected CMake build tree.
-
-`ENABLE_SIMD` also defaults to `ON` in the current CMake and Maven builds. Set
-it explicitly only for portability diagnosis or controlled benchmarking; it
-is independent of static/shared selection and thread support.
-
-## Parallel Write
-
-Compile thread support with `ENABLE_THREADS=ON` (the default). `OFF` strips the
-threaded paths. Configure the current global worker pool through
-`common/global.h`:
-
-```cpp
-#include "common/global.h"
-
-common::set_parallel_write_enabled(true);
-int status = common::set_thread_count(4);  // valid range: 1..64
-```
-
-The current baseline uses `common::set_parallel_write_enabled` and
-`common::set_thread_count`; use those exact names and namespace. The pool is
-shared by parallel read and write paths. Configure it before creating active
-readers/writers. Changing the count after initialization rebuilds the pool and
-must never race with an operation using it.
-
-Current source initializes parallel writing as enabled and the pool size as 6.
-Do not substitute a hardware-concurrency default from older prose. Parallel
-work is used only when the compiled path and runtime conditions qualify; keep
-the tablet/batch write contract correct when it falls back to serial work.
-
-Always check write return codes. If a multi-column batch fails partway, stop
-using that writer rather than attempting to flush a potentially misaligned
-partial batch.
+- For an installed SDK, set `CMAKE_PREFIX_PATH` to its prefix, call
+  `find_package(TsFile CONFIG REQUIRED)`, and link `TsFile::tsfile`. This
+  target supplies `TSFILE_STATIC` for static builds. Define it yourself when
+  linking the MSVC static archive directly.
+- Source builds default to shared. For a static build, use CMake
+  `-DTSFILE_BUILD_SHARED=OFF`, Maven `-Dtsfile.build.shared=OFF`, or run
+  `(cd cpp && bash build.sh --build-static)` from the repository root.
+  Use separate build directories for shared and static libraries.
+- Set `common::set_parallel_read_enabled`, `common::set_parallel_write_enabled`,
+  and `common::set_thread_count` in `common/global.h` before starting I/O.
+  Both flags default to enabled. Check the status when resizing the shared
+  pool, and wait for active operations to finish before resizing it.
+- Check every write status. Stop using a writer after a partially failed
+  multi-column batch.
 
 ## Source Anchors
 
 - Link selection: `cpp/CMakeLists.txt`, `cpp/src/CMakeLists.txt`,
   `cpp/build.sh`, `cpp/pom.xml`, and `cpp/README.md`
+- Installed SDK: `cpp/cmake/TsFileConfig.cmake.in`,
+  `cpp/cmake/libtsfile.pc.in`, and `packaging/README.md`
 - Runtime API and defaults: `cpp/src/common/global.h`,
   `cpp/src/common/global.cc`, and `cpp/src/common/config/config.h`
 - Write behavior: `cpp/src/writer/tsfile_writer.cc` and current writer tests

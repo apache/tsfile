@@ -100,6 +100,11 @@ class TimeChunkWriter {
 
     bool hasData();
 
+    // Highest timestamp written so far (sealed pages plus the current
+    // unsealed page).  Only meaningful when hasData() is true; returns the
+    // minimum int64 value when nothing has been written.
+    int64_t get_last_time();
+
     int64_t estimate_max_series_mem_size();
 
     // Current (unsealed) page point count.
@@ -122,6 +127,14 @@ class TimeChunkWriter {
     }
 
    private:
+    friend class TsFileWriter;
+
+    // The aligned table writer has validated these timestamps and splits
+    // ranges at the same page boundaries as the value columns.
+    int write_ordered_page_batch(const int64_t* timestamps, uint32_t count) {
+        return time_page_writer_.encode_ordered_batch(timestamps, count);
+    }
+
     FORCE_INLINE bool is_cur_page_full() const {
         // FIXME
         return (time_page_writer_.get_point_numer() >=

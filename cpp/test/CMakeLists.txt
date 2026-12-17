@@ -227,6 +227,20 @@ add_test(
                 -DTEST_ANTLR4_ARCHIVE=${TSFILE_ANTLR4_ARCHIVE_RESOLVED}
                 -P ${CMAKE_SOURCE_DIR}/cmake/tests/ANTLR4DependencyTest.cmake)
 
+if (ENABLE_ASAN)
+    # Negative control for the sanitizer build: the program performs a
+    # deliberate out-of-bounds heap write. The driver script decides the
+    # outcome from the sanitizer report, because CTest treats the abort ASan
+    # uses on some platforms as a failure regardless of the exit status that
+    # PASS_REGULAR_EXPRESSION would otherwise absorb.
+    add_executable(asan_negative_control asan_negative_control.cc)
+    add_test(
+            NAME asan_negative_control
+            COMMAND ${CMAKE_COMMAND}
+                    "-DASAN_NEGATIVE_CONTROL=$<TARGET_FILE:asan_negative_control>"
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/asan_negative_control.cmake)
+endif ()
+
 file(GLOB_RECURSE TEST_SRCS
         "common/*_test.cc"
         "encoding/*_test.cc"
@@ -283,6 +297,15 @@ endif ()
 if (${COV_ENABLED})
     message("Enable code cov...")
     add_compile_options(-fprofile-arcs -ftest-coverage)
+    # This executable is instrumented too, so it needs the coverage runtime on
+    # its own link line. libtsfile links it PRIVATE, which does not propagate
+    # to consumers, and the linker does not search a shared library's own
+    # dependencies for these symbols.
+    if (APPLE)
+        set(TSFILE_TEST_COV_LINK_LIB --coverage)
+    else ()
+        set(TSFILE_TEST_COV_LINK_LIB gcov)
+    endif ()
 endif ()
 
 add_executable(TsFile_Test ${TEST_SRCS})
@@ -292,10 +315,10 @@ if (VENDORED_GTEST_INCLUDE_DIRS)
     target_include_directories(TsFile_Test BEFORE PRIVATE
             ${VENDORED_GTEST_INCLUDE_DIRS})
 endif ()
+target_compile_definitions(TsFile_Test PRIVATE
+        TSFILE_CPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if (BUILD_TOOLS)
     target_include_directories(TsFile_Test PRIVATE ${CMAKE_SOURCE_DIR}/tools)
-    target_compile_definitions(TsFile_Test PRIVATE
-            TSFILE_CPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 endif ()
 if (APPLE AND NOT MSVC)
     target_compile_options(TsFile_Test PRIVATE -std=c++14)
@@ -332,6 +355,9 @@ if (ENABLE_ANTLR4)
 endif ()
 if (BUILD_TOOLS)
     target_link_libraries(TsFile_Test tsfile_cli_obj)
+endif ()
+if (${COV_ENABLED})
+    target_link_libraries(TsFile_Test ${TSFILE_TEST_COV_LINK_LIB})
 endif ()
 
 set_target_properties(TsFile_Test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${LIB_TSFILE_SDK_DIR})

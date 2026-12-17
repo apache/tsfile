@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -181,6 +181,23 @@ TEST_F(TimeseriesIndexTest, ResetFunction) {
     EXPECT_EQ(tsIndex.get_chunk_meta_list(), nullptr);
 }
 
+TEST_F(TimeseriesIndexTest, CanReuseIndexAfterStatisticReadFails) {
+    common::PageArena arena;
+    arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    common::ByteStream stats(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(1, stats),
+              common::E_OK);
+    TimeseriesIndex index;
+    index.set_data_type(common::INT32);
+    ASSERT_EQ(index.init_statistic(common::INT32), common::E_OK);
+    ASSERT_EQ(index.deserialize_statistic(stats, &arena),
+              common::E_PARTIAL_READ);
+    index.reset();
+    EXPECT_EQ(index.get_statistic(), nullptr);
+    ASSERT_EQ(index.init_statistic(common::INT64), common::E_OK);
+    EXPECT_EQ(index.get_statistic()->get_type(), common::INT64);
+}
+
 TEST_F(TimeseriesIndexTest, SerializeAndDeserialize) {
     common::PageArena arena;
     arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
@@ -278,6 +295,32 @@ TEST_F(TSMIteratorTest, GetNext) {
     ASSERT_EQ(
         iter.get_next(ret_device_name, ret_measurement_name, ret_ts_index),
         common::E_NO_MORE_DATA);
+}
+
+TEST_F(TSMIteratorTest, IndexOrdersChunksByFileOffset) {
+    auto& chunks = chunk_group_meta_list_->front()->chunk_meta_list_;
+    void* buf = arena.alloc(sizeof(ChunkMeta));
+    ASSERT_NE(buf, nullptr);
+    auto* earlier = new (buf) ChunkMeta(*chunks.front());
+    earlier->offset_of_chunk_header_ = 50;
+    ASSERT_EQ(chunks.push_back(earlier), common::E_OK);
+
+    TSMIterator iter(*chunk_group_meta_list_);
+    ASSERT_EQ(iter.init(), common::E_OK);
+    std::shared_ptr<IDeviceID> device;
+    common::String measurement;
+    TimeseriesIndex index;
+    ASSERT_EQ(iter.get_next(device, measurement, index), common::E_OK);
+
+    common::ByteStream out(1024, common::MOD_DEFAULT);
+    ASSERT_EQ(index.serialize_to(out), common::E_OK);
+    TimeseriesIndex decoded;
+    ASSERT_EQ(decoded.deserialize_from(out, &arena), common::E_OK);
+    auto* indexed_chunks = decoded.get_chunk_meta_list();
+    ASSERT_NE(indexed_chunks, nullptr);
+    ASSERT_EQ(indexed_chunks->size(), 2);
+    EXPECT_EQ(indexed_chunks->front()->offset_of_chunk_header_, 50);
+    EXPECT_EQ(indexed_chunks->back()->offset_of_chunk_header_, 100);
 }
 
 class MetaIndexEntryTest : public ::testing::Test {

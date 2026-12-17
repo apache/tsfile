@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -44,6 +44,16 @@ TEST(TabletTest, BasicFunctionality) {
 
     EXPECT_EQ(tablet.add_value(1, 0, false), common::E_OK);
     EXPECT_EQ(tablet.add_value(1, 1, true), common::E_OK);
+}
+
+TEST(TabletTest, DateChecksColumnIndexBeforeConvertingValue) {
+    Tablet tablet({"day"}, {common::DATE}, 1);
+    std::tm date{};
+    EXPECT_EQ(common::E_INVALID_ARG, tablet.add_value(0u, 0u, date));
+    EXPECT_EQ(common::E_OUT_OF_RANGE, tablet.add_value(0u, 1u, date));
+    date.tm_year = 124;
+    date.tm_mday = 1;
+    EXPECT_EQ(common::E_OK, tablet.add_value(0u, 0u, date));
 }
 
 // Regression: reset() must restore each column's bitmap to all-null. If the

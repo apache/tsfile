@@ -23,7 +23,7 @@
 
 namespace storage {
 
-TsFileTreeWriter::TsFileTreeWriter(storage::WriteFile* writer_file,
+TsFileTreeWriter::TsFileTreeWriter(storage::RandomAccessWriteFile* writer_file,
                                    uint64_t memory_threshold) {
     tsfile_writer_ = std::make_shared<TsFileWriter>();
     tsfile_writer_->init(writer_file);
@@ -46,6 +46,7 @@ int TsFileTreeWriter::register_timeseries(std::string& device_id,
 }
 
 int TsFileTreeWriter::register_timeseries(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
     std::string& device_id, std::vector<MeasurementSchema*> schemas) {
     return tsfile_writer_->register_aligned_timeseries(device_id, schemas);
 }
