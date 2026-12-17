@@ -63,14 +63,14 @@ END_TYPE
 (* One step with its expected result and status. *)
 TYPE TSF_VecStep :
 STRUCT
-    (* 1 INIT, 2 APPEND, 3 PREPARE, 4 SEND_STARTED, 5 SEND_FAILED, 6 SEND_CONFIRMED *)
+    (* 1 INIT, 2 APPEND, 3 PREPARE, 4 LOCK, 5 UNLOCK, 6 RELEASE *)
     Op : USINT;
     (* APPEND: append function by data type code *)
     VType : USINT;
     (* APPEND: timestamp and raw value bits *)
     Stamp : LWORD;
     Bits : LWORD;
-    (* SEND_FAILED: transport error; APPEND/PREPARE: 1 = pass a block of another length *)
+    (* APPEND/PREPARE: 1 = pass a block of another length *)
     Arg : DWORD;
     Result : WORD;
     State : USINT;

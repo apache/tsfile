@@ -41,11 +41,10 @@ final class StModel {
   static final int REJECTED_FULL = 0x8202;
   static final int REJECTED_TIME_ORDER = 0x8203;
   static final int REJECTED_TYPE = 0x8204;
-  static final int NOTHING_TO_SEND = 0x8301;
+  static final int NOTHING_RECORDED = 0x8301;
   static final int NOT_RECORDING = 0x8302;
   static final int NOT_PREPARED = 0x8401;
-  static final int NOT_SENDING = 0x8402;
-  static final int SEND_FAILED = 0x8403;
+  static final int NOT_LOCKED = 0x8402;
   static final int BLOCK_CHANGED = 0x8F01;
   static final int NOT_INITIALISED = 0x8F02;
 
@@ -88,7 +87,6 @@ final class StModel {
   // status that the Java model does not have in this form
   private boolean error;
   private int errorId;
-  private long transportError;
 
   /** The writer's block (the PLC passes its own block on every call). */
   byte[] block() {
@@ -103,7 +101,6 @@ final class StModel {
       type = series.definition().dataType();
       error = false;
       errorId = OK;
-      transportError = 0;
     } else {
       // a refused init leaves the writer uninitialised
       block = null;
@@ -111,7 +108,6 @@ final class StModel {
       type = null;
       error = true;
       errorId = code;
-      transportError = 0;
     }
     return code;
   }
@@ -244,16 +240,15 @@ final class StModel {
       case READY:
         error = false;
         errorId = OK;
-        transportError = 0;
         return OK;
-      case NOTHING_TO_SEND:
-        return NOTHING_TO_SEND;
+      case NOTHING_RECORDED:
+        return NOTHING_RECORDED;
       default:
         return NOT_RECORDING;
     }
   }
 
-  int sendStarted() {
+  int lock() {
     int check = common(false);
     if (check != OK) {
       return check;
@@ -261,37 +256,33 @@ final class StModel {
     if (series.status().state() != State.PREPARED) {
       return fail(NOT_PREPARED);
     }
-    series.sendStarted();
+    series.lock();
     return OK;
   }
 
-  int sendFailed(long transportCode) {
+  int unlock() {
     int check = common(false);
     if (check != OK) {
       return check;
     }
-    if (series.status().state() != State.SENDING) {
-      return fail(NOT_SENDING);
+    if (series.status().state() != State.LOCKED) {
+      return fail(NOT_LOCKED);
     }
-    series.sendFailed("transport error " + transportCode);
-    error = true;
-    errorId = SEND_FAILED;
-    transportError = transportCode;
+    series.unlock();
     return OK;
   }
 
-  int sendConfirmed() {
+  int release() {
     int check = common(false);
     if (check != OK) {
       return check;
     }
-    if (series.status().state() != State.SENDING) {
-      return fail(NOT_SENDING);
+    if (series.status().state() != State.LOCKED) {
+      return fail(NOT_LOCKED);
     }
-    series.sendConfirmed();
+    series.release();
     error = false;
     errorId = OK;
-    transportError = 0;
     return OK;
   }
 
@@ -336,10 +327,6 @@ final class StModel {
     return errorId;
   }
 
-  long transportError() {
-    return transportError;
-  }
-
   boolean full() {
     return series != null && series.status().full();
   }
@@ -358,7 +345,7 @@ final class StModel {
 
   boolean hasMessage() {
     int s = state();
-    return s == State.PREPARED.ordinal() + 1 || s == State.SENDING.ordinal() + 1;
+    return s == State.PREPARED.ordinal() + 1 || s == State.LOCKED.ordinal() + 1;
   }
 
   int msgLength() {

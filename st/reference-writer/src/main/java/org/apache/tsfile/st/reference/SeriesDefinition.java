@@ -100,7 +100,7 @@ public final class SeriesDefinition {
     this.timeAreaShare = timeAreaShare == 0 ? dataType.defaultTimeAreaShare() : timeAreaShare;
     this.maxMessageSize = maxMessageSize;
     this.deviceSegments = splitDevicePath(devicePath);
-    checkCharacters("Measurement", measurement);
+    checkIdentifier("Measurement", measurement);
     this.measurementBytes = checkName("Measurement", measurement);
   }
 
@@ -114,8 +114,8 @@ public final class SeriesDefinition {
       throw new IllegalArgumentException(
           "Device path needs at least three levels starting with 'root': " + devicePath);
     }
-    for (String level : levels) {
-      checkCharacters("Device path level", level);
+    for (int i = 1; i < levels.length; i++) {
+      checkIdentifier("Device path level", levels[i]);
     }
     String[] segments;
     if (levels.length == 3) {
@@ -143,6 +143,27 @@ public final class SeriesDefinition {
       if (!ok) {
         throw new IllegalArgumentException(
             what + " may only contain ASCII letters, digits and '_': '" + name + "'");
+      }
+    }
+  }
+
+  /**
+   * Characters as {@link #checkCharacters}, and a name the standard path parser reads as an
+   * identifier: not digits only (an integer), not digits-e-digits (an exponent number), and not one
+   * of the keywords {@code root}, {@code time}, {@code timestamp} in any letter case.
+   */
+  static void checkIdentifier(String what, String name) {
+    checkCharacters(what, name);
+    if (name.matches("[0-9]+")) {
+      throw new IllegalArgumentException(what + " must not be a number: '" + name + "'");
+    }
+    if (name.matches("[0-9]+[eE][0-9]+")) {
+      throw new IllegalArgumentException(
+          what + " must not read as an exponent number: '" + name + "'");
+    }
+    for (String keyword : new String[] {"root", "time", "timestamp"}) {
+      if (name.equalsIgnoreCase(keyword)) {
+        throw new IllegalArgumentException(what + " must not be the keyword '" + name + "'");
       }
     }
   }

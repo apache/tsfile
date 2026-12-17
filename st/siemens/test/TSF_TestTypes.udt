@@ -66,11 +66,11 @@ END_TYPE
 TYPE "TSF_VecStep"
 VERSION : 0.1
    STRUCT
-      Op : USInt;   // 1 INIT, 2 APPEND, 3 PREPARE, 4 SEND_STARTED, 5 SEND_FAILED, 6 SEND_CONFIRMED
+      Op : USInt;   // 1 INIT, 2 APPEND, 3 PREPARE, 4 LOCK, 5 UNLOCK, 6 RELEASE
       VType : USInt;   // APPEND: append function by data type code
       Stamp : "TSF_Int64";   // APPEND: timestamp and raw value bits
       Bits : "TSF_Int64";
-      Arg : DWord;   // SEND_FAILED: transport error; APPEND/PREPARE: 1 = pass a block of another length
+      Arg : DWord;   // APPEND/PREPARE: 1 = pass a block of another length
       Result : Word;
       State : USInt;
       Busy : Bool;

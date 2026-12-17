@@ -121,17 +121,16 @@ END_TYPE
 TYPE "TSF_Writer"
 VERSION : 0.1
    STRUCT
-      State : USInt;   // 0 uninitialised, 1 recording, 2 prepared, 3 sending
+      State : USInt;   // 0 uninitialised, 1 recording, 2 prepared, 3 locked
       Busy : Bool;
       Done : Bool;
       Error : Bool;
       ErrorID : Word;
-      TransportError : DWord;
       FillLevel : USInt;   // used share of the data space in percent
       Full : Bool;
       RejectedCount : UDInt;
       SampleCount : UDInt;
-      SegStart : Array[1..3] of DInt;   // message (valid while prepared or sending), 0-based offsets into the block
+      SegStart : Array[1..3] of DInt;   // message (valid while prepared or locked), 0-based offsets into the block
       SegLength : Array[1..3] of DInt;
       MsgLength : DInt;
       BlockLength : DInt;   // layout, set by TSF_Init
@@ -140,6 +139,7 @@ VERSION : 0.1
       ValueStart : DInt;
       TailStart : DInt;
       ChunkHeaderOffset : DInt;
+      HeadStart : DInt;   // start of the head: 0 after TSF_Init, moved by TSF_Prepare to the saving of the shortest size fields
       DevicePos : DInt;   // serialised device id and measurement in the header; the tail copies them from there
       DeviceLen : DInt;
       MeasurementPos : DInt;

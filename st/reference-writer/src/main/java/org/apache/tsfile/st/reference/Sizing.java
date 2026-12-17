@@ -125,7 +125,13 @@ public final class Sizing {
     return lo;
   }
 
-  /** Smallest block size that guarantees {@code samples} samples (see {@link #samplesFor}). */
+  /**
+   * Smallest block size that guarantees {@code samples} samples (see {@link #samplesFor}); the
+   * writer accepts every size it returns.
+   *
+   * @throws IllegalArgumentException if no block within the maximum message size and {@link
+   *     SeriesBlock#MAX_DATA_SPACE} holds that many samples
+   */
   public static int blockSizeFor(int samples, SeriesDefinition def) {
     if (def.timeBlockSize() != SeriesDefinition.AUTO_TIME_BLOCK_SIZE) {
       return blockSizeForFixed(samples, def);
@@ -143,7 +149,12 @@ public final class Sizing {
               blockSize,
               def.timeAreaShare(),
               def.maxMessageSize());
-      int size = blockSizeForFixed(samples, fixed);
+      int size;
+      try {
+        size = blockSizeForFixed(samples, fixed);
+      } catch (IllegalArgumentException e) {
+        continue; // not reachable with this block size
+      }
       smallest = Math.min(smallest, size);
       if (def.timeBlockSizeFor(size) == blockSize) {
         best = Math.min(best, size);
@@ -152,30 +163,56 @@ public final class Sizing {
     if (best != Integer.MAX_VALUE) {
       return best;
     }
-    int size = smallest;
-    while (samplesFor(size, def) < samples) {
-      size++;
+    int largest = largestBlock(def);
+    for (int size = Math.min(smallest, largest); size <= largest; size++) {
+      if (samplesFor(size, def) >= samples) {
+        return size;
+      }
     }
-    return size;
+    throw unreachable(samples, def, largest);
   }
 
+  /**
+   * Largest block size the writer accepts whose whole space can be used: capped by the maximum
+   * message size, if set, and by {@link SeriesBlock#MAX_DATA_SPACE}.
+   */
+  static int largestBlock(SeriesDefinition def) {
+    int largest = headerSize(def) + tailReserve(def) + SeriesBlock.MAX_DATA_SPACE;
+    return def.maxMessageSize() > 0 ? Math.min(def.maxMessageSize(), largest) : largest;
+  }
+
+  private static IllegalArgumentException unreachable(
+      int samples, SeriesDefinition def, int largest) {
+    return new IllegalArgumentException(
+        "No block of at most "
+            + largest
+            + " bytes holds "
+            + samples
+            + " samples"
+            + (def.maxMessageSize() > 0
+                ? " (maximum message size " + def.maxMessageSize() + " bytes)"
+                : ""));
+  }
+
+  /** Fixed time block size: {@link #samplesFor} grows with the size, so search it binary. */
   private static int blockSizeForFixed(int samples, SeriesDefinition def) {
-    long time = worstCaseTimeBytes(def, samples);
-    long value = worstCaseValueBytes(def, samples);
-    int share = def.timeAreaShare();
-    long data =
-        Math.max(
-            Math.max(time * 100 / share, value * 100 / (100 - share)),
-            Math.max(SeriesBlock.minTimeArea(), SeriesBlock.minValueArea(def.dataType())));
-    int fixed = headerSize(def) + tailReserve(def);
-    long min = Math.max(SeriesBlock.minTimeArea(), SeriesBlock.minValueArea(def.dataType()));
-    // the estimate rounds the area shares, so search both ways
-    while (samplesFor((int) (fixed + data), def) < samples) {
-      data++;
+    int largest = largestBlock(def);
+    if (samplesFor(largest, def) < samples) {
+      throw unreachable(samples, def, largest);
     }
-    while (data > min && samplesFor((int) (fixed + data - 1), def) >= samples) {
-      data--;
+    int lo =
+        headerSize(def)
+            + tailReserve(def)
+            + Math.max(SeriesBlock.minTimeArea(), SeriesBlock.minValueArea(def.dataType()));
+    int hi = largest;
+    while (lo < hi) {
+      int mid = (lo + hi) >>> 1;
+      if (samplesFor(mid, def) >= samples) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
     }
-    return (int) (fixed + data);
+    return lo;
   }
 }

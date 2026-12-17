@@ -20,7 +20,10 @@
    splitDevicePath). Path levels and the measurement may only contain
    ASCII letters, digits and '_'. The device id has 2 segments for 3 levels (root.a + b) and
    one segment per level after the third for longer paths (root.a.b + c + ...). Every
-   segment and the measurement are 1-63 bytes. *)
+   segment and the measurement are 1-63 bytes. Every level after root and the measurement must
+   also be read as an identifier by the standard path parser (PathLexer/PathParser of Apache
+   TsFile): not digits only, not digits-e-digits (an exponent number), and not one of the
+   keywords root, time, timestamp in any letter case. *)
 
 (* TRUE if the character is A-Z, a-z, 0-9 or '_'. *)
 FUNCTION TSF_NameChar : BOOL
@@ -29,6 +32,70 @@ VAR_INPUT
 END_VAR
 TSF_NameChar := (C >= 16#41 AND C <= 16#5A) OR (C >= 16#61 AND C <= 16#7A)
     OR (C >= 16#30 AND C <= 16#39) OR C = 16#5F;
+END_FUNCTION
+
+(* TRUE if the Length characters from Start of Text (already checked with TSF_NameChar) are read
+   as an identifier by the standard path parser: not [0-9]+, not [0-9]+[eE][0-9]+, and not root,
+   time or timestamp in any letter case. *)
+FUNCTION TSF_IsIdentifier : BOOL
+VAR_INPUT
+    Text : STRING(254);
+    Start : INT;
+    Length : INT;
+END_VAR
+VAR
+    I : INT;
+    C : BYTE;
+    Exponent : INT;
+    Other : BOOL;
+    Lower : ARRAY[0..8] OF BYTE;
+END_VAR
+(* digits, at most one e/E between digits, nothing else *)
+Exponent := -1;
+Other := FALSE;
+FOR I := 0 TO Length - 1 DO
+    C := Text[Start + I];
+    IF C < 16#30 OR C > 16#39 THEN
+        IF (C = 16#45 OR C = 16#65) AND Exponent < 0 THEN
+            Exponent := I;
+        ELSE
+            Other := TRUE;
+        END_IF
+    END_IF
+END_FOR
+IF NOT Other THEN
+    IF Exponent < 0 THEN
+        TSF_IsIdentifier := FALSE;              (* digits only *)
+        RETURN;
+    END_IF
+    IF Exponent > 0 AND Exponent < Length - 1 THEN
+        TSF_IsIdentifier := FALSE;              (* exponent number *)
+        RETURN;
+    END_IF
+END_IF
+(* keywords: compare in lower case (letters only; OR 16#20 maps A-Z to a-z) *)
+IF Length = 4 OR Length = 9 THEN
+    FOR I := 0 TO Length - 1 DO
+        Lower[I] := Text[Start + I] OR 16#20;
+    END_FOR
+    IF Length = 4 AND Lower[0] = 16#72 AND Lower[1] = 16#6F AND Lower[2] = 16#6F
+        AND Lower[3] = 16#74 THEN
+        TSF_IsIdentifier := FALSE;              (* root *)
+        RETURN;
+    END_IF
+    IF Lower[0] = 16#74 AND Lower[1] = 16#69 AND Lower[2] = 16#6D AND Lower[3] = 16#65 THEN
+        IF Length = 4 THEN
+            TSF_IsIdentifier := FALSE;          (* time *)
+            RETURN;
+        END_IF
+        IF Lower[4] = 16#73 AND Lower[5] = 16#74 AND Lower[6] = 16#61 AND Lower[7] = 16#6D
+            AND Lower[8] = 16#70 THEN
+            TSF_IsIdentifier := FALSE;          (* timestamp *)
+            RETURN;
+        END_IF
+    END_IF
+END_IF
+TSF_IsIdentifier := TRUE;
 END_FUNCTION
 
 (* Checks the measurement: TSF_OK or TSF_E_BAD_MEASUREMENT. *)
@@ -51,6 +118,10 @@ FOR I := 0 TO Length - 1 DO
         RETURN;
     END_IF
 END_FOR
+IF NOT TSF_IsIdentifier(Name, 0, Length) THEN
+    TSF_CheckMeasurement := TSF_E_BAD_MEASUREMENT;
+    RETURN;
+END_IF
 TSF_CheckMeasurement := TSF_OK;
 END_FUNCTION
 
@@ -112,6 +183,11 @@ FOR I := 0 TO Length DO
     IF Dot THEN
         (* the level [LevelStart, I) must not be empty *)
         IF I = LevelStart THEN
+            TSF_CheckDevicePath := TSF_E_BAD_DEVICE_PATH;
+            RETURN;
+        END_IF
+        (* every level after root must be read as an identifier *)
+        IF Level > 0 AND NOT TSF_IsIdentifier(Path, LevelStart, I - LevelStart) THEN
             TSF_CheckDevicePath := TSF_E_BAD_DEVICE_PATH;
             RETURN;
         END_IF

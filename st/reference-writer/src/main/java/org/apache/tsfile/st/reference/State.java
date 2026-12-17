@@ -23,8 +23,8 @@ package org.apache.tsfile.st.reference;
 public enum State {
   /** Accepting samples. */
   RECORDING,
-  /** Message complete, not yet handed to the transport. */
+  /** The file is complete; samples are rejected until the block is released. */
   PREPARED,
-  /** The transport is sending the message; its bytes must not change. */
-  SENDING
+  /** The application uses the file (sends, copies or stores it); its bytes must not change. */
+  LOCKED
 }

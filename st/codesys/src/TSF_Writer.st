@@ -63,7 +63,7 @@ VAR_INPUT
     State : USINT;
 END_VAR
 Writer.State := State;
-Writer.Busy := State = TSF_PREPARED OR State = TSF_SENDING;
+Writer.Busy := State = TSF_PREPARED OR State = TSF_LOCKED;
 TSF_SetState := TRUE;
 END_FUNCTION
 
@@ -96,7 +96,7 @@ Writer.SampleCount := Writer.Stats.Count;
 TSF_UpdateStatus := TRUE;
 END_FUNCTION
 
-(* Empties the streams and statistics (after init and after a confirmed send). *)
+(* Empties the streams and statistics (after init and after a release). *)
 FUNCTION TSF_ResetData : BOOL
 VAR_IN_OUT
     Writer : TSF_Writer;
@@ -388,8 +388,8 @@ END_IF
 TSF_AppendLReal := Code;
 END_FUNCTION
 
-(* Closes the streams, fills in the sizes, writes the tail and describes the message as three
-   segments of the block; nothing recorded moves. *)
+(* Closes the streams, writes the head again with the sizes, writes the tail and describes the
+   message as three segments of the block; no recorded data moves. *)
 FUNCTION TSF_Prepare : WORD
 VAR_IN_OUT
     Writer : TSF_Writer;
@@ -403,6 +403,7 @@ VAR
     ValueLength : DINT;
     MetaOffset : DINT;
     TailEnd : DINT;
+    Start : DINT;
 END_VAR
 Code := TSF_Common(Writer, Block);
 IF Code <> TSF_OK THEN
@@ -414,7 +415,7 @@ IF Writer.State <> TSF_RECORDING THEN
     RETURN;
 END_IF
 IF Writer.Stats.Count = 0 THEN
-    TSF_Prepare := TSF_E_NOTHING_TO_SEND;
+    TSF_Prepare := TSF_E_NOTHING_RECORDED;
     RETURN;
 END_IF
 TimeEnd := TSF_T2Finish(Block, Writer.TimeStream);
@@ -426,26 +427,25 @@ ELSE
 END_CASE
 TimeLength := TimeEnd - Writer.HeaderEnd;
 ValueLength := ValueEnd - Writer.ValueStart;
-TSF_PatchSizes(Block, Writer, TimeLength, ValueLength);
-MetaOffset := TimeEnd + ValueLength;
+Start := TSF_WriteHead(Block, Writer, TimeLength, ValueLength);
+MetaOffset := TimeEnd - Start + ValueLength;
 TailEnd := TSF_WriteTail(Block, Writer, MetaOffset);
-Writer.SegStart[1] := 0;
-Writer.SegLength[1] := TimeEnd;
+Writer.SegStart[1] := Start;
+Writer.SegLength[1] := TimeEnd - Start;
 Writer.SegStart[2] := Writer.ValueStart;
 Writer.SegLength[2] := ValueLength;
 Writer.SegStart[3] := Writer.TailStart;
 Writer.SegLength[3] := TailEnd - Writer.TailStart;
-Writer.MsgLength := TimeEnd + ValueLength + (TailEnd - Writer.TailStart);
+Writer.MsgLength := TimeEnd - Start + ValueLength + (TailEnd - Writer.TailStart);
 Writer.Error := FALSE;
 Writer.ErrorID := TSF_OK;
-Writer.TransportError := 0;
 TSF_SetState(Writer, TSF_PREPARED);
 TSF_UpdateStatus(Writer);
 TSF_Prepare := TSF_OK;
 END_FUNCTION
 
-(* The transport starts sending: Prepared -> Sending. *)
-FUNCTION TSF_SendStarted : WORD
+(* Locks the prepared message while it is copied or sent: Prepared -> Locked. *)
+FUNCTION TSF_Lock : WORD
 VAR_IN_OUT
     Writer : TSF_Writer;
     Block : ARRAY[*] OF BYTE;
@@ -455,48 +455,44 @@ VAR
 END_VAR
 Code := TSF_Common(Writer, Block);
 IF Code <> TSF_OK THEN
-    TSF_SendStarted := Code;
+    TSF_Lock := Code;
     RETURN;
 END_IF
 IF Writer.State <> TSF_PREPARED THEN
-    TSF_SendStarted := TSF_Fail(Writer, TSF_E_NOT_PREPARED);
+    TSF_Lock := TSF_Fail(Writer, TSF_E_NOT_PREPARED);
     RETURN;
 END_IF
 Writer.Done := FALSE;
-TSF_SetState(Writer, TSF_SENDING);
-TSF_SendStarted := TSF_OK;
+TSF_SetState(Writer, TSF_LOCKED);
+TSF_Lock := TSF_OK;
 END_FUNCTION
 
-(* The transport failed: Sending -> Prepared with the same bytes; TransportError = its code. *)
-FUNCTION TSF_SendFailed : WORD
+(* Locked -> Prepared with the same bytes, for example when the transport could not deliver
+   them; Error and ErrorID are not changed. *)
+FUNCTION TSF_Unlock : WORD
 VAR_IN_OUT
     Writer : TSF_Writer;
     Block : ARRAY[*] OF BYTE;
-END_VAR
-VAR_INPUT
-    TransportError : DWORD;
 END_VAR
 VAR
     Code : WORD;
 END_VAR
 Code := TSF_Common(Writer, Block);
 IF Code <> TSF_OK THEN
-    TSF_SendFailed := Code;
+    TSF_Unlock := Code;
     RETURN;
 END_IF
-IF Writer.State <> TSF_SENDING THEN
-    TSF_SendFailed := TSF_Fail(Writer, TSF_E_NOT_SENDING);
+IF Writer.State <> TSF_LOCKED THEN
+    TSF_Unlock := TSF_Fail(Writer, TSF_E_NOT_LOCKED);
     RETURN;
 END_IF
-Writer.Error := TRUE;
-Writer.ErrorID := TSF_E_SEND_FAILED;
-Writer.TransportError := TransportError;
 TSF_SetState(Writer, TSF_PREPARED);
-TSF_SendFailed := TSF_OK;
+TSF_Unlock := TSF_OK;
 END_FUNCTION
 
-(* Delivery confirmed: Sending -> Recording, the block is empty again (header kept). *)
-FUNCTION TSF_SendConfirmed : WORD
+(* Releases the block after the message was delivered: Locked -> Recording, the block is
+   empty again (header kept). *)
+FUNCTION TSF_Release : WORD
 VAR_IN_OUT
     Writer : TSF_Writer;
     Block : ARRAY[*] OF BYTE;
@@ -506,25 +502,24 @@ VAR
 END_VAR
 Code := TSF_Common(Writer, Block);
 IF Code <> TSF_OK THEN
-    TSF_SendConfirmed := Code;
+    TSF_Release := Code;
     RETURN;
 END_IF
-IF Writer.State <> TSF_SENDING THEN
-    TSF_SendConfirmed := TSF_Fail(Writer, TSF_E_NOT_SENDING);
+IF Writer.State <> TSF_LOCKED THEN
+    TSF_Release := TSF_Fail(Writer, TSF_E_NOT_LOCKED);
     RETURN;
 END_IF
 TSF_ResetData(Writer, Block);
 Writer.Error := FALSE;
 Writer.ErrorID := TSF_OK;
-Writer.TransportError := 0;
 Writer.Done := TRUE;
 TSF_SetState(Writer, TSF_RECORDING);
-TSF_SendConfirmed := TSF_OK;
+TSF_Release := TSF_OK;
 END_FUNCTION
 
 (* Copies the prepared message (its up to three segments, in order) into Dest from its lower bound
    on, for transports that need the message in one piece. Length := MsgLength. Only in
-   Prepared or Sending; the writer is not changed. Refusals return the code only (Error/ErrorID are
+   Prepared or Locked; the writer is not changed. Refusals return the code only (Error/ErrorID are
    not set, except by the checks every function does: 16#8F01, 16#8F02): 16#8401 no prepared
    message, 16#8501 Dest smaller than the message. *)
 FUNCTION TSF_CopyMessage : WORD
@@ -549,7 +544,7 @@ IF Code <> TSF_OK THEN
     TSF_CopyMessage := Code;
     RETURN;
 END_IF
-IF Writer.State <> TSF_PREPARED AND Writer.State <> TSF_SENDING THEN
+IF Writer.State <> TSF_PREPARED AND Writer.State <> TSF_LOCKED THEN
     TSF_CopyMessage := TSF_E_NOT_PREPARED;
     RETURN;
 END_IF

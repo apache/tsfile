@@ -23,8 +23,8 @@ package org.apache.tsfile.st.reference;
 public enum PrepareResult {
   /** The message is complete; its segments can be sent. */
   READY,
-  /** No sample was recorded since the last reset; nothing to send. */
-  NOTHING_TO_SEND,
+  /** No sample was recorded since the last reset. */
+  NOTHING_RECORDED,
   /** The block is already prepared or being sent. */
   NOT_RECORDING
 }

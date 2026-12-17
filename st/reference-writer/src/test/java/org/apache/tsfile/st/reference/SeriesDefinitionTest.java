@@ -88,4 +88,60 @@ public class SeriesDefinitionTest {
     SeriesDefinition fixed = new SeriesDefinition("root.a.b", "m", DataType.DOUBLE, 16, 0, 0);
     assertEquals(16, fixed.timeBlockSizeFor(65536));
   }
+
+  /** Levels and names the standard path parser does not read as identifiers are refused. */
+  @Test
+  public void refusesNamesThePathParserRejects() {
+    DataType t = DataType.DOUBLE;
+    for (String path :
+        new String[] {
+          "root.plc.123",
+          "root.plc.1e5",
+          "root.plc.12E3",
+          "root.time.d1",
+          "root.plc.Root",
+          "root.plc.TIMESTAMP",
+          "root.42.d1"
+        }) {
+      assertThrows(path, IllegalArgumentException.class, () -> new SeriesDefinition(path, "m", t));
+    }
+    for (String m : new String[] {"TIME", "time", "Timestamp", "root", "123", "7e3"}) {
+      assertThrows(
+          m, IllegalArgumentException.class, () -> new SeriesDefinition("root.plc.d1", m, t));
+    }
+  }
+
+  @Test
+  public void acceptsIdentifiersThatLookLikeNumbers() {
+    for (String name : new String[] {"d1", "_1", "1d", "10ms", "1e5d", "temp_2", "times", "e5"}) {
+      new SeriesDefinition("root.plc." + name, name, DataType.INT32);
+    }
+  }
+
+  /** The writer's rule agrees with the standard path parser on a set of borderline names. */
+  @Test
+  public void ruleAgreesWithThePathParser() {
+    String[] names = {
+      "d1", "_1", "1d", "10ms", "1e5d", "temp_2", "times", "e5", "TIME", "time", "Timestamp",
+      "root", "Root", "123", "0", "7e3", "1E10", "1h30m", "1mo", "a1b2", "_", "x_y_z"
+    };
+    for (String name : names) {
+      boolean parser;
+      try {
+        org.apache.tsfile.read.common.parser.PathNodesGenerator.splitPathToNodes(
+            "root.plc." + name);
+        parser = true;
+      } catch (Exception e) {
+        parser = false;
+      }
+      boolean writer;
+      try {
+        SeriesDefinition.checkIdentifier("Name", name);
+        writer = true;
+      } catch (IllegalArgumentException e) {
+        writer = false;
+      }
+      assertEquals("'" + name + "' accepted by the parser vs the writer", parser, writer);
+    }
+  }
 }

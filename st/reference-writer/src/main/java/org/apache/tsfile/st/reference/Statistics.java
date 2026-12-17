@@ -22,8 +22,8 @@ package org.apache.tsfile.st.reference;
 /**
  * Running statistics of one series, updated with every accepted sample and written only into the
  * tail. Same update rules as the standard writer: min/max only change for strictly smaller/larger
- * values (so a NaN never becomes min or max after the first sample), the sum is accumulated in
- * sample order.
+ * values (so a NaN never becomes min or max after the first sample), the sum starts with the first
+ * value and is accumulated in sample order, and NaNs are written as the canonical NaN.
  */
 final class Statistics {
 
@@ -137,8 +137,19 @@ final class Statistics {
       }
     }
     lastD = v;
-    sumD += v;
+    // the standard writer starts the sum with the first value, so a lone -0.0 stays -0.0
+    sumD = count == 0 ? v : sumD + v;
     updateTime(t);
+  }
+
+  /** A float as the standard writer serialises it: every NaN as the canonical NaN. */
+  private static int putFloat(byte[] buf, int off, float v) {
+    return ByteWriter.putInt(buf, off, Float.floatToIntBits(v));
+  }
+
+  /** A double as the standard writer serialises it: every NaN as the canonical NaN. */
+  private static int putDouble(byte[] buf, int off, double v) {
+    return ByteWriter.putLong(buf, off, Double.doubleToLongBits(v));
   }
 
   /** Serialised size for the current count. */
@@ -169,21 +180,21 @@ final class Statistics {
         off = ByteWriter.putLong(buf, off, maxL);
         off = ByteWriter.putLong(buf, off, firstL);
         off = ByteWriter.putLong(buf, off, lastL);
-        off = ByteWriter.putDouble(buf, off, sumD);
+        off = putDouble(buf, off, sumD);
         break;
       case FLOAT:
-        off = ByteWriter.putFloat(buf, off, (float) minD);
-        off = ByteWriter.putFloat(buf, off, (float) maxD);
-        off = ByteWriter.putFloat(buf, off, (float) firstD);
-        off = ByteWriter.putFloat(buf, off, (float) lastD);
-        off = ByteWriter.putDouble(buf, off, sumD);
+        off = putFloat(buf, off, (float) minD);
+        off = putFloat(buf, off, (float) maxD);
+        off = putFloat(buf, off, (float) firstD);
+        off = putFloat(buf, off, (float) lastD);
+        off = putDouble(buf, off, sumD);
         break;
       case DOUBLE:
-        off = ByteWriter.putDouble(buf, off, minD);
-        off = ByteWriter.putDouble(buf, off, maxD);
-        off = ByteWriter.putDouble(buf, off, firstD);
-        off = ByteWriter.putDouble(buf, off, lastD);
-        off = ByteWriter.putDouble(buf, off, sumD);
+        off = putDouble(buf, off, minD);
+        off = putDouble(buf, off, maxD);
+        off = putDouble(buf, off, firstD);
+        off = putDouble(buf, off, lastD);
+        off = putDouble(buf, off, sumD);
         break;
       default:
         throw new IllegalStateException("Unknown data type " + type);

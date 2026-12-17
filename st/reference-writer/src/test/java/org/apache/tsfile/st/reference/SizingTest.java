@@ -22,6 +22,7 @@ package org.apache.tsfile.st.reference;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /** Fixed sizes are exact, worst-case predictions are never too small. */
@@ -108,5 +109,58 @@ public class SizingTest {
     int raw = n * 16;
     int dataSpace = block.length - s.headerSize() - s.tailReserve();
     assertTrue("samples " + n + " raw " + raw + " space " + dataSpace, raw >= 4 * dataSpace);
+  }
+
+  /** The reviewer's example: the maximum message size caps the block; the search must finish. */
+  @Test(timeout = 10000)
+  public void blockSizeForFinishesWhenTheMessageSizeCaps() {
+    SeriesDefinition def = new SeriesDefinition("root.plc.d1", "temp", DataType.INT32, 0, 0, 4096);
+    int n = Sizing.samplesFor(4096, def);
+    int size = Sizing.blockSizeFor(n, def);
+    assertTrue(size <= 4096 || Sizing.samplesFor(size, def) >= n);
+    new SeriesBlock(new byte[size], def);
+    assertTrue(Sizing.samplesFor(size, def) >= n);
+  }
+
+  @Test(timeout = 10000)
+  public void blockSizeForRefusesUnreachableCounts() {
+    SeriesDefinition capped =
+        new SeriesDefinition("root.plc.d1", "temp", DataType.INT32, 32, 0, 4096);
+    int n = Sizing.samplesFor(4096, capped);
+    assertThrows(IllegalArgumentException.class, () -> Sizing.blockSizeFor(n + 1, capped));
+    SeriesDefinition open = new SeriesDefinition("root.plc.d1", "temp", DataType.INT32, 32, 0, 0);
+    int largest = Sizing.headerSize(open) + Sizing.tailReserve(open) + SeriesBlock.MAX_DATA_SPACE;
+    int max = Sizing.samplesFor(largest, open);
+    assertThrows(IllegalArgumentException.class, () -> Sizing.blockSizeFor(max + 1, open));
+  }
+
+  /** Every size the helper returns is accepted by the writer and holds the samples. */
+  @Test(timeout = 60000)
+  public void blockSizeForSweep() {
+    for (DataType type : DataType.values()) {
+      for (int blockSize : new int[] {0, 32}) {
+        for (int maxMessage : new int[] {0, 512, 4096, 65536}) {
+          SeriesDefinition def =
+              new SeriesDefinition("root.plc.d1", "temp", type, blockSize, 0, maxMessage);
+          int cap =
+              maxMessage > 0
+                  ? maxMessage
+                  : Sizing.headerSize(def) + Sizing.tailReserve(def) + SeriesBlock.MAX_DATA_SPACE;
+          int reachable = Sizing.samplesFor(cap, def);
+          for (int samples : new int[] {1, 10, 100, 1000, reachable, reachable + 1}) {
+            String what = type + " block " + blockSize + " max " + maxMessage + " n " + samples;
+            int size;
+            try {
+              size = Sizing.blockSizeFor(samples, def);
+            } catch (IllegalArgumentException e) {
+              assertTrue(what + ": refused although reachable", samples > reachable);
+              continue;
+            }
+            assertTrue(what + ": holds the samples", Sizing.samplesFor(size, def) >= samples);
+            new SeriesBlock(new byte[size], def);
+          }
+        }
+      }
+    }
   }
 }

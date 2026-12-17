@@ -22,7 +22,8 @@
    INT32 min, max, first, last (int32), sum (int64);
    INT64 min, max, first, last (int64), sum (double);
    FLOAT min, max, first, last (float), sum (double);
-   DOUBLE min, max, first, last, sum (double). *)
+   DOUBLE min, max, first, last, sum (double).
+   Every NaN is written as the canonical NaN, as the standard writer does. *)
 
 FUNCTION TSF_StatsReset : BOOL
 VAR_IN_OUT
@@ -156,7 +157,12 @@ ELSE
     END_IF
 END_IF
 Stats.LastD := Value;
-Stats.SumD := Stats.SumD + Value;
+(* the sum starts with the first value, so a first -0.0 keeps its sign (0.0 + -0.0 = 0.0) *)
+IF Stats.Count = 0 THEN
+    Stats.SumD := Value;
+ELSE
+    Stats.SumD := Stats.SumD + Value;
+END_IF
 TSF_StatsDouble := TSF_StatsTime(Stats, Stamp);
 END_FUNCTION
 
@@ -171,6 +177,8 @@ END_VAR
 TSF_StatsSize := TSF_UvarintSize(Stats.Count) + 16 + TSF_StatsValueBytes(DataType);
 END_FUNCTION
 
+(* Writes a REAL of the statistics as the standard writer does: every NaN as the canonical NaN
+   16#7FC00000 (Java Float.floatToIntBits). *)
 FUNCTION TSF_PutReal : DINT
 VAR_IN_OUT
     Block : ARRAY[*] OF BYTE;
@@ -183,9 +191,14 @@ VAR
     U : TSF_RealBits;
 END_VAR
 U.Value := Value;
+IF (U.Bits AND 16#7F800000) = 16#7F800000 AND (U.Bits AND 16#007FFFFF) <> 0 THEN
+    U.Bits := 16#7FC00000;
+END_IF
 TSF_PutReal := TSF_PutDWord(Block, Off, U.Bits);
 END_FUNCTION
 
+(* Writes an LREAL of the statistics as the standard writer does: every NaN as the canonical NaN
+   16#7FF8000000000000 (Java Double.doubleToLongBits). *)
 FUNCTION TSF_PutLReal : DINT
 VAR_IN_OUT
     Block : ARRAY[*] OF BYTE;
@@ -197,7 +210,11 @@ END_VAR
 VAR
     U : TSF_LRealBits;
 END_VAR
-U.Value := Value;
+IF TSF_IsNaN(Value) THEN
+    U.Bits := 16#7FF8000000000000;
+ELSE
+    U.Value := Value;
+END_IF
 TSF_PutLReal := TSF_PutLWord(Block, Off, U.Bits);
 END_FUNCTION
 

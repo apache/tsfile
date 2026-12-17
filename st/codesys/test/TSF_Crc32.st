@@ -129,7 +129,7 @@ END_VAR
 VAR
     CrcState : TSF_Crc32State;
 END_VAR
-IF Writer.State <> TSF_PREPARED AND Writer.State <> TSF_SENDING THEN
+IF Writer.State <> TSF_PREPARED AND Writer.State <> TSF_LOCKED THEN
     TSF_MessageCrc := 0;
     RETURN;
 END_IF

@@ -87,6 +87,28 @@ public final class ByteWriter {
     return size;
   }
 
+  /**
+   * Size field of a chunk or page header: unsigned LEB128 in the shortest form, as the standard
+   * writer writes it; the value must be below 2^21, so it takes at most 3 bytes.
+   */
+  public static int putSize(byte[] buf, int off, int value) {
+    checkSize(value);
+    return putUvarint(buf, off, value);
+  }
+
+  /** Number of bytes {@link #putSize} writes for the value. */
+  public static int sizeFieldBytes(int value) {
+    checkSize(value);
+    return uvarintSize(value);
+  }
+
+  private static void checkSize(int value) {
+    if (value < 0 || value > UVARINT3_MAX) {
+      throw new IllegalArgumentException(
+          "size field value out of range (0.." + UVARINT3_MAX + "): " + value);
+    }
+  }
+
   /** Unsigned LEB128 padded to exactly 3 bytes; value must be below 2^21. */
   public static int putUvarint3(byte[] buf, int off, int value) {
     if (value < 0 || value > UVARINT3_MAX) {

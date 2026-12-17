@@ -41,15 +41,15 @@ public class LifecycleTest {
   }
 
   @Test
-  public void recordSendResetRecord() throws Exception {
+  public void recordReleaseRecord() throws Exception {
     byte[] block = new byte[4096];
     SeriesBlock s = series(block);
     Samples first = Samples.regular(DataType.DOUBLE, 50);
     first.appendTo(s);
     assertEquals(PrepareResult.READY, s.prepare());
     TsFileCheck.verify(TestFiles.write("lifecycle-1", block, s), DEVICE, M, first);
-    s.sendStarted();
-    s.sendConfirmed();
+    s.lock();
+    s.release();
     assertTrue(s.status().done());
     assertEquals(State.RECORDING, s.status().state());
     assertEquals(0, s.status().sampleCount());
@@ -73,7 +73,7 @@ public class LifecycleTest {
     assertEquals(AppendResult.REJECTED_BUSY, s.append(9_000_000_000_000L, 1.0));
     assertEquals(1, s.status().rejectedCount());
     assertTrue(s.status().busy());
-    s.sendStarted();
+    s.lock();
     assertEquals(AppendResult.REJECTED_BUSY, s.append(9_000_000_000_001L, 1.0));
     assertEquals(2, s.status().rejectedCount());
     assertArrayEquals(copy, block);
@@ -81,22 +81,21 @@ public class LifecycleTest {
   }
 
   @Test
-  public void failedSendKeepsTheMessage() throws Exception {
+  public void unlockKeepsTheMessage() throws Exception {
     byte[] block = new byte[4096];
     SeriesBlock s = series(block);
     Samples data = Samples.regular(DataType.DOUBLE, 30);
     data.appendTo(s);
     s.prepare();
     byte[] message = TestFiles.message(block, s);
-    s.sendStarted();
-    s.sendFailed("broker unreachable");
-    assertTrue(s.status().error());
-    assertEquals("broker unreachable", s.status().errorReason());
+    s.lock();
+    s.unlock();
+    assertEquals(State.PREPARED, s.status().state());
     assertEquals(State.PREPARED, s.status().state());
     assertArrayEquals(message, TestFiles.message(block, s));
-    s.sendStarted();
-    s.sendConfirmed();
-    assertFalse(s.status().error());
+    s.lock();
+    s.release();
+    assertTrue(s.status().done());
     assertTrue(s.status().done());
   }
 
@@ -130,15 +129,15 @@ public class LifecycleTest {
   @Test
   public void otherRejections() {
     SeriesBlock s = series(new byte[4096]);
-    assertEquals(PrepareResult.NOTHING_TO_SEND, s.prepare());
+    assertEquals(PrepareResult.NOTHING_RECORDED, s.prepare());
     assertEquals(AppendResult.OK, s.append(100L, 1.0));
     assertEquals(AppendResult.REJECTED_TIME_ORDER, s.append(100L, 2.0));
     assertEquals(AppendResult.REJECTED_TIME_ORDER, s.append(99L, 2.0));
     assertEquals(AppendResult.REJECTED_TYPE, s.append(101L, 2));
     assertEquals(3, s.status().rejectedCount());
     assertEquals(1, s.status().sampleCount());
-    assertThrows(IllegalStateException.class, s::sendStarted);
-    assertThrows(IllegalStateException.class, s::sendConfirmed);
+    assertThrows(IllegalStateException.class, s::lock);
+    assertThrows(IllegalStateException.class, s::release);
   }
 
   @Test
@@ -152,9 +151,9 @@ public class LifecycleTest {
     assertFalse(st.done());
     s.prepare();
     assertTrue(s.status().busy());
-    s.sendStarted();
+    s.lock();
     assertTrue(s.status().busy());
-    s.sendConfirmed();
+    s.release();
     assertFalse(s.status().busy());
     assertEquals(0, s.status().fillLevel());
   }

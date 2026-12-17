@@ -85,6 +85,29 @@ public class ByteWriterTest {
   }
 
   @Test
+  public void sizeFieldShortestForm() {
+    int[] values = {0, 127, 128, 16383, 16384, ByteWriter.UVARINT3_MAX};
+    int[] lengths = {1, 1, 2, 2, 3, 3};
+    for (int i = 0; i < values.length; i++) {
+      byte[] b = new byte[4];
+      int end = ByteWriter.putSize(b, 0, values[i]);
+      assertEquals("length of " + values[i], lengths[i], end);
+      assertEquals(lengths[i], ByteWriter.sizeFieldBytes(values[i]));
+      byte[] expected = uvarint(values[i]);
+      assertArrayEquals(expected, java.util.Arrays.copyOf(b, end));
+    }
+  }
+
+  @Test
+  public void sizeFieldOutOfRange() {
+    byte[] b = new byte[4];
+    assertThrows(IllegalArgumentException.class, () -> ByteWriter.putSize(b, 0, -1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ByteWriter.putSize(b, 0, ByteWriter.UVARINT3_MAX + 1));
+  }
+
+  @Test
   public void zstr() {
     byte[] b = new byte[70];
     int end = ByteWriter.putZstr(b, 0, "d1");

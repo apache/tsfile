@@ -114,20 +114,19 @@ END_TYPE
 TYPE TSF_Writer :
 STRUCT
     (* ---- status ---- *)
-    (* 0 uninitialised, 1 recording, 2 prepared, 3 sending *)
+    (* 0 uninitialised, 1 recording, 2 prepared, 3 locked *)
     State : USINT;
     Busy : BOOL;
     Done : BOOL;
     Error : BOOL;
     ErrorID : WORD;
-    TransportError : DWORD;
     (* used share of the data space in percent *)
     FillLevel : USINT;
     Full : BOOL;
     RejectedCount : UDINT;
     SampleCount : UDINT;
 
-    (* ---- message (valid while prepared or sending), 0-based offsets into the block ---- *)
+    (* ---- message (valid while prepared or locked), 0-based offsets into the block ---- *)
     SegStart : ARRAY[1..3] OF DINT;
     SegLength : ARRAY[1..3] OF DINT;
     MsgLength : DINT;
@@ -139,6 +138,9 @@ STRUCT
     ValueStart : DINT;
     TailStart : DINT;
     ChunkHeaderOffset : DINT;
+    (* start of the head in the block: 0 after TSF_Init, the saving of the shortest size
+       fields after TSF_Prepare (the head is moved there) *)
+    HeadStart : DINT;
     (* serialised device id and measurement (zstr incl. length byte) in the header;
        the tail copies them from there *)
     DevicePos : DINT;

@@ -26,7 +26,8 @@
    Differences to Codesys, so that the bytes never depend on the CPU's floating-point unit:
    FLOAT min, max, first and last are kept as Real (no conversion of NaN values), and the sum
    treats NaN on the bits: a NaN sum stays, a NaN value becomes the sum (quietened), and a NaN
-   produced by the addition itself (inf + -inf) is the standard NaN, as Java gives it.
+   produced by the addition itself (inf + -inf) is the standard NaN, as Java gives it. Every NaN
+   is written as the canonical NaN, as the standard writer does.
    Needs TSF_Int64.scl, TSF_FloatBits.scl, TSF_Bytes.scl. *)
 
 FUNCTION "TSF_StatsReset" : Void
@@ -165,7 +166,8 @@ END_FUNCTION
    floating-point unit: a NaN sum stays (SumIsNaN), a NaN value becomes the sum with its quiet
    bit set (NanBits = its DOUBLE bits), and inf + -inf gives the standard NaN
    16#7FF8000000000000. Only an infinite value needs the bits of the sum, so the usual case is
-   one addition. ValueSignHi: the sign bit of the value (in bit 31). *)
+   one addition. The sum starts with the first value (Stats.Count = 0). ValueSignHi: the sign
+   bit of the value (in bit 31). *)
 FUNCTION "TSF_SumAdd" : Void
 { S7_Optimized_Access := 'TRUE' }
 VERSION : 0.1
@@ -185,6 +187,11 @@ VERSION : 0.1
 
 BEGIN
 	IF #Stats.SumIsNaN THEN
+	    RETURN;
+	END_IF;
+	// the sum starts with the first value, so a first -0.0 keeps its sign (0.0 + -0.0 = 0.0)
+	IF #Stats.Count = 0 AND NOT #ValueIsNaN THEN
+	    #Stats.SumD := #Value;
 	    RETURN;
 	END_IF;
 	IF #ValueIsNaN THEN
@@ -303,6 +310,44 @@ BEGIN
 	#Stats.Count := #Stats.Count + 1;
 END_FUNCTION
 
+(* The bits of a REAL of the statistics as the standard writer writes them: every NaN as the
+   canonical NaN 16#7FC00000 (Java Float.floatToIntBits). *)
+FUNCTION "TSF_CanonReal" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Bits : DWord;
+   END_VAR
+
+BEGIN
+	IF (#Bits AND 16#7F800000) = 16#7F800000 AND (#Bits AND 16#007FFFFF) <> 0 THEN
+	    #TSF_CanonReal := 16#7FC00000;
+	ELSE
+	    #TSF_CanonReal := #Bits;
+	END_IF;
+END_FUNCTION
+
+(* The bits of an LREAL of the statistics as the standard writer writes them: every NaN as the
+   canonical NaN 16#7FF8000000000000 (Java Double.doubleToLongBits). *)
+FUNCTION "TSF_CanonLReal" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : LReal;
+   END_VAR
+   VAR_TEMP
+      Bits : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	#Bits := "TSF_LRealToBits"(Value := #Value);
+	IF (#Bits.Hi AND 16#7FF00000) = 16#7FF00000 AND ((#Bits.Hi AND 16#000FFFFF) <> 0 OR #Bits.Lo <> 0) THEN
+	    #Bits.Hi := 16#7FF80000;
+	    #Bits.Lo := 0;
+	END_IF;
+	#TSF_CanonLReal := #Bits;
+END_FUNCTION
+
 (* Writes the statistics at Off; returns the offset after them. *)
 FUNCTION "TSF_StatsWrite" : DInt
 { S7_Optimized_Access := 'TRUE' }
@@ -339,19 +384,19 @@ BEGIN
 	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.MaxL, Block := #Block);
 	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.FirstL, Block := #Block);
 	        #O := "TSF_PutI64"(Off := #O, Value := #Stats.LastL, Block := #Block);
-	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.SumD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_CanonLReal"(Value := #Stats.SumD), Block := #Block);
 	    3:  // FLOAT
-	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_RealToBits"(Value := #Stats.MinR), Block := #Block);
-	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_RealToBits"(Value := #Stats.MaxR), Block := #Block);
-	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_RealToBits"(Value := #Stats.FirstR), Block := #Block);
-	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_RealToBits"(Value := #Stats.LastR), Block := #Block);
-	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.SumD), Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_CanonReal"(Bits := "TSF_RealToBits"(Value := #Stats.MinR)), Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_CanonReal"(Bits := "TSF_RealToBits"(Value := #Stats.MaxR)), Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_CanonReal"(Bits := "TSF_RealToBits"(Value := #Stats.FirstR)), Block := #Block);
+	        #O := "TSF_PutDWord"(Off := #O, Value := "TSF_CanonReal"(Bits := "TSF_RealToBits"(Value := #Stats.LastR)), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_CanonLReal"(Value := #Stats.SumD), Block := #Block);
 	    ELSE  // DOUBLE
-	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.MinD), Block := #Block);
-	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.MaxD), Block := #Block);
-	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.FirstD), Block := #Block);
-	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.LastD), Block := #Block);
-	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_LRealToBits"(Value := #Stats.SumD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_CanonLReal"(Value := #Stats.MinD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_CanonLReal"(Value := #Stats.MaxD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_CanonLReal"(Value := #Stats.FirstD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_CanonLReal"(Value := #Stats.LastD), Block := #Block);
+	        #O := "TSF_PutI64"(Off := #O, Value := "TSF_CanonLReal"(Value := #Stats.SumD), Block := #Block);
 	END_CASE;
 	#TSF_StatsWrite := #O;
 END_FUNCTION

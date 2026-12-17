@@ -207,9 +207,9 @@ final class StPatterns {
   static final int INIT = 1;
   static final int APPEND = 2;
   static final int PREPARE = 3;
-  static final int SEND_STARTED = 4;
-  static final int SEND_FAILED = 5;
-  static final int SEND_CONFIRMED = 6;
+  static final int LOCK = 4;
+  static final int UNLOCK = 5;
+  static final int RELEASE = 6;
 
   static final class Step {
     final int op;
@@ -392,28 +392,53 @@ final class StPatterns {
     }
     cases.add(sd.op(PREPARE));
 
+    // negative zero only: the sum keeps its sign, as in the standard writer
+    StepCase zf =
+        new StepCase("negative_zero_float", def("negative_zero_float", DataType.FLOAT), BLOCK);
+    zf.init();
+    zf.append(DataType.FLOAT.code(), T0, 0x80000000L)
+        .append(DataType.FLOAT.code(), T0 + 1, 0x80000000L);
+    cases.add(zf.op(PREPARE));
+    StepCase zd =
+        new StepCase("negative_zero_double", def("negative_zero_double", DataType.DOUBLE), BLOCK);
+    zd.init();
+    zd.append(DataType.DOUBLE.code(), T0, 0x8000000000000000L);
+    cases.add(zd.op(PREPARE));
+
+    // a NaN with a payload first: min, max, first, last and sum are written as the canonical NaN
+    StepCase nf = new StepCase("nan_first_float", def("nan_first_float", DataType.FLOAT), BLOCK);
+    nf.init();
+    nf.append(DataType.FLOAT.code(), T0, 0xFFC00123L)
+        .append(DataType.FLOAT.code(), T0 + 1, Float.floatToRawIntBits(2.5f) & 0xFFFFFFFFL);
+    cases.add(nf.op(PREPARE));
+    StepCase nd = new StepCase("nan_first_double", def("nan_first_double", DataType.DOUBLE), BLOCK);
+    nd.init();
+    nd.append(DataType.DOUBLE.code(), T0, 0x7FF0000000000001L)
+        .append(DataType.DOUBLE.code(), T0 + 1, Double.doubleToRawLongBits(2.5));
+    cases.add(nd.op(PREPARE));
+
     // lifecycle (LifecycleTest, with deterministic values)
-    StepCase l1 = lifecycle("life_record_send_record");
+    StepCase l1 = lifecycle("life_record_release_record");
     regular(l1, 20, T0);
-    l1.op(PREPARE).op(SEND_STARTED).op(SEND_CONFIRMED);
+    l1.op(PREPARE).op(LOCK).op(RELEASE);
     regular(l1, 10, T0 + 100_000);
-    cases.add(l1.op(PREPARE).op(SEND_STARTED).op(SEND_CONFIRMED));
+    cases.add(l1.op(PREPARE).op(LOCK).op(RELEASE));
 
     StepCase l2 = lifecycle("life_busy");
     regular(l2, 10, T0);
     l2.op(PREPARE);
     l2.append(DataType.DOUBLE, T0 + 50_000, 1.0);
-    l2.op(SEND_STARTED);
+    l2.op(LOCK);
     l2.append(DataType.DOUBLE, T0 + 50_001, 1.0);
-    cases.add(l2.op(PREPARE).op(SEND_CONFIRMED));
+    cases.add(l2.op(PREPARE).op(RELEASE));
 
-    StepCase l3 = lifecycle("life_send_failed");
+    StepCase l3 = lifecycle("life_unlock");
     regular(l3, 10, T0);
-    l3.op(PREPARE).op(SEND_STARTED).op(SEND_FAILED, 42).op(SEND_CONFIRMED);
-    cases.add(l3.op(SEND_STARTED).op(SEND_CONFIRMED));
+    l3.op(PREPARE).op(LOCK).op(UNLOCK).op(RELEASE);
+    cases.add(l3.op(LOCK).op(RELEASE));
 
     StepCase l4 = lifecycle("life_rejections");
-    l4.op(PREPARE).op(SEND_STARTED).op(SEND_CONFIRMED);
+    l4.op(PREPARE).op(LOCK).op(RELEASE);
     l4.append(DataType.DOUBLE, 100, 1.0);
     l4.append(DataType.DOUBLE, 100, 2.0);
     l4.append(DataType.DOUBLE, 99, 2.0);
@@ -421,7 +446,7 @@ final class StPatterns {
     l4.append(DataType.BOOLEAN, 102, true);
     l4.steps.add(new Step(APPEND, DataType.DOUBLE.code(), 103, StModel.bits(3.0), 1));
     l4.steps.add(new Step(PREPARE, 0, 0, 0, 1));
-    cases.add(l4.op(PREPARE).op(SEND_FAILED, 7));
+    cases.add(l4.op(PREPARE).op(UNLOCK));
 
     // init refusals and checks
     cases.add(initCase("init_bad_type", new StModel.Definition(DEVICE, "x", 5, 0, 0, 0), BLOCK));
@@ -442,6 +467,31 @@ final class StPatterns {
     cases.add(
         initCase(
             "init_bad_measurement", new StModel.Definition(DEVICE, "temp.1", 4, 0, 0, 0), BLOCK));
+    // names the standard path parser does not read as identifiers
+    cases.add(
+        initCase(
+            "init_numeric_level", new StModel.Definition("root.plc.123", "x", 4, 0, 0, 0), BLOCK));
+    cases.add(
+        initCase(
+            "init_exponent_level", new StModel.Definition("root.plc.1e5", "x", 4, 0, 0, 0), BLOCK));
+    cases.add(
+        initCase(
+            "init_keyword_level", new StModel.Definition("root.Time.d1", "x", 4, 0, 0, 0), BLOCK));
+    cases.add(
+        initCase(
+            "init_keyword_measurement",
+            new StModel.Definition(DEVICE, "TIMESTAMP", 4, 0, 0, 0),
+            BLOCK));
+    cases.add(
+        initCase(
+            "init_numeric_measurement", new StModel.Definition(DEVICE, "42", 4, 0, 0, 0), BLOCK));
+    StepCase durations =
+        initCase(
+            "init_duration_names",
+            new StModel.Definition("root.plc.1d", "10ms", 4, 0, 0, 0),
+            BLOCK);
+    durations.append(DataType.DOUBLE, T0, 1.0);
+    cases.add(durations.op(PREPARE));
     cases.add(initCase("init_too_small", new StModel.Definition(DEVICE, "x", 4, 0, 0, 0), 100));
     cases.add(
         initCase(
@@ -466,7 +516,7 @@ final class StPatterns {
 
     StepCase notInit =
         new StepCase("not_initialised", def("not_initialised", DataType.DOUBLE), BLOCK);
-    notInit.append(DataType.DOUBLE, T0, 1.0).op(PREPARE).op(SEND_STARTED);
+    notInit.append(DataType.DOUBLE, T0, 1.0).op(PREPARE).op(LOCK);
     cases.add(notInit);
 
     return cases;

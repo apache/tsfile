@@ -147,11 +147,11 @@ BEGIN
 	            #TSF_TestDoStep := "TSF_Prepare"(Writer := #Writer, Block := #Block);
 	        END_IF;
 	    4:
-	        #TSF_TestDoStep := "TSF_SendStarted"(Writer := #Writer, Block := #Block);
+	        #TSF_TestDoStep := "TSF_Lock"(Writer := #Writer, Block := #Block);
 	    5:
-	        #TSF_TestDoStep := "TSF_SendFailed"(TransportError := #VecStep.Arg, Writer := #Writer, Block := #Block);
+	        #TSF_TestDoStep := "TSF_Unlock"(Writer := #Writer, Block := #Block);
 	    6:
-	        #TSF_TestDoStep := "TSF_SendConfirmed"(Writer := #Writer, Block := #Block);
+	        #TSF_TestDoStep := "TSF_Release"(Writer := #Writer, Block := #Block);
 	    ELSE
 	        #TSF_TestDoStep := 16#FFFF;
 	END_CASE;
@@ -219,7 +219,7 @@ BEGIN
 	                        Got := UDINT_TO_DWORD(#Writer.RejectedCount), Res := #Res) AND #Ok;
 	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 9, Expected := UDINT_TO_DWORD(#VecStep.SampleCount),
 	                        Got := UDINT_TO_DWORD(#Writer.SampleCount), Res := #Res) AND #Ok;
-	// the reference reports no message length outside Prepared and Sending
+	// the reference reports no message length outside Prepared and Locked
 	IF #Writer.State = 2 OR #Writer.State = 3 THEN
 	    #MsgLength := #Writer.MsgLength;
 	ELSE
@@ -645,7 +645,7 @@ VERSION : 0.1
    END_VAR
    VAR_OUTPUT
       Summary : "TSF_TestSummary";
-      Results : Array[1..28] of "TSF_TestCase";   // step cases, as many as "TSF_TestVectors".Cases
+      Results : Array[1..38] of "TSF_TestCase";   // step cases, as many as "TSF_TestVectors".Cases
       RecResults : Array[1..30] of "TSF_TestCase";   // recording cases, as many as "TSF_TestVectors".Rec
       Timing : "TSF_TestTiming";
    END_VAR
@@ -693,7 +693,7 @@ BEGIN
 	    #Summary.Finished := FALSE;
 	    #Summary.Passed := 0;
 	    #Summary.Failed := 0;
-	    FOR #I := 1 TO 28 DO
+	    FOR #I := 1 TO 38 DO
 	        IF #I <= #CaseCount THEN
 	            "TSF_TestClearCase"(CaseName := "TSF_TestVectors".Cases[#I].CaseName, Res := #Results[#I]);
 	        ELSE
@@ -722,7 +722,7 @@ BEGIN
 	    #TimingPass := 0;
 	    #CaseNo := 1;
 	    #RecNo := 1;
-	    IF #CaseCount > 28 OR #RecCount > 30 THEN
+	    IF #CaseCount > 38 OR #RecCount > 30 THEN
 	        // the vectors were regenerated with more cases: enlarge Results / RecResults
 	        #Summary.Failed := 1;
 	        #Phase := 3;

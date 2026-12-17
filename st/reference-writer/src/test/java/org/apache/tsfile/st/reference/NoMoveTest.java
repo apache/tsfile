@@ -29,8 +29,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Prepare moves nothing. Closed TS_2DIFF blocks and the value bytes written so far stay where they
- * are; prepare only closes the open block, ends the value stream, fills the size fields and writes
- * the tail.
+ * are; prepare only closes the open block, ends the value stream, writes the head with its sizes
+ * (ending where the time stream starts) and the tail.
  */
 public class NoMoveTest {
 
@@ -48,14 +48,12 @@ public class NoMoveTest {
       s.prepare();
       Segment[] seg = s.messageSegments();
       assertEquals(3, seg.length);
-      assertEquals(0, seg[0].start());
+      // the head is written anew at prepare, ending at headerSize(); the message starts after
+      // the bytes its shortest size fields save (0..8, see HeadEncodingTest)
+      assertTrue(seg[0].start() >= 0 && seg[0].start() <= 8);
       assertEquals(s.valueStart(), seg[1].start());
       assertEquals(s.tailStart(), seg[2].start());
       int h = s.headerSize();
-      // header, except the chunk data size (h-15..h-12) and the three page fields (h-9..h)
-      assertArrayEquals(Arrays.copyOf(before, h - 15), Arrays.copyOf(block, h - 15));
-      assertArrayEquals(
-          Arrays.copyOfRange(before, h - 12, h - 9), Arrays.copyOfRange(block, h - 12, h - 9));
       // closed time blocks
       assertArrayEquals(
           t.name(),

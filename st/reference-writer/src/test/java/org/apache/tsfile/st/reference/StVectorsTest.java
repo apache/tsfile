@@ -128,14 +128,14 @@ public class StVectorsTest {
             }
           }
           break;
-        case StPatterns.SEND_STARTED:
-          s.result = w.sendStarted();
+        case StPatterns.LOCK:
+          s.result = w.lock();
           break;
-        case StPatterns.SEND_FAILED:
-          s.result = w.sendFailed(s.arg);
+        case StPatterns.UNLOCK:
+          s.result = w.unlock();
           break;
-        case StPatterns.SEND_CONFIRMED:
-          s.result = w.sendConfirmed();
+        case StPatterns.RELEASE:
+          s.result = w.release();
           if (s.result == StModel.OK) {
             accepted = new Samples(accepted.type);
           }

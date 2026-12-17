@@ -127,7 +127,7 @@ records comes from this clock.
 
 One writer per series: a `TSF_Writer` instance (the state, 368 bytes on the PFC200) and a byte
 array that holds the message. The writer records directly into the array; nothing is allocated,
-copied or moved. All functions return a `WORD` result (`TSF_OK` = 0, else an error number) and
+and no recorded data is copied or moved. All functions return a `WORD` result (`TSF_OK` = 0, else an error number) and
 take the writer and the block as `VAR_IN_OUT`.
 
 ```
@@ -142,7 +142,6 @@ VAR
     Sending : BOOL;
     SendOk : BOOL;
     SendError : BOOL;
-    TransportError : DWORD;
 END_VAR
 
 IF Writer.State = TSF_UNINITIALISED THEN
@@ -159,25 +158,42 @@ IF Writer.Full AND Writer.State = TSF_RECORDING THEN
     Result := TSF_Prepare(Writer, Block);
 END_IF
 IF Writer.State = TSF_PREPARED AND NOT Sending THEN
-    Result := TSF_SendStarted(Writer, Block);
+    Result := TSF_Lock(Writer, Block);                (* the message must not change now *)
     Sending := TRUE;
     (* send Block[SegStart[i] .. SegStart[i] + SegLength[i] - 1] for i = 1..3, in order;
        together they are Writer.MsgLength bytes, a complete TsFile *)
 END_IF
 IF Sending AND SendOk THEN
-    Result := TSF_SendConfirmed(Writer, Block);       (* empty again, recording continues *)
+    Result := TSF_Release(Writer, Block);             (* empty again, recording continues *)
     Sending := FALSE;
 ELSIF Sending AND SendError THEN
-    Result := TSF_SendFailed(Writer, Block, TransportError);  (* message kept, send it again *)
+    Result := TSF_Unlock(Writer, Block);              (* message kept, send it again *)
     Sending := FALSE;
 END_IF
 ```
 
 Rules:
 
-- `State`: `TSF_UNINITIALISED` (0), `TSF_RECORDING` (1), `TSF_PREPARED` (2), `TSF_SENDING` (3). `Busy` is TRUE in Prepared and
-  Sending; appends are then rejected and counted, so the block must not be written while the
-  transport reads it.
+- `State`: `TSF_UNINITIALISED` (0), `TSF_RECORDING` (1), `TSF_PREPARED` (2), `TSF_LOCKED` (3).
+  `Busy` is TRUE in Prepared and Locked; appends are then rejected and counted, so the block is
+  not written while the message is copied or sent.
+- Lifecycle: `TSF_Prepare` closes the message (Recording → Prepared); `TSF_Lock` marks it as in
+  use by whatever copies or sends it (Prepared → Locked); `TSF_Release` empties the block after
+  the message was delivered (Locked → Recording, `Done` set); `TSF_Unlock` returns the same
+  message to Prepared, for another attempt (Error and ErrorID are not changed). The writer knows
+  nothing about the transport; what the program does between lock and release is its own
+  business, and it keeps its own error information.
+- The message starts a few bytes into the block: the prepare writes the size fields of the head
+  in their shortest form, as the standard writer does, and the head is moved so that it ends
+  where the recorded data begins. Always use `SegStart`/`SegLength` (or `TSF_CopyMessage`), never
+  offset 0.
+- Names: path levels and measurement names may contain ASCII letters, digits and `_` (1–63
+  bytes per device id segment and name), the path starts with `root.` and has at least three
+  levels. Every level after `root` and every measurement must also be read as an identifier by
+  the standard TsFile path parser (`PathLexer`/`PathParser`, Apache TsFile `develop` 42168eae):
+  not digits only (`123`), not a number with an exponent (`1e5`, `12E3`), and not `root`, `time`
+  or `timestamp` in any letter case. `d1`, `_1`, `1d`, `10ms` and `1e5d` are fine. A refused path
+  gives `16#8103`, a refused measurement or column name `16#8104`.
 - The program reads the writer's fields (`State`, `Busy`, `Done`, `Error`, `ErrorID`, `FillLevel`,
   `Full`, `SampleCount`, `RejectedCount`, `SegStart`, `SegLength`, `MsgLength`) but never writes
   them or the block.
@@ -215,11 +231,11 @@ END_IF;
 IF #Writer.Full AND #Writer.State = 1 THEN
     #Result := "TSF_Prepare"(Writer := #Writer, Block := #Block);
 END_IF;
-// then "TSF_SendStarted", "TSF_SendConfirmed" or "TSF_SendFailed" as in the Codesys example
+// then "TSF_Lock", "TSF_Release" or "TSF_Unlock" as in the Codesys example
 ```
 
 Data type codes: 0 BOOLEAN, 1 INT32, 2 INT64, 3 FLOAT, 4 DOUBLE. States: 0 uninitialised,
-1 recording, 2 prepared, 3 sending.
+1 recording, 2 prepared, 3 locked.
 
 ## Codesys, TwinCAT and Siemens: intended differences
 
@@ -325,7 +341,7 @@ Measured with the Java reference writer (the same bytes as the PLC), 10 KB block
   the real resolution: several times more samples.
 - **Booleans and other slow signals**: record on change, not every cycle. Every-second sampling
   costs the same whatever the value; on change, a block lasts days instead of hours. Record the
-  current state once after `TSF_SendConfirmed` (the start of each message), so the receiver can
+  current state once after `TSF_Release` (the start of each message), so the receiver can
   tell "no change" from "not recorded".
 - **Small blocks** (below 3 KB): leave `TimeBlockSize` automatic (32); 128 reserves 1 KB for the
   open time block.
@@ -335,8 +351,9 @@ Measured with the Java reference writer (the same bytes as the PLC), 10 KB block
 `16#0000` OK. Init: `16#8101` block too small, `16#8102` block too large, `16#8103` bad device
 path, `16#8104` bad measurement, `16#8105` bad data type, `16#8106` bad time block size, `16#8107`
 bad time-area share, `16#8108` bad maximum message size. Append: `16#8201` busy, `16#8202` full,
-`16#8203` time order, `16#8204` wrong type. Prepare: `16#8301` nothing to send, `16#8302` not
-recording. Send: `16#8401` not prepared, `16#8402` not sending, `16#8403` send failed. Copy
+`16#8203` time order, `16#8204` wrong type. Prepare: `16#8301` nothing recorded, `16#8302` not
+recording. Lock, unlock and release: `16#8401` not prepared, `16#8402` not locked (`16#8403` is no
+longer used). Copy
 (`TSF_CopyMessage`): `16#8501` buffer too small. Any call:
 `16#8F01` block changed, `16#8F02` not initialised.
 

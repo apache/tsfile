@@ -18,7 +18,7 @@
  *)
 (* TsFile PLC writer: file layout (port of the Java Layout).
    Header = fields 1-11 with the size fields written as 0 at init and patched at prepare;
-   tail = fields 14-22 with logical file offsets (the message is sent as three segments). *)
+   tail = fields 14-22 with logical file offsets (the message is three segments of the block). *)
 
 (* Bytes of the statistics after count, start and end time (Java DataType). *)
 FUNCTION TSF_StatsValueBytes : DINT
@@ -147,8 +147,9 @@ O := TSF_PutByte(Block, O, 16#6C);
 TSF_PutMagic := TSF_PutByte(Block, O, 16#65);
 END_FUNCTION
 
-(* Writes fields 1-11 with zero sizes and records the header positions in the writer;
-   returns the end of the header. Definition must be checked. *)
+(* Reserves the head (fields 1-12, three bytes per size field) and records the header positions
+   in the writer; returns the end of the header. Definition must be checked. The head is written
+   again with the actual sizes at prepare (TSF_WriteHead). *)
 FUNCTION TSF_WriteHeader : DINT
 VAR_IN_OUT
     Block : ARRAY[*] OF BYTE;
@@ -161,6 +162,7 @@ END_VAR
 O := TSF_PutMagic(Block, 0);
 O := TSF_PutByte(Block, O, 16#04);                  (* version *)
 O := TSF_PutByte(Block, O, 16#00);                  (* chunk group header *)
+Writer.HeadStart := 0;
 Writer.DevicePos := O;
 O := TSF_PutDeviceId(Block, O, Definition.DevicePath);
 Writer.DeviceLen := O - Writer.DevicePos;
@@ -178,8 +180,12 @@ O := TSF_PutUvarint3(Block, O, 0);                  (* page compressed size *)
 TSF_WriteHeader := TSF_PutUvarint3(Block, O, 0);    (* time stream length *)
 END_FUNCTION
 
-(* Fills in the size fields (Java Layout.patchSizes). *)
-FUNCTION TSF_PatchSizes : BOOL
+(* Writes the head again with the sizes in the shortest varint form, as the standard writer does,
+   so that it ends at Writer.HeaderEnd, directly before the time stream (Java Layout.writeHead).
+   The bytes up to the measurement name are moved from Writer.HeadStart; Writer.HeadStart,
+   DevicePos and MeasurementPos follow them. Returns the block position where the message
+   starts: the bytes the shortest size fields save against the reserved head. *)
+FUNCTION TSF_WriteHead : DINT
 VAR_IN_OUT
     Block : ARRAY[*] OF BYTE;
     Writer : TSF_Writer;
@@ -189,16 +195,32 @@ VAR_INPUT
     ValueLength : DINT;
 END_VAR
 VAR
-    ChunkDataSize : DINT;
     PageSize : DINT;
+    ChunkDataSize : DINT;
+    Start : DINT;
+    PrefixLen : DINT;
+    Shift : DINT;
+    O : DINT;
 END_VAR
-ChunkDataSize := Writer.MeasurementPos + Writer.MeasurementLen;
-PageSize := 3 + TimeLength + ValueLength;
-TSF_PutUvarint3(Block, ChunkDataSize + 12, TimeLength);
-TSF_PutUvarint3(Block, ChunkDataSize + 6, PageSize);
-TSF_PutUvarint3(Block, ChunkDataSize + 9, PageSize);
-TSF_PutUvarint3(Block, ChunkDataSize, 6 + PageSize);
-TSF_PatchSizes := TRUE;
+PageSize := TSF_UvarintSize(DINT_TO_UDINT(TimeLength)) + TimeLength + ValueLength;
+ChunkDataSize := 2 * TSF_UvarintSize(DINT_TO_UDINT(PageSize)) + PageSize;
+Start := 12 - TSF_UvarintSize(DINT_TO_UDINT(ChunkDataSize))
+    - 2 * TSF_UvarintSize(DINT_TO_UDINT(PageSize)) - TSF_UvarintSize(DINT_TO_UDINT(TimeLength));
+PrefixLen := Writer.MeasurementPos + Writer.MeasurementLen - Writer.HeadStart;
+TSF_MoveBytes(Block, Writer.HeadStart, Start, PrefixLen);
+Shift := Start - Writer.HeadStart;
+Writer.HeadStart := Start;
+Writer.DevicePos := Writer.DevicePos + Shift;
+Writer.MeasurementPos := Writer.MeasurementPos + Shift;
+O := Start + PrefixLen;
+O := TSF_PutUvarint(Block, O, DINT_TO_UDINT(ChunkDataSize));
+O := TSF_PutByte(Block, O, USINT_TO_BYTE(Writer.DataType));
+O := TSF_PutByte(Block, O, 16#00);                  (* uncompressed *)
+O := TSF_PutByte(Block, O, TSF_EncodingCode(Writer.DataType));
+O := TSF_PutUvarint(Block, O, DINT_TO_UDINT(PageSize));   (* page uncompressed size *)
+O := TSF_PutUvarint(Block, O, DINT_TO_UDINT(PageSize));   (* page compressed size *)
+O := TSF_PutUvarint(Block, O, DINT_TO_UDINT(TimeLength));   (* time stream length *)
+TSF_WriteHead := Start;
 END_FUNCTION
 
 (* Writes fields 14-22 at Writer.TailStart (Java Layout.writeTail). MetaOffset = logical
@@ -227,7 +249,7 @@ O := TSF_CopyBytes(Block, Writer.MeasurementPos, O, Writer.MeasurementLen);
 O := TSF_PutByte(Block, O, USINT_TO_BYTE(Writer.DataType));
 O := TSF_PutUvarint(Block, O, 8);
 O := TSF_StatsWrite(Block, Writer.Stats, O, Writer.DataType);
-(* 16: chunk metadata: offset of the chunk header (segment 1 starts at file offset 0) *)
+(* 16: chunk metadata: file offset of the chunk header (the bytes before it never change length) *)
 O := TSF_PutLWord(Block, O, DINT_TO_LWORD(Writer.ChunkHeaderOffset));
 (* 17: measurement index node *)
 MeasurementNodeOffset := MetaOffset + (O - Writer.TailStart);

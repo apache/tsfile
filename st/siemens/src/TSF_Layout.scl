@@ -185,8 +185,9 @@ BEGIN
 	#TSF_PutMagic := "TSF_PutByte"(Off := #O, Value := 16#65, Block := #Block);
 END_FUNCTION
 
-(* Writes fields 1-11 with zero sizes and records the header positions in the writer;
-   returns the end of the header. Definition must be checked. *)
+(* Reserves the head (fields 1-12, three bytes per size field) and records the header positions
+   in the writer; returns the end of the header. Definition must be checked. The head is written
+   again with the actual sizes at prepare (TSF_WriteHead). *)
 FUNCTION "TSF_WriteHeader" : DInt
 { S7_Optimized_Access := 'TRUE' }
 VERSION : 0.1
@@ -205,6 +206,7 @@ BEGIN
 	#O := "TSF_PutMagic"(Off := 0, Block := #Block);
 	#O := "TSF_PutByte"(Off := #O, Value := 16#04, Block := #Block);   // version
 	#O := "TSF_PutByte"(Off := #O, Value := 16#00, Block := #Block);   // chunk group header
+	#Writer.HeadStart := 0;
 	#Writer.DevicePos := #O;
 	#O := "TSF_PutDeviceId"(Off := #O, Path := #Definition.DevicePath, Block := #Block);
 	#Writer.DeviceLen := #O - #Writer.DevicePos;
@@ -223,8 +225,12 @@ BEGIN
 	#TSF_WriteHeader := "TSF_PutUvarint3"(Off := #O, Value := 0, Block := #Block);   // time stream length
 END_FUNCTION
 
-(* Fills in the size fields. *)
-FUNCTION "TSF_PatchSizes" : Void
+(* Writes the head again with the sizes in the shortest varint form, as the standard writer does,
+   so that it ends at Writer.HeaderEnd, directly before the time stream. The bytes up to the
+   measurement name are moved from Writer.HeadStart; Writer.HeadStart, DevicePos and
+   MeasurementPos follow them. Returns the block position where the message starts: the bytes
+   the shortest size fields save against the reserved head. *)
+FUNCTION "TSF_WriteHead" : DInt
 { S7_Optimized_Access := 'TRUE' }
 VERSION : 0.1
    VAR_INPUT
@@ -236,18 +242,34 @@ VERSION : 0.1
       Writer : "TSF_Writer";
    END_VAR
    VAR_TEMP
-      ChunkDataSize : DInt;
       PageSize : DInt;
+      ChunkDataSize : DInt;
+      Start : DInt;
+      PrefixLen : DInt;
+      Shift : DInt;
       O : DInt;
    END_VAR
 
 BEGIN
-	#ChunkDataSize := #Writer.MeasurementPos + #Writer.MeasurementLen;
-	#PageSize := 3 + #TimeLength + #ValueLength;
-	#O := "TSF_PutUvarint3"(Off := #ChunkDataSize + 12, Value := #TimeLength, Block := #Block);
-	#O := "TSF_PutUvarint3"(Off := #ChunkDataSize + 6, Value := #PageSize, Block := #Block);
-	#O := "TSF_PutUvarint3"(Off := #ChunkDataSize + 9, Value := #PageSize, Block := #Block);
-	#O := "TSF_PutUvarint3"(Off := #ChunkDataSize, Value := 6 + #PageSize, Block := #Block);
+	#PageSize := "TSF_UvarintSize"(Value := DINT_TO_UDINT(#TimeLength)) + #TimeLength + #ValueLength;
+	#ChunkDataSize := 2 * "TSF_UvarintSize"(Value := DINT_TO_UDINT(#PageSize)) + #PageSize;
+	#Start := 12 - "TSF_UvarintSize"(Value := DINT_TO_UDINT(#ChunkDataSize))
+	    - 2 * "TSF_UvarintSize"(Value := DINT_TO_UDINT(#PageSize))
+	    - "TSF_UvarintSize"(Value := DINT_TO_UDINT(#TimeLength));
+	#PrefixLen := #Writer.MeasurementPos + #Writer.MeasurementLen - #Writer.HeadStart;
+	#O := "TSF_MoveBytes"(Src := #Writer.HeadStart, Dst := #Start, Length := #PrefixLen, Block := #Block);
+	#Shift := #Start - #Writer.HeadStart;
+	#Writer.HeadStart := #Start;
+	#Writer.DevicePos := #Writer.DevicePos + #Shift;
+	#Writer.MeasurementPos := #Writer.MeasurementPos + #Shift;
+	#O := "TSF_PutUvarint"(Off := #O, Value := DINT_TO_UDINT(#ChunkDataSize), Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := USINT_TO_BYTE(#Writer.DataType), Block := #Block);
+	#O := "TSF_PutByte"(Off := #O, Value := 16#00, Block := #Block);   // uncompressed
+	#O := "TSF_PutByte"(Off := #O, Value := "TSF_EncodingCode"(DataType := #Writer.DataType), Block := #Block);
+	#O := "TSF_PutUvarint"(Off := #O, Value := DINT_TO_UDINT(#PageSize), Block := #Block);   // page uncompressed size
+	#O := "TSF_PutUvarint"(Off := #O, Value := DINT_TO_UDINT(#PageSize), Block := #Block);   // page compressed size
+	#O := "TSF_PutUvarint"(Off := #O, Value := DINT_TO_UDINT(#TimeLength), Block := #Block);   // time stream length
+	#TSF_WriteHead := #Start;
 END_FUNCTION
 
 (* Writes fields 14-22 at Writer.TailStart. MetaOffset = logical file offset of the tail

@@ -24,26 +24,15 @@ public final class Status {
 
   private final State state;
   private final boolean done;
-  private final boolean error;
-  private final String errorReason;
   private final int fillLevel;
   private final boolean full;
   private final long rejectedCount;
   private final int sampleCount;
 
   Status(
-      State state,
-      boolean done,
-      boolean error,
-      String errorReason,
-      int fillLevel,
-      boolean full,
-      long rejectedCount,
-      int sampleCount) {
+      State state, boolean done, int fillLevel, boolean full, long rejectedCount, int sampleCount) {
     this.state = state;
     this.done = done;
-    this.error = error;
-    this.errorReason = errorReason;
     this.fillLevel = fillLevel;
     this.full = full;
     this.rejectedCount = rejectedCount;
@@ -54,23 +43,14 @@ public final class Status {
     return state;
   }
 
-  /** A message is prepared or being sent; samples are rejected. */
+  /** The file is prepared or locked; samples are rejected. */
   public boolean busy() {
     return state != State.RECORDING;
   }
 
-  /** The last send was confirmed. */
+  /** The block was released after its last file. */
   public boolean done() {
     return done;
-  }
-
-  /** The last send failed (see {@link #errorReason()}); the message is kept for a retry. */
-  public boolean error() {
-    return error;
-  }
-
-  public String errorReason() {
-    return errorReason;
   }
 
   /** Percent of the data space in use. */
@@ -99,9 +79,6 @@ public final class Status {
         + state
         + ", done="
         + done
-        + ", error="
-        + error
-        + (errorReason != null ? " (" + errorReason + ")" : "")
         + ", fillLevel="
         + fillLevel
         + "%, full="

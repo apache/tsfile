@@ -22,9 +22,11 @@ package org.apache.tsfile.st.reference;
 /**
  * Header and tail of the subset file for one series.
  *
- * <p>The header is written once at initialisation; its four {@code uvarint3} size fields are filled
- * in at flush. The tail is written at flush into the tail reserve at the end of the block; all
- * offsets in it are logical file offsets (positions in the concatenated message segments).
+ * <p>The head is reserved at initialisation with three bytes per size field and written again at
+ * flush with the sizes in the shortest varint form, ending where the time stream starts; the
+ * message then starts after the bytes the shorter fields save. The tail is written at flush into
+ * the tail reserve at the end of the block; all offsets in it are logical file offsets (positions
+ * in the concatenated message segments).
  */
 final class Layout {
 
@@ -46,10 +48,6 @@ final class Layout {
   private final int deviceIdSize;
 
   private final int chunkHeaderOffset;
-  private final int chunkDataSizeOffset;
-  private final int pageUncompressedSizeOffset;
-  private final int pageCompressedSizeOffset;
-  private final int timeLengthOffset;
   private final int headerEnd;
 
   Layout(SeriesDefinition def) {
@@ -63,13 +61,8 @@ final class Layout {
     this.deviceIdSize = size;
     int off = MAGIC.length + 1 + 1 + deviceIdSize;
     this.chunkHeaderOffset = off;
-    off += 1 + 1 + measurement.length;
-    this.chunkDataSizeOffset = off;
-    off += 3 + 3;
-    this.pageUncompressedSizeOffset = off;
-    this.pageCompressedSizeOffset = off + 3;
-    this.timeLengthOffset = off + 6;
-    this.headerEnd = off + 9;
+    // marker, name, chunk data size (3 reserved), type, compression, encoding, 3 x 3 reserved
+    this.headerEnd = off + 1 + 1 + measurement.length + 3 + 3 + 9;
   }
 
   /** Bytes of the fixed header (fields 1-11): 26 + S + D + M. */
@@ -86,22 +79,64 @@ final class Layout {
     return deviceIdSize;
   }
 
-  /** Writes fields 1-11 with zero sizes; returns {@code headerEnd}. */
+  /**
+   * Reserves the head at initialisation: fields 1-12 with three bytes per size field; returns
+   * {@code headerEnd}. The head is written again with the actual sizes at flush ({@link
+   * #writeHead}).
+   */
   int writeHeader(byte[] buf) {
-    int off = ByteWriter.putBytes(buf, 0, MAGIC);
+    int off = writeStart(buf, 0);
+    off = ByteWriter.putUvarint3(buf, off, 0);
+    off = writeTypes(buf, off);
+    off = ByteWriter.putUvarint3(buf, off, 0);
+    off = ByteWriter.putUvarint3(buf, off, 0);
+    return ByteWriter.putUvarint3(buf, off, 0);
+  }
+
+  /**
+   * Writes fields 1-12 with the actual sizes in the shortest varint form, as the standard writer
+   * does, so that the head ends at {@code headerEnd}, directly before the time stream.
+   *
+   * @param timeLength bytes of the time stream (field 12)
+   * @param valueLength bytes of the value stream (field 13)
+   * @return the block position where the head (and the message) starts: the bytes the shortest size
+   *     fields save against the reserved head
+   */
+  int writeHead(byte[] buf, int timeLength, int valueLength) {
+    int page = ByteWriter.sizeFieldBytes(timeLength) + timeLength + valueLength;
+    int chunkData = 2 * ByteWriter.sizeFieldBytes(page) + page;
+    int saving =
+        12
+            - ByteWriter.sizeFieldBytes(chunkData)
+            - 2 * ByteWriter.sizeFieldBytes(page)
+            - ByteWriter.sizeFieldBytes(timeLength);
+    int off = writeStart(buf, saving);
+    off = ByteWriter.putSize(buf, off, chunkData);
+    off = writeTypes(buf, off);
+    off = ByteWriter.putSize(buf, off, page);
+    off = ByteWriter.putSize(buf, off, page);
+    off = ByteWriter.putSize(buf, off, timeLength);
+    if (off != headerEnd) {
+      throw new IllegalStateException("Head ends at " + off + ", expected " + headerEnd);
+    }
+    return saving;
+  }
+
+  /** Fields 1-6: magic, version, chunk group header, device id, chunk header marker, name. */
+  private int writeStart(byte[] buf, int off) {
+    off = ByteWriter.putBytes(buf, off, MAGIC);
     off = ByteWriter.putByte(buf, off, VERSION);
     off = ByteWriter.putByte(buf, off, CHUNK_GROUP_HEADER);
     off = writeDeviceId(buf, off);
     off = ByteWriter.putByte(buf, off, ONLY_ONE_PAGE_CHUNK_HEADER);
-    off = ByteWriter.putZstr(buf, off, measurement);
-    off = ByteWriter.putUvarint3(buf, off, 0);
+    return ByteWriter.putZstr(buf, off, measurement);
+  }
+
+  /** Fields 8-9 and the encoding: data type, compression, encoding. */
+  private int writeTypes(byte[] buf, int off) {
     off = ByteWriter.putByte(buf, off, def.dataType().code());
     off = ByteWriter.putByte(buf, off, UNCOMPRESSED);
-    off = ByteWriter.putByte(buf, off, def.dataType().encoding().code());
-    off = ByteWriter.putUvarint3(buf, off, 0);
-    off = ByteWriter.putUvarint3(buf, off, 0);
-    off = ByteWriter.putUvarint3(buf, off, 0);
-    return off;
+    return ByteWriter.putByte(buf, off, def.dataType().encoding().code());
   }
 
   private int writeDeviceId(byte[] buf, int off) {
@@ -110,20 +145,6 @@ final class Layout {
       off = ByteWriter.putZstr(buf, off, segment);
     }
     return off;
-  }
-
-  /**
-   * Fills in the size fields.
-   *
-   * @param timeLength bytes of the time stream (field 12)
-   * @param valueLength bytes of the value stream (field 13)
-   */
-  void patchSizes(byte[] buf, int timeLength, int valueLength) {
-    int pageSize = 3 + timeLength + valueLength;
-    ByteWriter.patchUvarint3(buf, timeLengthOffset, timeLength);
-    ByteWriter.patchUvarint3(buf, pageUncompressedSizeOffset, pageSize);
-    ByteWriter.patchUvarint3(buf, pageCompressedSizeOffset, pageSize);
-    ByteWriter.patchUvarint3(buf, chunkDataSizeOffset, 6 + pageSize);
   }
 
   /** Bytes of the tail for the given statistics size. */

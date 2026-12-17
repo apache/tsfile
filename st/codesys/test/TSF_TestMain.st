@@ -95,11 +95,11 @@ CASE VecStep.Op OF
             TSF_TestDoStep := TSF_Prepare(Writer, Block);
         END_IF
     4:
-        TSF_TestDoStep := TSF_SendStarted(Writer, Block);
+        TSF_TestDoStep := TSF_Lock(Writer, Block);
     5:
-        TSF_TestDoStep := TSF_SendFailed(Writer, Block, VecStep.Arg);
+        TSF_TestDoStep := TSF_Unlock(Writer, Block);
     6:
-        TSF_TestDoStep := TSF_SendConfirmed(Writer, Block);
+        TSF_TestDoStep := TSF_Release(Writer, Block);
 ELSE
     TSF_TestDoStep := 16#FFFF;
 END_CASE
@@ -149,10 +149,10 @@ Ok := TSF_TestExpect(Res, StepNo, 6, WORD_TO_LWORD(VecStep.ErrorID), WORD_TO_LWO
 Ok := TSF_TestExpect(Res, StepNo, 7, BOOL_TO_LWORD(VecStep.Full), BOOL_TO_LWORD(Writer.Full)) AND Ok;
 Ok := TSF_TestExpect(Res, StepNo, 8, UDINT_TO_LWORD(VecStep.RejectedCount), UDINT_TO_LWORD(Writer.RejectedCount)) AND Ok;
 Ok := TSF_TestExpect(Res, StepNo, 9, UDINT_TO_LWORD(VecStep.SampleCount), UDINT_TO_LWORD(Writer.SampleCount)) AND Ok;
-IF Writer.State = TSF_PREPARED OR Writer.State = TSF_SENDING THEN
+IF Writer.State = TSF_PREPARED OR Writer.State = TSF_LOCKED THEN
     Ok := TSF_TestExpect(Res, StepNo, 10, DINT_TO_LWORD(VecStep.MsgLength), DINT_TO_LWORD(Writer.MsgLength)) AND Ok;
 ELSE
-    (* the reference reports no message length outside Prepared and Sending *)
+    (* the reference reports no message length outside Prepared and Locked *)
     Ok := TSF_TestExpect(Res, StepNo, 10, DINT_TO_LWORD(VecStep.MsgLength), 0) AND Ok;
 END_IF
 Ok := TSF_TestExpect(Res, StepNo, 11, DWORD_TO_LWORD(VecStep.Crc), DWORD_TO_LWORD(TSF_MessageCrc(Block, Writer))) AND Ok;
@@ -647,7 +647,7 @@ CASE Phase OF
         ELSE
             NextPhase := 4;
         END_IF
-        IF CaseNo = DumpCase AND (Writer.State = TSF_PREPARED OR Writer.State = TSF_SENDING) THEN
+        IF CaseNo = DumpCase AND (Writer.State = TSF_PREPARED OR Writer.State = TSF_LOCKED) THEN
             DumpName := TSF_TestVectors.Cases[CaseNo].Name;
             Phase := 2;
         ELSE
@@ -766,7 +766,7 @@ CASE Phase OF
             ELSE
                 NextPhase := 8;
             END_IF
-            IF RecNo = DumpRecording AND (Writer.State = TSF_PREPARED OR Writer.State = TSF_SENDING) THEN
+            IF RecNo = DumpRecording AND (Writer.State = TSF_PREPARED OR Writer.State = TSF_LOCKED) THEN
                 DumpName := Rec.Name;
                 Phase := 2;
             ELSE

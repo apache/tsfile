@@ -31,7 +31,9 @@ final class TestFiles {
 
   private TestFiles() {}
 
-  /** The message: segments concatenated in order (what a stream transport delivers). */
+  /**
+   * The message: segments concatenated in order (the file as the application stores or sends it).
+   */
   static byte[] message(byte[] block, SeriesBlock series) {
     byte[] out = new byte[series.messageLength()];
     int off = 0;

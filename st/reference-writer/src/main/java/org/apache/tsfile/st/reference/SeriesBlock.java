@@ -59,8 +59,6 @@ public final class SeriesBlock {
   private long lastTimestamp;
   private boolean full;
   private boolean done;
-  private boolean error;
-  private String errorReason;
   private long rejectedCount;
   private Segment[] segments = new Segment[0];
 
@@ -221,15 +219,15 @@ public final class SeriesBlock {
   // ---------------------------------------------------------------- flush
 
   /**
-   * Closes the streams, fills in the size fields and writes the tail. Nothing recorded moves; the
-   * message is described by {@link #messageSegments()}.
+   * Closes the streams, writes the head with its sizes (ending where the time stream starts) and
+   * the tail. Nothing recorded moves; the message is described by {@link #messageSegments()}.
    */
   public PrepareResult prepare() {
     if (state != State.RECORDING) {
       return PrepareResult.NOT_RECORDING;
     }
     if (stats.count() == 0) {
-      return PrepareResult.NOTHING_TO_SEND;
+      return PrepareResult.NOTHING_RECORDED;
     }
     int timeEnd = time.finish();
     int valueEnd;
@@ -242,39 +240,38 @@ public final class SeriesBlock {
     }
     int timeLength = timeEnd - headerEnd;
     int valueLength = valueEnd - valueStart;
-    layout.patchSizes(block, timeLength, valueLength);
-    int metaOffset = timeEnd + valueLength;
+    int start = layout.writeHead(block, timeLength, valueLength);
+    int metaOffset = timeEnd - start + valueLength;
     int tailEnd = layout.writeTail(block, tailStart, metaOffset, stats);
     segments =
         new Segment[] {
-          new Segment(0, timeEnd),
+          new Segment(start, timeEnd - start),
           new Segment(valueStart, valueLength),
           new Segment(tailStart, tailEnd - tailStart)
         };
-    error = false;
-    errorReason = null;
     state = State.PREPARED;
     return PrepareResult.READY;
   }
 
-  /** The transport starts sending: Prepared to Sending. */
-  public void sendStarted() {
-    requireState(State.PREPARED, "sendStarted");
+  /** The application starts using the file (sending, copying, storing it): Prepared to Locked. */
+  public void lock() {
+    requireState(State.PREPARED, "lock");
     done = false;
-    state = State.SENDING;
+    state = State.LOCKED;
   }
 
-  /** Sending failed: back to Prepared with the same bytes, error set. */
-  public void sendFailed(String reason) {
-    requireState(State.SENDING, "sendFailed");
-    error = true;
-    errorReason = reason;
+  /**
+   * The application could not use the file (for example, delivery failed): back to Prepared with
+   * the same bytes and segments, ready for another attempt. The application keeps its own error.
+   */
+  public void unlock() {
+    requireState(State.LOCKED, "unlock");
     state = State.PREPARED;
   }
 
-  /** Delivery confirmed: the block is reset and records again. */
-  public void sendConfirmed() {
-    requireState(State.SENDING, "sendConfirmed");
+  /** The application is done with the file: the block is reset and records again. */
+  public void release() {
+    requireState(State.LOCKED, "release");
     time.reset();
     if (ints != null) {
       ints.reset();
@@ -288,8 +285,6 @@ public final class SeriesBlock {
     stats.reset();
     segments = new Segment[0];
     full = false;
-    error = false;
-    errorReason = null;
     done = true;
     state = State.RECORDING;
   }
@@ -302,7 +297,7 @@ public final class SeriesBlock {
 
   // ---------------------------------------------------------------- outputs
 
-  /** The message segments, valid in Prepared and Sending (empty otherwise). */
+  /** The message segments, valid in Prepared and Locked (empty otherwise). */
   public Segment[] messageSegments() {
     return segments.clone();
   }
@@ -320,8 +315,7 @@ public final class SeriesBlock {
     int dataSpace = tailStart - headerEnd;
     int used = (time.used() - headerEnd) + (valueUsed() - valueStart);
     int fillLevel = (int) ((long) used * 100 / dataSpace);
-    return new Status(
-        state, done, error, errorReason, fillLevel, full, rejectedCount, stats.count());
+    return new Status(state, done, fillLevel, full, rejectedCount, stats.count());
   }
 
   /** End of the used part of the value area. */

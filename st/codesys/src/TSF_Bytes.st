@@ -222,6 +222,33 @@ END_FOR
 TSF_CopyBytes := Dst + Length;
 END_FUNCTION
 
+
+(* Moves Length bytes from Src to Dst inside the block; the ranges may overlap. Returns Dst + Length. *)
+FUNCTION TSF_MoveBytes : DINT
+VAR_IN_OUT
+    Block : ARRAY[*] OF BYTE;
+END_VAR
+VAR_INPUT
+    Src : DINT;
+    Dst : DINT;
+    Length : DINT;
+END_VAR
+VAR
+    Lb : DINT;
+    I : DINT;
+END_VAR
+Lb := LOWER_BOUND(Block, 1);
+IF Dst > Src THEN
+    FOR I := Length - 1 TO 0 BY -1 DO
+        Block[Lb + Dst + I] := Block[Lb + Src + I];
+    END_FOR
+ELSIF Dst < Src THEN
+    FOR I := 0 TO Length - 1 DO
+        Block[Lb + Dst + I] := Block[Lb + Src + I];
+    END_FOR
+END_IF
+TSF_MoveBytes := Dst + Length;
+END_FUNCTION
 (* Writes the low Bits bits of Value (1..64) at bit position BitPos, most significant bit
    first (bit 7 of a byte is its first bit). Other bits of the touched bytes are kept.
    Returns the bit position after the written bits. *)
