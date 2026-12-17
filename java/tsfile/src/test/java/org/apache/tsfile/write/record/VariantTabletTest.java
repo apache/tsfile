@@ -443,7 +443,7 @@ public class VariantTabletTest {
   }
 
   @Test
-  public void readNullableColumnWithAndWithoutMask() {
+  public void readNullableColumnWithAndWithoutMask() throws IOException {
     VariantArray column = new VariantArray(3);
     column.setInt(0, 42);
     column.setLong(2, 1000L, TSDataType.TIMESTAMP);
@@ -455,23 +455,25 @@ public class VariantTabletTest {
     buffer.flip();
     TSDataType[] types = {TSDataType.VARIANT};
     List<ColumnCategory> categories = List.of(ColumnCategory.FIELD);
-    for (boolean useMask : new boolean[] {false, true}) {
-      buffer.rewind();
-      Object[] values =
-          useMask
-              ? Tablet.readvaluesFromBuffer(buffer, types, categories, 1, 3, new BitMap[] {mask})
-              : Tablet.readvaluesFromBuffer(buffer, types, categories, 1, 3);
-      VariantArray decoded = (VariantArray) values[0];
-      assertEquals(42, decoded.getInt(0));
-      assertNull(decoded.getValueType(1));
-      assertEquals(TSDataType.TIMESTAMP, decoded.getValueType(2));
-      assertEquals(1000L, decoded.getLong(2));
-      assertFalse(buffer.hasRemaining());
-    }
-    buffer.rewind();
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> Tablet.readvaluesFromBuffer(buffer, types, categories, 1, 3, new BitMap[] {null}));
+    Object[] values = Tablet.readvaluesFromBuffer(buffer, types, categories, 1, 3);
+    VariantArray decoded = (VariantArray) values[0];
+    assertEquals(42, decoded.getInt(0));
+    assertNull(decoded.getValueType(1));
+    assertEquals(TSDataType.TIMESTAMP, decoded.getValueType(2));
+    assertEquals(1000L, decoded.getLong(2));
+    assertFalse(buffer.hasRemaining());
+
+    // Replace the column with one whose null is on row 1, while the tablet bitmap marks row 0.
+    Tablet t = new Tablet("t", List.of("v"), List.of(TSDataType.VARIANT), categories, 3);
+    t.addTimestamp(2, 2);
+    t.addValue(1, 0, 42);
+    t.addValue(2, 0, TSDataType.TIMESTAMP, 1000L);
+    ByteBuffer encoded = t.serialize();
+    assertEquals(t, Tablet.deserialize(encoded.duplicate()));
+    encoded.position(encoded.limit() - buffer.limit());
+    encoded.put(buffer.rewind());
+    encoded.flip();
+    assertThrows(IllegalArgumentException.class, () -> Tablet.deserialize(encoded));
   }
 
   @Test

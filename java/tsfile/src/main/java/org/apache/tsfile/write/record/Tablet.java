@@ -1228,7 +1228,7 @@ public class Tablet implements Accountable {
   }
 
   /** Validates the encoded VARIANT null positions against the supplied Tablet bitmaps. */
-  public static Object[] readvaluesFromBuffer(
+  private static Object[] readvaluesFromBuffer(
       ByteBuffer byteBuffer,
       TSDataType[] types,
       List<ColumnCategory> columnCategories,
