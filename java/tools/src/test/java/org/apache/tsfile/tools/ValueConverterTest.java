@@ -21,6 +21,7 @@ package org.apache.tsfile.tools;
 
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.write.UnSupportedDataTypeException;
 
 import org.junit.Test;
 
@@ -36,6 +37,16 @@ import static org.junit.Assert.assertTrue;
 public class ValueConverterTest {
 
   // --- null ---
+
+  @Test(expected = UnSupportedDataTypeException.class)
+  public void testRejectStringToVariant() {
+    ValueConverter.convert("42", TSDataType.VARIANT, true);
+  }
+
+  @Test(expected = UnSupportedDataTypeException.class)
+  public void testRejectObjectToVariant() {
+    ValueConverter.convert(42, TSDataType.VARIANT, true);
+  }
 
   @Test
   public void testNullReturnsNull() {

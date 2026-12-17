@@ -252,6 +252,15 @@ public interface Type {
     throw new UnsupportedOperationException(getClass().getName());
   }
 
+  /**
+   * Copies {@code length} elements from {@code source} starting at {@code sourceOffset} to {@code
+   * target} starting at {@code targetOffset}.
+   */
+  default void copyArrayRange(
+      Object source, int sourceOffset, Object target, int targetOffset, int length) {
+    System.arraycopy(source, sourceOffset, target, targetOffset, length);
+  }
+
   /** Copies {@code array}, truncating or padding it to {@code newLength}. */
   default Object arrayCopyOf(Object array, int newLength) {
     throw new UnsupportedOperationException(getClass().getName());

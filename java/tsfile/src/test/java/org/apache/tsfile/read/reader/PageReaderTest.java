@@ -62,7 +62,7 @@ public class PageReaderTest {
             case FLOAT -> (writer, time, value) -> writer.write(time, (Float) value);
             case DOUBLE -> (writer, time, value) -> writer.write(time, (Double) value);
             case TEXT -> (writer, time, value) -> writer.write(time, (Binary) value);
-            case BLOB, DATE, OBJECT, ROW, STRING, TIMESTAMP, UNKNOWN, VECTOR ->
+            case BLOB, DATE, OBJECT, VARIANT, ROW, STRING, TIMESTAMP, UNKNOWN, VECTOR ->
                 (writer, time, value) -> {};
           };
 

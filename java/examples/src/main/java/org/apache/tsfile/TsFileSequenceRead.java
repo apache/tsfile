@@ -62,7 +62,7 @@ public class TsFileSequenceRead {
             case FLOAT -> Decoder::readFloat;
             case DOUBLE -> Decoder::readDouble;
             case TEXT, STRING, BLOB -> Decoder::readBinary;
-            case OBJECT, ROW, UNKNOWN, VECTOR ->
+            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 (decoder, buffer) -> {
                   throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()));
                 };

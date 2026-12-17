@@ -31,6 +31,7 @@ import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.PublicBAOS;
+import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 
@@ -81,6 +82,13 @@ public class TabletTest {
             case DATE ->
                 (row, col, variableBinaryLength) ->
                     LocalDate.of(2000 + (row % 20), (col % 12) + 1, (row % 28) + 1);
+            case VARIANT ->
+                (row, col, variableBinaryLength) ->
+                    row % 2 == 0
+                        ? new TsPrimitiveType.TsInt(row + col * 100)
+                        : new TsPrimitiveType.TsBinary(
+                            binaryOfLength(binaryPayloadLength(variableBinaryLength, row, col)),
+                            TSDataType.STRING);
             case OBJECT, ROW, UNKNOWN, VECTOR ->
                 (row, col, variableBinaryLength) -> {
                   throw new IllegalArgumentException(
@@ -104,6 +112,20 @@ public class TabletTest {
                     tablet.addValue(row, col, value % 2 == 0, value, new byte[] {(byte) row});
             case DATE ->
                 (tablet, row, col, value) -> tablet.addValue(row, col, LocalDate.of(value, 1, 1));
+            case VARIANT ->
+                (tablet, row, col, value) -> {
+                  String measurementName = tablet.getSchemas().get(col).getMeasurementName();
+                  if (value % 2 == 0) {
+                    tablet.addValue(measurementName, row, new TsPrimitiveType.TsInt(value));
+                  } else {
+                    tablet.addValue(
+                        measurementName,
+                        row,
+                        new TsPrimitiveType.TsBinary(
+                            new Binary(String.valueOf(value), StandardCharsets.UTF_8),
+                            TSDataType.STRING));
+                  }
+                };
             case ROW, UNKNOWN, VECTOR ->
                 (tablet, row, col, value) -> {
                   throw new IllegalArgumentException(
@@ -142,6 +164,18 @@ public class TabletTest {
             case DATE ->
                 (tablet, row, col) ->
                     assertEquals(LocalDate.of(row, 1, 1), tablet.getValue(row, col));
+            case VARIANT ->
+                (tablet, row, col) -> {
+                  TsPrimitiveType value = (TsPrimitiveType) tablet.getValue(row, col);
+                  if (row % 2 == 0) {
+                    assertEquals(TSDataType.INT32, value.getDataType());
+                    assertEquals(row, value.getInt());
+                  } else {
+                    assertEquals(TSDataType.STRING, value.getDataType());
+                    assertEquals(
+                        new Binary(String.valueOf(row), StandardCharsets.UTF_8), value.getBinary());
+                  }
+                };
             case ROW, UNKNOWN, VECTOR ->
                 (tablet, row, col) -> {
                   throw new IllegalArgumentException(
@@ -1153,6 +1187,76 @@ public class TabletTest {
       assertTrue(tablets.get(0).append(tablets.get(i)));
     }
     checkAppendedTablet(tablets.get(0), singleTabletSize * tabletNum, null);
+  }
+
+  @Test
+  public void testAppendVariantTablet() {
+    List<String> columnNames = Arrays.asList("v1", "v2");
+    List<TSDataType> dataTypes = Arrays.asList(TSDataType.VARIANT, TSDataType.VARIANT);
+    List<ColumnCategory> categories = ColumnCategory.nCopy(ColumnCategory.FIELD, 2);
+
+    Tablet spare = new Tablet("table1", columnNames, dataTypes, categories, 16);
+    fillVariantTablet(spare, 0, 3);
+    Tablet spareTail = new Tablet("table1", columnNames, dataTypes, categories, 16);
+    fillVariantTablet(spareTail, 3, 3);
+    assertTrue(spare.append(spareTail));
+    assertVariantTablet(spare, 6);
+
+    Tablet grown = new Tablet("table1", columnNames, dataTypes, categories, 4);
+    fillVariantTablet(grown, 0, 4);
+    Tablet grownTail = new Tablet("table1", columnNames, dataTypes, categories, 4);
+    fillVariantTablet(grownTail, 4, 4);
+    assertTrue(grown.append(grownTail));
+    assertVariantTablet(grown, 8);
+  }
+
+  private void fillVariantTablet(Tablet tablet, int offset, int length) {
+    for (int i = 0; i < length; i++) {
+      int value = offset + i;
+      tablet.addTimestamp(i, value);
+      if (value % 3 == 0) {
+        tablet.addValue("v1", i, new TsPrimitiveType.TsInt(value));
+        tablet.addValue("v2", i, new TsPrimitiveType.TsLong(value, TSDataType.TIMESTAMP));
+      } else if (value % 3 == 1) {
+        tablet.addValue("v1", i, null);
+        tablet.addValue(
+            "v2",
+            i,
+            new TsPrimitiveType.TsBinary(
+                new Binary("s" + value, StandardCharsets.UTF_8), TSDataType.STRING));
+      } else {
+        tablet.addValue(
+            "v1",
+            i,
+            new TsPrimitiveType.TsBinary(
+                new Binary("b" + value, StandardCharsets.UTF_8), TSDataType.TEXT));
+        tablet.addValue("v2", i, null);
+      }
+    }
+  }
+
+  private void assertVariantTablet(Tablet tablet, int totalSize) {
+    for (int i = 0; i < totalSize; i++) {
+      assertEquals(i, tablet.getTimestamp(i));
+      if (i % 3 == 0) {
+        TsPrimitiveType v1 = (TsPrimitiveType) tablet.getValue(i, 0);
+        assertEquals(TSDataType.INT32, v1.getDataType());
+        assertEquals(i, v1.getInt());
+        TsPrimitiveType v2 = (TsPrimitiveType) tablet.getValue(i, 1);
+        assertEquals(TSDataType.TIMESTAMP, v2.getDataType());
+        assertEquals(i, v2.getLong());
+      } else if (i % 3 == 1) {
+        assertTrue(tablet.isNull(i, 0));
+        TsPrimitiveType v2 = (TsPrimitiveType) tablet.getValue(i, 1);
+        assertEquals(TSDataType.STRING, v2.getDataType());
+        assertEquals(new Binary("s" + i, StandardCharsets.UTF_8), v2.getBinary());
+      } else {
+        TsPrimitiveType v1 = (TsPrimitiveType) tablet.getValue(i, 0);
+        assertEquals(TSDataType.TEXT, v1.getDataType());
+        assertEquals(new Binary("b" + i, StandardCharsets.UTF_8), v1.getBinary());
+        assertTrue(tablet.isNull(i, 1));
+      }
+    }
   }
 
   private void checkAppendedTablet(

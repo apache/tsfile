@@ -20,6 +20,7 @@
 package org.apache.tsfile.utils;
 
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.common.type.service.TypeService;
 
@@ -71,6 +72,11 @@ public class TypeCastTest {
                         (double[]) genValueArray(to),
                         (double[]) to.castFromArray(from, array),
                         0.1);
+            case VARIANT ->
+                (from, to, array) -> {
+                  throw new IllegalArgumentException(
+                      Messages.format("error.common.unsupported_cast", from, to));
+                };
             case OBJECT, ROW, UNKNOWN, VECTOR ->
                 (from, to, array) -> fail("Unexpected type: " + to);
           };
@@ -110,7 +116,7 @@ public class TypeCastTest {
                   return toBinaryArray(values.length, i -> String.valueOf(values[i]));
                 };
             case BLOB, STRING, TEXT -> array -> (Binary[]) array;
-            case OBJECT, ROW, UNKNOWN, VECTOR ->
+            case OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 array -> {
                   throw new IllegalArgumentException(
                       "Unsupported data type: " + type.getTypeEnum());
@@ -126,7 +132,7 @@ public class TypeCastTest {
             case FLOAT -> () -> 1.0f;
             case DOUBLE -> () -> 1.0;
             case BLOB, OBJECT, STRING, TEXT -> () -> new Binary("1", StandardCharsets.UTF_8);
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 () -> {
                   throw new IllegalArgumentException(
                       "Unsupported data type: " + type.getTypeEnum());
@@ -148,7 +154,7 @@ public class TypeCastTest {
                       new Binary("2", StandardCharsets.UTF_8),
                       new Binary("3", StandardCharsets.UTF_8)
                     };
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 () -> {
                   throw new IllegalArgumentException(
                       "Unsupported data type: " + type.getTypeEnum());
@@ -169,6 +175,7 @@ public class TypeCastTest {
     dataTypes.remove(TSDataType.VECTOR);
     dataTypes.remove(TSDataType.UNKNOWN);
     dataTypes.remove(TSDataType.OBJECT);
+    dataTypes.remove(TSDataType.VARIANT);
 
     for (TSDataType from : dataTypes) {
       for (TSDataType to : dataTypes) {
@@ -203,6 +210,7 @@ public class TypeCastTest {
     dataTypes.remove(TSDataType.VECTOR);
     dataTypes.remove(TSDataType.UNKNOWN);
     dataTypes.remove(TSDataType.OBJECT);
+    dataTypes.remove(TSDataType.VARIANT);
 
     for (TSDataType from : dataTypes) {
       for (TSDataType to : dataTypes) {

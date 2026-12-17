@@ -85,6 +85,7 @@ public class TsFileLastReaderTest {
                 TEXT,
                 TIMESTAMP,
                 UNKNOWN,
+                VARIANT,
                 VECTOR ->
                 (tablet, row, column, offset) -> {
                   throw new IllegalArgumentException(

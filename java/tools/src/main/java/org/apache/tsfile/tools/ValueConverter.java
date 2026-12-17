@@ -22,6 +22,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.common.type.service.TypeService;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.write.UnSupportedDataTypeException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -50,6 +51,9 @@ public class ValueConverter {
             case DATE -> (value, isMeasurement, timePrecision) -> parseDate(value);
             case TIMESTAMP ->
                 (value, isMeasurement, timePrecision) -> parseTimestamp(value, timePrecision);
+            case VARIANT ->
+                throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
+                    .setChecked(true);
             case OBJECT, ROW, UNKNOWN, VECTOR -> (value, isMeasurement, timePrecision) -> value;
           };
 
@@ -121,6 +125,9 @@ public class ValueConverter {
             case DATE -> (value, isMeasurement, timePrecision) -> toLocalDate(value);
             case TIMESTAMP ->
                 (value, isMeasurement, timePrecision) -> toEpochLong(value, timePrecision);
+            case VARIANT ->
+                throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
+                    .setChecked(true);
             case OBJECT, ROW, UNKNOWN, VECTOR -> (value, isMeasurement, timePrecision) -> value;
           };
 

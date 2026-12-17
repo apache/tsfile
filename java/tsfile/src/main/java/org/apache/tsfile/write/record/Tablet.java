@@ -559,6 +559,7 @@ public class Tablet implements Accountable {
   /** Reset Tablet to the default state - set the rowSize to 0 and reset bitMaps */
   public void reset() {
     this.rowSize = 0;
+    // TODO consider Variant
     if (bitMaps != null) {
       for (BitMap bitMap : bitMaps) {
         if (bitMap == null) {
@@ -1257,13 +1258,14 @@ public class Tablet implements Accountable {
     int thisSize = rowSize;
     int thatSize = another.rowSize;
     int totalSize = Math.max(thisSize + thatSize, preferredCapacity);
+    Type type = Type.fromTsDataType(dataType);
 
     if (thisSize + thatSize <= prevCapacity && prevCapacity >= preferredCapacity) {
-      System.arraycopy(anotherCol, 0, thisCol, thisSize, thatSize);
+      type.copyArrayRange(anotherCol, 0, thisCol, thisSize, thatSize);
     } else {
       Object newCol = createValueColumnOfDataType(dataType, totalSize);
-      System.arraycopy(thisCol, 0, newCol, 0, thisSize);
-      System.arraycopy(anotherCol, 0, newCol, thisSize, thatSize);
+      type.copyArrayRange(thisCol, 0, newCol, 0, thisSize);
+      type.copyArrayRange(anotherCol, 0, newCol, thisSize, thatSize);
       values[columnIndex] = newCol;
     }
   }

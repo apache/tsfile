@@ -99,6 +99,7 @@ public class TableViewTest {
                 STRING,
                 TIMESTAMP,
                 UNKNOWN,
+                VARIANT,
                 VECTOR ->
                 i -> i;
           };

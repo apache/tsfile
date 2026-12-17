@@ -22,6 +22,8 @@ package org.apache.tsfile.read.filter;
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.TsBlockUtil;
 import org.apache.tsfile.read.common.block.column.BinaryColumn;
 import org.apache.tsfile.read.common.block.column.BooleanColumn;
 import org.apache.tsfile.read.common.block.column.DoubleColumn;
@@ -29,10 +31,14 @@ import org.apache.tsfile.read.common.block.column.FloatColumn;
 import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.LongColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
+import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.common.type.service.IntTypeService;
 import org.apache.tsfile.read.filter.basic.Filter;
+import org.apache.tsfile.read.filter.factory.TimeFilterApi;
 import org.apache.tsfile.read.filter.factory.ValueFilterApi;
+import org.apache.tsfile.read.reader.series.PaginationController;
 import org.apache.tsfile.utils.Binary;
 
 import org.junit.Assert;
@@ -40,6 +46,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Optional;
 
 import static org.apache.tsfile.common.conf.TSFileConfig.STRING_CHARSET;
@@ -57,7 +64,7 @@ public class TsBlockFilterTest {
             case FLOAT -> 3;
             case DOUBLE -> 4;
             case TEXT -> 5;
-            case BLOB, DATE, OBJECT, ROW, STRING, TIMESTAMP, UNKNOWN, VECTOR -> -1;
+            case BLOB, DATE, OBJECT, VARIANT, ROW, STRING, TIMESTAMP, UNKNOWN, VECTOR -> -1;
           };
 
   static {
@@ -188,5 +195,34 @@ public class TsBlockFilterTest {
     Filter notNullFilter = ValueFilterApi.isNotNull(ROW_NUM - 1);
     boolean[] expected = new boolean[] {false, true, false};
     Assert.assertArrayEquals(expected, notNullFilter.satisfyTsBlock(selection, tsBlock));
+  }
+
+  @Test
+  public void testFilterVariantTsBlock() {
+    TsBlockBuilder builder = new TsBlockBuilder(Collections.singletonList(TSDataType.VARIANT));
+    VariantColumnBuilder variantBuilder = (VariantColumnBuilder) builder.getColumnBuilder(0);
+    builder.getTimeColumnBuilder().writeLong(0L);
+    variantBuilder.writeInt(TSDataType.INT32, 1);
+    builder.declarePosition();
+    builder.getTimeColumnBuilder().writeLong(1L);
+    variantBuilder.writeBinary(TSDataType.STRING, new Binary("x", STRING_CHARSET));
+    builder.declarePosition();
+    builder.getTimeColumnBuilder().writeLong(2L);
+    variantBuilder.appendNull();
+    builder.declarePosition();
+
+    TsBlockBuilder resultBuilder =
+        new TsBlockBuilder(Collections.singletonList(TSDataType.VARIANT));
+    TsBlock filtered =
+        TsBlockUtil.applyFilterAndLimitOffsetToTsBlock(
+            builder.build(),
+            resultBuilder,
+            TimeFilterApi.gtEq(1L),
+            PaginationController.UNLIMITED_PAGINATION_CONTROLLER);
+    Assert.assertEquals(2, filtered.getPositionCount());
+    VariantColumn column = (VariantColumn) filtered.getColumn(0);
+    Assert.assertEquals(TSDataType.STRING, column.getType(0));
+    Assert.assertEquals(new Binary("x", STRING_CHARSET), column.getBinary(0));
+    Assert.assertTrue(column.isNull(1));
   }
 }

@@ -19,6 +19,7 @@
 
 package org.apache.tsfile.common.block;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.block.column.ColumnEncoding;
 import org.apache.tsfile.common.conf.TSFileConfig;
@@ -26,8 +27,12 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.BinaryColumn;
+import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TsBlockSerde;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
+import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
@@ -37,10 +42,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class TsBlockSerdeTest {
@@ -148,6 +156,87 @@ public class TsBlockSerdeTest {
     } catch (IOException e) {
       e.printStackTrace();
       fail();
+    }
+  }
+
+  @Test
+  public void testSerializeVariantBlock() throws IOException {
+    List<TSDataType> dataTypes = Arrays.asList(TSDataType.INT32, TSDataType.VARIANT);
+    TsBlockBuilder builder = new TsBlockBuilder(dataTypes);
+    VariantColumnBuilder variantBuilder = (VariantColumnBuilder) builder.getColumnBuilder(1);
+    int[] ints = {0, 1, 2, 3, 4};
+    for (int i = 0; i < ints.length; i++) {
+      builder.getTimeColumnBuilder().writeLong(i);
+      builder.getColumnBuilder(0).writeInt(ints[i]);
+      switch (i) {
+        case 0 -> variantBuilder.writeInt(TSDataType.INT32, 7);
+        case 1 ->
+            variantBuilder.writeBinary(
+                TSDataType.TEXT, new Binary("x", TSFileConfig.STRING_CHARSET));
+        case 2 -> variantBuilder.writeLong(TSDataType.TIMESTAMP, 1000L);
+        case 3 -> variantBuilder.appendNull();
+        default -> variantBuilder.writeInt(TSDataType.DATE, 20260715);
+      }
+      builder.declarePosition();
+    }
+    TsBlockSerde serde = new TsBlockSerde();
+    ByteBuffer output = serde.serialize(builder.build());
+    output.rewind();
+    TsBlock block = serde.deserialize(output);
+    assertEquals(2, block.getValueColumnCount());
+    assertEquals(5, block.getPositionCount());
+    VariantColumn variant = (VariantColumn) block.getColumn(1);
+    assertEquals(TSDataType.VARIANT, variant.getDataType());
+    assertEquals(ColumnEncoding.VARIANT, variant.getEncoding());
+    assertEquals(TSDataType.INT32, variant.getType(0));
+    assertEquals(7, variant.getInt(0));
+    assertEquals(TSDataType.TEXT, variant.getType(1));
+    assertEquals(new Binary("x", TSFileConfig.STRING_CHARSET), variant.getBinary(1));
+    assertEquals(TSDataType.TIMESTAMP, variant.getType(2));
+    assertEquals(1000L, variant.getLong(2));
+    assertTrue(variant.isNull(3));
+    assertNull(variant.getType(3));
+    assertEquals(TSDataType.DATE, variant.getType(4));
+    assertEquals(20260715, variant.getInt(4));
+    for (int i = 0; i < ints.length; i++) {
+      assertEquals(ints[i], block.getColumn(0).getInt(i));
+    }
+  }
+
+  @Test
+  public void testSerializeWrappedVariantColumns() throws IOException {
+    VariantColumnBuilder dictionaryBuilder = new VariantColumnBuilder(null, 3);
+    dictionaryBuilder.writeInt(TSDataType.INT32, 1);
+    dictionaryBuilder.writeBinary(TSDataType.STRING, new Binary("a", TSFileConfig.STRING_CHARSET));
+    dictionaryBuilder.writeLong(TSDataType.INT64, 5L);
+    Column dictionaryColumn =
+        DictionaryColumn.create(4, dictionaryBuilder.build(), new int[] {2, 0, 1, 2});
+
+    VariantColumnBuilder nullBuilder = new VariantColumnBuilder(null, 4);
+    nullBuilder.appendNull().appendNull().appendNull().appendNull();
+    Column rleColumn = nullBuilder.build();
+    assertTrue(rleColumn instanceof RunLengthEncodedColumn);
+
+    TsBlock block =
+        new TsBlock(new TimeColumn(4, new long[] {0, 1, 2, 3}), dictionaryColumn, rleColumn);
+    TsBlockSerde serde = new TsBlockSerde();
+    ByteBuffer output = serde.serialize(block);
+    output.rewind();
+    TsBlock restored = serde.deserialize(output);
+    assertEquals(4, restored.getPositionCount());
+    VariantColumn restoredDictionary = (VariantColumn) restored.getColumn(0);
+    assertEquals(TSDataType.INT64, restoredDictionary.getType(0));
+    assertEquals(5L, restoredDictionary.getLong(0));
+    assertEquals(TSDataType.INT32, restoredDictionary.getType(1));
+    assertEquals(1, restoredDictionary.getInt(1));
+    assertEquals(TSDataType.STRING, restoredDictionary.getType(2));
+    assertEquals(new Binary("a", TSFileConfig.STRING_CHARSET), restoredDictionary.getBinary(2));
+    assertEquals(5L, restoredDictionary.getLong(3));
+
+    Column restoredRle = restored.getColumn(1);
+    assertEquals(TSDataType.VARIANT, restoredRle.getDataType());
+    for (int i = 0; i < 4; i++) {
+      assertTrue(restoredRle.isNull(i));
     }
   }
 

@@ -66,7 +66,7 @@ public final class TypeServices {
             case FLOAT -> FloatPageDataReader.INSTANCE;
             case DOUBLE -> DoublePageDataReader.INSTANCE;
             case TEXT, BLOB, STRING, OBJECT -> BinaryPageDataReader.INSTANCE;
-            case ROW, UNKNOWN, VECTOR ->
+            case ROW, UNKNOWN, VECTOR, VARIANT ->
                 throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
                     .setChecked(true);
           };
@@ -82,7 +82,7 @@ public final class TypeServices {
             case FLOAT -> FloatTabletColumnWriter.INSTANCE;
             case DOUBLE -> DoubleTabletColumnWriter.INSTANCE;
             case TEXT, BLOB, STRING, OBJECT -> BinaryTabletColumnWriter.INSTANCE;
-            case ROW, UNKNOWN, VECTOR ->
+            case ROW, UNKNOWN, VECTOR, VARIANT ->
                 throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
                     .setChecked(true);
           };
@@ -220,7 +220,7 @@ public final class TypeServices {
                     pageData.putBinary(timestamp, value);
                   }
                 };
-            case ROW, UNKNOWN, VECTOR ->
+            case ROW, UNKNOWN, VECTOR, VARIANT ->
                 (decoder, buffer, filter, pageData, timestamp, allSatisfy, isDeleted) -> {
                   throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
                       .setChecked(true);
@@ -404,7 +404,7 @@ public final class TypeServices {
                   paginationController.consumeLimit();
                   return PageDataReadStatus.CONTINUE;
                 };
-            case ROW, UNKNOWN, VECTOR ->
+            case ROW, UNKNOWN, VECTOR, VARIANT ->
                 (decoder,
                     buffer,
                     filter,
@@ -463,7 +463,7 @@ public final class TypeServices {
                       Binary value = decoder.readBinary(buffer);
                       return isDeleted.test(timestamp) ? null : new TsPrimitiveType.TsBinary(value);
                     };
-                case ROW, UNKNOWN, VECTOR ->
+                case ROW, UNKNOWN, VECTOR, VARIANT ->
                     (decoder, buffer, timestamp, isDeleted) -> {
                       throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
                           .setChecked(true);
@@ -553,7 +553,7 @@ public final class TypeServices {
                         }
                       }
                     };
-                case ROW, UNKNOWN, VECTOR ->
+                case ROW, UNKNOWN, VECTOR, VARIANT ->
                     (decoder, buffer, builder, keepCurrentRow, isDeleted) -> {
                       throw new UnSupportedDataTypeException(String.valueOf(type.getTypeEnum()))
                           .setChecked(true);
@@ -571,7 +571,7 @@ public final class TypeServices {
             case FLOAT -> writer -> writer.write(-1, 0.0F, true);
             case DOUBLE -> writer -> writer.write(-1, 0.0D, true);
             case TEXT, BLOB, STRING, OBJECT -> writer -> writer.write(-1, null, true);
-            case ROW, UNKNOWN, VECTOR ->
+            case ROW, UNKNOWN, VECTOR, VARIANT ->
                 writer -> {
                   throw new UnSupportedDataTypeException(
                           Messages.format("error.write.type_not_supported", type.getTypeEnum()))

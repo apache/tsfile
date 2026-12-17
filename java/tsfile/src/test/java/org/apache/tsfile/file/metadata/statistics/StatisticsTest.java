@@ -78,7 +78,7 @@ public class StatisticsTest {
                       statistics.getLastValue());
                 };
             case BLOB, OBJECT -> (statistics, min, max, sum) -> {};
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 (statistics, min, max, sum) -> {
                   throw new IllegalArgumentException(type.getTypeEnum().toString());
                 };
@@ -150,7 +150,7 @@ public class StatisticsTest {
                   statistics.initializeStats(value, value, value, value, value);
                   return statistics;
                 };
-            case ROW, UNKNOWN, VECTOR ->
+            case VARIANT, ROW, UNKNOWN, VECTOR ->
                 value -> {
                   throw new IllegalArgumentException(type.getTypeEnum().toString());
                 };
@@ -167,6 +167,7 @@ public class StatisticsTest {
     Collections.addAll(dataTypes, TSDataType.values());
     dataTypes.remove(TSDataType.VECTOR);
     dataTypes.remove(TSDataType.UNKNOWN);
+    dataTypes.remove(TSDataType.VARIANT);
 
     for (TSDataType from : dataTypes) {
       for (TSDataType to : dataTypes) {

@@ -74,7 +74,7 @@ public final class EncodingTypeServices {
                 case DOUBLE ->
                     new FloatEncoder(
                         TSEncoding.RLE, TSDataType.DOUBLE, maxPointNumber, initialValueCount);
-                case TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+                case TEXT, BLOB, STRING, OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                     throw unsupported(TSEncoding.RLE, type.getTypeEnum());
               };
             }
@@ -91,7 +91,7 @@ public final class EncodingTypeServices {
             case DOUBLE ->
                 maxPointNumber ->
                     new FloatEncoder(TSEncoding.TS_2DIFF, TSDataType.DOUBLE, maxPointNumber);
-            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 maxPointNumber -> {
                   throw unsupported(TSEncoding.TS_2DIFF, type.getTypeEnum());
                 };
@@ -111,6 +111,7 @@ public final class EncodingTypeServices {
                 BLOB,
                 STRING,
                 OBJECT,
+                VARIANT,
                 ROW,
                 UNKNOWN,
                 VECTOR ->
@@ -122,7 +123,17 @@ public final class EncodingTypeServices {
           switch (type.getTypeEnum()) {
             case INT32, DATE -> new RegularDataEncoder.IntRegularEncoder();
             case INT64, TIMESTAMP -> new RegularDataEncoder.LongRegularEncoder();
-            case BOOLEAN, FLOAT, DOUBLE, TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+            case BOOLEAN,
+                FLOAT,
+                DOUBLE,
+                TEXT,
+                BLOB,
+                STRING,
+                OBJECT,
+                VARIANT,
+                ROW,
+                UNKNOWN,
+                VECTOR ->
                 throw unsupported(TSEncoding.REGULAR, type.getTypeEnum());
           };
 
@@ -133,7 +144,7 @@ public final class EncodingTypeServices {
             case DOUBLE -> new DoublePrecisionEncoderV2();
             case INT32, DATE -> new IntGorillaEncoder();
             case INT64, TIMESTAMP -> new LongGorillaEncoder();
-            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 throw unsupported(TSEncoding.GORILLA, type.getTypeEnum());
           };
 
@@ -144,7 +155,7 @@ public final class EncodingTypeServices {
             case INT64, TIMESTAMP -> new LongSprintzEncoder();
             case FLOAT -> new FloatSprintzEncoder();
             case DOUBLE -> new DoubleSprintzEncoder();
-            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 throw unsupported(TSEncoding.SPRINTZ, type.getTypeEnum());
           };
 
@@ -155,7 +166,7 @@ public final class EncodingTypeServices {
             case INT64, TIMESTAMP -> new LongRLBE();
             case FLOAT -> new FloatRLBE();
             case DOUBLE -> new DoubleRLBE();
-            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 throw unsupported(TSEncoding.RLBE, type.getTypeEnum());
           };
 
@@ -164,7 +175,17 @@ public final class EncodingTypeServices {
           switch (type.getTypeEnum()) {
             case INT32, DATE -> new IntZigzagEncoder();
             case INT64, TIMESTAMP -> new LongZigzagEncoder();
-            case BOOLEAN, FLOAT, DOUBLE, TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+            case BOOLEAN,
+                FLOAT,
+                DOUBLE,
+                TEXT,
+                BLOB,
+                STRING,
+                OBJECT,
+                VARIANT,
+                ROW,
+                UNKNOWN,
+                VECTOR ->
                 throw unsupported(TSEncoding.ZIGZAG, type.getTypeEnum());
           };
 
@@ -175,7 +196,7 @@ public final class EncodingTypeServices {
             case DOUBLE -> new DoublePrecisionChimpEncoder();
             case INT32, DATE -> new IntChimpEncoder();
             case INT64, TIMESTAMP -> new LongChimpEncoder();
-            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, ROW, UNKNOWN, VECTOR ->
+            case BOOLEAN, TEXT, BLOB, STRING, OBJECT, VARIANT, ROW, UNKNOWN, VECTOR ->
                 throw unsupported(TSEncoding.CHIMP, type.getTypeEnum());
           };
 

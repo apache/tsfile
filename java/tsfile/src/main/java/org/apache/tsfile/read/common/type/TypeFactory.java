@@ -41,6 +41,7 @@ public class TypeFactory {
       case STRING -> StringType.getInstance();
       case BLOB -> BlobType.getInstance();
       case OBJECT -> ObjectType.getInstance();
+      case VARIANT -> VariantType.getInstance();
       case VECTOR -> VectorType.getInstance();
       case UNKNOWN -> UnknownType.getInstance();
       default ->
@@ -62,6 +63,8 @@ public class TypeFactory {
       case TIMESTAMP -> TimestampType.getInstance();
       case BLOB -> BlobType.getInstance();
       case STRING -> StringType.getInstance();
+      case OBJECT -> ObjectType.getInstance();
+      case VARIANT -> VariantType.getInstance();
       case VECTOR -> VectorType.getInstance();
       default ->
           throw new UnsupportedOperationException(

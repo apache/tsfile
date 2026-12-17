@@ -19,9 +19,13 @@
 
 package org.apache.tsfile.read.common;
 
+import org.apache.tsfile.block.TsBlockBuilderStatus;
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
+import org.apache.tsfile.block.column.ColumnBuilderStatus;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.BinaryColumn;
 import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
 import org.apache.tsfile.read.common.block.column.BooleanColumn;
@@ -39,16 +43,22 @@ import org.apache.tsfile.read.common.block.column.NullColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
+import org.apache.tsfile.read.common.block.column.VariantColumn;
+import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
+import org.apache.tsfile.read.common.block.column.VariantColumnEncoder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.TsPrimitiveType;
+import org.apache.tsfile.utils.VariantArray;
 
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -57,6 +67,487 @@ import java.util.Arrays;
 import java.util.Optional;
 
 public class ColumnTest {
+
+  @Test
+  public void testNestedVariantRegions() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 6);
+    builder.writeInt(10).writeInt(20).writeInt(30).appendNull().writeInt(40).writeInt(50);
+    Column source = builder.build();
+    Column region = source.getRegion(1, 4).subColumn(1);
+    Column copy = region.getRegionCopy(0, 3);
+    Assert.assertEquals(3, region.getPositionCount());
+    Assert.assertEquals(30, region.getInt(0));
+    Assert.assertTrue(region.isNull(1));
+    Assert.assertEquals(40, region.getInt(2));
+    VariantColumnBuilder expectedBuilder = new VariantColumnBuilder(null, 3);
+    expectedBuilder.writeInt(30).appendNull().writeInt(40);
+    Assert.assertEquals(expectedBuilder.build().getSizeInBytes(), copy.getSizeInBytes());
+    Assert.assertTrue(region.getSizeInBytes() > 0);
+    Assert.assertTrue(region.arePositionsEqual(0, source, 2));
+    Assert.assertTrue(source.arePositionsEqual(4, region, 2));
+    int[] positions = {99, 2, 0, 1, 2};
+    Column selected = region.getPositions(positions, 1, 4);
+    Column selectedCopy = region.copyPositions(positions, 1, 4);
+    Assert.assertEquals(40, selected.getInt(0));
+    Assert.assertEquals(30, selectedCopy.getInt(1));
+    Assert.assertTrue(selected.isNull(2));
+    Assert.assertEquals(40, selectedCopy.getInt(3));
+    Assert.assertArrayEquals(new int[] {99, 2, 0, 1, 2}, positions);
+    region.reverse();
+    Assert.assertEquals(20, source.getInt(1));
+    Assert.assertEquals(40, source.getInt(2));
+    Assert.assertEquals(30, source.getInt(4));
+    Assert.assertEquals(50, source.getInt(5));
+    Assert.assertEquals(30, copy.getInt(0));
+    region.setPositionCount(2);
+    Assert.assertEquals(6, source.getPositionCount());
+    Assert.assertEquals(0, region.getRegion(2, 0).getPositionCount());
+    Assert.assertThrows(IllegalArgumentException.class, () -> region.getInt(2));
+    Assert.assertThrows(
+        IllegalArgumentException.class, () -> region.getPositions(new int[] {2}, 0, 1));
+    Assert.assertThrows(IndexOutOfBoundsException.class, () -> region.getRegionCopy(1, 2));
+  }
+
+  @Test
+  public void testVariantColumnNullPositions() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 1);
+    builder.writeInt(10);
+    Column first = builder.build();
+    Assert.assertFalse(first.mayHaveNull());
+    builder.appendNull();
+    builder.writeLong(20L);
+    builder.writeBoolean(true);
+    builder.appendNull();
+    Column column = builder.build();
+    Assert.assertTrue(column.mayHaveNull());
+    Assert.assertEquals(1, first.getPositionCount());
+    Column region = column.getRegion(1, 3);
+    Assert.assertTrue(region.isNull(0));
+    Assert.assertFalse(region.isNull(1));
+    Assert.assertFalse(region.isNull(2));
+    Column copy = region.getRegionCopy(0, 3);
+    int[] positions = {2, 1, 0, 0};
+    Column selected = region.getPositions(positions, 1, 3);
+    Column selectedCopy = region.copyPositions(positions, 1, 3);
+    Assert.assertArrayEquals(new boolean[] {false, true, true}, selected.isNull());
+    Assert.assertArrayEquals(selected.isNull(), selectedCopy.isNull());
+    Assert.assertEquals(20L, selectedCopy.getLong(0));
+    region.reverse();
+    Assert.assertFalse(region.isNull(0));
+    Assert.assertFalse(region.isNull(1));
+    Assert.assertTrue(region.isNull(2));
+    Assert.assertTrue(region.getBoolean(0));
+    Assert.assertArrayEquals(new boolean[] {true, false, false}, copy.isNull());
+    Assert.assertTrue(column.isNull(3));
+    Assert.assertTrue(column.isNull(4));
+  }
+
+  @Test
+  public void testVariantColumnDerivesNullMaskOnlyWhenNeeded() throws IOException {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 2);
+    builder.writeInt(1);
+    builder.writeLong(2L);
+    VariantColumnEncoder encoder = new VariantColumnEncoder();
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    encoder.writeColumn(new DataOutputStream(bytes), builder.build());
+    Column restored =
+        encoder.readColumn(ByteBuffer.wrap(bytes.toByteArray()), TSDataType.VARIANT, 2);
+    Assert.assertFalse(restored.mayHaveNull());
+    Assert.assertArrayEquals(new boolean[] {false, false}, restored.isNull());
+    Assert.assertEquals(1, restored.getInt(0));
+    Assert.assertEquals(2L, restored.getLong(1));
+  }
+
+  @Test
+  public void testVariantColumnExplicitNullRoundTrip() throws IOException {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 2);
+    builder.writeInt(11);
+    builder.writeInt(22);
+    Column column = builder.build();
+    Column original = column.getRegionCopy(0, 2);
+    column.setNull(0, 1);
+    Assert.assertFalse(column.arePositionsEqual(0, original, 0));
+    Column copy = column.getRegionCopy(0, 2);
+    Assert.assertTrue(column.arePositionsEqual(0, copy, 0));
+    VariantColumnBuilder target = new VariantColumnBuilder(null, 1);
+    for (int i = 0; i < copy.getPositionCount(); i++) {
+      if (copy.isNull(i)) {
+        target.appendNull();
+      } else {
+        target.write(copy, i);
+      }
+    }
+    VariantColumnEncoder encoder = new VariantColumnEncoder();
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    encoder.writeColumn(new DataOutputStream(bytes), target.build());
+    Column restored =
+        encoder.readColumn(ByteBuffer.wrap(bytes.toByteArray()), TSDataType.VARIANT, 2);
+    Assert.assertTrue(restored.isNull(0));
+    Assert.assertEquals(22, restored.getInt(1));
+    Assert.assertFalse(original.isNull(0));
+  }
+
+  @Test
+  public void testVariantColumnSubtypeAccessors() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 11);
+    builder.writeBoolean(TSDataType.BOOLEAN, true);
+    builder.writeInt(TSDataType.INT32, 7);
+    builder.writeInt(TSDataType.DATE, 20260715);
+    builder.writeLong(TSDataType.INT64, 9L);
+    builder.writeLong(TSDataType.TIMESTAMP, 1000L);
+    builder.writeFloat(TSDataType.FLOAT, 1.5F);
+    builder.writeDouble(TSDataType.DOUBLE, 2.5D);
+    builder.writeBinary(TSDataType.TEXT, new Binary("t", StandardCharsets.UTF_8));
+    builder.writeBinary(TSDataType.STRING, new Binary("s", StandardCharsets.UTF_8));
+    builder.writeBinary(TSDataType.BLOB, new Binary(new byte[] {1, 2}));
+    builder.appendNull();
+    VariantColumn column = (VariantColumn) builder.build();
+    Assert.assertEquals(TSDataType.BOOLEAN, column.getType(0));
+    Assert.assertEquals(TSDataType.INT32, column.getType(1));
+    Assert.assertEquals(TSDataType.DATE, column.getType(2));
+    Assert.assertEquals(TSDataType.INT64, column.getType(3));
+    Assert.assertEquals(TSDataType.TIMESTAMP, column.getType(4));
+    Assert.assertEquals(TSDataType.FLOAT, column.getType(5));
+    Assert.assertEquals(TSDataType.DOUBLE, column.getType(6));
+    Assert.assertEquals(TSDataType.TEXT, column.getType(7));
+    Assert.assertEquals(TSDataType.STRING, column.getType(8));
+    Assert.assertEquals(TSDataType.BLOB, column.getType(9));
+    Assert.assertNull(column.getType(10));
+    Assert.assertEquals(20260715, column.getInt(2));
+    Assert.assertEquals(9L, column.getLong(3));
+    Assert.assertEquals(1000L, column.getLong(4));
+    Assert.assertEquals(1.5F, column.getFloat(5), 0);
+    Assert.assertEquals(2.5D, column.getDouble(6), 0);
+    Assert.assertEquals(new Binary("s", StandardCharsets.UTF_8), column.getBinary(8));
+    Assert.assertEquals(new Binary(new byte[] {1, 2}), column.getBinary(9));
+    // Numeric conversions across logical types.
+    Assert.assertEquals(1, column.getInt(5));
+    Assert.assertEquals(9, column.getInt(3));
+    Assert.assertEquals(20260715L, column.getLong(2));
+    Assert.assertEquals(1000L, column.getLong(4));
+    Assert.assertEquals(7.0F, column.getFloat(1), 0);
+    Assert.assertEquals(9.0D, column.getDouble(3), 0);
+    Assert.assertEquals(20260715.0D, column.getDouble(2), 0);
+    // Text form conversions match TsPrimitiveType#getBinary.
+    Assert.assertEquals(new Binary("true", StandardCharsets.UTF_8), column.getBinary(0));
+    Assert.assertEquals(new Binary("7", StandardCharsets.UTF_8), column.getBinary(1));
+    Assert.assertEquals(
+        new Binary(TSDataType.getDateStringValue(20260715), StandardCharsets.UTF_8),
+        column.getBinary(2));
+    Assert.assertEquals(new Binary("9", StandardCharsets.UTF_8), column.getBinary(3));
+    Assert.assertEquals(new Binary("1.5", StandardCharsets.UTF_8), column.getBinary(5));
+    Assert.assertThrows(IllegalArgumentException.class, () -> column.getInt(0));
+    Assert.assertThrows(IllegalArgumentException.class, () -> column.getInt(7));
+    Assert.assertThrows(IllegalArgumentException.class, () -> column.getInt(10));
+    Assert.assertThrows(IllegalArgumentException.class, () -> column.getBinary(10));
+    Assert.assertTrue(column.isNull(10));
+  }
+
+  @Test
+  public void testVariantColumnCrossTypeEquality() {
+    VariantColumnBuilder leftBuilder = new VariantColumnBuilder(null, 4);
+    leftBuilder.writeInt(TSDataType.INT32, 1);
+    leftBuilder.writeBinary(TSDataType.TEXT, new Binary("123", StandardCharsets.UTF_8));
+    leftBuilder.writeInt(TSDataType.INT32, 1);
+    leftBuilder.writeBinary(TSDataType.STRING, new Binary("1", StandardCharsets.UTF_8));
+    Column left = leftBuilder.build();
+
+    VariantColumnBuilder rightBuilder = new VariantColumnBuilder(null, 4);
+    rightBuilder.writeDouble(TSDataType.DOUBLE, 1.0D);
+    rightBuilder.writeInt(TSDataType.INT32, 123);
+    rightBuilder.writeInt(TSDataType.INT32, 1);
+    rightBuilder.writeBinary(TSDataType.TEXT, new Binary("1", StandardCharsets.UTF_8));
+    Column right = rightBuilder.build();
+
+    for (int i = 0; i < 4; i++) {
+      boolean equal = i == 2;
+      Assert.assertEquals(equal, left.arePositionsEqual(i, right, i));
+      Assert.assertEquals(equal, right.arePositionsEqual(i, left, i));
+    }
+
+    Column dictionary = DictionaryColumn.create(4, left, new int[] {0, 1, 2, 3});
+    Assert.assertFalse(dictionary.arePositionsEqual(1, right, 1));
+    Assert.assertTrue(dictionary.arePositionsEqual(2, right, 2));
+  }
+
+  @Test
+  public void testVariantColumnBuilderNullAndAccounting() {
+    TsBlockBuilderStatus blockBuilderStatus = new TsBlockBuilderStatus(1 << 20);
+    ColumnBuilderStatus status = blockBuilderStatus.createColumnBuilderStatus();
+    VariantColumnBuilder builder = new VariantColumnBuilder(status, 4);
+    Binary binary = new Binary(new byte[1024]);
+    builder.writeBinary(TSDataType.TEXT, binary);
+    int binaryBytes =
+        VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION + (int) binary.ramBytesUsed();
+    Assert.assertEquals(binaryBytes, blockBuilderStatus.getSizeInBytes());
+    builder.appendNull();
+    Assert.assertEquals(
+        binaryBytes + VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION,
+        blockBuilderStatus.getSizeInBytes());
+
+    VariantColumnBuilder nullBuilder = new VariantColumnBuilder(null, 2);
+    nullBuilder.writeTsPrimitiveType(new TsPrimitiveType.TsInt(3));
+    nullBuilder.writeTsPrimitiveType(null);
+    Assert.assertThrows(
+        NullPointerException.class,
+        () -> nullBuilder.writeTsPrimitiveType(new TsPrimitiveType.TsBinary((Binary) null)));
+    Column column = nullBuilder.build();
+    Assert.assertEquals(2, column.getPositionCount());
+    Assert.assertEquals(3, column.getInt(0));
+    Assert.assertTrue(column.isNull(1));
+  }
+
+  @Test
+  public void testVariantColumnBuilderAllNullBuildsRle() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 3);
+    builder.appendNull().appendNull().appendNull();
+    Column column = builder.build();
+    Assert.assertTrue(column instanceof RunLengthEncodedColumn);
+    Assert.assertEquals(3, column.getPositionCount());
+    Assert.assertArrayEquals(new boolean[] {true, true, true}, column.isNull());
+    Assert.assertThrows(IllegalArgumentException.class, () -> new VariantColumn(null, 1));
+  }
+
+  @Test
+  public void testVariantColumnSizeTracksWrites() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 3);
+    Binary binary = new Binary(new byte[1024]);
+    builder.writeInt(TSDataType.INT32, 1);
+    builder.writeBinary(TSDataType.TEXT, binary);
+    builder.appendNull();
+    VariantColumn column = (VariantColumn) builder.build();
+    long initial = column.getSizeInBytes();
+
+    column.setValue(1, new TsPrimitiveType.TsInt(5));
+    long afterReplace = column.getSizeInBytes();
+    Assert.assertEquals(initial - binary.ramBytesUsed() + Integer.BYTES, afterReplace);
+
+    column.setNull(1, 2);
+    Assert.assertEquals(initial - binary.ramBytesUsed(), column.getSizeInBytes());
+
+    VariantColumnBuilder sourceBuilder = new VariantColumnBuilder(null, 1);
+    Binary text = new Binary("text", StandardCharsets.UTF_8);
+    sourceBuilder.writeBinary(TSDataType.STRING, text);
+    column.setValue(1, sourceBuilder.build(), 0);
+    Assert.assertEquals(
+        initial - binary.ramBytesUsed() + text.ramBytesUsed(), column.getSizeInBytes());
+
+    VariantColumnBuilder shrinkBuilder = new VariantColumnBuilder(null, 2);
+    Binary small = new Binary(new byte[256]);
+    shrinkBuilder.writeInt(TSDataType.INT32, 1);
+    shrinkBuilder.writeBinary(TSDataType.TEXT, small);
+    VariantColumn shrink = (VariantColumn) shrinkBuilder.build();
+    long full = shrink.getSizeInBytes();
+    shrink.setPositionCount(1);
+    Assert.assertEquals(
+        full - VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION - small.ramBytesUsed(),
+        shrink.getSizeInBytes());
+    shrink.setPositionCount(2);
+    Assert.assertEquals(full, shrink.getSizeInBytes());
+  }
+
+  @Test
+  public void testVariantColumnRegionSizeTracksLocalWrites() {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 3);
+    builder.writeBinary(TSDataType.TEXT, new Binary(new byte[1024]));
+    builder.writeBinary(TSDataType.TEXT, new Binary(new byte[128]));
+    builder.writeInt(1);
+    VariantColumn column = (VariantColumn) builder.build();
+    VariantColumn region = (VariantColumn) column.getRegion(1, 2);
+
+    region.setValue(0, new TsPrimitiveType.TsBinary(new Binary(new byte[2048])));
+    Assert.assertEquals(
+        region.getRegionCopy(0, region.getPositionCount()).getSizeInBytes(),
+        region.getSizeInBytes());
+    region.setNull(0, 1);
+    Assert.assertEquals(
+        region.getRegionCopy(0, region.getPositionCount()).getSizeInBytes(),
+        region.getSizeInBytes());
+  }
+
+  @Test
+  public void testVariantArrayOverwriteReleasesSlots() {
+    VariantArray array = new VariantArray(4);
+    Binary first = new Binary(new byte[4096]);
+    array.setBinary(0, first, TSDataType.TEXT);
+    long withBinary = array.ramBytesUsed();
+    Binary second = new Binary(new byte[16]);
+    array.setValue(0, new TsPrimitiveType.TsBinary(second, TSDataType.TEXT));
+    long withSmaller = array.ramBytesUsed();
+    Assert.assertEquals(withBinary - withSmaller, first.ramBytesUsed() - second.ramBytesUsed());
+
+    array.setValue(0, new TsPrimitiveType.TsInt(5));
+    long withoutBinary = array.ramBytesUsed();
+    Assert.assertTrue(withoutBinary < withBinary - first.ramBytesUsed() + 1024);
+    Assert.assertEquals(TSDataType.INT32, array.getValueType(0));
+
+    array.clear(0);
+    Assert.assertNull(array.getValueType(0));
+
+    for (int i = 0; i < 100; i++) {
+      array.setValue(0, new TsPrimitiveType.TsBinary(new Binary(new byte[1024]), TSDataType.BLOB));
+      array.clear(0);
+    }
+    Assert.assertTrue(array.ramBytesUsed() - withoutBinary < 4096);
+
+    VariantArray small = new VariantArray(2);
+    small.setInt(0, 1);
+    long before = small.ramBytesUsed();
+    small.setValue(0, new TsPrimitiveType.TsInt(20260715, TSDataType.DATE));
+    Assert.assertEquals(before, small.ramBytesUsed());
+    Assert.assertEquals(TSDataType.DATE, small.getValueType(0));
+  }
+
+  @Test
+  public void testVariantArrayCopiesAreIndependent() {
+    VariantArray source = new VariantArray(4);
+    source.setInt(0, 1);
+    VariantArray copy = source.copyPositions(new int[] {0}, 0, 1);
+    copy.ensureCapacity(2);
+    copy.setInt(1, 5);
+    source.setInt(1, 6);
+    Assert.assertEquals(5, copy.getInt(1));
+    Assert.assertEquals(6, source.getInt(1));
+    Assert.assertEquals(2, copy.getRowCount());
+    Assert.assertEquals(2, source.getRowCount());
+
+    VariantArray copy2 = source.copyPositions(new int[] {0}, 0, 1);
+    copy2.setValue(0, new TsPrimitiveType.TsInt(99));
+    Assert.assertEquals(1, source.getInt(0));
+    Assert.assertEquals(99, copy2.getInt(0));
+  }
+
+  @Test
+  public void testVariantColumnEncoderRegionRoundTrip() throws IOException {
+    VariantColumnBuilder builder = new VariantColumnBuilder(null, 5);
+    builder.writeInt(TSDataType.INT32, 1);
+    builder.appendNull();
+    builder.writeBinary(TSDataType.STRING, new Binary("a", StandardCharsets.UTF_8));
+    builder.writeLong(TSDataType.TIMESTAMP, 1000L);
+    builder.writeInt(TSDataType.DATE, 20260715);
+    Column region = builder.build().getRegion(1, 3);
+    VariantColumnEncoder encoder = new VariantColumnEncoder();
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    encoder.writeColumn(new DataOutputStream(bytes), region);
+    Column restored =
+        encoder.readColumn(ByteBuffer.wrap(bytes.toByteArray()), TSDataType.VARIANT, 3);
+    Assert.assertTrue(restored.isNull(0));
+    Assert.assertEquals(TSDataType.STRING, ((VariantColumn) restored).getType(1));
+    Assert.assertEquals(new Binary("a", StandardCharsets.UTF_8), restored.getBinary(1));
+    Assert.assertEquals(TSDataType.TIMESTAMP, ((VariantColumn) restored).getType(2));
+    Assert.assertEquals(1000L, restored.getLong(2));
+  }
+
+  @Test
+  public void testVariantTypeArraySerde() throws IOException {
+    Type type = Type.fromTsDataType(TSDataType.VARIANT);
+    Object values = type.createArray(3);
+    type.addValue(0, new TsPrimitiveType.TsInt(7), values);
+    type.addValue(1, null, values);
+    type.addValue(
+        2,
+        new TsPrimitiveType.TsBinary(new Binary("x", StandardCharsets.UTF_8), TSDataType.STRING),
+        values);
+
+    int size = type.serializedSize(values, 3);
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    type.serializeArray(values, 3, new DataOutputStream(bytes));
+    Assert.assertEquals(size, bytes.size());
+    Object restoredStream =
+        type.deserializeArray(
+            new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())), 3);
+    Assert.assertTrue(type.arrayEquals(values, restoredStream, 3));
+
+    ByteBuffer buffer = ByteBuffer.allocate(size);
+    type.serializeArray(values, 3, buffer);
+    buffer.flip();
+    Object restoredBuffer = type.deserializeArray(buffer, 3);
+    Assert.assertTrue(type.arrayEquals(values, restoredBuffer, 3));
+    TsPrimitiveType first = (TsPrimitiveType) type.getValue(restoredBuffer, 0);
+    Assert.assertEquals(TSDataType.INT32, first.getDataType());
+    Assert.assertEquals(7, first.getInt());
+    Assert.assertNull(type.getValue(restoredBuffer, 1));
+    TsPrimitiveType third = (TsPrimitiveType) type.getValue(restoredBuffer, 2);
+    Assert.assertEquals(TSDataType.STRING, third.getDataType());
+    Assert.assertEquals(new Binary("x", StandardCharsets.UTF_8), third.getBinary());
+  }
+
+  @Test
+  public void testUpdateVariantColumn() {
+    TsBlockBuilder builder = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
+    VariantColumnBuilder valueBuilder = (VariantColumnBuilder) builder.getColumnBuilder(0);
+    builder.getTimeColumnBuilder().writeLong(0L);
+    valueBuilder.writeInt(TSDataType.INT32, 1);
+    builder.declarePosition();
+    builder.getTimeColumnBuilder().writeLong(1L);
+    valueBuilder.writeBinary(TSDataType.TEXT, new Binary("a", StandardCharsets.UTF_8));
+    builder.declarePosition();
+    builder.getTimeColumnBuilder().writeLong(2L);
+    valueBuilder.appendNull();
+    builder.declarePosition();
+    TsBlock block = builder.build();
+
+    TsBlockBuilder nullSource = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
+    nullSource.getTimeColumnBuilder().writeLong(10L);
+    nullSource.getColumnBuilder(0).appendNull();
+    nullSource.declarePosition();
+    block.updateWithoutTimeColumn(0, nullSource.build(), 0);
+    Assert.assertTrue(block.getColumn(0).isNull(0));
+
+    TsBlockBuilder stringSource = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
+    stringSource.getTimeColumnBuilder().writeLong(10L);
+    ((VariantColumnBuilder) stringSource.getColumnBuilder(0))
+        .writeBinary(TSDataType.STRING, new Binary("b", StandardCharsets.UTF_8));
+    stringSource.declarePosition();
+    block.updateWithoutTimeColumn(0, stringSource.build(), 0);
+    VariantColumn blockColumn = (VariantColumn) block.getColumn(0);
+    Assert.assertFalse(blockColumn.isNull(0));
+    Assert.assertEquals(TSDataType.STRING, blockColumn.getType(0));
+    Assert.assertEquals(new Binary("b", StandardCharsets.UTF_8), blockColumn.getBinary(0));
+    Assert.assertTrue(blockColumn.isNull(2));
+    Assert.assertEquals(TSDataType.TEXT, blockColumn.getType(1));
+  }
+
+  @Test
+  public void testUpdateVariantColumnToNullWithoutNullMask() {
+    TsBlockBuilder builder = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
+    VariantColumnBuilder valueBuilder = (VariantColumnBuilder) builder.getColumnBuilder(0);
+    builder.getTimeColumnBuilder().writeLong(0L);
+    valueBuilder.writeInt(TSDataType.INT32, 1);
+    builder.declarePosition();
+    builder.getTimeColumnBuilder().writeLong(1L);
+    valueBuilder.writeLong(TSDataType.INT64, 2L);
+    builder.declarePosition();
+    TsBlock block = builder.build();
+    Assert.assertFalse(block.getColumn(0).mayHaveNull());
+
+    TsBlockBuilder nullSource = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
+    nullSource.getTimeColumnBuilder().writeLong(10L);
+    nullSource.getColumnBuilder(0).appendNull();
+    nullSource.declarePosition();
+    block.updateWithoutTimeColumn(0, nullSource.build(), 0);
+
+    Column column = block.getColumn(0);
+    Assert.assertTrue(column.mayHaveNull());
+    Assert.assertTrue(column.isNull(0));
+    Assert.assertFalse(column.isNull(1));
+    Assert.assertEquals(2L, column.getLong(1));
+  }
+
+  @Test
+  public void testVariantArrayRejectedWriteKeepsRowCount() {
+    VariantArray array = new VariantArray(4);
+    TsPrimitiveType vector =
+        new TsPrimitiveType.TsVector(new TsPrimitiveType[] {new TsPrimitiveType.TsInt(1)});
+    Assert.assertThrows(IllegalArgumentException.class, () -> array.setValue(0, vector));
+    Assert.assertEquals(0, array.getRowCount());
+    array.setInt(0, 7);
+    Assert.assertEquals(1, array.getRowCount());
+    Assert.assertEquals(7, array.getInt(0));
+    Assert.assertThrows(
+        NullPointerException.class, () -> array.setBinary(1, null, TSDataType.TEXT));
+    Assert.assertEquals(1, array.getRowCount());
+  }
 
   @Test
   public void testDictionaryTsPrimitiveType() {
