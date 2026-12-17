@@ -528,6 +528,16 @@ class TsFileMetaTest : public ::testing::Test {
     }
 
     void TearDown() override { delete out_; }
+
+    void write_metadata_prefix() {
+        // Empty table index and schema maps, followed by metaOffset.
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(0, *out_));
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(0, *out_));
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_i64(456, *out_));
+    }
 };
 
 TEST_F(TsFileMetaTest, SerializeDeserialize) {
@@ -584,12 +594,62 @@ TEST_F(TsFileMetaTest, SerializeDeserialize) {
     ASSERT_TRUE(new_meta.tsfile_properties_["null_key"].value.empty());
 }
 
+TEST_F(TsFileMetaTest, AcceptsMetadataEndingAfterMetaOffset) {
+    write_metadata_prefix();
+    TsFileMeta meta(&pa_);
+    ASSERT_EQ(common::E_OK, meta.deserialize_from(*out_));
+    EXPECT_EQ(456, meta.meta_offset_);
+    EXPECT_TRUE(meta.bloom_filter_ == nullptr ||
+                meta.bloom_filter_->is_empty());
+    EXPECT_TRUE(meta.tsfile_properties_.empty());
+}
+
+TEST_F(TsFileMetaTest, AcceptsBloomFilterWithoutProperties) {
+    write_metadata_prefix();
+    BloomFilter filter;
+    ASSERT_EQ(common::E_OK, filter.init(0.1, 1));
+    common::String device("root.plc.d1", pa_);
+    common::String measurement("temp", pa_);
+    ASSERT_EQ(common::E_OK, filter.add_path_entry(device, measurement));
+    ASSERT_EQ(common::E_OK, filter.serialize_to(*out_));
+
+    TsFileMeta meta(&pa_);
+    ASSERT_EQ(common::E_OK, meta.deserialize_from(*out_));
+    ASSERT_NE(nullptr, meta.bloom_filter_);
+    EXPECT_FALSE(meta.bloom_filter_->is_empty());
+    EXPECT_TRUE(meta.bloom_filter_->contains(device, measurement));
+    EXPECT_TRUE(meta.tsfile_properties_.empty());
+    EXPECT_EQ(0U, out_->remaining_size());
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedMetaOffset) {
+    ASSERT_EQ(common::E_OK,
+              common::SerializationUtil::write_var_uint(0, *out_));
+    ASSERT_EQ(common::E_OK,
+              common::SerializationUtil::write_var_uint(0, *out_));
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i32(0, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedBloomFilterLength) {
+    write_metadata_prefix();
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0x80, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedPropertyCount) {
+    write_metadata_prefix();
+    ASSERT_EQ(common::E_OK,
+              common::SerializationUtil::write_var_uint(0, *out_));
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0x80, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
 TEST_F(TsFileMetaTest, DeserializesLegacyEmptyBloomFilterEncoding) {
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, *out_));
+    write_metadata_prefix();
     ASSERT_EQ(common::E_OK,
               common::SerializationUtil::write_var_uint(0, *out_));
     ASSERT_EQ(common::E_OK,
@@ -612,11 +672,7 @@ TEST_F(TsFileMetaTest, DeserializesLegacyEmptyBloomFilterEncoding) {
 }
 
 TEST_F(TsFileMetaTest, RejectsPropertyKeyLengthBeyondRemainingInput) {
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, *out_));
+    write_metadata_prefix();
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0, *out_));
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_var_int(1, *out_));
     ASSERT_EQ(common::E_OK,
@@ -627,11 +683,7 @@ TEST_F(TsFileMetaTest, RejectsPropertyKeyLengthBeyondRemainingInput) {
 }
 
 TEST_F(TsFileMetaTest, RejectsPropertyValueLengthBeyondRemainingInput) {
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, *out_));
+    write_metadata_prefix();
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0, *out_));
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_var_int(1, *out_));
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_var_int(1, *out_));

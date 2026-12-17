@@ -293,12 +293,21 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
         table_schemas_.emplace(table_name, std::move(table_schema));
     }
 
-    common::SerializationUtil::read_i64(meta_offset_, in);
-
-    if (RET_FAIL(bloom_filter_->deserialize_from(in))) {
+    if (RET_FAIL(common::SerializationUtil::read_i64(meta_offset_, in))) {
         return ret;
     }
 
+    // Like Java's TsFileMetadata, accept metadata ending after metaOffset
+    // or after the bloom filter. A field that starts must be complete.
+    if (in.remaining_size() > 0 &&
+        RET_FAIL(bloom_filter_->deserialize_from(in))) {
+        return ret;
+    }
+
+    tsfile_properties_.clear();
+    if (in.remaining_size() == 0) {
+        return common::E_OK;
+    }
     int32_t tsfile_properties_size = 0;
     if (RET_FAIL(common::SerializationUtil::read_var_int(tsfile_properties_size,
                                                          in))) {
