@@ -96,6 +96,23 @@ public class TsPrimitiveTypeTest {
   }
 
   @Test
+  public void testCopyPreservesReceiverDataType() {
+    TsLong timestamp = new TsLong(0L, TSDataType.TIMESTAMP);
+    timestamp.copy(new TsInt(9));
+    Assert.assertEquals(9L, timestamp.getLong());
+    Assert.assertEquals(TSDataType.TIMESTAMP, timestamp.getDataType());
+
+    timestamp.copy(new TsLong(5L, TSDataType.TIMESTAMP));
+    Assert.assertEquals(5L, timestamp.getLong());
+    Assert.assertEquals(TSDataType.TIMESTAMP, timestamp.getDataType());
+
+    TsBinary string = new TsBinary(new Binary("a", TSFileConfig.STRING_CHARSET), TSDataType.STRING);
+    string.copy(new TsInt(9));
+    Assert.assertEquals(TSDataType.STRING, string.getDataType());
+    Assert.assertEquals("9", string.getBinary().getStringValue(TSFileConfig.STRING_CHARSET));
+  }
+
+  @Test
   public void testCopy() {
     TsBoolean booleanValue = new TsBoolean(true);
     TsBoolean booleanCopy = new TsBoolean();

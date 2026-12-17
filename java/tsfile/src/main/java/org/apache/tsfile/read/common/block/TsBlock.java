@@ -560,7 +560,7 @@ public class TsBlock {
   public void updateWithoutTimeColumn(int updateIdx, TsBlock sourceTsBlock, int sourceIndex) {
     for (int i = 0; i < getValueColumnCount(); i++) {
       if (sourceTsBlock.getValueColumns()[i].isNull(sourceIndex)) {
-        valueColumns[i].isNull()[updateIdx] = true;
+        valueColumns[i].setNull(updateIdx, updateIdx + 1);
         continue;
       }
       valueColumns[i].isNull()[updateIdx] = false;

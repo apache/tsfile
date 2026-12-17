@@ -497,7 +497,9 @@ public abstract class TsPrimitiveType implements Serializable {
         return;
       }
       setLong(value.getLong());
-      this.dataType = value.getDataType();
+      if (value instanceof TsLong) {
+        this.dataType = value.getDataType();
+      }
     }
 
     @Override

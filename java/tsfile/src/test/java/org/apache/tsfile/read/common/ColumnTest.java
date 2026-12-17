@@ -509,6 +509,32 @@ public class ColumnTest {
   }
 
   @Test
+  public void testUpdateVariantColumnToNullWithoutNullMask() {
+    TsBlockBuilder builder = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
+    VariantColumnBuilder valueBuilder = (VariantColumnBuilder) builder.getColumnBuilder(0);
+    builder.getTimeColumnBuilder().writeLong(0L);
+    valueBuilder.writeInt(TSDataType.INT32, 1);
+    builder.declarePosition();
+    builder.getTimeColumnBuilder().writeLong(1L);
+    valueBuilder.writeLong(TSDataType.INT64, 2L);
+    builder.declarePosition();
+    TsBlock block = builder.build();
+    Assert.assertFalse(block.getColumn(0).mayHaveNull());
+
+    TsBlockBuilder nullSource = new TsBlockBuilder(Arrays.asList(TSDataType.VARIANT));
+    nullSource.getTimeColumnBuilder().writeLong(10L);
+    nullSource.getColumnBuilder(0).appendNull();
+    nullSource.declarePosition();
+    block.updateWithoutTimeColumn(0, nullSource.build(), 0);
+
+    Column column = block.getColumn(0);
+    Assert.assertTrue(column.mayHaveNull());
+    Assert.assertTrue(column.isNull(0));
+    Assert.assertFalse(column.isNull(1));
+    Assert.assertEquals(2L, column.getLong(1));
+  }
+
+  @Test
   public void testVariantArrayRejectedWriteKeepsRowCount() {
     VariantArray array = new VariantArray(4);
     TsPrimitiveType vector =
