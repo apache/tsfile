@@ -26,6 +26,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -72,10 +73,18 @@ public final class VariantArray implements Accountable {
   // Bytes per fixed-width value, including just the length prefix for binary values.
   private static final int[] WIDTH = {1, 4, 8, 4, 8, 4};
   private static final int UNALLOCATED = -1;
-  // Map validated logical tags to physical groups in copy loops.
+  private static final byte NULL_TAG = -1;
+  private static final byte END_TAG = -2;
+  // Group headers use stable type codes, not the internal group indexes.
+  private static final byte[] GROUP_TAGS = {
+    TSDataType.BOOLEAN.getType(), TSDataType.INT32.getType(), TSDataType.INT64.getType(),
+    TSDataType.FLOAT.getType(), TSDataType.DOUBLE.getType(), TSDataType.TEXT.getType()
+  };
+  // Unsupported tags (including NULL_TAG) do not belong to any physical group.
   private static final byte[] GROUP_BY_TAG = new byte[256];
 
   static {
+    Arrays.fill(GROUP_BY_TAG, (byte) -1);
     for (TSDataType type : TSDataType.values()) {
       if (type != TSDataType.VECTOR && type != TSDataType.UNKNOWN && type != TSDataType.VARIANT) {
         GROUP_BY_TAG[Byte.toUnsignedInt(type.getType())] = (byte) group(type);
@@ -103,13 +112,16 @@ public final class VariantArray implements Accountable {
 
   // Physical groups (g) in serialization order: boolean, int, long, float, double, binary.
   // Each group occupies slots [0, sizes[g]).
-  private final int[] sizes = new int[6];
+  private final int[] sizes = new int[GROUP_TAGS.length];
 
   // owners[g][slot] maps a dense slot back to its row. Append-only arrays need no index.
   private int[][] owners;
 
   // Next append position, including gaps.
   private int rowCount;
+
+  // A swap, backfill or copy of a permuted array may have disturbed the slot order.
+  private boolean needsOrderCheck;
 
   /**
    * Allocates row metadata in O(capacity). Value buffers grow on demand.
@@ -268,6 +280,7 @@ public final class VariantArray implements Accountable {
       enableRandomAccessUpdates();
       int movedRow = owners[g][last];
       copySlot(this, g, last, slot);
+      needsOrderCheck = true;
       offsets[movedRow] = slot;
       owners[g][slot] = movedRow;
     }
@@ -300,6 +313,7 @@ public final class VariantArray implements Accountable {
     if (old != UNALLOCATED) {
       releaseSlot(previous, old);
     }
+    needsOrderCheck |= row < rowCount;
     rowCount = Math.max(rowCount, row + 1);
     types[row] = tag;
     offsets[row] = slot;
@@ -785,6 +799,7 @@ public final class VariantArray implements Accountable {
     byte tag = types[left];
     int index = offsets[left];
     types[left] = types[right];
+    needsOrderCheck |= left != right;
     offsets[left] = offsets[right];
     types[right] = tag;
     offsets[right] = index;
@@ -1088,6 +1103,7 @@ public final class VariantArray implements Accountable {
     int count = Math.min(length, Math.max(0, src.rowCount - srcPos));
     if (srcPos == 0 && count == src.rowCount && count > 0) {
       copyGroups(src);
+      needsOrderCheck |= src.needsOrderCheck;
       // All physical slots are included, even when the source rows have been permuted.
       System.arraycopy(src.types, 0, types, destPos, count);
       int firstGroup = GROUP_BY_TAG[Byte.toUnsignedInt(src.types[0])];
@@ -1267,6 +1283,7 @@ public final class VariantArray implements Accountable {
     retainedBinaryBytes = 0;
     Arrays.fill(sizes, 0);
     owners = null;
+    needsOrderCheck = false;
     rowCount = 0;
   }
 
@@ -1284,7 +1301,8 @@ public final class VariantArray implements Accountable {
    */
   public int serializedSize(int start, int count, IntPredicate isNull) {
     Objects.checkFromIndexSize(start, count, capacity());
-    long bytes = 5L * count;
+    long bytes = count + 1L; // One tag per row and the end tag.
+    int groups = 0;
     for (int i = 0; i < count; i++) {
       if (isNull.test(i)) {
         continue;
@@ -1294,16 +1312,18 @@ public final class VariantArray implements Accountable {
         throw invalid(i);
       }
       int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[row])];
+      groups |= 1 << g;
       bytes += WIDTH[g];
       if (g == 5) {
         bytes += binaryValues[offsets[row]].getLength();
       }
     }
-    return Math.toIntExact(bytes);
+    return Math.toIntExact(bytes + Integer.bitCount(groups));
   }
 
-  // A permutation can keep its physical order if every stored slot is included.
-  private boolean includesAllSlots(int start, int count, IntPredicate isNull) {
+  private void writeBlock(
+      int start, int count, IntPredicate isNull, DataOutputStream stream, ByteBuffer buffer)
+      throws IOException {
     Objects.checkFromIndexSize(start, count, capacity());
     int live = 0;
     for (int i = 0; i < count; i++) {
@@ -1314,79 +1334,151 @@ public final class VariantArray implements Accountable {
         live++;
       }
     }
-    for (int size : sizes) {
-      live -= size;
+    IntPredicate nulls = live == count ? null : isNull;
+    writeTags(start, count, nulls, stream, buffer);
+    if (canWriteDirectly(start, count, live)) {
+      for (int g = 0; g < sizes.length; g++) {
+        if (sizes[g] != 0) {
+          writeByte(stream, buffer, GROUP_TAGS[g]);
+          writeGroup(g, stream, buffer);
+        }
+      }
+    } else if (live > 0) {
+      writeSelected(start, count, nulls, stream, buffer);
     }
-    return live == 0;
+    writeByte(stream, buffer, END_TAG);
   }
 
-  // Only six counters are needed. Emit relative slots in row order, then each active group.
-  // Exactly one destination is present. Keep the buffer path free of stream adapters.
-  private void writeCompact(
-      int start, int count, IntPredicate isNull, DataOutputStream stream, ByteBuffer buffer)
+  // Nulls need a distinct tag on the wire. Patch the buffer in place, or batch stream writes
+  // with bounded scratch space instead of copying the whole column.
+  private void writeTags(
+      int start, int count, IntPredicate nulls, DataOutputStream stream, ByteBuffer buffer)
       throws IOException {
-    int booleans = 0, ints = 0, longs = 0, floats = 0, doubles = 0, binaries = 0;
-    int activeGroups = 0;
-    for (int i = 0; i < count; i++) {
-      byte tag = isNull.test(i) ? 0 : types[start + i];
-      if (buffer != null) {
-        buffer.put(tag);
-      } else {
-        stream.writeByte(tag);
+    if (buffer != null) {
+      int pos = buffer.position();
+      buffer.put(types, start, count);
+      if (nulls != null) {
+        for (int i = 0; i < count; i++) {
+          if (nulls.test(i)) {
+            buffer.put(pos + i, NULL_TAG);
+          }
+        }
+      }
+    } else if (nulls == null) {
+      stream.write(types, start, count);
+    } else {
+      byte[] tags = new byte[Math.min(256, count)];
+      for (int i = 0; i < count; ) {
+        int n = Math.min(tags.length, count - i);
+        for (int j = 0; j < n; j++) {
+          tags[j] = nulls.test(i + j) ? NULL_TAG : types[start + i + j];
+        }
+        stream.write(tags, 0, n);
+        i += n;
       }
     }
-    for (int i = 0; i < count; i++) {
-      int slot = UNALLOCATED;
-      if (!isNull.test(i)) {
-        int group = GROUP_BY_TAG[Byte.toUnsignedInt(types[start + i])];
-        activeGroups |= 1 << group;
-        slot =
-            switch (group) {
-              case 0 -> booleans++;
-              case 1 -> ints++;
-              case 2 -> longs++;
-              case 3 -> floats++;
-              case 4 -> doubles++;
-              case 5 -> binaries++;
-              default -> throw invalid(group);
-            };
-      }
-      writeInt(stream, buffer, slot);
+  }
+
+  // A swap or backfill may still leave every group in row order. Verify once before bulk output.
+  private boolean canWriteDirectly(int start, int count, int live) {
+    int stored = 0;
+    for (int size : sizes) {
+      stored += size;
     }
-    for (int g = 0; g < sizes.length; g++) {
-      if ((activeGroups & (1 << g)) == 0) {
+    if (live != stored) {
+      return false;
+    }
+    if (!needsOrderCheck) {
+      return true;
+    }
+    int[] next = new int[sizes.length];
+    for (int row = start; row < start + count; row++) {
+      if (offsets[row] != UNALLOCATED) {
+        int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[row])];
+        if (offsets[row] != next[g]++) {
+          return false;
+        }
+      }
+    }
+    needsOrderCheck = false;
+    return true;
+  }
+
+  // For partial or reordered groups, use one bit per row in each active group.
+  private void writeSelected(
+      int start, int count, IntPredicate nulls, DataOutputStream stream, ByteBuffer buffer)
+      throws IOException {
+    long[][] rows = new long[sizes.length][];
+    for (int i = 0; i < count; i++) {
+      if (nulls == null || !nulls.test(i)) {
+        int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[start + i])];
+        if (rows[g] == null) {
+          rows[g] = new long[(count - 1) / Long.SIZE + 1];
+        }
+        rows[g][i / Long.SIZE] |= 1L << (i % Long.SIZE);
+      }
+    }
+    for (int g = 0; g < rows.length; g++) {
+      if (rows[g] == null) {
         continue;
       }
-      for (int i = 0; i < count; i++) {
-        int row = start + i;
-        if (GROUP_BY_TAG[Byte.toUnsignedInt(types[row])] != g || isNull.test(i)) {
-          continue;
+      writeByte(stream, buffer, GROUP_TAGS[g]);
+      int base = start;
+      for (long word : rows[g]) {
+        // Visit the lowest remaining row, then clear its bit.
+        for (long bits = word; bits != 0; bits &= bits - 1) {
+          writeValue(g, offsets[base + Long.numberOfTrailingZeros(bits)], stream, buffer);
         }
-        int slot = offsets[row];
-        switch (g) {
-          case 0 -> {
-            if (buffer != null) {
-              buffer.put((byte) (booleanValues[slot] ? 1 : 0));
-            } else {
-              stream.writeBoolean(booleanValues[slot]);
-            }
-          }
-          case 1 -> writeInt(stream, buffer, intValues[slot]);
-          case 2 -> writeLong(stream, buffer, longValues[slot]);
-          case 3 -> writeInt(stream, buffer, Float.floatToRawIntBits(floatValues[slot]));
-          case 4 -> writeLong(stream, buffer, Double.doubleToRawLongBits(doubleValues[slot]));
-          case 5 -> {
-            byte[] bytes = binaryValues[slot].getValues();
-            writeInt(stream, buffer, bytes.length);
-            if (buffer != null) {
-              buffer.put(bytes);
-            } else {
-              stream.write(bytes);
-            }
-          }
-          default -> throw invalid(g);
+        base += Long.SIZE;
+      }
+    }
+  }
+
+  private void writeGroup(int g, DataOutputStream stream, ByteBuffer buffer) throws IOException {
+    int size = sizes[g];
+    if (buffer != null && g >= 1 && g <= 4) {
+      switch (g) {
+        case 1 -> buffer.asIntBuffer().put(intValues, 0, size);
+        case 2 -> buffer.asLongBuffer().put(longValues, 0, size);
+        case 3 -> buffer.asFloatBuffer().put(floatValues, 0, size);
+        case 4 -> buffer.asDoubleBuffer().put(doubleValues, 0, size);
+        default -> throw invalid(g);
+      }
+      buffer.position(buffer.position() + size * WIDTH[g]);
+    } else {
+      for (int i = 0; i < size; i++) {
+        writeValue(g, i, stream, buffer);
+      }
+    }
+  }
+
+  private void writeValue(int g, int slot, DataOutputStream stream, ByteBuffer buffer)
+      throws IOException {
+    switch (g) {
+      case 0 -> writeByte(stream, buffer, (byte) (booleanValues[slot] ? 1 : 0));
+      case 1 -> writeInt(stream, buffer, intValues[slot]);
+      case 2 -> writeLong(stream, buffer, longValues[slot]);
+      case 3 -> writeInt(stream, buffer, Float.floatToRawIntBits(floatValues[slot]));
+      case 4 -> writeLong(stream, buffer, Double.doubleToRawLongBits(doubleValues[slot]));
+      case 5 -> {
+        byte[] bytes = binaryValues[slot].getValues();
+        writeInt(stream, buffer, bytes.length);
+        if (buffer != null) {
+          buffer.put(bytes);
+        } else {
+          stream.write(bytes);
         }
       }
+      default -> throw invalid(g);
+    }
+  }
+
+  private static void writeByte(DataOutputStream stream, ByteBuffer buffer, byte value)
+      throws IOException {
+    if (buffer != null) {
+      buffer.put(value);
+    } else {
+      stream.writeByte(value);
     }
   }
 
@@ -1409,8 +1501,10 @@ public final class VariantArray implements Accountable {
   }
 
   /**
-   * Writes type tags, big-endian offsets, and dense values in physical group order. The row count
-   * and null mask are omitted. The stream remains open.
+   * Writes one logical type tag per row (0xff for null), then each nonempty physical group prefixed
+   * by its type code, and a final 0xfe. Values in a group follow logical row order, so the reader
+   * can derive group sizes and offsets from the tags. The caller supplies the row count separately.
+   * Values are big-endian and the stream remains open.
    *
    * <p>Runs in O(count + payload), where payload is the total number of unmasked binary bytes.
    *
@@ -1424,34 +1518,7 @@ public final class VariantArray implements Accountable {
    */
   public void serialize(int start, int count, IntPredicate isNull, DataOutputStream out)
       throws IOException {
-    if (!includesAllSlots(start, count, isNull)) {
-      writeCompact(start, count, isNull, out, null);
-      return;
-    }
-    out.write(types, start, count);
-    for (int i = 0; i < count; i++) {
-      out.writeInt(offsets[start + i]);
-    }
-    for (int i = 0; i < sizes[0]; i++) {
-      out.writeBoolean(booleanValues[i]);
-    }
-    for (int i = 0; i < sizes[1]; i++) {
-      out.writeInt(intValues[i]);
-    }
-    for (int i = 0; i < sizes[2]; i++) {
-      out.writeLong(longValues[i]);
-    }
-    for (int i = 0; i < sizes[3]; i++) {
-      out.writeInt(Float.floatToRawIntBits(floatValues[i]));
-    }
-    for (int i = 0; i < sizes[4]; i++) {
-      out.writeLong(Double.doubleToRawLongBits(doubleValues[i]));
-    }
-    for (int i = 0; i < sizes[5]; i++) {
-      byte[] bytes = binaryValues[i].getValues();
-      out.writeInt(bytes.length);
-      out.write(bytes);
-    }
+    writeBlock(start, count, isNull, out, null);
   }
 
   /**
@@ -1471,41 +1538,10 @@ public final class VariantArray implements Accountable {
    */
   public void serialize(int start, int count, IntPredicate isNull, ByteBuffer buffer) {
     ByteBuffer out = buffer.duplicate().order(ByteOrder.BIG_ENDIAN);
-    if (!includesAllSlots(start, count, isNull)) {
-      try {
-        writeCompact(start, count, isNull, null, out);
-      } catch (IOException impossible) {
-        throw new AssertionError(impossible);
-      }
-    } else {
-      out.put(types, start, count);
-      if (count > 0) {
-        out.asIntBuffer().put(offsets, start, count);
-        out.position(out.position() + 4 * count);
-      }
-      for (int i = 0; i < sizes[0]; i++) {
-        out.put((byte) (booleanValues[i] ? 1 : 0));
-      }
-      if (sizes[1] > 0) {
-        out.asIntBuffer().put(intValues, 0, sizes[1]);
-        out.position(out.position() + 4 * sizes[1]);
-      }
-      if (sizes[2] > 0) {
-        out.asLongBuffer().put(longValues, 0, sizes[2]);
-        out.position(out.position() + 8 * sizes[2]);
-      }
-      if (sizes[3] > 0) {
-        out.asFloatBuffer().put(floatValues, 0, sizes[3]);
-        out.position(out.position() + 4 * sizes[3]);
-      }
-      if (sizes[4] > 0) {
-        out.asDoubleBuffer().put(doubleValues, 0, sizes[4]);
-        out.position(out.position() + 8 * sizes[4]);
-      }
-      for (int i = 0; i < sizes[5]; i++) {
-        byte[] bytes = binaryValues[i].getValues();
-        out.putInt(bytes.length).put(bytes);
-      }
+    try {
+      writeBlock(start, count, isNull, null, out);
+    } catch (IOException impossible) {
+      throw new AssertionError(impossible);
     }
     buffer.position(out.position());
   }
@@ -1520,83 +1556,34 @@ public final class VariantArray implements Accountable {
    *
    * <p>Runs in O(count + payload), where payload is the total number of unmasked binary bytes.
    *
-   * @param buffer source buffer positioned at the first type tag
+   * @param buffer source buffer positioned at the start of the block
    * @param count number of rows originally serialized
-   * @param isNull original null predicate indexed from zero within the block
+   * @param isNull optional null mask to validate against the encoded tags, indexed from zero
    * @return a new array containing the decoded rows in their original logical order
    * @throws IllegalArgumentException if the count is invalid, the data is truncated, or the encoded
-   *     slots are inconsistent with the types or mask
+   *     groups are inconsistent with the types or mask
    */
   public static VariantArray deserialize(ByteBuffer buffer, int count, IntPredicate isNull) {
     ByteBuffer in = buffer.duplicate().order(ByteOrder.BIG_ENDIAN);
-    if (count < 0 || count > in.remaining() / 5) {
+    if (count < 0 || count >= in.remaining()) {
       throw invalid(count);
     }
     VariantArray a = new VariantArray(count, false);
     in.get(a.types);
-    in.asIntBuffer().get(a.offsets);
-    in.position(in.position() + Integer.BYTES * count);
-    a.validateHeader(isNull, in.remaining());
-    a.allocateGroups();
-    for (int i = 0; i < a.sizes[0]; i++) {
-      a.booleanValues[i] = decodeBoolean(in.get());
+    try {
+      a.readGroups(isNull, null, in);
+    } catch (BufferUnderflowException e) {
+      throw invalid(in.remaining());
+    } catch (IOException impossible) {
+      throw new AssertionError(impossible);
     }
-    if (a.sizes[1] > 0) {
-      in.asIntBuffer().get(a.intValues);
-      in.position(in.position() + 4 * a.sizes[1]);
-    }
-    if (a.sizes[2] > 0) {
-      in.asLongBuffer().get(a.longValues);
-      in.position(in.position() + 8 * a.sizes[2]);
-    }
-    if (a.sizes[3] > 0) {
-      in.asFloatBuffer().get(a.floatValues);
-      in.position(in.position() + 4 * a.sizes[3]);
-    }
-    if (a.sizes[4] > 0) {
-      in.asDoubleBuffer().get(a.doubleValues);
-      in.position(in.position() + 8 * a.sizes[4]);
-    }
-    for (int i = 0; i < a.sizes[5]; i++) {
-      if (in.remaining() < Integer.BYTES) {
-        throw invalid(in.remaining());
-      }
-      int length = in.getInt();
-      if (length < 0 || length > in.remaining()) {
-        throw invalid(length);
-      }
-      byte[] bytes = new byte[length];
-      in.get(bytes);
-      a.putBinary(i, new Binary(bytes));
-    }
-    a.rowCount = count;
     buffer.position(in.position());
     return a;
   }
 
-  /**
-   * Reads one big-endian block, inferring the null mask from the vacant rows recorded in the
-   * serialized slots. Use this overload when the block carries no external null mask.
-   *
-   * <p>Runs in O(count + payload), where payload is the total number of unmasked binary bytes.
-   *
-   * @param buffer source buffer positioned at the first type tag
-   * @param count number of rows originally serialized
-   * @return a new array containing the decoded rows in their original logical order
-   * @throws IllegalArgumentException if the count is invalid, the data is truncated, or the encoded
-   *     slots are inconsistent with the types or mask
-   */
+  /** Reads a block without an external null mask. Nulls are encoded in the row tags. */
   public static VariantArray deserialize(ByteBuffer buffer, int count) {
-    ByteBuffer peek = buffer.duplicate().order(ByteOrder.BIG_ENDIAN);
-    if (count < 0 || count > peek.remaining() / 5) {
-      throw invalid(count);
-    }
-    peek.position(peek.position() + count);
-    boolean[] nulls = new boolean[count];
-    for (int i = 0; i < count; i++) {
-      nulls[i] = peek.getInt() == UNALLOCATED;
-    }
-    return deserialize(buffer, count, i -> nulls[i]);
+    return deserialize(buffer, count, null);
   }
 
   private static boolean decodeBoolean(byte value) {
@@ -1606,55 +1593,28 @@ public final class VariantArray implements Accountable {
     return value != 0;
   }
 
-  private void validateHeader(IntPredicate isNull, long remaining) {
-    boolean ordered = true;
-    long minimumBytes = 0;
-    for (int i = 0; i < offsets.length; i++) {
-      int slot = offsets[i];
-      if (isNull.test(i)) {
-        if (slot != UNALLOCATED) {
-          throw invalid(slot);
-        }
+  // Rebuild the per-group offsets and return the set of group headers we expect.
+  private int rebuildOffsets(IntPredicate isNull) {
+    int groups = 0;
+    for (int i = 0; i < types.length; i++) {
+      byte tag = types[i];
+      if (isNull != null && isNull.test(i) != (tag == NULL_TAG)) {
+        throw invalid(i);
+      }
+      if (tag == NULL_TAG) {
         types[i] = 0;
+        offsets[i] = UNALLOCATED;
         continue;
       }
-      if (slot < 0) {
-        throw invalid(slot);
+      int g = GROUP_BY_TAG[Byte.toUnsignedInt(tag)];
+      if (g < 0) {
+        throw invalid(tag);
       }
-      int g = group(getValueType(i));
-      int expected = sizes[g]++;
-      if (slot != expected) {
-        ordered = false;
-      }
-      minimumBytes += WIDTH[g];
+      offsets[i] = sizes[g]++;
+      groups |= 1 << g;
     }
-    if (remaining < minimumBytes) {
-      throw invalid((int) remaining);
-    }
-    // Sequential offsets already establish a bijection. Only permutations need a second pass.
-    if (ordered) {
-      return;
-    }
-    boolean[][] seen = new boolean[sizes.length][];
-    for (int g = 0; g < sizes.length; g++) {
-      if (sizes[g] > 0) {
-        seen[g] = new boolean[sizes[g]];
-      }
-    }
-    for (int i = 0; i < offsets.length; i++) {
-      int slot = offsets[i];
-      if (slot != UNALLOCATED) {
-        boolean[] used = seen[GROUP_BY_TAG[Byte.toUnsignedInt(types[i])]];
-        if (slot >= used.length || used[slot]) {
-          throw invalid(slot);
-        }
-        used[slot] = true;
-      }
-    }
+    return groups;
   }
-
-  // Limit the initial offset allocation until the stream supplies the header.
-  private static final int STREAM_HEADER_CHUNK = 8192;
 
   /**
    * Reads one big-endian block in O(count + payload) time without closing the stream.
@@ -1662,95 +1622,98 @@ public final class VariantArray implements Accountable {
    * <p>Callers reading untrusted streams should enforce their block size and row limits. A complete
    * header still requires storage proportional to the declared number of rows.
    *
-   * @param in input positioned at the first type tag
+   * @param in input positioned at the start of the block
    * @param count number of encoded rows
-   * @param isNull original null mask relative to the start of the block
+   * @param isNull optional null mask to validate against the encoded tags, indexed from zero
    * @return decoded rows in logical order
    * @throws IOException on truncated input or an I/O failure
-   * @throws IllegalArgumentException for invalid types, offsets, lengths or boolean values
+   * @throws IllegalArgumentException for invalid tags, groups, lengths or boolean values
    */
   public static VariantArray deserialize(DataInputStream in, int count, IntPredicate isNull)
       throws IOException {
     checkCapacity(count);
-    // A stream has no reliable remaining-byte count. Read the tags before committing to
-    // the larger offset allocation, and grow large headers only as data arrives.
+    // Read the tags before allocating offsets for a possibly truncated stream.
     byte[] tags = in.readNBytes(count);
     if (tags.length != count) {
       throw new EOFException();
     }
-    int[] slots = new int[Math.min(count, STREAM_HEADER_CHUNK)];
-    for (int i = 0; i < count; i++) {
-      int slot = in.readInt();
-      if (i == slots.length) {
-        slots = Arrays.copyOf(slots, Math.min(count, growBulk(i)));
-      }
-      slots[i] = slot;
-    }
-    VariantArray a = new VariantArray(tags, slots);
-    a.validateHeader(isNull, Long.MAX_VALUE);
-    a.readGroups(in);
-    a.rowCount = count;
+    VariantArray a = new VariantArray(tags, new int[count]);
+    a.readGroups(isNull, in, null);
     return a;
   }
 
-  /**
-   * Reads one big-endian block, inferring the null mask from the vacant rows recorded in the
-   * serialized slots. Use this overload when the block carries no external null mask.
-   *
-   * @param in input positioned at the first type tag
-   * @param count number of encoded rows
-   * @return decoded rows in logical order
-   * @throws IOException on truncated input or an I/O failure
-   * @throws IllegalArgumentException for invalid types, offsets, lengths or boolean values
-   */
+  /** Reads a block without an external null mask. Nulls are encoded in the row tags. */
   public static VariantArray deserialize(DataInputStream in, int count) throws IOException {
-    checkCapacity(count);
-    byte[] tags = in.readNBytes(count);
-    if (tags.length != count) {
-      throw new EOFException();
-    }
-    int[] slots = new int[Math.min(count, STREAM_HEADER_CHUNK)];
-    for (int i = 0; i < count; i++) {
-      int slot = in.readInt();
-      if (i == slots.length) {
-        slots = Arrays.copyOf(slots, Math.min(count, growBulk(i)));
-      }
-      slots[i] = slot;
-    }
-    VariantArray a = new VariantArray(tags, slots);
-    a.validateHeader(i -> a.offsets[i] == UNALLOCATED, Long.MAX_VALUE);
-    a.readGroups(in);
-    a.rowCount = count;
-    return a;
+    return deserialize(in, count, null);
   }
 
-  private void readGroups(DataInputStream in) throws IOException {
-    allocateGroups();
-    for (int i = 0; i < sizes[0]; i++) {
-      booleanValues[i] = decodeBoolean(in.readByte());
-    }
-    for (int i = 0; i < sizes[1]; i++) {
-      intValues[i] = in.readInt();
-    }
-    for (int i = 0; i < sizes[2]; i++) {
-      longValues[i] = in.readLong();
-    }
-    for (int i = 0; i < sizes[3]; i++) {
-      floatValues[i] = in.readFloat();
-    }
-    for (int i = 0; i < sizes[4]; i++) {
-      doubleValues[i] = in.readDouble();
-    }
-    for (int i = 0; i < sizes[5]; i++) {
-      int length = in.readInt();
-      if (length < 0) {
-        throw invalid(length);
+  // Group order is not significant. Require each expected group exactly once.
+  private void readGroups(IntPredicate isNull, DataInputStream stream, ByteBuffer buffer)
+      throws IOException {
+    int pending = rebuildOffsets(isNull);
+    while (true) {
+      byte tag = buffer != null ? buffer.get() : stream.readByte();
+      if (tag == END_TAG) {
+        if (pending != 0) {
+          throw invalid(pending);
+        }
+        rowCount = types.length;
+        return;
       }
-      byte[] bytes = in.readNBytes(length);
-      if (bytes.length != length) {
-        throw new EOFException();
+      int g = GROUP_BY_TAG[Byte.toUnsignedInt(tag)];
+      if (g < 0 || GROUP_TAGS[g] != tag || (pending & (1 << g)) == 0) {
+        throw invalid(tag);
       }
-      putBinary(i, new Binary(bytes));
+      pending &= ~(1 << g);
+      int size = sizes[g];
+      if (buffer != null && (long) size * WIDTH[g] > buffer.remaining()) {
+        throw invalid(size);
+      }
+      resizeGroup(g, size);
+      readGroup(g, size, stream, buffer);
+    }
+  }
+
+  private void readGroup(int g, int size, DataInputStream stream, ByteBuffer buffer)
+      throws IOException {
+    if (buffer != null && g >= 1 && g <= 4) {
+      switch (g) {
+        case 1 -> buffer.asIntBuffer().get(intValues);
+        case 2 -> buffer.asLongBuffer().get(longValues);
+        case 3 -> buffer.asFloatBuffer().get(floatValues);
+        case 4 -> buffer.asDoubleBuffer().get(doubleValues);
+        default -> throw invalid(g);
+      }
+      buffer.position(buffer.position() + size * WIDTH[g]);
+      return;
+    }
+    for (int i = 0; i < size; i++) {
+      switch (g) {
+        case 0 ->
+            booleanValues[i] = decodeBoolean(buffer != null ? buffer.get() : stream.readByte());
+        case 1 -> intValues[i] = stream.readInt();
+        case 2 -> longValues[i] = stream.readLong();
+        case 3 -> floatValues[i] = stream.readFloat();
+        case 4 -> doubleValues[i] = stream.readDouble();
+        case 5 -> {
+          int length = buffer != null ? buffer.getInt() : stream.readInt();
+          if (length < 0 || (buffer != null && length > buffer.remaining())) {
+            throw invalid(length);
+          }
+          byte[] bytes;
+          if (buffer != null) {
+            bytes = new byte[length];
+            buffer.get(bytes);
+          } else {
+            bytes = stream.readNBytes(length);
+            if (bytes.length != length) {
+              throw new EOFException();
+            }
+          }
+          putBinary(i, new Binary(bytes));
+        }
+        default -> throw invalid(g);
+      }
     }
   }
 }

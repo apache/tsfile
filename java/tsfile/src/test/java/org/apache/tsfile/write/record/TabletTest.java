@@ -511,8 +511,10 @@ public class TabletTest {
 
   @Test
   public void testSerializedSizeMatchesActualSize() throws IOException {
-    // tree model: single column per type
-    for (final TSDataType type : SERIALIZABLE_DATA_TYPES) {
+    // VARIANT is restricted to table model FIELD columns.
+    final List<TSDataType> treeTypes = new ArrayList<>(SERIALIZABLE_DATA_TYPES);
+    treeTypes.remove(TSDataType.VARIANT);
+    for (final TSDataType type : treeTypes) {
       for (final int rowCount : ROW_COUNTS_FOR_SIZE_TEST) {
         assertSerializedSizeMatches(
             createAndFillTreeTablet(
@@ -545,10 +547,9 @@ public class TabletTest {
     }
 
     // all types combined
-    final List<TSDataType> treeTypes = SERIALIZABLE_DATA_TYPES;
     final List<TSDataType> tableTypes = new ArrayList<>();
     tableTypes.add(TSDataType.STRING);
-    tableTypes.addAll(treeTypes);
+    tableTypes.addAll(SERIALIZABLE_DATA_TYPES);
     for (final int rowCount : new int[] {1, 25, 100}) {
       assertSerializedSizeMatches(
           createAndFillTreeTablet(

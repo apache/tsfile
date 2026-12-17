@@ -33,8 +33,11 @@ import org.apache.tsfile.utils.Accountable;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
+import org.apache.tsfile.utils.DateUtils;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
+import org.apache.tsfile.utils.TsPrimitiveType;
+import org.apache.tsfile.utils.VariantArray;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 
@@ -49,6 +52,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 
 import static org.apache.tsfile.utils.RamUsageEstimator.shallowSizeOfList;
 
@@ -70,6 +74,8 @@ public class Tablet implements Accountable {
   /** DeviceId if using tree-view interfaces or TableName when using table-view interfaces. */
   private String insertTargetName;
 
+  private boolean treeModel;
+
   /** The list of {@link MeasurementSchema}s for creating the {@link Tablet} */
   private List<IMeasurementSchema> schemas;
 
@@ -83,11 +89,14 @@ public class Tablet implements Accountable {
   private final List<Integer> tagColumnIndexes = new ArrayList<>();
 
   /** MeasurementId->indexOf({@link MeasurementSchema}) */
-  private final Map<String, Integer> measurementIndex;
+  private Map<String, Integer> measurementIndex;
 
   private long[] timestamps;
 
   private Object[] values;
+
+  // Only VARIANT columns have internal state to discard on reset.
+  private int[] variantColumnIndexes;
 
   private BitMap[] bitMaps;
 
@@ -117,15 +126,12 @@ public class Tablet implements Accountable {
   @TreeModel
   public Tablet(String deviceId, List<IMeasurementSchema> schemas, int maxRowNumber) {
     this.insertTargetName = deviceId;
-    this.schemas = new ArrayList<>(schemas);
+    indexSchemas(new ArrayList<>(schemas));
+    initTreeModel();
     setColumnCategories(ColumnCategory.nCopy(ColumnCategory.FIELD, schemas.size()));
     this.maxRowNumber = maxRowNumber;
-    measurementIndex = new HashMap<>();
-    constructMeasurementIndexMap();
 
     createColumns();
-
-    reset();
   }
 
   @TreeModel
@@ -146,6 +152,14 @@ public class Tablet implements Accountable {
         ColumnCategory.nCopy(ColumnCategory.FIELD, measurementList.size()),
         maxRowNumber,
         true);
+    initTreeModel();
+  }
+
+  private void initTreeModel() {
+    treeModel = true;
+    if (variantColumnIndexes != null) {
+      throw new IllegalArgumentException(Messages.get("error.write.tablet_variant_field"));
+    }
   }
 
   @TsFileApi
@@ -195,20 +209,22 @@ public class Tablet implements Accountable {
       int maxRowNum,
       boolean hasColumnCategory) {
     this.insertTargetName = insertTargetName;
-    this.schemas = new ArrayList<>(measurementList.size());
-    for (int i = 0; i < measurementList.size(); i++) {
-      this.schemas.add(new MeasurementSchema(measurementList.get(i), dataTypeList.get(i)));
+    if (measurementList == null
+        || dataTypeList == null
+        || measurementList.size() != dataTypeList.size()) {
+      throw new IllegalArgumentException(Messages.get("error.write.tablet_column_count"));
     }
+    List<IMeasurementSchema> columns = new ArrayList<>(measurementList.size());
+    for (int i = 0; i < measurementList.size(); i++) {
+      columns.add(new MeasurementSchema(measurementList.get(i), dataTypeList.get(i)));
+    }
+    indexSchemas(columns);
     if (hasColumnCategory) {
       setColumnCategories(columnCategoryList);
     }
     this.maxRowNumber = maxRowNum;
-    measurementIndex = new HashMap<>();
-    constructMeasurementIndexMap();
 
     createColumns();
-
-    reset();
   }
 
   /**
@@ -232,7 +248,8 @@ public class Tablet implements Accountable {
       BitMap[] bitMaps,
       int maxRowNumber) {
     this.insertTargetName = deviceId;
-    this.schemas = schemas;
+    indexSchemas(schemas);
+    initTreeModel();
     setColumnCategories(ColumnCategory.nCopy(ColumnCategory.FIELD, schemas.size()));
     this.timestamps = timestamps;
     this.values = values;
@@ -240,8 +257,6 @@ public class Tablet implements Accountable {
     this.maxRowNumber = maxRowNumber;
     // rowSize == maxRowNumber in this case
     this.rowSize = maxRowNumber;
-    measurementIndex = new HashMap<>();
-    constructMeasurementIndexMap();
   }
 
   @TableModel
@@ -254,7 +269,7 @@ public class Tablet implements Accountable {
       BitMap[] bitMaps,
       int maxRowNumber) {
     this.insertTargetName = tableName;
-    this.schemas = schemas;
+    indexSchemas(schemas);
     setColumnCategories(columnCategories);
     this.timestamps = timestamps;
     this.values = values;
@@ -262,16 +277,42 @@ public class Tablet implements Accountable {
     this.maxRowNumber = maxRowNumber;
     // rowSize == maxRowNumber in this case
     this.rowSize = maxRowNumber;
-    measurementIndex = new HashMap<>();
-    constructMeasurementIndexMap();
   }
 
-  private void constructMeasurementIndexMap() {
-    int indexInSchema = 0;
-    for (IMeasurementSchema schema : schemas) {
-      measurementIndex.put(schema.getMeasurementName(), indexInSchema);
-      indexInSchema++;
+  private void indexSchemas(List<IMeasurementSchema> columns) {
+    if (columnCategories != null && columns.size() != columnCategories.size()) {
+      throw new IllegalArgumentException(Messages.get("error.write.tablet_column_count"));
     }
+    Map<String, Integer> indexes = new HashMap<>();
+    int index = 0;
+    int variants = 0;
+    for (IMeasurementSchema schema : columns) {
+      if (schema.getType() == TSDataType.VARIANT) {
+        if (!allowsVariant(index)) {
+          throw new IllegalArgumentException(Messages.get("error.write.tablet_variant_field"));
+        }
+        variants++;
+      }
+      indexes.put(schema.getMeasurementName(), index++);
+    }
+    schemas = columns;
+    measurementIndex = indexes;
+    variantColumnIndexes = variants == 0 ? null : new int[variants];
+    if (variants > 0) {
+      int next = 0;
+      index = 0;
+      for (IMeasurementSchema schema : columns) {
+        if (schema.getType() == TSDataType.VARIANT) {
+          variantColumnIndexes[next++] = index;
+        }
+        index++;
+      }
+    }
+  }
+
+  private boolean allowsVariant(int index) {
+    return !treeModel
+        && (columnCategories == null || columnCategories.get(index) == ColumnCategory.FIELD);
   }
 
   public void setInsertTargetName(String insertTargetName) {
@@ -279,7 +320,42 @@ public class Tablet implements Accountable {
   }
 
   public void setSchemas(List<IMeasurementSchema> schemas) {
-    this.schemas = schemas;
+    checkColumnStorage(schemas);
+    indexSchemas(schemas);
+  }
+
+  // The schema determines how the reader decodes each column. Check before writing any bytes
+  // because callers can also replace columns directly through getValues().
+  private void checkColumnStorage(List<IMeasurementSchema> columns) {
+    if (values == null) {
+      return;
+    }
+    if (columns.size() != values.length) {
+      throw new IllegalArgumentException(Messages.get("error.write.tablet_column_count"));
+    }
+    for (int i = 0; i < values.length; i++) {
+      Object column = values[i];
+      if (column == null) {
+        continue;
+      }
+      TSDataType type = columns.get(i).getType();
+      boolean matches =
+          switch (type) {
+            case VARIANT -> allowsVariant(i) && column instanceof VariantArray;
+            case INT32 -> column instanceof int[];
+            case INT64, TIMESTAMP -> column instanceof long[];
+            case FLOAT -> column instanceof float[];
+            case DOUBLE -> column instanceof double[];
+            case BOOLEAN -> column instanceof boolean[];
+            case DATE -> column instanceof LocalDate[] || column instanceof int[];
+            case TEXT, STRING, BLOB, OBJECT -> column instanceof Binary[];
+            default -> false;
+          };
+      if (!matches) {
+        throw new IllegalArgumentException(
+            Messages.format("error.write.tablet_col_wrong_type", i, type));
+      }
+    }
   }
 
   public void initBitMaps() {
@@ -298,17 +374,119 @@ public class Tablet implements Accountable {
   }
 
   public void addValue(final String measurementId, final int rowIndex, final Object value) {
-    int indexOfSchema = getColumnIndexByMeasurement(measurementId);
-    IMeasurementSchema measurementSchema = schemas.get(indexOfSchema);
-    addValueOfDataType(measurementSchema.getType(), rowIndex, indexOfSchema, value);
+    int column = getColumnIndexByMeasurement(measurementId);
+    TSDataType type = schemas.get(column).getType();
+    if (type == TSDataType.VARIANT && value != null && !(value instanceof TsPrimitiveType)) {
+      writeValue(rowIndex, column, null, value);
+      return;
+    }
+    Type.fromTsDataType(type).addValue(rowIndex, value, values[column]);
+    updateBitMap(rowIndex, column, value == null);
   }
 
-  private void addValueOfDataType(
-      final TSDataType dataType, final int rowIndex, final int indexOfSchema, final Object value) {
+  /**
+   * Specifies the logical type of a non-null value. For ordinary columns the type must match the
+   * schema. Use the object path or chunk API for OBJECT values.
+   */
+  @TsFileApi
+  public void addValue(String measurement, int row, TSDataType type, Object value) {
+    int column = getColumnIndexByMeasurement(measurement);
+    if (type == null) {
+      throw new IllegalArgumentException(
+          Messages.format("error.write.tablet_unsupported_type", type));
+    }
+    writeValue(row, column, type, value);
+  }
 
-    // Mark the null value position
-    updateBitMap(rowIndex, indexOfSchema, value == null);
-    Type.fromTsDataType(dataType).addValue(rowIndex, value, values[indexOfSchema]);
+  // A null type requests inference from the Java value for a VARIANT field.
+  private void writeValue(int row, int column, TSDataType type, Object value) {
+    if (value == null) {
+      if (type != null) {
+        checkWriteType(column, type);
+      }
+      clearValue(row, column);
+    } else if (value instanceof Integer v) {
+      addValue(row, column, type == null ? TSDataType.INT32 : type, v.intValue());
+    } else if (value instanceof Long v) {
+      addValue(row, column, type == null ? TSDataType.INT64 : type, v.longValue());
+    } else if (value instanceof Float v) {
+      addValue(row, column, type == null ? TSDataType.FLOAT : type, v.floatValue());
+    } else if (value instanceof Double v) {
+      addValue(row, column, type == null ? TSDataType.DOUBLE : type, v.doubleValue());
+    } else if (value instanceof Boolean v) {
+      addValue(row, column, type == null ? TSDataType.BOOLEAN : type, v.booleanValue());
+    } else if (value instanceof LocalDate v) {
+      addValue(row, column, type == null ? TSDataType.DATE : type, v);
+    } else if (value instanceof String v) {
+      addValue(row, column, type == null ? TSDataType.STRING : type, v);
+    } else if (value instanceof byte[] v) {
+      addValue(row, column, type == null ? TSDataType.BLOB : type, v);
+    } else if (value instanceof Binary v) {
+      TSDataType target = type == null ? TSDataType.TEXT : type;
+      checkWriteType(column, target);
+      if (!target.isTextStringOrBlob()) {
+        throw incompatibleValue(Binary.class, target);
+      }
+      writeBinary(row, column, target, v);
+    } else {
+      throw incompatibleValue(value.getClass(), type == null ? TSDataType.VARIANT : type);
+    }
+  }
+
+  private void checkWriteType(int column, TSDataType type) {
+    if (type == null
+        || type == TSDataType.VARIANT
+        || type == TSDataType.UNKNOWN
+        || type == TSDataType.VECTOR
+        || type == TSDataType.OBJECT) {
+      throw new IllegalArgumentException(
+          Messages.format("error.write.tablet_unsupported_type", type));
+    }
+    TSDataType declared = schemas.get(column).getType();
+    if (declared != TSDataType.VARIANT && declared != type) {
+      throw new IllegalArgumentException(
+          Messages.format("error.write.tablet_col_wrong_type", column, type));
+    }
+  }
+
+  private static IllegalArgumentException incompatibleValue(Class<?> source, TSDataType type) {
+    return new IllegalArgumentException(
+        Messages.format("error.write.tablet_variant_value", source.getName(), type));
+  }
+
+  private void clearValue(int row, int column) {
+    Type.fromTsDataType(schemas.get(column).getType()).addValue(row, null, values[column]);
+    updateBitMap(row, column, true);
+  }
+
+  private void writeBinary(int row, int column, TSDataType type, Binary value) {
+    if (value == null) {
+      clearValue(row, column);
+      return;
+    }
+    if (values[column] instanceof VariantArray array) {
+      array.setBinary(row, value, type);
+    } else {
+      ((Binary[]) values[column])[row] = value;
+    }
+    updateBitMap(row, column, false);
+  }
+
+  @TsFileApi
+  public void addValue(int row, String measurement, TSDataType type, int val) {
+    addValue(row, getColumnIndexByMeasurement(measurement), type, val);
+  }
+
+  @TsFileApi
+  public void addValue(int row, int column, TSDataType type, int val) {
+    checkWriteType(column, type);
+    switch (type) {
+      case INT32 -> addValue(row, column, val);
+      case INT64 -> addValue(row, column, (long) val);
+      case FLOAT -> addValue(row, column, (float) val);
+      case DOUBLE -> addValue(row, column, (double) val);
+      default -> throw incompatibleValue(int.class, type);
+    }
   }
 
   @TsFileApi
@@ -319,19 +497,33 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addValue(int rowIndex, int columnIndex, int val) {
-    if (!(values[columnIndex] instanceof int[]) && !(values[columnIndex] instanceof long[])) {
+    Object column = values[columnIndex];
+    if (column instanceof VariantArray array) {
+      array.setInt(rowIndex, val);
+    } else if (column instanceof int[] data) {
+      data[rowIndex] = val;
+    } else if (column instanceof long[] data) {
+      data[rowIndex] = val;
+    } else {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "INT32 or INT64"));
     }
-    if (values[columnIndex] instanceof int[]) {
-      final int[] sensor = (int[]) values[columnIndex];
-      sensor[rowIndex] = val;
-    } else if (values[columnIndex] instanceof long[]) {
-      final long[] sensor = (long[]) values[columnIndex];
-      sensor[rowIndex] = val;
-    }
-
     updateBitMap(rowIndex, columnIndex, false);
+  }
+
+  @TsFileApi
+  public void addValue(int row, String measurement, TSDataType type, long val) {
+    addValue(row, getColumnIndexByMeasurement(measurement), type, val);
+  }
+
+  @TsFileApi
+  public void addValue(int row, int column, TSDataType type, long val) {
+    checkWriteType(column, type);
+    switch (type) {
+      case INT64, TIMESTAMP -> writeLong(row, column, type, val);
+      case DOUBLE -> addValue(row, column, (double) val);
+      default -> throw incompatibleValue(long.class, type);
+    }
   }
 
   @TsFileApi
@@ -342,13 +534,35 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addValue(int rowIndex, int columnIndex, long val) {
-    if (!(values[columnIndex] instanceof long[])) {
+    writeLong(rowIndex, columnIndex, TSDataType.INT64, val);
+  }
+
+  private void writeLong(int rowIndex, int columnIndex, TSDataType type, long val) {
+    Object column = values[columnIndex];
+    if (column instanceof long[] data) {
+      data[rowIndex] = val;
+    } else if (column instanceof VariantArray array) {
+      array.setLong(rowIndex, val, type);
+    } else {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "INT64/TIMESTAMP"));
     }
-    final long[] sensor = (long[]) values[columnIndex];
-    sensor[rowIndex] = val;
     updateBitMap(rowIndex, columnIndex, false);
+  }
+
+  @TsFileApi
+  public void addValue(int row, String measurement, TSDataType type, float val) {
+    addValue(row, getColumnIndexByMeasurement(measurement), type, val);
+  }
+
+  @TsFileApi
+  public void addValue(int row, int column, TSDataType type, float val) {
+    checkWriteType(column, type);
+    switch (type) {
+      case FLOAT -> addValue(row, column, val);
+      case DOUBLE -> addValue(row, column, (double) val);
+      default -> throw incompatibleValue(float.class, type);
+    }
   }
 
   @TsFileApi
@@ -359,13 +573,30 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addValue(int rowIndex, int columnIndex, float val) {
-    if (!(values[columnIndex] instanceof float[])) {
+    Object column = values[columnIndex];
+    if (column instanceof float[] data) {
+      data[rowIndex] = val;
+    } else if (column instanceof VariantArray array) {
+      array.setFloat(rowIndex, val);
+    } else {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "FLOAT"));
     }
-    final float[] sensor = (float[]) values[columnIndex];
-    sensor[rowIndex] = val;
     updateBitMap(rowIndex, columnIndex, false);
+  }
+
+  @TsFileApi
+  public void addValue(int row, String measurement, TSDataType type, double val) {
+    addValue(row, getColumnIndexByMeasurement(measurement), type, val);
+  }
+
+  @TsFileApi
+  public void addValue(int row, int column, TSDataType type, double val) {
+    checkWriteType(column, type);
+    if (type != TSDataType.DOUBLE) {
+      throw incompatibleValue(double.class, type);
+    }
+    addValue(row, column, val);
   }
 
   @TsFileApi
@@ -376,13 +607,30 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addValue(int rowIndex, int columnIndex, double val) {
-    if (!(values[columnIndex] instanceof double[])) {
+    Object column = values[columnIndex];
+    if (column instanceof double[] data) {
+      data[rowIndex] = val;
+    } else if (column instanceof VariantArray array) {
+      array.setDouble(rowIndex, val);
+    } else {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "DOUBLE"));
     }
-    final double[] sensor = (double[]) values[columnIndex];
-    sensor[rowIndex] = val;
     updateBitMap(rowIndex, columnIndex, false);
+  }
+
+  @TsFileApi
+  public void addValue(int row, String measurement, TSDataType type, boolean val) {
+    addValue(row, getColumnIndexByMeasurement(measurement), type, val);
+  }
+
+  @TsFileApi
+  public void addValue(int row, int column, TSDataType type, boolean val) {
+    checkWriteType(column, type);
+    if (type != TSDataType.BOOLEAN) {
+      throw incompatibleValue(boolean.class, type);
+    }
+    addValue(row, column, val);
   }
 
   @TsFileApi
@@ -393,13 +641,31 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addValue(int rowIndex, int columnIndex, boolean val) {
-    if (!(values[columnIndex] instanceof boolean[])) {
+    Object column = values[columnIndex];
+    if (column instanceof boolean[] data) {
+      data[rowIndex] = val;
+    } else if (column instanceof VariantArray array) {
+      array.setBoolean(rowIndex, val);
+    } else {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "BOOLEAN"));
     }
-    final boolean[] sensor = (boolean[]) values[columnIndex];
-    sensor[rowIndex] = val;
     updateBitMap(rowIndex, columnIndex, false);
+  }
+
+  @TsFileApi
+  public void addValue(int row, String measurement, TSDataType type, String val) {
+    addValue(row, getColumnIndexByMeasurement(measurement), type, val);
+  }
+
+  @TsFileApi
+  public void addValue(int row, int column, TSDataType type, String val) {
+    checkWriteType(column, type);
+    if (type != TSDataType.STRING && type != TSDataType.TEXT) {
+      throw incompatibleValue(String.class, type);
+    }
+    writeBinary(
+        row, column, type, val == null ? null : new Binary(val, TSFileConfig.STRING_CHARSET));
   }
 
   @TsFileApi
@@ -410,17 +676,34 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addValue(int rowIndex, int columnIndex, String val) {
-    if (!(values[columnIndex] instanceof Binary[])
+    if (values[columnIndex] instanceof VariantArray) {
+      writeBinary(
+          rowIndex,
+          columnIndex,
+          TSDataType.STRING,
+          val == null ? null : new Binary(val, TSFileConfig.STRING_CHARSET));
+    } else if (!(values[columnIndex] instanceof Binary[] data)
         || !schemas.get(columnIndex).getType().isTextStringOrBlob()) {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
+    } else if (val != null) {
+      data[rowIndex] = new Binary(val, TSFileConfig.STRING_CHARSET);
+      updateBitMap(rowIndex, columnIndex, false);
     }
-    if (val == null) {
-      return;
+  }
+
+  @TsFileApi
+  public void addValue(int row, String measurement, TSDataType type, byte[] val) {
+    addValue(row, getColumnIndexByMeasurement(measurement), type, val);
+  }
+
+  @TsFileApi
+  public void addValue(int row, int column, TSDataType type, byte[] val) {
+    checkWriteType(column, type);
+    if (!type.isTextStringOrBlob()) {
+      throw incompatibleValue(byte[].class, type);
     }
-    final Binary[] sensor = (Binary[]) values[columnIndex];
-    sensor[rowIndex] = new Binary(val, TSFileConfig.STRING_CHARSET);
-    updateBitMap(rowIndex, columnIndex, false);
+    writeBinary(row, column, type, val == null ? null : new Binary(val));
   }
 
   @TsFileApi
@@ -437,10 +720,10 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addObjectPathValue(int rowIndex, int columnIndex, String objectPath) {
-    if (objectPath == null) {
-      return;
-    }
-    addObjectPathValue(rowIndex, columnIndex, objectPath.getBytes(TSFileConfig.STRING_CHARSET));
+    addObjectPathValue(
+        rowIndex,
+        columnIndex,
+        objectPath == null ? null : objectPath.getBytes(TSFileConfig.STRING_CHARSET));
   }
 
   @TsFileApi
@@ -451,32 +734,53 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addObjectPathValue(int rowIndex, int columnIndex, byte[] objectPath) {
-    if (!(values[columnIndex] instanceof Binary[])
-        || schemas.get(columnIndex).getType() != TSDataType.OBJECT) {
-      throw new IllegalArgumentException(
-          Messages.format("error.write.tablet_col_wrong_type", columnIndex, "OBJECT"));
+    if (!(values[columnIndex] instanceof VariantArray)) {
+      if (!(values[columnIndex] instanceof Binary[])
+          || schemas.get(columnIndex).getType() != TSDataType.OBJECT) {
+        throw new IllegalArgumentException(
+            Messages.format("error.write.tablet_col_wrong_type", columnIndex, "OBJECT"));
+      }
+      if (objectPath == null) {
+        return;
+      }
     }
-    if (objectPath == null) {
-      return;
-    }
-    final Binary[] sensor = (Binary[]) values[columnIndex];
-    sensor[rowIndex] = new Binary(objectPath);
-    updateBitMap(rowIndex, columnIndex, false);
+    writeBinary(
+        rowIndex,
+        columnIndex,
+        TSDataType.OBJECT,
+        objectPath == null ? null : new Binary(objectPath));
   }
 
   @TsFileApi
   public void addValue(int rowIndex, int columnIndex, byte[] val) {
-    if (!(values[columnIndex] instanceof Binary[])
+    if (values[columnIndex] instanceof VariantArray) {
+      writeBinary(rowIndex, columnIndex, TSDataType.BLOB, val == null ? null : new Binary(val));
+    } else if (!(values[columnIndex] instanceof Binary[] data)
         || !schemas.get(columnIndex).getType().isTextStringOrBlob()) {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
+    } else if (val != null) {
+      data[rowIndex] = new Binary(val);
+      updateBitMap(rowIndex, columnIndex, false);
+    }
+  }
+
+  @TsFileApi
+  public void addValue(int row, String measurement, TSDataType type, LocalDate val) {
+    addValue(row, getColumnIndexByMeasurement(measurement), type, val);
+  }
+
+  @TsFileApi
+  public void addValue(int row, int column, TSDataType type, LocalDate val) {
+    checkWriteType(column, type);
+    if (type != TSDataType.DATE) {
+      throw incompatibleValue(LocalDate.class, type);
     }
     if (val == null) {
-      return;
+      clearValue(row, column);
+    } else {
+      addValue(row, column, val);
     }
-    final Binary[] sensor = (Binary[]) values[columnIndex];
-    sensor[rowIndex] = new Binary(val);
-    updateBitMap(rowIndex, columnIndex, false);
   }
 
   @TsFileApi
@@ -487,6 +791,15 @@ public class Tablet implements Accountable {
 
   @TsFileApi
   public void addValue(int rowIndex, int columnIndex, LocalDate val) {
+    if (values[columnIndex] instanceof VariantArray array) {
+      if (val == null) {
+        clearValue(rowIndex, columnIndex);
+      } else {
+        array.setInt(rowIndex, DateUtils.parseDateExpressionToInt(val), TSDataType.DATE);
+        updateBitMap(rowIndex, columnIndex, false);
+      }
+      return;
+    }
     if (!(values[columnIndex] instanceof LocalDate[])) {
       throw new IllegalArgumentException(
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "DATE"));
@@ -500,18 +813,11 @@ public class Tablet implements Accountable {
   }
 
   public void addValue(int rowIndex, int columnIndex, boolean isEOF, long offset, byte[] content) {
-    if (!(values[columnIndex] instanceof Binary[])
-        || schemas.get(columnIndex).getType() != TSDataType.OBJECT) {
-      throw new IllegalArgumentException(
-          Messages.format("error.write.tablet_col_wrong_type", columnIndex, "OBJECT"));
-    }
-    final Binary[] sensor = (Binary[]) values[columnIndex];
     byte[] val = new byte[content.length + 9];
     val[0] = (byte) (isEOF ? 1 : 0);
     System.arraycopy(BytesUtils.longToBytes(offset), 0, val, 1, 8);
     System.arraycopy(content, 0, val, 9, content.length);
-    sensor[rowIndex] = new Binary(val);
-    updateBitMap(rowIndex, columnIndex, false);
+    addObjectPathValue(rowIndex, columnIndex, val);
   }
 
   private int getColumnIndexByMeasurement(String measurement) {
@@ -556,10 +862,16 @@ public class Tablet implements Accountable {
     return maxRowNumber;
   }
 
-  /** Reset Tablet to the default state - set the rowSize to 0 and reset bitMaps */
+  /** Clears the row count, VARIANT storage and null markers for reuse. */
   public void reset() {
     this.rowSize = 0;
-    // TODO consider Variant
+    if (variantColumnIndexes != null && values != null) {
+      for (int column : variantColumnIndexes) {
+        if (values[column] instanceof VariantArray array) {
+          array.reset();
+        }
+      }
+    }
     if (bitMaps != null) {
       for (BitMap bitMap : bitMaps) {
         if (bitMap == null) {
@@ -603,7 +915,7 @@ public class Tablet implements Accountable {
   /** Serialize {@link Tablet} */
   public ByteBuffer serialize() throws IOException {
     final ByteBuffer buffer = ByteBuffer.allocate(serializedSize());
-    serialize(buffer);
+    writeTablet(buffer);
     buffer.flip();
     return buffer;
   }
@@ -614,22 +926,28 @@ public class Tablet implements Accountable {
    * preserved. The caller must provide at least {@link #serializedSize()} remaining bytes.
    */
   public void serialize(ByteBuffer buffer) {
+    checkColumnStorage(schemas);
     final ByteOrder previousOrder = buffer.order();
     buffer.order(ByteOrder.BIG_ENDIAN);
     try {
-      ReadWriteIOUtils.write(insertTargetName, buffer);
-      ReadWriteIOUtils.write(rowSize, buffer);
-      writeMeasurementSchemas(buffer);
-      writeTimes(buffer);
-      writeBitMaps(buffer);
-      writeValues(buffer);
+      writeTablet(buffer);
     } finally {
       buffer.order(previousOrder);
     }
   }
 
+  private void writeTablet(ByteBuffer buffer) {
+    ReadWriteIOUtils.write(insertTargetName, buffer);
+    ReadWriteIOUtils.write(rowSize, buffer);
+    writeMeasurementSchemas(buffer);
+    writeTimes(buffer);
+    writeBitMaps(buffer);
+    writeValues(buffer);
+  }
+
   /** Return the exact serialized byte size of this tablet. */
   public int serializedSize() {
+    checkColumnStorage(schemas);
     int size = 0;
     size = Math.addExact(size, ReadWriteIOUtils.sizeToWrite(insertTargetName));
     size = Math.addExact(size, Integer.BYTES);
@@ -641,6 +959,7 @@ public class Tablet implements Accountable {
   }
 
   public void serialize(DataOutputStream stream) throws IOException {
+    checkColumnStorage(schemas);
     ReadWriteIOUtils.write(insertTargetName, stream);
     ReadWriteIOUtils.write(rowSize, stream);
     writeMeasurementSchemas(stream);
@@ -695,21 +1014,28 @@ public class Tablet implements Accountable {
     if (values != null) {
       final int columnCount = schemas == null ? 0 : schemas.size();
       for (int i = 0; i < columnCount; i++) {
-        size =
-            Math.addExact(
-                size,
-                serializedSizeOfColumn(Type.fromTsDataType(schemas.get(i).getType()), values[i]));
+        size = Math.addExact(size, serializedSizeOfColumn(i));
       }
     }
     return size;
   }
 
-  private int serializedSizeOfColumn(final Type type, final Object column) {
+  // A caller may mark an existing value null through getBitMaps() without clearing its slot.
+  private static IntPredicate nullMask(BitMap[] maps, int column) {
+    return maps == null || maps[column] == null ? row -> false : maps[column]::isMarked;
+  }
+
+  private int serializedSizeOfColumn(int index) {
+    Object column = values[index];
     int size = Byte.BYTES;
     if (column == null) {
       return size;
     }
-    return Math.addExact(size, type.serializedSize(column, rowSize));
+    int bytes =
+        column instanceof VariantArray array
+            ? array.serializedSize(0, rowSize, nullMask(bitMaps, index))
+            : Type.fromTsDataType(schemas.get(index).getType()).serializedSize(column, rowSize);
+    return Math.addExact(size, bytes);
   }
 
   /** Serialize {@link MeasurementSchema}s */
@@ -802,7 +1128,13 @@ public class Tablet implements Accountable {
     if (values != null) {
       int size = (schemas == null ? 0 : schemas.size());
       for (int i = 0; i < size; i++) {
-        serializeColumn(Type.fromTsDataType(schemas.get(i).getType()), values[i], stream);
+        Object column = values[i];
+        ReadWriteIOUtils.write(BytesUtils.boolToByte(column != null), stream);
+        if (column instanceof VariantArray array) {
+          array.serialize(0, rowSize, nullMask(bitMaps, i), stream);
+        } else if (column != null) {
+          Type.fromTsDataType(schemas.get(i).getType()).serializeArray(column, rowSize, stream);
+        }
       }
     }
   }
@@ -814,19 +1146,12 @@ public class Tablet implements Accountable {
       for (int i = 0; i < size; i++) {
         final Object column = values[i];
         ReadWriteIOUtils.write(BytesUtils.boolToByte(column != null), buffer);
-        if (column != null) {
+        if (column instanceof VariantArray array) {
+          array.serialize(0, rowSize, nullMask(bitMaps, i), buffer);
+        } else if (column != null) {
           Type.fromTsDataType(schemas.get(i).getType()).serializeArray(column, rowSize, buffer);
         }
       }
-    }
-  }
-
-  private void serializeColumn(Type type, Object column, DataOutputStream stream)
-      throws IOException {
-    ReadWriteIOUtils.write(BytesUtils.boolToByte(column != null), stream);
-
-    if (column != null) {
-      type.serializeArray(column, rowSize, stream);
     }
   }
 
@@ -861,25 +1186,21 @@ public class Tablet implements Accountable {
     }
 
     // deserialize bitmaps
-    BitMap[] bitMaps = new BitMap[schemaSize];
-    boolean isBitMapsNotNull = BytesUtils.byteToBool(ReadWriteIOUtils.readByte(byteBuffer));
-    if (isBitMapsNotNull) {
-      bitMaps = readBitMapsFromBuffer(byteBuffer, schemaSize);
-    }
+    BitMap[] bitMaps =
+        BytesUtils.byteToBool(ReadWriteIOUtils.readByte(byteBuffer))
+            ? readBitMapsFromBuffer(byteBuffer, schemaSize)
+            : new BitMap[schemaSize];
 
     // deserialize values
     TSDataType[] dataTypes =
         schemas.stream().map(IMeasurementSchema::getType).toArray(TSDataType[]::new);
-    Object[] values = new Object[schemaSize];
-    boolean isValuesNotNull = BytesUtils.byteToBool(ReadWriteIOUtils.readByte(byteBuffer));
-    if (isValuesNotNull) {
-      values = readvaluesFromBuffer(byteBuffer, dataTypes, columnCategories, schemaSize, rowSize);
-    }
+    Object[] values =
+        BytesUtils.byteToBool(ReadWriteIOUtils.readByte(byteBuffer))
+            ? readvaluesFromBuffer(
+                byteBuffer, dataTypes, columnCategories, schemaSize, rowSize, bitMaps)
+            : new Object[schemaSize];
 
-    Tablet tablet =
-        new Tablet(deviceId, schemas, columnCategories, times, values, bitMaps, rowSize);
-    tablet.constructMeasurementIndexMap();
-    return tablet;
+    return new Tablet(deviceId, schemas, columnCategories, times, values, bitMaps, rowSize);
   }
 
   /** deserialize bitmaps */
@@ -896,24 +1217,33 @@ public class Tablet implements Accountable {
     return bitMaps;
   }
 
-  /**
-   * @param byteBuffer data values
-   * @param columnCategories
-   * @param columns column number
-   */
-  @SuppressWarnings("squid:S3776") // Suppress high Cognitive Complexity warning
+  /** Reads standalone columns using the null information encoded in each VARIANT column. */
   public static Object[] readvaluesFromBuffer(
       ByteBuffer byteBuffer,
       TSDataType[] types,
       List<ColumnCategory> columnCategories,
       int columns,
       int rowSize) {
+    return readvaluesFromBuffer(byteBuffer, types, columnCategories, columns, rowSize, null);
+  }
+
+  /** Validates the encoded VARIANT null positions against the supplied Tablet bitmaps. */
+  public static Object[] readvaluesFromBuffer(
+      ByteBuffer byteBuffer,
+      TSDataType[] types,
+      List<ColumnCategory> columnCategories,
+      int columns,
+      int rowSize,
+      BitMap[] bitMaps) {
     Object[] values = new Object[columns];
     for (int i = 0; i < columns; i++) {
       boolean isValueColumnsNotNull = BytesUtils.byteToBool(ReadWriteIOUtils.readByte(byteBuffer));
 
       if (isValueColumnsNotNull) {
-        values[i] = Type.fromTsDataType(types[i]).deserializeArray(byteBuffer, rowSize);
+        values[i] =
+            types[i] == TSDataType.VARIANT && bitMaps != null
+                ? VariantArray.deserialize(byteBuffer, rowSize, nullMask(bitMaps, i))
+                : Type.fromTsDataType(types[i]).deserializeArray(byteBuffer, rowSize);
       }
     }
     return values;
@@ -978,7 +1308,27 @@ public class Tablet implements Accountable {
         return false;
       }
 
-      if (!Type.fromTsDataType(schemas.get(i).getType())
+      if (values[i] instanceof VariantArray array) {
+        for (int row = 0; row < rowSize; row++) {
+          if (!isNull(row, i) && !array.positionEquals(row, (VariantArray) thatValues[i], row)) {
+            return false;
+          }
+        }
+      } else if (variantColumnIndexes != null
+          && values[i] instanceof Binary[] left
+          && thatValues[i] instanceof Binary[] right
+          && bitMaps != null
+          && bitMaps[i] != null) {
+        // Null cells may have different placeholders after a round trip (e.g. Binary.EMPTY_VALUE).
+        if (left.length < rowSize || right.length < rowSize) {
+          return false;
+        }
+        for (int row = 0; row < rowSize; row++) {
+          if (!isNull(row, i) && !Objects.equals(left[row], right[row])) {
+            return false;
+          }
+        }
+      } else if (!Type.fromTsDataType(schemas.get(i).getType())
           .arrayEquals(values[i], thatValues[i], rowSize)) {
         return false;
       }
@@ -1016,25 +1366,10 @@ public class Tablet implements Accountable {
     if (thisBitMaps == thatBitMaps) {
       return true;
     }
-    if (thisBitMaps == null) {
-      for (int i = 0; i < columns; i++) {
-        if (thatBitMaps[i] != null && !thatBitMaps[i].isAllMarked()) {
-          return false;
-        }
-      }
-      return true;
-    }
-    if (thatBitMaps == null) {
-      for (int i = 0; i < columns; i++) {
-        if (thisBitMaps[i] != null && !thisBitMaps[i].isAllMarked()) {
-          return false;
-        }
-      }
-      return true;
-    }
-
     for (int i = 0; i < columns; i++) {
-      if (!isBitMapEqual(thisBitMaps[i], thatBitMaps[i])) {
+      BitMap left = thisBitMaps == null ? null : thisBitMaps[i];
+      BitMap right = thatBitMaps == null ? null : thatBitMaps[i];
+      if (!isBitMapEqual(left, right)) {
         return false;
       }
     }
@@ -1061,7 +1396,7 @@ public class Tablet implements Accountable {
   /**
    * @param i row number
    * @param j column number
-   * @return the string format of the i-th value in the j-th column.
+   * @return the cell value, a {@link TsPrimitiveType} for VARIANT, or null if missing.
    */
   public Object getValue(int i, int j) {
     if (isNull(i, j)) {
@@ -1088,11 +1423,20 @@ public class Tablet implements Accountable {
   }
 
   public void setColumnCategories(List<ColumnCategory> columnCategories) {
+    if (columnCategories == null || columnCategories.size() != schemas.size()) {
+      throw new IllegalArgumentException(Messages.get("error.write.tablet_column_count"));
+    }
+    if (variantColumnIndexes != null) {
+      for (int column : variantColumnIndexes) {
+        if (columnCategories.get(column) != ColumnCategory.FIELD) {
+          throw new IllegalArgumentException(Messages.get("error.write.tablet_variant_field"));
+        }
+      }
+    }
     this.columnCategories = columnCategories;
     tagColumnIndexes.clear();
     for (int i = 0; i < columnCategories.size(); i++) {
-      ColumnCategory columnCategory = columnCategories.get(i);
-      if (columnCategory.equals(ColumnCategory.TAG)) {
+      if (columnCategories.get(i) == ColumnCategory.TAG) {
         tagColumnIndexes.add(i);
       }
     }
@@ -1342,6 +1686,7 @@ public class Tablet implements Accountable {
         TABLET_SIZE
             + RamUsageEstimator.sizeOf(insertTargetName)
             + RamUsageEstimator.sizeOf(timestamps)
+            + RamUsageEstimator.sizeOf(variantColumnIndexes)
             + shallowSizeOfList(columnCategories)
             + RamUsageEstimator.sizeOf(bitMaps)
             + RamUsageEstimator.shallowSizeOfList(tagColumnIndexes)

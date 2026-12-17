@@ -51,6 +51,9 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class VariantArrayTest {
+  private static final byte NULL = -1;
+  private static final byte END = -2;
+
   @Test
   public void testLenientGetters() {
     VariantArray a = new VariantArray(8);
@@ -294,10 +297,10 @@ public class VariantArrayTest {
     boolean[] nulls = {false, true, false, false, true};
     IntPredicate mask = i -> nulls[1 + i];
     checkRoundTrip(a, 1, 4, mask);
-    assertEquals(28, a.serializedSize(1, 4, mask));
+    assertEquals(14, a.serializedSize(1, 4, mask));
     checkRoundTrip(a, 0, 8, i -> true);
     checkRoundTrip(a, 8, 0, i -> false);
-    assertEquals(40, a.serializedSize(0, 8, i -> true));
+    assertEquals(9, a.serializedSize(0, 8, i -> true));
   }
 
   private static void checkRoundTrip(VariantArray a, int start, int length, IntPredicate mask)
@@ -583,24 +586,115 @@ public class VariantArrayTest {
   }
 
   @Test
-  public void testPhysicalArrayOrder() throws Exception {
+  public void testGroupValuesFollowRowOrder() throws Exception {
     VariantArray a = new VariantArray(8);
     a.setInt(0, 100);
     a.setDouble(1, 2.5);
     a.setInt(2, 200, DATE);
     a.swap(0, 2);
-    ByteBuffer data = ByteBuffer.allocate(31);
+    ByteBuffer data = ByteBuffer.allocate(a.serializedSize(0, 3, i -> false));
     a.serialize(0, 3, i -> false, data);
-    ByteBuffer expected = ByteBuffer.allocate(31);
+    ByteBuffer expected = ByteBuffer.allocate(22);
     expected.put(DATE.getType()).put(DOUBLE.getType()).put(INT32.getType());
-    expected.putInt(1).putInt(0).putInt(0);
-    expected.putInt(100).putInt(200).putDouble(2.5);
+    expected.put(INT32.getType()).putInt(200).putInt(100);
+    expected.put(DOUBLE.getType()).putDouble(2.5).put(END);
     assertArrayEquals(expected.array(), data.array());
     checkRoundTrip(a, 0, 3, i -> false);
-    data.flip();
-    data.putInt(3, 0);
-    assertThrows(
-        IllegalArgumentException.class, () -> VariantArray.deserialize(data, 3, i -> false));
+    assertEquals(200, a.getInt(0));
+    assertEquals(100, a.getInt(2));
+  }
+
+  @Test
+  public void testGroupHeadersAndBlockBoundary() {
+    ByteBuffer data = ByteBuffer.allocate(32);
+    data.put(DATE.getType()).put(DOUBLE.getType()).put(NULL);
+    data.put(DOUBLE.getType()).putDouble(2.5);
+    data.put(INT32.getType()).putInt(42).put(END);
+    data.put(END).flip(); // Empty block.
+    VariantArray a = VariantArray.deserialize(data, 3);
+    assertEquals(DATE, a.getValueType(0));
+    assertEquals(42, a.getInt(0));
+    assertEquals(2.5, a.getDouble(1), 0);
+    assertNull(a.getValueType(2));
+    assertEquals(0, VariantArray.deserialize(data, 0).getRowCount());
+    assertFalse(data.hasRemaining());
+  }
+
+  @Test
+  public void testRejectInvalidTagsAndGroups() {
+    byte tag = INT32.getType();
+    // Unsupported row tags, missing, unknown, aliased, unexpected or duplicate groups,
+    // a value for an all-null column and an invalid boolean.
+    for (byte[] bytes :
+        new byte[][] {
+          {END, END},
+          {TSDataType.VARIANT.getType(), END},
+          {tag, END},
+          {tag, 99},
+          {tag, DATE.getType()},
+          {tag, DOUBLE.getType()},
+          {tag, tag, 0, 0, 0, 7, tag},
+          {NULL, tag},
+          {0, 0, 2, END}
+        }) {
+      ByteBuffer data = ByteBuffer.wrap(bytes);
+      assertThrows(IllegalArgumentException.class, () -> VariantArray.deserialize(data, 1));
+      assertEquals(0, data.position());
+      DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
+      assertThrows(IllegalArgumentException.class, () -> VariantArray.deserialize(in, 1));
+    }
+  }
+
+  @Test
+  public void testRecheckOrderAfterSwap() throws Exception {
+    VariantArray a = new VariantArray(4);
+    a.setInt(0, 10);
+    a.setDouble(1, 1.5);
+    a.setInt(2, 12, DATE);
+    a.setInt(3, 13);
+    a.swap(0, 1);
+    checkRoundTrip(a, 0, 4, i -> false);
+    a.swap(2, 3);
+    checkRoundTrip(a, 0, 3, i -> false);
+    checkRoundTrip(a, 0, 4, i -> false);
+    a.swap(2, 3);
+    checkRoundTrip(a, 0, 4, i -> false);
+    a.swap(1, 2);
+    checkRoundTrip(a, 0, 4, i -> false);
+  }
+
+  @Test
+  public void testFillGapAndMoveTail() throws Exception {
+    VariantArray a = new VariantArray(4);
+    a.setInt(2, 12);
+    a.setInt(1, 11);
+    a.setInt(0, 10);
+    checkRoundTrip(a, 0, 3, i -> false);
+    a.reset();
+    for (int i = 0; i < 4; i++) {
+      a.setInt(i, i);
+    }
+    a.clear(0);
+    checkRoundTrip(a, 0, 4, i -> i == 0);
+    a.setDouble(2, 12.5);
+    checkRoundTrip(a, 0, 4, i -> i == 0);
+  }
+
+  @Test
+  public void testPermutedSliceAcrossTagAndBitmapBoundaries() throws Exception {
+    VariantArray a = new VariantArray(520);
+    for (int i = 0; i < 520; i++) {
+      if (i % 3 == 0) {
+        a.setLong(i, i, TIMESTAMP);
+      } else {
+        a.setInt(i, i);
+      }
+    }
+    a.swap(3, 131);
+    a.swap(66, 67);
+    for (int length : new int[] {63, 64, 65, 255, 256, 257, 515}) {
+      checkRoundTrip(a, 3, length, i -> i % 11 == 1);
+    }
   }
 
   @Test
@@ -646,7 +740,8 @@ public class VariantArrayTest {
     assertThrows(IndexOutOfBoundsException.class, () -> a.copyFrom(a, 0, 1, 2));
     assertThrows(IllegalArgumentException.class, () -> a.serializedSize(0, 2, i -> false));
     assertEquals(7, a.getInt(0));
-    ByteBuffer input = ByteBuffer.wrap(new byte[] {STRING.getType(), 0, 0, 0, 0, 127, -1, -1, -1});
+    ByteBuffer input =
+        ByteBuffer.wrap(new byte[] {STRING.getType(), TEXT.getType(), 127, -1, -1, -1, END});
     assertThrows(
         IllegalArgumentException.class, () -> VariantArray.deserialize(input, 1, i -> false));
     assertEquals(0, input.position());
@@ -695,23 +790,29 @@ public class VariantArrayTest {
 
   @Test
   public void testCanonicalNullAndStreamValidation() throws Exception {
-    byte[] data = {INT32.getType(), -1, -1, -1, -1};
-    VariantArray a = VariantArray.deserialize(ByteBuffer.wrap(data), 1, i -> true);
-    ByteBuffer out = ByteBuffer.allocate(5);
-    a.serialize(0, 1, i -> true, out);
-    assertEquals(0, out.get(0));
-    byte[] truncated = {TEXT.getType(), 0, 0, 0, 0, 127, -1, -1, -1};
+    byte[] data = {NULL, 0, 0, 0, END};
+    VariantArray a = VariantArray.deserialize(ByteBuffer.wrap(data), 2);
+    assertNull(a.getValueType(0));
+    assertFalse(a.getBoolean(1));
+    DataInputStream input = new DataInputStream(new ByteArrayInputStream(data));
+    VariantArray copy = VariantArray.deserialize(input, 2);
+    assertNull(copy.getValueType(0));
+    assertFalse(copy.getBoolean(1));
+    ByteBuffer out = ByteBuffer.allocate(data.length);
+    a.serialize(0, 2, i -> i == 0, out);
+    assertArrayEquals(data, out.array());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> VariantArray.deserialize(ByteBuffer.wrap(data), 2, i -> false));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> VariantArray.deserialize(ByteBuffer.wrap(data), 2, i -> true));
+    byte[] truncated = {TEXT.getType(), TEXT.getType(), 127, -1, -1, -1};
     assertThrows(
         EOFException.class,
         () ->
             VariantArray.deserialize(
                 new DataInputStream(new ByteArrayInputStream(truncated)), 1, i -> false));
-    byte[] bad = {0, 0, 0, 0, 0, 2};
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            VariantArray.deserialize(
-                new DataInputStream(new ByteArrayInputStream(bad)), 1, i -> false));
   }
 
   @Test
@@ -793,8 +894,10 @@ public class VariantArrayTest {
 
   @Test
   public void testTruncatedStreamHeader() throws Exception {
-    for (int bytes : new int[] {0, 1, 9000, 9000 + 8192 * 4, 9000 * 5 - 1}) {
-      DataInputStream in = new DataInputStream(new ByteArrayInputStream(new byte[bytes]));
+    byte[] block = new byte[18002]; // 9000 BOOLEAN tags, group tag, 9000 values, end.
+    block[block.length - 1] = END;
+    for (int bytes : new int[] {0, 1, 8999, 9000, 9001, 18000, 18001}) {
+      DataInputStream in = new DataInputStream(new ByteArrayInputStream(block, 0, bytes));
       assertThrows(EOFException.class, () -> VariantArray.deserialize(in, 9000, i -> false));
     }
     DataInputStream empty = new DataInputStream(new ByteArrayInputStream(new byte[0]));
@@ -861,7 +964,7 @@ public class VariantArrayTest {
   }
 
   @Test
-  public void testAppendPermutedSharedGroup() {
+  public void testAppendPermutedSharedGroup() throws Exception {
     VariantArray block = new VariantArray(3);
     block.setInt(0, 7);
     block.setInt(1, 20261010, DATE);
@@ -872,6 +975,7 @@ public class VariantArrayTest {
     a.setInt(0, 11);
     a.appendFrom(block, 0, 3);
     a.appendFrom(a, 0, 4);
+    checkRoundTrip(a, 0, 8, i -> false);
     for (int i = 0; i < 4; i++) {
       assertTrue(a.positionEquals(i, a, i + 4));
     }

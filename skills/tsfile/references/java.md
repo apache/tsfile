@@ -95,3 +95,25 @@ device and removed name. Pass the remaining set directly to the metadata reader.
   checkout snapshot is publicly deployed.
 - Confirm Tree versus Table examples before adapting a class with a similar
   name.
+
+## VARIANT fields in a Java Tablet
+
+Use `TSDataType.VARIANT` for a table FIELD when the same column holds different
+types across devices. For a tablet with the timestamps and tags already filled:
+
+```java
+tablet.addValue(0, "value", 100);                       // INT32
+tablet.addValue(1, "value", 36.5);                      // DOUBLE
+tablet.addValue(2, "value", TSDataType.TIMESTAMP, 1L);
+tablet.addValue(3, 1, TSDataType.TEXT, "hello");       // column index 1
+```
+
+The explicit type must match an ordinary column's schema. For example, an
+integer can be written as DOUBLE. For OBJECT use the chunk or path APIs.
+Use the name-first Object overload to write null without a Java cast.
+For a VARIANT field, `tablet.getValue(row, column)` returns a
+`TsPrimitiveType` or null. Pass this value to `tablet.addValue("value", row, value)`
+to preserve its logical type, including TIMESTAMP and DATE.
+
+The tablet preserves per-row types across serialization. Device type checks
+and writing physical TsFile chunks are separate from this batch API.
