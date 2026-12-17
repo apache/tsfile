@@ -67,13 +67,26 @@ TEST(CamelCodecTest, DecimalAndIntegerPathRoundTrip) {
 }
 
 TEST(CamelCodecTest, GorillaFallbackRoundTrip) {
-    round_trip({std::numeric_limits<double>::quiet_NaN(),
-                std::numeric_limits<double>::infinity(),
-                -std::numeric_limits<double>::infinity(), +0.0, -0.0,
-                std::numeric_limits<double>::min(),
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    round_trip({qnan, std::numeric_limits<double>::infinity(),
+                -std::numeric_limits<double>::infinity(), +0.0, -0.0, qnan,
+                12.5, -7.101, std::numeric_limits<double>::min(),
                 -std::numeric_limits<double>::min(),
                 std::numeric_limits<double>::max(),
                 -std::numeric_limits<double>::max()});
+}
+
+TEST(CamelCodecTest, NonFirstNaNRoundTrip) {
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    const double neg_nan =
+        camel_detail::long_bits_to_double(UINT64_C(0xfff8000000000000));
+    const double payload_nan =
+        camel_detail::long_bits_to_double(UINT64_C(0x7ff8000000000001));
+
+    round_trip({10.5, qnan, 3.141592653589793, -2.718281828459045, 12.5, -7.101,
+                qnan, qnan, neg_nan, payload_nan, -3.141592653589793, 100.0001,
+                qnan});
+    round_trip({neg_nan, qnan, 3.141592653589793, 1.5});
 }
 
 TEST(CamelCodecTest, RepeatedFlushBlocksRoundTrip) {

@@ -23,6 +23,7 @@
 #include <math.h>
 #include <stdint.h>
 
+#include <cmath>
 #include <limits>
 
 #include "bit_packing_utils.h"
@@ -214,7 +215,8 @@ class CamelEncoder : public Encoder {
         }
 
         value = fabs(value);
-        if (value > static_cast<double>(std::numeric_limits<int64_t>::max()) ||
+        if (std::isnan(value) ||
+            value > static_cast<double>(std::numeric_limits<int64_t>::max()) ||
             value == 0 ||
             fabs(floor(log10(value))) >
                 camel_detail::ENCODER_DECIMAL_MAX_COUNT) {

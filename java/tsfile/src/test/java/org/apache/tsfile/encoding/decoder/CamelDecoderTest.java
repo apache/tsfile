@@ -92,6 +92,9 @@ public class CamelDecoderTest {
           Double.NEGATIVE_INFINITY,
           +0.0,
           -0.0,
+          Double.NaN,
+          12.5,
+          -7.101,
           Double.MIN_VALUE,
           -Double.MIN_VALUE,
           Double.MIN_NORMAL,
@@ -100,6 +103,30 @@ public class CamelDecoderTest {
           -Double.MAX_VALUE
         };
     compressDecompressAndAssert(original, 0.0);
+  }
+
+  @Test
+  public void testNonFirstNaN() throws Exception {
+    double negNaN = Double.longBitsToDouble(0xfff8000000000000L);
+    double payloadNaN = Double.longBitsToDouble(0x7ff8000000000001L);
+    double[] original =
+        new double[] {
+          10.5,
+          Double.NaN,
+          3.141592653589793,
+          -2.718281828459045,
+          12.5,
+          -7.101,
+          Double.NaN,
+          Double.NaN,
+          negNaN,
+          payloadNaN,
+          -3.141592653589793,
+          100.0001,
+          Double.NaN
+        };
+    compressDecompressAndAssert(original, 0.0);
+    compressDecompressAndAssert(new double[] {negNaN, Double.NaN, 3.141592653589793, 1.5}, 0.0);
   }
 
   @Test
