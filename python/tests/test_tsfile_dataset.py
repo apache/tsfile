@@ -3105,7 +3105,7 @@ def test_list_timeseries_metadata_vectorized_timestamps_and_equivalence(
         with TsFileDataFrame(
             paths, show_progress=False, use_index=dataframe_use_index
         ) as tsdf:
-            subset = tsdf.iloc[:1]
+            subset = tsdf[:1]
             for frame, prefix, expect_non_empty in (
                 (tsdf, "", True),
                 (tsdf, valid_prefix, True),
@@ -3120,3 +3120,88 @@ def test_list_timeseries_metadata_vectorized_timestamps_and_equivalence(
 
                 pd.testing.assert_frame_equal(actual, expected)
                 assert call_count == (2 if expect_non_empty else 0)
+
+
+def test_list_timeseries_metadata_multi_table_null_tag_dtype_equivalence(
+    tmp_path, dataframe_use_index
+):
+    alpha_path = tmp_path / "alpha.tsfile"
+    beta_path = tmp_path / "beta.tsfile"
+
+    alpha_schema = TableSchema(
+        "alpha",
+        [
+            ColumnSchema("device", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("room", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("temperature", TSDataType.DOUBLE, ColumnCategory.FIELD),
+        ],
+    )
+    with TsFileTableWriter(str(alpha_path), alpha_schema) as writer:
+        writer.write_dataframe(
+            pd.DataFrame(
+                {
+                    "time": [0, 1],
+                    "device": ["d1", "d1"],
+                    "room": [None, None],
+                    "temperature": [20.0, 21.0],
+                }
+            )
+        )
+
+    beta_schema = TableSchema(
+        "beta",
+        [
+            ColumnSchema("device", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("temperature", TSDataType.DOUBLE, ColumnCategory.FIELD),
+        ],
+    )
+    with TsFileTableWriter(str(beta_path), beta_schema) as writer:
+        writer.write_dataframe(
+            pd.DataFrame(
+                {
+                    "time": [10, 11],
+                    "device": ["d2", "d2"],
+                    "temperature": [25.0, 26.0],
+                }
+            )
+        )
+
+    with TsFileDataFrame(
+        [str(alpha_path), str(beta_path)],
+        show_progress=False,
+        use_index=dataframe_use_index,
+    ) as tsdf:
+        expected = _reference_list_timeseries_metadata(tsdf)
+        actual = tsdf.list_timeseries_metadata()
+        pd.testing.assert_frame_equal(actual, expected)
+
+
+def test_list_timeseries_metadata_tag_matching_metadata_column_name(
+    tmp_path, dataframe_use_index
+):
+    path = tmp_path / "colliding_tag.tsfile"
+    schema = TableSchema(
+        "metrics",
+        [
+            ColumnSchema("count", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("temperature", TSDataType.DOUBLE, ColumnCategory.FIELD),
+        ],
+    )
+    with TsFileTableWriter(str(path), schema) as writer:
+        writer.write_dataframe(
+            pd.DataFrame(
+                {
+                    "time": [100, 200],
+                    "count": ["north", "north"],
+                    "temperature": [1.0, 2.0],
+                }
+            )
+        )
+
+    with TsFileDataFrame(
+        [str(path)], show_progress=False, use_index=dataframe_use_index
+    ) as tsdf:
+        for prefix in ("", "metrics", "metrics.missing"):
+            expected = _reference_list_timeseries_metadata(tsdf, prefix)
+            actual = tsdf.list_timeseries_metadata(prefix)
+            pd.testing.assert_frame_equal(actual, expected)

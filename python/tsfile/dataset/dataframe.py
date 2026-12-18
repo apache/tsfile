@@ -1246,7 +1246,12 @@ class TsFileDataFrame:
         max_times = []
         counts = []
         tables = [] if is_table else None
+        leading = ["field", "start_time", "end_time", "count"]
+        if is_table:
+            leading.insert(0, "table")
+        leading_set = set(leading)
         tag_columns_data = {}
+        metadata_overrides = {}
 
         for row_idx, series_name in enumerate(names):
             series_ref = self._resolve_series_name(series_name)
@@ -1258,13 +1263,19 @@ class TsFileDataFrame:
             if tables is not None:
                 tables.append(info["table_name"])
             for column, value in zip(info["tag_columns"], info["tag_values_ordered"]):
+                if column in leading_set:
+                    overrides = metadata_overrides.get(column)
+                    if overrides is None:
+                        overrides = {}
+                        metadata_overrides[column] = overrides
+                    overrides[row_idx] = value
+                    continue
                 col_values = tag_columns_data.get(column)
                 if col_values is None:
-                    col_values = [None] * num_rows
+                    col_values = [np.nan] * num_rows
                     tag_columns_data[column] = col_values
                 col_values[row_idx] = value
 
-        # Stable, predictable column order: leading bookkeeping, then tags.
         columns_data = {}
         if tables is not None:
             columns_data["table"] = tables
@@ -1272,17 +1283,24 @@ class TsFileDataFrame:
         columns_data["start_time"] = pd.to_datetime(min_times, unit="ms")
         columns_data["end_time"] = pd.to_datetime(max_times, unit="ms")
         columns_data["count"] = counts
-
-        tag_order = list(self._collect_tag_columns())
-        for column in tag_order:
-            if column in tag_columns_data and column not in columns_data:
-                columns_data[column] = tag_columns_data[column]
-        # Preserve any extra columns at the end (defensive against schema drift).
+        for column, overrides in metadata_overrides.items():
+            merged = list(columns_data[column])
+            for row_idx, value in overrides.items():
+                merged[row_idx] = value
+            columns_data[column] = merged
         for column, values in tag_columns_data.items():
-            if column not in columns_data:
-                columns_data[column] = values
+            columns_data[column] = values
 
-        return pd.DataFrame(columns_data, index=names)
+        df = pd.DataFrame(columns_data, index=names)
+
+        # Stable, predictable column order: leading bookkeeping, then tags.
+        tag_order = list(self._collect_tag_columns())
+        ordered_columns = leading + [c for c in tag_order if c in df.columns]
+        # Preserve any extra columns at the end (defensive against schema drift).
+        for extra in df.columns:
+            if extra not in ordered_columns:
+                ordered_columns.append(extra)
+        return df.reindex(columns=ordered_columns)
 
     def _get_timeseries(
         self,
