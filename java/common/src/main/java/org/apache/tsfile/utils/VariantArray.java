@@ -721,79 +721,6 @@ public final class VariantArray implements Accountable {
   }
 
   /**
-   * Uses the ordering and time bounds of {@link #compareRows(int, VariantArray, int)}.
-   *
-   * @param left first row index
-   * @param right second row index
-   * @return negative, zero, or positive if left sorts before, equal to, or after right
-   */
-  public int compareRows(int left, int right) {
-    return compareRows(left, this, right);
-  }
-
-  /**
-   * Orders vacant rows first. Compares INT32, INT64, FLOAT and DOUBLE by numeric value across
-   * types. Other unlike types are ordered by unsigned type code. Floating-point values use Java's
-   * total order (integer zero sorts as positive zero), and binary values use unsigned lexicographic
-   * order. Callers must handle external null masks separately.
-   *
-   * <p>Runs in O(1) for different types, vacant rows, or primitives. Comparing two binary values of
-   * the same type takes O(1 + min(m, n)) for byte lengths m and n.
-   *
-   * @param left row index in this array
-   * @param other array containing the right row
-   * @param right row index in {@code other}
-   * @return negative, zero, or positive if left sorts before, equal to, or after right
-   */
-  public int compareRows(int left, VariantArray other, int right) {
-    int a = offsets[left];
-    int b = other.offsets[right];
-    if (a == UNALLOCATED || b == UNALLOCATED) {
-      return Integer.compare(a, b);
-    }
-    byte typeCode = types[left];
-    int typeOrder = Byte.compareUnsigned(typeCode, other.types[right]);
-    if (typeOrder != 0) {
-      TSDataType leftType = getValueType(left);
-      TSDataType rightType = other.getValueType(right);
-      if (!leftType.isNumeric() || !rightType.isNumeric()) {
-        return typeOrder;
-      }
-      boolean leftInteger = leftType == TSDataType.INT32 || leftType == TSDataType.INT64;
-      boolean rightInteger = rightType == TSDataType.INT32 || rightType == TSDataType.INT64;
-      if (leftInteger && rightInteger) {
-        return Long.compare(getAsLong(left), other.getAsLong(right));
-      }
-      if (leftInteger) {
-        return compareLongToDouble(getAsLong(left), other.getAsDouble(right));
-      }
-      if (rightInteger) {
-        return -compareLongToDouble(other.getAsLong(right), getAsDouble(left));
-      }
-      return Double.compare(getAsDouble(left), other.getAsDouble(right));
-    }
-    return switch (GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(typeCode)]) {
-      case BOOLEAN_GROUP -> Boolean.compare(booleanValues[a], other.booleanValues[b]);
-      case INT_GROUP -> Integer.compare(intValues[a], other.intValues[b]);
-      case LONG_GROUP -> Long.compare(longValues[a], other.longValues[b]);
-      case FLOAT_GROUP -> Float.compare(floatValues[a], other.floatValues[b]);
-      case DOUBLE_GROUP -> Double.compare(doubleValues[a], other.doubleValues[b]);
-      case BINARY_GROUP -> binaryValues[a].compareTo(other.binaryValues[b]);
-      default -> throw invalid("type", Byte.toUnsignedInt(typeCode));
-    };
-  }
-
-  // Compare integer parts before widening: adjacent longs above 2^53 can round to the same
-  // double. Handle the upper bound explicitly because a cast to long saturates at Long.MAX_VALUE.
-  private static int compareLongToDouble(long integer, double floating) {
-    if (floating >= 0x1.0p63 || Double.isNaN(floating)) {
-      return -1;
-    }
-    int order = Long.compare(integer, (long) floating);
-    return order != 0 ? order : Double.compare(integer, floating);
-  }
-
-  /**
    * Compares logical types and values without boxing. Two vacant rows compare equal.
    *
    * <p>Runs in O(1) for fixed-width values and O(bytes compared) for binary values.
@@ -804,10 +731,25 @@ public final class VariantArray implements Accountable {
    * @return whether both rows have the same logical type and value
    */
   public boolean positionEquals(int row, VariantArray other, int otherRow) {
-    if (isVacant(row)) {
-      return other.isVacant(otherRow);
+    int a = offsets[row];
+    int b = other.offsets[otherRow];
+    if (a == UNALLOCATED || b == UNALLOCATED) {
+      return a == b;
     }
-    return types[row] == other.types[otherRow] && compareRows(row, other, otherRow) == 0;
+    if (types[row] != other.types[otherRow]) {
+      return false;
+    }
+    int typeCode = Byte.toUnsignedInt(types[row]);
+    return switch (GROUP_BY_TYPE_ORDINAL[typeCode]) {
+      case BOOLEAN_GROUP -> booleanValues[a] == other.booleanValues[b];
+      case INT_GROUP -> intValues[a] == other.intValues[b];
+      case LONG_GROUP -> longValues[a] == other.longValues[b];
+      case FLOAT_GROUP -> Float.compare(floatValues[a], other.floatValues[b]) == 0;
+      case DOUBLE_GROUP -> Double.compare(doubleValues[a], other.doubleValues[b]) == 0;
+      case BINARY_GROUP ->
+          Arrays.equals(binaryValues[a].getValues(), other.binaryValues[b].getValues());
+      default -> throw invalid("type", typeCode);
+    };
   }
 
   /**

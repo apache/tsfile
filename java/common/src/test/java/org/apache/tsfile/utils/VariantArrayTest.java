@@ -197,7 +197,7 @@ public class VariantArrayTest {
   }
 
   @Test
-  public void testCompareRows() {
+  public void testPositionEqualsAndHashRow() {
     VariantArray a = new VariantArray(18);
     a.setBoolean(0, false);
     a.setBoolean(1, true);
@@ -217,49 +217,39 @@ public class VariantArrayTest {
     a.setDouble(15, Double.longBitsToDouble(0x7ff8000000000001L));
     a.setBinary(16, new Binary(new byte[] {-1}), STRING);
     a.setValue(17, null);
-    assertEquals(0, a.compareRows(9, 15));
+    assertTrue(a.positionEquals(9, a, 15));
     assertEquals(a.hashRow(9), a.hashRow(15));
-    assertEquals(0, a.compareRows(14, 16));
+    assertTrue(a.positionEquals(14, a, 16));
     assertEquals(a.hashRow(14), a.hashRow(16));
-    assertTrue(a.compareRows(17, 0) < 0);
+    assertFalse(a.positionEquals(17, a, 0));
+    assertFalse(a.positionEquals(0, a, 17));
     VariantArray b = a.copyOf(18);
     b.swap(0, 17);
     for (int i = 0; i < 18; i++) {
       int j = i == 0 ? 17 : i == 17 ? 0 : i;
-      assertEquals(0, a.compareRows(i, b, j));
+      assertTrue(a.positionEquals(i, b, j));
       assertEquals(a.hashRow(i), b.hashRow(j));
     }
-    int[] order = {0, 1, 4, 2, 6, 7, 3, 5, 8, 9, 10, 11, 12, 13, 14};
-    for (int i = 0; i < order.length; i++) {
-      for (int k = 0; k < order.length; k++) {
-        assertEquals(Integer.compare(i, k), Integer.signum(a.compareRows(order[i], order[k])));
+    for (int i = 0; i < 15; i++) {
+      for (int k = 0; k < 15; k++) {
+        assertEquals(i == k, a.positionEquals(i, a, k));
       }
     }
   }
 
   @Test
-  public void testNumericOrderingPreservesTypedEquality() {
-    VariantArray a = new VariantArray(9);
+  public void testPositionEqualsRequiresMatchingTypes() {
+    VariantArray a = new VariantArray(6);
     a.setInt(0, 1);
     a.setLong(1, 1L);
     a.setFloat(2, 1f);
     a.setDouble(3, 1d);
     for (int i = 1; i < 4; i++) {
-      assertEquals(0, a.compareRows(0, i));
       assertFalse(a.positionEquals(0, a, i));
     }
-    a.setDouble(4, 1.5);
-    a.setDouble(5, 0x1.0p53);
-    a.setLong(6, (1L << 53) + 1);
-    a.setLong(7, Long.MAX_VALUE);
-    a.setDouble(8, 0x1.0p63);
-    VariantArray other = a.copyOf(9);
-    for (int i = 4; i < 9; i++) {
-      for (int j = 0; j < i; j++) {
-        assertTrue(a.compareRows(i, other, j) > 0);
-        assertTrue(other.compareRows(j, a, i) < 0);
-      }
-    }
+    a.setDouble(4, -0.0d);
+    a.setDouble(5, 0.0d);
+    assertFalse(a.positionEquals(4, a, 5));
   }
 
   @Test
