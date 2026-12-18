@@ -205,6 +205,9 @@ cdef class ResultSetPy:
     cdef object tsfile_reader
     cdef object _operation_lock
     cdef object is_tree
+    # True while the row the cursor is positioned on has not been returned by
+    # read_data_frame yet. next() sets it; read_data_frame consumes it.
+    cdef bint _row_pending
 
     def __cinit__(self, TsFileReaderPy tsfile_reader not None, is_tree=False):
         self._operation_lock = tsfile_reader._operation_lock
@@ -240,6 +243,7 @@ cdef class ResultSetPy:
         with nogil:
             has_next = tsfile_result_set_next(self.result, &code)
         check_error(code)
+        self._row_pending = has_next
         return has_next
 
     def get_result_column_info(self):
@@ -278,17 +282,19 @@ cdef class ResultSetPy:
 
         cur_line = 0
 
-        # User may call result_set.next() before or not, so we just get current data.
-        # if there is no data in result set, we just get a None list.
-        row_data = [
-            self.get_value_by_index(i + 1)
-            for i in range(column_num)
-        ]
-
-        if not all(value is None for value in row_data):
+        # A row positioned by an explicit next() call has not been returned yet,
+        # so it opens this frame. A row already returned by an earlier
+        # read_data_frame call must not be repeated, so a frame always continues
+        # from the first row that has not been read.
+        if self._row_pending and cur_line < max_row_num:
+            row_data = [
+                self.get_value_by_index(i + 1)
+                for i in range(column_num)
+            ]
             for column_name, value in zip(column_names, row_data):
                 data_container[column_name].append(value)
             cur_line += 1
+            self._row_pending = False
 
         while cur_line < max_row_num:
             if self.next():
@@ -302,8 +308,18 @@ cdef class ResultSetPy:
             else:
                 break
 
-        df = pd.DataFrame(data_container)
+        # The row the cursor stopped on is part of this frame, so it is consumed.
+        if cur_line > 0:
+            self._row_pending = False
+
         data_type_dict = {col: dtype for col, dtype in zip(column_names, data_type)}
+        # pandas infers float64 for a list of integers and None, which rounds
+        # values above 2**53 before astype() can see them. Build the nullable
+        # integer columns directly from the Python integers instead.
+        for col, dtype in data_type_dict.items():
+            if dtype in ("Int32", "Int64"):
+                data_container[col] = pd.Series(data_container[col], dtype=dtype)
+        df = pd.DataFrame(data_container)
         df = df.astype(data_type_dict)
         return df
 
