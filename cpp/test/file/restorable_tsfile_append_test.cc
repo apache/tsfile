@@ -124,8 +124,10 @@ static std::vector<std::pair<int64_t, float>> ReadTreeRows(
     if (ret != E_OK || result == nullptr) {
         return rows;
     }
-    for (auto it = result->iterator(); it.hasNext(); it.next()) {
-        rows.emplace_back(it.get_timestamp(), it.get_float(measurement_id));
+    (void)measurement_id;
+    for (auto it = result->iterator(); it.hasNext();) {
+        RowRecord* record = it.next();
+        rows.emplace_back(record->get_timestamp(), record->get_field(1)->value_.fval_);
     }
     reader.destroy_query_data_set(result);
     return rows;
