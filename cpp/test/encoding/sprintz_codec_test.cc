@@ -1223,6 +1223,15 @@ void CheckSkipParity() {
         EncodeAll(sets.smooth, ref_in);
         EncodeAll(sets.smooth, fast_in);
         CheckSkipStreams<T, Decoder>(ref_in, fast_in, counts);
+
+        std::vector<uint8_t> bytes = CopyStreamBytes(ref_in);
+        ByteStream ref_wrapped;
+        ByteStream fast_wrapped;
+        ref_wrapped.wrap_from(reinterpret_cast<const char*>(bytes.data()),
+                              static_cast<int32_t>(bytes.size()));
+        fast_wrapped.wrap_from(reinterpret_cast<const char*>(bytes.data()),
+                               static_cast<int32_t>(bytes.size()));
+        CheckSkipStreams<T, Decoder>(ref_wrapped, fast_wrapped, counts);
     }
     ValueSets<T> sets = MakeValueSets<T>(1000, 19);
     for (const auto& values :
@@ -1232,6 +1241,15 @@ void CheckSkipParity() {
         EncodeAll(values, ref_in);
         EncodeAll(values, fast_in);
         CheckSkipStreams<T, Decoder>(ref_in, fast_in, counts);
+
+        std::vector<uint8_t> bytes = CopyStreamBytes(ref_in);
+        ByteStream ref_wrapped;
+        ByteStream fast_wrapped;
+        ref_wrapped.wrap_from(reinterpret_cast<const char*>(bytes.data()),
+                              static_cast<int32_t>(bytes.size()));
+        fast_wrapped.wrap_from(reinterpret_cast<const char*>(bytes.data()),
+                               static_cast<int32_t>(bytes.size()));
+        CheckSkipStreams<T, Decoder>(ref_wrapped, fast_wrapped, counts);
     }
 }
 
@@ -1276,6 +1294,20 @@ void CheckTruncatedSkip() {
                               static_cast<uint32_t>(size));
         }
         CheckSkipStreams<T, Decoder>(ref_in, fast_in, {0, 1, 8, 129, 129});
+
+        std::vector<uint8_t> prefix(bytes.begin(), bytes.begin() + size);
+        ByteStream ref_wrapped;
+        ByteStream fast_wrapped;
+        ref_wrapped.wrap_from(
+            prefix.empty() ? nullptr
+                           : reinterpret_cast<const char*>(prefix.data()),
+            static_cast<int32_t>(prefix.size()));
+        fast_wrapped.wrap_from(
+            prefix.empty() ? nullptr
+                           : reinterpret_cast<const char*>(prefix.data()),
+            static_cast<int32_t>(prefix.size()));
+        CheckSkipStreams<T, Decoder>(ref_wrapped, fast_wrapped,
+                                     {0, 1, 8, 129, 129});
     }
 }
 
@@ -1579,6 +1611,18 @@ void CheckJavaGolden(const uint8_t* bytes, size_t len, const T* expected,
         fast_in.write_buf(reinterpret_cast<const char*>(bytes),
                           static_cast<uint32_t>(len));
         CheckSkipStreams<T, DecoderT>(ref_in, fast_in, {0, 1, 7, 8, 9, 129});
+
+        std::vector<uint8_t> wrapped_bytes(bytes, bytes + len);
+        ByteStream ref_wrapped;
+        ByteStream fast_wrapped;
+        ref_wrapped.wrap_from(
+            reinterpret_cast<const char*>(wrapped_bytes.data()),
+            static_cast<int32_t>(wrapped_bytes.size()));
+        fast_wrapped.wrap_from(
+            reinterpret_cast<const char*>(wrapped_bytes.data()),
+            static_cast<int32_t>(wrapped_bytes.size()));
+        CheckSkipStreams<T, DecoderT>(ref_wrapped, fast_wrapped,
+                                      {0, 1, 7, 8, 9, 129});
     }
 
     ByteStream ref_in(1024, MOD_ENCODER_OBJ);
@@ -2114,6 +2158,264 @@ TEST_F(SprintzCodecTest, DoubleNaNBase) {
     for (uint64_t bits :
          {UINT64_C(0xfff8000000000000), UINT64_C(0x7ff8000000000001)}) {
         CheckNaNBase(long_to_double(static_cast<int64_t>(bits)), bits);
+    }
+}
+
+template <typename DecoderT>
+class CountingBlockSprintzDecoder : public DecoderT {
+   public:
+    int decode_block_calls = 0;
+
+   protected:
+    int decode_block(common::ByteStream& input) override {
+        ++decode_block_calls;
+        return DecoderT::decode_block(input);
+    }
+};
+
+template <typename T>
+void CheckFullBlockSkipBypassesDecodeBlock() {
+    typedef typename SprintzTypes<T>::Encoder Encoder;
+    typedef typename SprintzTypes<T>::Decoder Decoder;
+
+    const ValueSets<T> sets = MakeValueSets<T>(145, 41);
+    for (const char* method : {"fire", "delta"}) {
+        SCOPED_TRACE(method);
+        ByteStream encoded(4096, MOD_ENCODER_OBJ);
+        Encoder encoder;
+        encoder.set_predict_method(method);
+        for (T v : sets.smooth) {
+            ASSERT_EQ(E_OK, encoder.encode(v, encoded));
+        }
+        ASSERT_EQ(E_OK, encoder.flush(encoded));
+        std::vector<uint8_t> bytes = CopyStreamBytes(encoded);
+
+        // Wrapped stream from block boundary: skipping 129 values bypasses
+        // 14 full blocks (126 values) and only calls decode_block() once for
+        // the 15th block (values 126..134).
+        ByteStream wrapped_boundary;
+        wrapped_boundary.wrap_from(reinterpret_cast<const char*>(bytes.data()),
+                                   static_cast<int32_t>(bytes.size()));
+        CountingBlockSprintzDecoder<Decoder> fast_boundary;
+        fast_boundary.set_predict_method(method);
+        int skipped = -1;
+        ASSERT_EQ(E_OK, Skip(fast_boundary, 129, skipped, wrapped_boundary));
+        EXPECT_EQ(129, skipped);
+        EXPECT_EQ(1, fast_boundary.decode_block_calls);
+        T after_boundary = T();
+        ASSERT_EQ(E_OK,
+                  ReadOne(fast_boundary, after_boundary, wrapped_boundary));
+        ExpectSameBits(sets.smooth[129], after_boundary,
+                       "wrapped block-boundary skip");
+
+        // Non-wrapped stream falls back to decode_block() for every block.
+        ByteStream paged(16, MOD_ENCODER_OBJ);
+        paged.write_buf(reinterpret_cast<const char*>(bytes.data()),
+                        static_cast<uint32_t>(bytes.size()));
+        CountingBlockSprintzDecoder<Decoder> paged_decoder;
+        paged_decoder.set_predict_method(method);
+        skipped = -1;
+        ASSERT_EQ(E_OK, Skip(paged_decoder, 129, skipped, paged));
+        EXPECT_EQ(129, skipped);
+        EXPECT_EQ(15, paged_decoder.decode_block_calls);
+
+        // Misaligned start: read 1 value (block 0), then skip 27 values
+        // (8 left in block 0, 18 bypassed across blocks 1-2, 1 into block 3).
+        ByteStream wrapped_misaligned;
+        wrapped_misaligned.wrap_from(
+            reinterpret_cast<const char*>(bytes.data()),
+            static_cast<int32_t>(bytes.size()));
+        CountingBlockSprintzDecoder<Decoder> fast_misaligned;
+        fast_misaligned.set_predict_method(method);
+        T first = T();
+        ASSERT_EQ(E_OK, ReadOne(fast_misaligned, first, wrapped_misaligned));
+        ExpectSameBits(sets.smooth[0], first, "misaligned start first value");
+        EXPECT_EQ(1, fast_misaligned.decode_block_calls);
+        skipped = -1;
+        ASSERT_EQ(E_OK, Skip(fast_misaligned, 27, skipped, wrapped_misaligned));
+        EXPECT_EQ(27, skipped);
+        EXPECT_EQ(2, fast_misaligned.decode_block_calls);
+        T after_misaligned = T();
+        ASSERT_EQ(E_OK, ReadOne(fast_misaligned, after_misaligned,
+                                wrapped_misaligned));
+        ExpectSameBits(sets.smooth[28], after_misaligned,
+                       "wrapped misaligned skip");
+    }
+}
+
+TEST_F(SprintzCodecTest, Int32FullBlockSkipBypassesDecodeBlock) {
+    CheckFullBlockSkipBypassesDecodeBlock<int32_t>();
+}
+
+TEST_F(SprintzCodecTest, Int64FullBlockSkipBypassesDecodeBlock) {
+    CheckFullBlockSkipBypassesDecodeBlock<int64_t>();
+}
+
+TEST_F(SprintzCodecTest, FloatFullBlockSkipBypassesDecodeBlock) {
+    CheckFullBlockSkipBypassesDecodeBlock<float>();
+}
+
+TEST_F(SprintzCodecTest, DoubleFullBlockSkipBypassesDecodeBlock) {
+    CheckFullBlockSkipBypassesDecodeBlock<double>();
+}
+
+TEST_F(SprintzCodecTest, Int32GateTailFollowedByThreeByteConstantBlock) {
+    ByteStream stream(256, MOD_ENCODER_OBJ);
+    Int32SprintzEncoder encoder;
+    std::vector<int32_t> expected;
+    // Block 1: 9 non-constant values.
+    for (int i = 0; i < 9; ++i) {
+        int32_t v = 10 + i * 3;
+        expected.push_back(v);
+        ASSERT_EQ(E_OK, encoder.encode(v, stream));
+    }
+    // Block 2: 9 constant values (7) with default FIRE predictor produces a
+    // complete 3-byte block: bit_width=1 (0x01), 1-byte varint (0x07), and
+    // 1 packed byte (0x00), matching kJavaInt32Constant12Bytes.
+    for (int i = 0; i < 9; ++i) {
+        expected.push_back(7);
+        ASSERT_EQ(E_OK, encoder.encode(7, stream));
+    }
+    ASSERT_EQ(E_OK, encoder.flush(stream));
+
+    std::vector<uint8_t> all_bytes = CopyStreamBytes(stream);
+    ASSERT_GT(all_bytes.size(), 3u);
+    ASSERT_EQ(0x01u, all_bytes[all_bytes.size() - 3]);
+    ASSERT_EQ(0x07u, all_bytes[all_bytes.size() - 2]);
+    ASSERT_EQ(0x00u, all_bytes[all_bytes.size() - 1]);
+
+    // skip_int32(9) sees only 3 bytes (< 5) after block 1, so it must fall
+    // back to decode_block(), report 8 skipped, and let read_int32 return the
+    // ninth value (expected[8]).
+    {
+        ByteStream wrapped;
+        wrapped.wrap_from(reinterpret_cast<const char*>(all_bytes.data()),
+                          static_cast<int32_t>(all_bytes.size()));
+        CountingBlockSprintzDecoder<Int32SprintzDecoder> decoder;
+        int skipped = -1;
+        ASSERT_EQ(E_OK, decoder.skip_int32(9, skipped, wrapped));
+        EXPECT_EQ(8, skipped);
+        EXPECT_EQ(1, decoder.decode_block_calls);
+        EXPECT_EQ(3u, wrapped.remaining_size());
+
+        int32_t ninth = 0;
+        ASSERT_EQ(E_OK, decoder.read_int32(ninth, wrapped));
+        EXPECT_EQ(expected[8], ninth);
+    }
+
+    // Starting from the same input, skip_exact_int32(9) must leave the next
+    // read at the first value of the 3-byte constant block (7).
+    {
+        ByteStream wrapped;
+        wrapped.wrap_from(reinterpret_cast<const char*>(all_bytes.data()),
+                          static_cast<int32_t>(all_bytes.size()));
+        Int32SprintzDecoder decoder;
+        ASSERT_EQ(E_OK, decoder.skip_exact_int32(9, wrapped));
+        EXPECT_EQ(3u, wrapped.remaining_size());
+
+        int32_t next = 0;
+        ASSERT_EQ(E_OK, decoder.read_int32(next, wrapped));
+        EXPECT_EQ(7, next);
+    }
+}
+
+TEST_F(SprintzCodecTest, Int64GateTailLoneFullBlock) {
+    ByteStream stream(256, MOD_ENCODER_OBJ);
+    Int64SprintzEncoder encoder;
+    std::vector<int64_t> expected;
+    for (int i = 0; i < 9; ++i) {
+        int64_t v = 1000LL + i * 7;
+        expected.push_back(v);
+        ASSERT_EQ(E_OK, encoder.encode(v, stream));
+    }
+    ASSERT_EQ(E_OK, encoder.flush(stream));
+    std::vector<uint8_t> bytes = CopyStreamBytes(stream);
+
+    // Zero bytes remain after the lone full block (< 1 byte gate):
+    // skip_int64(9) falls back to decode_block(), reports 8 skipped, and
+    // leaves expected[8].
+    {
+        ByteStream wrapped;
+        wrapped.wrap_from(reinterpret_cast<const char*>(bytes.data()),
+                          static_cast<int32_t>(bytes.size()));
+        CountingBlockSprintzDecoder<Int64SprintzDecoder> decoder;
+        int skipped = -1;
+        ASSERT_EQ(E_OK, decoder.skip_int64(9, skipped, wrapped));
+        EXPECT_EQ(8, skipped);
+        EXPECT_EQ(1, decoder.decode_block_calls);
+
+        int64_t ninth = 0;
+        ASSERT_EQ(E_OK, decoder.read_int64(ninth, wrapped));
+        EXPECT_EQ(expected[8], ninth);
+    }
+
+    {
+        ByteStream wrapped;
+        wrapped.wrap_from(reinterpret_cast<const char*>(bytes.data()),
+                          static_cast<int32_t>(bytes.size()));
+        Int64SprintzDecoder decoder;
+        ASSERT_EQ(E_OK, decoder.skip_exact_int64(9, wrapped));
+        EXPECT_EQ(0u, wrapped.remaining_size());
+        EXPECT_FALSE(decoder.has_remaining(wrapped));
+    }
+}
+
+TEST_F(SprintzCodecTest, WrappedSkipValidatesHeaderVarIntAndPredictMethod) {
+    // 1. Over-limit bit width falls back to decode_block() -> E_DECODE_ERR.
+    {
+        std::vector<uint8_t> bad_width(16, 0);
+        bad_width[0] = 33;  // > 32 for INT32
+        ByteStream ref_in;
+        ByteStream fast_in;
+        ref_in.wrap_from(reinterpret_cast<const char*>(bad_width.data()),
+                         static_cast<int32_t>(bad_width.size()));
+        fast_in.wrap_from(reinterpret_cast<const char*>(bad_width.data()),
+                          static_cast<int32_t>(bad_width.size()));
+        Int32SprintzDecoder ref_decoder;
+        CountingBlockSprintzDecoder<Int32SprintzDecoder> fast_decoder;
+        int ref_skipped = -1;
+        int fast_skipped = -1;
+        EXPECT_EQ(ref_decoder.Decoder::skip_int32(9, ref_skipped, ref_in),
+                  common::E_DECODE_ERR);
+        EXPECT_EQ(fast_decoder.skip_int32(9, fast_skipped, fast_in),
+                  common::E_DECODE_ERR);
+        EXPECT_EQ(1, fast_decoder.decode_block_calls);
+    }
+
+    // 2. Malformed INT32 VarInt (>5 continuation bytes) falls back cleanly.
+    {
+        std::vector<uint8_t> bad_varint = {
+            0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+        };
+        ByteStream wrapped;
+        wrapped.wrap_from(reinterpret_cast<const char*>(bad_varint.data()),
+                          static_cast<int32_t>(bad_varint.size()));
+        CountingBlockSprintzDecoder<Int32SprintzDecoder> decoder;
+        int skipped = -1;
+        EXPECT_EQ(E_OK, decoder.skip_int32(9, skipped, wrapped));
+        EXPECT_EQ(1, decoder.decode_block_calls);
+    }
+
+    // 3. Unsupported prediction method falls back to decode_block() ->
+    // E_DECODE_ERR.
+    {
+        ByteStream stream(128, MOD_ENCODER_OBJ);
+        Int64SprintzEncoder encoder;
+        for (int i = 0; i < 18; ++i) {
+            ASSERT_EQ(E_OK, encoder.encode(static_cast<int64_t>(i), stream));
+        }
+        ASSERT_EQ(E_OK, encoder.flush(stream));
+        std::vector<uint8_t> bytes = CopyStreamBytes(stream);
+
+        ByteStream wrapped;
+        wrapped.wrap_from(reinterpret_cast<const char*>(bytes.data()),
+                          static_cast<int32_t>(bytes.size()));
+        CountingBlockSprintzDecoder<Int64SprintzDecoder> decoder;
+        decoder.set_predict_method("invalid");
+        int skipped = -1;
+        EXPECT_EQ(common::E_DECODE_ERR,
+                  decoder.skip_int64(9, skipped, wrapped));
+        EXPECT_EQ(1, decoder.decode_block_calls);
     }
 }
 

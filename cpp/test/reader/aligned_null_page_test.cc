@@ -27,6 +27,8 @@
 #include <vector>
 
 #include "common/path.h"
+#include "reader/filter/time_filter.h"
+#include "reader/filter/time_operator.h"
 #include "reader/qds_without_timegenerator.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_writer.h"
@@ -230,6 +232,101 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::Values(INT32, INT64, FLOAT, DOUBLE, STRING),
                        ::testing::Values(1u, 7u, 256u),
                        ::testing::Values(0, 1, 2)));
+
+TEST(AlignedSprintzTimeFilterTest, AlternatingNullsTimeFilteredQuery) {
+    ASSERT_EQ(libtsfile_init(), E_OK);
+    const uint32_t saved_page_rows = g_config_value_.page_writer_max_point_num_;
+    const uint32_t saved_block_mem = g_config_value_.tsblock_max_memory_;
+    g_config_value_.page_writer_max_point_num_ = 10000;
+    g_config_value_.tsblock_max_memory_ = 4096;
+    const std::string file = "aligned_sprintz_time_filter_test.tsfile";
+    const std::string device = "root.sprintz_time_filter";
+    std::remove(file.c_str());
+
+    const int kTotalRows = 80000;
+    const int kChunkRows = 10000;
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file), E_OK);
+        std::vector<MeasurementSchema*> schemas{
+            new MeasurementSchema("anchor", INT64, PLAIN, UNCOMPRESSED),
+            new MeasurementSchema("value", INT32, SPRINTZ, UNCOMPRESSED)};
+        ASSERT_EQ(writer.register_aligned_timeseries(device, schemas), E_OK);
+        auto tablet_schema =
+            std::make_shared<std::vector<MeasurementSchema>>();
+        tablet_schema->emplace_back("anchor", INT64, PLAIN, UNCOMPRESSED);
+        tablet_schema->emplace_back("value", INT32, SPRINTZ, UNCOMPRESSED);
+        for (int base = 0; base < kTotalRows; base += kChunkRows) {
+            Tablet tablet(device, tablet_schema, kChunkRows);
+            ASSERT_EQ(tablet.err_code_, E_OK);
+            for (int i = 0; i < kChunkRows; ++i) {
+                const int t = base + i;
+                ASSERT_EQ(tablet.add_timestamp(i, t), E_OK);
+                ASSERT_EQ(tablet.add_value(i, 0, static_cast<int64_t>(t)),
+                          E_OK);
+                if (t % 2 == 0) {
+                    ASSERT_EQ(tablet.add_value(i, 1, static_cast<int32_t>(
+                                                         3 * t + 7)),
+                              E_OK);
+                }
+            }
+            ASSERT_EQ(writer.write_tablet_aligned(tablet), E_OK);
+        }
+        ASSERT_EQ(writer.flush(), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+
+    {
+        TsFileReader reader;
+        ASSERT_EQ(reader.open(file), E_OK);
+        std::vector<Path> paths{Path(device + ".anchor"),
+                                Path(device + ".value")};
+        const int64_t ranges[][2] = {{79900, 79999}, {69950, 70049}};
+        for (const auto& range : ranges) {
+            const int64_t start = range[0];
+            const int64_t end = range[1];
+            SCOPED_TRACE(::testing::Message()
+                         << "range=" << start << ".." << end);
+            ResultSet* result = nullptr;
+            ASSERT_EQ(
+                reader.query(
+                    QueryExpression::create(
+                        paths, new Expression(GLOBALTIME_EXPR,
+                                              TimeFilter::between(start, end,
+                                                                  false))),
+                    result),
+                E_OK);
+            ASSERT_NE(result, nullptr);
+            int64_t expected_t = start;
+            bool more = false;
+            while (true) {
+                ASSERT_EQ(result->next(more), E_OK);
+                if (!more) break;
+                auto* record = result->get_row_record();
+                ASSERT_LE(expected_t, end);
+                EXPECT_EQ(record->get_timestamp(), expected_t);
+                EXPECT_EQ(record->get_field(1)->value_.lval_, expected_t);
+                Field* sprintz_field = record->get_field(2);
+                if (expected_t % 2 == 0) {
+                    ASSERT_EQ(sprintz_field->type_, INT32);
+                    EXPECT_EQ(sprintz_field->value_.ival_,
+                              static_cast<int32_t>(3 * expected_t + 7));
+                } else {
+                    EXPECT_EQ(sprintz_field->type_, NULL_TYPE);
+                }
+                ++expected_t;
+            }
+            EXPECT_EQ(expected_t, end + 1);
+            reader.destroy_query_data_set(result);
+        }
+        ASSERT_EQ(reader.close(), E_OK);
+    }
+
+    std::remove(file.c_str());
+    g_config_value_.page_writer_max_point_num_ = saved_page_rows;
+    g_config_value_.tsblock_max_memory_ = saved_block_mem;
+    libtsfile_destroy();
+}
 
 }  // namespace
 }  // namespace storage

@@ -124,7 +124,9 @@ class SprintzDecoder : public Decoder {
         return common::E_OK;
     }
 
-    // Advance through reconstructed blocks without issuing per-value reads.
+    // Advance through encoded blocks without unpacking or reconstructing
+    // skipped complete blocks on wrapped streams, falling back to decode_block
+    // when short, paged, special, truncated, or near a gated integer tail.
     // The thresholds mirror each subclass's has_remaining() so mixed reads
     // and skips leave the same residual state as the scalar path.
     int batch_skip(int count, int& skipped, common::ByteStream& in,
@@ -135,6 +137,11 @@ class SprintzDecoder : public Decoder {
             if (!is_block_read_) {
                 if (in.remaining_size() < min_block_bytes) {
                     break;
+                }
+                if (count - skipped >= block_size_ + 1 && in.is_wrapped() &&
+                    try_skip_block(in, gate_tail, min_block_bytes)) {
+                    skipped += block_size_ + 1;
+                    continue;
                 }
                 if (RET_FAIL(decode_block(in))) {
                     return ret;
@@ -159,6 +166,70 @@ class SprintzDecoder : public Decoder {
             }
         }
         return common::E_OK;
+    }
+
+    // Attempt to advance `in` over one complete regular block (block_size_ + 1
+    // values) without unpacking or reconstructing values. Subclasses must leave
+    // `in` and decoder state untouched when returning false.
+    virtual bool try_skip_block(common::ByteStream& in, bool gate_tail,
+                                uint64_t min_block_bytes) {
+        return false;
+    }
+
+    static bool scan_bounded_var_uint(const uint8_t* buf, uint64_t len,
+                                      uint64_t& varint_len) {
+        const uint64_t max_bytes = len < 5 ? len : 5;
+        for (uint64_t i = 0; i < max_bytes; ++i) {
+            if ((buf[i] & 0x80u) == 0) {
+                varint_len = i + 1;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool try_skip_regular_block(common::ByteStream& in, bool gate_tail,
+                                uint64_t min_block_bytes,
+                                uint32_t max_bit_width,
+                                uint64_t fixed_first_bytes, bool varint_first,
+                                const std::string& predict_scheme) const {
+        if (predict_scheme != "fire" && predict_scheme != "delta") {
+            return false;
+        }
+        const char* wrapped = in.get_wrapped_buf();
+        const uint64_t rem = in.remaining_size();
+        if (wrapped == nullptr || rem == 0) {
+            return false;
+        }
+        const uint8_t* ptr =
+            reinterpret_cast<const uint8_t*>(wrapped) + in.read_pos();
+        const uint8_t header = ptr[0];
+        if ((header & 0x80u) != 0) {
+            return false;
+        }
+        const uint32_t bit_width = static_cast<uint32_t>(header);
+        if (bit_width > max_bit_width) {
+            return false;
+        }
+        uint64_t first_bytes = fixed_first_bytes;
+        if (varint_first) {
+            if (rem <= 1 ||
+                !scan_bounded_var_uint(ptr + 1, rem - 1, first_bytes)) {
+                return false;
+            }
+        }
+        const uint64_t block_bytes = 1 + first_bytes + bit_width;
+        if (rem < block_bytes) {
+            return false;
+        }
+        // INT32/INT64 gate a full block's last value on remaining_size() >=
+        // min_block_bytes; decode the block instead if skipping it would cross
+        // below that gate.
+        if (gate_tail && (rem - block_bytes) < min_block_bytes) {
+            return false;
+        }
+        in.wrapped_buf_advance_read_pos(block_bytes);
+        return true;
     }
 
    protected:
