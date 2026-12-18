@@ -509,6 +509,17 @@ bool AlignedChunkReader::cur_page_fully_satisfies_filter(Filter* filter) {
             filter->contain_start_end_time(stat->start_time_, stat->end_time_));
 }
 
+void AlignedChunkReader::finish_chunk() {
+    time_chunk_visit_offset_ =
+        time_chunk_header_.serialized_size_ + time_chunk_header_.data_size_;
+    value_chunk_visit_offset_ =
+        value_chunk_header_.serialized_size_ + value_chunk_header_.data_size_;
+    for (auto* col : value_columns_) {
+        col->chunk_visit_offset =
+            col->chunk_header.serialized_size_ + col->chunk_header.data_size_;
+    }
+}
+
 int AlignedChunkReader::skip_cur_page() {
     int ret = E_OK;
     // visit a page tv data
@@ -1178,6 +1189,10 @@ int AlignedChunkReader::get_next_page(TsBlock* ret_tsblock,
                            value_chunk_meta_, value_in_stream_,
                            cur_value_page_header_, value_chunk_visit_offset_,
                            value_chunk_header_))) {
+            } else if (cur_time_page_after_filter(filter)) {
+                // Later pages start even later; do not read their headers.
+                finish_chunk();
+                ret = E_NO_MORE_DATA;
             } else if (!cur_page_may_satisfy_filter(filter)) {
                 if (RET_FAIL(skip_cur_page())) {
                 }
@@ -1558,6 +1573,11 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         }
         if (cur_time_page_header_.compressed_size_ == 0 &&
             cur_time_page_header_.uncompressed_size_ == 0) {
+            break;
+        }
+        // Pages are time-ordered: once one starts past the filter, the rest
+        // would all be skipped, so stop reading their headers.
+        if (cur_time_page_after_filter(filter)) {
             break;
         }
 
@@ -2096,7 +2116,18 @@ int AlignedChunkReader::decode_all_planned_pages() {
     build_filter_column_mask();
 
 #ifdef ENABLE_THREADS
-    if (decode_pool_ != nullptr && value_columns_.size() > 1) {
+    // Pre-decoding the whole plan only pays off when the caller consumes it.
+    // A limited read that needs fewer rows than the plan holds decodes lazily.
+    bool plan_exceeds_limit = false;
+    if (row_limit_hint_ >= 0) {
+        int64_t planned_rows = 0;
+        for (const auto& page : chunk_pages_) {
+            planned_rows += page.row_end - page.row_begin;
+        }
+        plan_exceeds_limit = planned_rows > row_limit_hint_;
+    }
+    if (decode_pool_ != nullptr && value_columns_.size() > 1 &&
+        !plan_exceeds_limit) {
         page_plan_lazy_ = false;
         // Lazily grow the per-task time decoder/compressor pool. Both
         // factories can return nullptr on OOM/unsupported config; without
@@ -2588,6 +2619,12 @@ int AlignedChunkReader::get_next_page_multi_serial(TsBlock* ret_tsblock,
             if (RET_FAIL(get_cur_page_header(
                     time_chunk_meta_, time_in_stream_, cur_time_page_header_,
                     time_chunk_visit_offset_, time_chunk_header_))) {
+                break;
+            }
+            if (cur_time_page_after_filter(filter)) {
+                // Later pages start even later; do not read their headers.
+                finish_chunk();
+                ret = E_NO_MORE_DATA;
                 break;
             }
             for (size_t c = 0; c < value_columns_.size() && IS_SUCC(ret); c++) {

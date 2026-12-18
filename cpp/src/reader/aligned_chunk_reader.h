@@ -212,6 +212,13 @@ class AlignedChunkReader : public IChunkReader {
     void set_decode_pool(common::ThreadPool* pool) { decode_pool_ = pool; }
 #endif
 
+    // Upper bound on the rows the caller will still consume, or -1 when
+    // unknown. A page plan holding more rows than this is decoded lazily, page
+    // by page, instead of pre-decoding every planned page in parallel: with a
+    // small limit the pre-decode would decode (and discard) the rest of the
+    // chunk. Survives reset(); the owner refreshes it before each read.
+    void set_row_limit_hint(int64_t rows) { row_limit_hint_ = rows; }
+
    private:
     bool should_skip_page_by_time(int64_t min_time_hint);
     bool should_skip_page_by_offset(int& row_offset);
@@ -238,6 +245,15 @@ class AlignedChunkReader : public IChunkReader {
                                   int want_size = 0, bool may_shrink = true);
     bool cur_page_may_satisfy_filter(Filter* filter);
     bool cur_page_fully_satisfies_filter(Filter* filter);
+    // True when the current time page starts after every timestamp the filter
+    // accepts, so this page and all later ones of the chunk can be skipped.
+    bool cur_time_page_after_filter(Filter* filter) const {
+        const Statistic* stat = cur_time_page_header_.statistic_;
+        return filter != nullptr && stat != nullptr &&
+               filter->excludes_times_from(stat->start_time_);
+    }
+    // Mark the time and value chunks as fully read.
+    void finish_chunk();
     int skip_cur_page();
     int decode_cur_time_page_data();
     int decode_cur_value_page_data();
@@ -402,6 +418,8 @@ class AlignedChunkReader : public IChunkReader {
     size_t bulk_page_count_ = 0;
     size_t field_mask_evaluations_ = 0;
 #endif
+
+    int64_t row_limit_hint_ = -1;
 
 #ifdef ENABLE_THREADS
     common::ThreadPool* decode_pool_ = nullptr;  // borrowed, not owned

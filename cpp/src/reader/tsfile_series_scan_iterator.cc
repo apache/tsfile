@@ -405,6 +405,10 @@ int TsFileSeriesScanIterator::get_next(TsBlock*& ret_tsblock, bool alloc,
             if (ret_tsblock->get_max_row_count() == 0) {
                 return common::E_INVALID_ARG;
             }
+            if (is_multi_value_) {
+                static_cast<AlignedChunkReader*>(chunk_reader_)
+                    ->set_row_limit_hint(row_limit_hint_);
+            }
             ret = chunk_reader_->get_next_page(ret_tsblock, filter, *data_pa_,
                                                min_time_hint, row_offset_,
                                                row_limit_);
