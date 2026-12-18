@@ -125,6 +125,7 @@ def to_dataframe(
             time_column = None
             column_name_to_query = []
             no_field_query = True
+            no_field_projection = None
             if is_tree_model:
                 if _column_names is None:
                     print("columns name is None, return all columns")
@@ -166,9 +167,23 @@ def to_dataframe(
                         ):
                             no_field_query = False
                     if no_field_query:
-                        if time_column is not None:
+                        # A query without any FIELD column returns no rows, so
+                        # every column is read and the request is applied
+                        # afterwards as a projection. The time column is only
+                        # read explicitly when the caller asked for it;
+                        # otherwise it would duplicate the implicit one.
+                        if time_column is not None and time_column in _column_names:
                             column_name_to_query.append(time_column)
                         column_name_to_query.extend(column_names_in_file)
+                        # Name of the implicit time column once the frame is
+                        # renamed below. The projection is the same for every
+                        # frame, so compute it once.
+                        implicit_time_name = (
+                            TIME_COLUMN
+                            if time_column is None or time_column in _column_names
+                            else time_column
+                        )
+                        no_field_projection = [implicit_time_name] + _column_names
                     else:
                         column_name_to_query = _column_names
                 else:
@@ -205,9 +220,8 @@ def to_dataframe(
                             dataframe = dataframe.rename(
                                 columns={dataframe.columns[0]: time_column}
                             )
-                    if no_field_query and _column_names is not None:
-                        _column_names.insert(0, TIME_COLUMN)
-                        dataframe = dataframe[_column_names]
+                    if no_field_projection is not None:
+                        dataframe = dataframe[no_field_projection]
                     yield dataframe
                     if (
                         (not is_iterator)
