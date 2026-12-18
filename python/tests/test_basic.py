@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 #
+from datetime import date, datetime
+
 import numpy as np
 import pytest
 from tsfile import Field, RowRecord
@@ -181,6 +183,23 @@ def test_field():
 
     with pytest.raises(OverflowError):
         field_int64.get_int_value()
+
+
+@pytest.mark.parametrize(
+    "value, expected, text",
+    [
+        (date(2025, 1, 1), date(2025, 1, 1), "2025-01-01"),
+        (datetime(2025, 1, 1, 12), datetime(2025, 1, 1, 12), "2025-01-01 12:00:00"),
+        (20250101, date(2025, 1, 1), "2025-01-01"),
+        (None, None, None),
+    ],
+)
+def test_date_field_accessors(value, expected, text):
+    field = Field("d", value, TSDataType.DATE)
+
+    assert field.get_object_value(TSDataType.DATE) == expected
+    assert field.get_date_value() == expected
+    assert field.get_string_value() == text
 
 
 def test_schema():

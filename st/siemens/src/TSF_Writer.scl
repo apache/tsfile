@@ -1,0 +1,781 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: the writer functions (as the Codesys TSF_Writer.st). One "TSF_Writer" per
+   series, used with the same memory block on every call. Timestamps are milliseconds since
+   1970 UTC as "TSF_Int64" (TSF_NowMs, TSF_DtlToMs; on an S7-1500 also TSF_FromLInt).
+   Results: 16#0000 OK; 16#81xx init refusals, 16#82xx append rejections, 16#8301 nothing
+   recorded, 16#8302 not recording, 16#8401 not prepared, 16#8402 not locked,
+   16#810C init refused while locked, 16#8501 buffer too small, 16#8502 copy failed,
+   16#8F01 block changed, 16#8F02 not initialised. TIA external sources cannot declare global
+   constants, so the numbers are written out here; the list is in st/README.md.
+   Needs all other sources in src/ (not src/s7-1500/). *)
+
+(* Length of the block in bytes. *)
+FUNCTION "TSF_BlockLength" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+
+BEGIN
+	#TSF_BlockLength := UPPER_BOUND(ARR := #Block, DIM := 1) - LOWER_BOUND(ARR := #Block, DIM := 1) + 1;
+END_FUNCTION
+
+(* Records an error in the status and returns it. *)
+FUNCTION "TSF_Fail" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Code : Word;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+   END_VAR
+
+BEGIN
+	#Writer.Error := TRUE;
+	#Writer.ErrorID := #Code;
+	#TSF_Fail := #Code;
+END_FUNCTION
+
+(* Checks done by every function but TSF_Init. *)
+FUNCTION "TSF_Common" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+
+BEGIN
+	IF #Writer.State = 0 THEN
+	    #TSF_Common := "TSF_Fail"(Code := 16#8F02, Writer := #Writer);   // not initialised
+	ELSIF "TSF_BlockLength"(Block := #Block) <> #Writer.BlockLength THEN
+	    #TSF_Common := "TSF_Fail"(Code := 16#8F01, Writer := #Writer);   // block changed
+	ELSE
+	    #TSF_Common := 16#0000;
+	END_IF;
+END_FUNCTION
+
+FUNCTION "TSF_SetState" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      State : USInt;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+   END_VAR
+
+BEGIN
+	#Writer.State := #State;
+	#Writer.Busy := #State = 2 OR #State = 3;   // prepared or locked
+END_FUNCTION
+
+(* End of the used part of the value area. *)
+FUNCTION "TSF_ValueUsed" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+   END_VAR
+
+BEGIN
+	CASE #Writer.DataType OF
+	    0:
+	        #TSF_ValueUsed := "TSF_RUsed"(Stream := #Writer.BoolStream);
+	    1, 2:
+	        #TSF_ValueUsed := "TSF_T2Used"(Stream := #Writer.IntStream);
+	    ELSE
+	        #TSF_ValueUsed := "TSF_GUsed"(Stream := #Writer.FloatStream);
+	END_CASE;
+END_FUNCTION
+
+(* FillLevel and SampleCount after a change. *)
+FUNCTION "TSF_UpdateStatus" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+   END_VAR
+   VAR_TEMP
+      Used : DInt;
+      DataSpace : DInt;
+   END_VAR
+
+BEGIN
+	// inline TSF_T2Used and TSF_ValueUsed (an FC call costs several microseconds on an S7-1200)
+	#Used := #Writer.TimeStream.Write - #Writer.HeaderEnd;
+	IF #Writer.TimeStream.Open THEN
+	    #Used := #Used + #Writer.TimeStream.HeaderLen + #Writer.TimeStream.Pending * #Writer.TimeStream.RawLen;
+	END_IF;
+	CASE #Writer.DataType OF
+	    0:
+	        #Used := #Used + #Writer.BoolStream.Write - #Writer.ValueStart;
+	    1, 2:
+	        #Used := #Used + #Writer.IntStream.Write - #Writer.ValueStart;
+	        IF #Writer.IntStream.Open THEN
+	            #Used := #Used + #Writer.IntStream.HeaderLen + #Writer.IntStream.Pending * #Writer.IntStream.RawLen;
+	        END_IF;
+	    ELSE
+	        #Used := #Used + (#Writer.FloatStream.BitPos + 7) / 8 - #Writer.ValueStart;
+	END_CASE;
+	#DataSpace := #Writer.TailStart - #Writer.HeaderEnd;
+	IF #DataSpace > 0 THEN
+	    // Used * 100 stays below 2^31: the data space is at most 2097142 bytes
+	    #Writer.FillLevel := DINT_TO_USINT(#Used * 100 / #DataSpace);
+	ELSE
+	    #Writer.FillLevel := 0;
+	END_IF;
+	#Writer.SampleCount := #Writer.Stats.Count;
+END_FUNCTION
+
+(* Empties the streams and statistics (after init and after a release). *)
+FUNCTION "TSF_ResetData" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      I : Int;
+   END_VAR
+
+BEGIN
+	"TSF_T2Reset"(Stream := #Writer.TimeStream);
+	CASE #Writer.DataType OF
+	    0:
+	        "TSF_RReset"(Block := #Block, Stream := #Writer.BoolStream);
+	    1, 2:
+	        "TSF_T2Reset"(Stream := #Writer.IntStream);
+	    ELSE
+	        "TSF_GReset"(Stream := #Writer.FloatStream);
+	END_CASE;
+	"TSF_StatsReset"(Stats := #Writer.Stats);
+	FOR #I := 1 TO 3 DO
+	    #Writer.SegStart[#I] := 0;
+	    #Writer.SegLength[#I] := 0;
+	END_FOR;
+	#Writer.MsgLength := 0;
+	#Writer.Full := FALSE;
+	#Writer.LastTimestamp.Hi := 0;
+	#Writer.LastTimestamp.Lo := 0;
+	"TSF_UpdateStatus"(Writer := #Writer);
+END_FUNCTION
+
+(* Sets every field to its initial value: the uninitialised writer (Codesys: Writer := Empty;
+   temporary variables of a function have no reliable start value on S7). *)
+FUNCTION "TSF_ClearWriter" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+   END_VAR
+   VAR_TEMP
+      I : Int;
+   END_VAR
+
+BEGIN
+	#Writer.State := 0;
+	#Writer.Busy := FALSE;
+	#Writer.Done := FALSE;
+	#Writer.Error := FALSE;
+	#Writer.ErrorID := 16#0000;
+	#Writer.FillLevel := 0;
+	#Writer.Full := FALSE;
+	#Writer.RejectedCount := 0;
+	#Writer.SampleCount := 0;
+	FOR #I := 1 TO 3 DO
+	    #Writer.SegStart[#I] := 0;
+	    #Writer.SegLength[#I] := 0;
+	END_FOR;
+	#Writer.MsgLength := 0;
+	#Writer.BlockLength := 0;
+	#Writer.DataType := 0;
+	#Writer.HeaderEnd := 0;
+	#Writer.ValueStart := 0;
+	#Writer.TailStart := 0;
+	#Writer.ChunkHeaderOffset := 0;
+	#Writer.DevicePos := 0;
+	#Writer.DeviceLen := 0;
+	#Writer.MeasurementPos := 0;
+	#Writer.MeasurementLen := 0;
+	#Writer.LastTimestamp.Hi := 0;
+	#Writer.LastTimestamp.Lo := 0;
+	"TSF_T2Init"(Start := 0, LimitPos := 0, BlockSize := 0, IsInt32 := FALSE, Stream := #Writer.TimeStream);
+	"TSF_T2Init"(Start := 0, LimitPos := 0, BlockSize := 0, IsInt32 := FALSE, Stream := #Writer.IntStream);
+	#Writer.FloatStream.Start := 0;
+	#Writer.FloatStream.LimitBits := 0;
+	#Writer.FloatStream.IsDouble := FALSE;
+	"TSF_GReset"(Stream := #Writer.FloatStream);
+	#Writer.BoolStream.Start := 0;
+	#Writer.BoolStream.LimitPos := 0;
+	#Writer.BoolStream.Write := 0;
+	#Writer.BoolStream.RunStart := -1;
+	#Writer.BoolStream.Groups := 0;
+	#Writer.BoolStream.BitsInGroup := 0;
+	"TSF_StatsReset"(Stats := #Writer.Stats);
+END_FUNCTION
+
+(* Checks the definition and the block, writes the header and prepares the areas. Allowed in
+   any state but locked, and starts over; a locked writer is refused with 16#810C and nothing
+   changes (release or unlock it first). Check order: locked, data type, time block size,
+   time-area share, maximum message size, device path, measurement, block too large, block too
+   small. *)
+FUNCTION "TSF_Init" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Definition : "TSF_Definition";
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+      BlockSize : USInt;
+      Share : USInt;
+      Size : DInt;
+      DeviceIdSize : DInt;
+      TailReserve : DInt;
+      HeaderSize : DInt;
+      DataSpace : DInt;
+      TimeArea : DInt;
+      ValueArea : DInt;
+      HeaderEnd : DInt;
+   END_VAR
+
+BEGIN
+	IF #Writer.State = 3 THEN
+	    #TSF_Init := 16#810C;   // locked: release or unlock first
+	    RETURN;
+	END_IF;
+	"TSF_ClearWriter"(Writer := #Writer);
+	#Code := 16#0000;
+	#Size := 0;
+	#TimeArea := 0;
+	#ValueArea := 0;
+	IF #Definition.DataType > 4 THEN
+	    #Code := 16#8105;   // bad data type
+	ELSIF #Definition.TimeBlockSize > 128 THEN
+	    #Code := 16#8106;   // bad time block size
+	ELSIF #Definition.TimeAreaShare > 99 THEN
+	    #Code := 16#8107;   // bad time-area share
+	ELSIF #Definition.MaxMessageSize < 0 THEN
+	    #Code := 16#8108;   // bad maximum message size
+	ELSE
+	    #Code := "TSF_CheckDevicePath"(Path := #Definition.DevicePath);
+	    IF #Code = 16#0000 THEN
+	        #Code := "TSF_CheckMeasurement"(Text := #Definition.Measurement);
+	    END_IF;
+	END_IF;
+	IF #Code = 16#0000 THEN
+	    #Size := "TSF_BlockLength"(Block := #Block);
+	    IF #Definition.MaxMessageSize > 0 AND #Definition.MaxMessageSize < #Size THEN
+	        #Size := #Definition.MaxMessageSize;
+	    END_IF;
+	    #DeviceIdSize := INT_TO_DINT(LEN(#Definition.DevicePath)) + 2;
+	    // header = 26 + device id + measurement (fields 1-11)
+	    #HeaderSize := 6 + 1 + 1 + #DeviceIdSize + 1 + 1 + INT_TO_DINT(LEN(#Definition.Measurement)) + 3 + 3 + 9;
+	    #TailReserve := "TSF_TailSize"(MeasurementChars := INT_TO_DINT(LEN(#Definition.Measurement)),
+	                                   TableNameChars := INT_TO_DINT("TSF_TableNameLen"(Path := #Definition.DevicePath)),
+	                                   DeviceIdSize := #DeviceIdSize,
+	                                   StatsSize := 4 + 16 + "TSF_StatsValueBytes"(DataType := #Definition.DataType));
+	    #DataSpace := #Size - #HeaderSize - #TailReserve;
+	    IF #Definition.TimeAreaShare = 0 THEN
+	        #Share := "TSF_DefaultShare"(DataType := #Definition.DataType);
+	    ELSE
+	        #Share := #Definition.TimeAreaShare;
+	    END_IF;
+	    IF #DataSpace > 2097142 THEN
+	        #Code := 16#8102;   // block too large
+	    ELSE
+	        // DataSpace * Share stays below 2^31
+	        #TimeArea := #DataSpace * USINT_TO_DINT(#Share) / 100;
+	        #ValueArea := #DataSpace - #TimeArea;
+	        IF #DataSpace <= 0 OR #TimeArea < 24 OR #ValueArea < "TSF_MinValueArea"(DataType := #Definition.DataType) THEN
+	            #Code := 16#8101;   // block too small
+	        END_IF;
+	    END_IF;
+	END_IF;
+	IF #Code <> 16#0000 THEN
+	    #TSF_Init := "TSF_Fail"(Code := #Code, Writer := #Writer);
+	    RETURN;
+	END_IF;
+
+	IF #Definition.TimeBlockSize = 0 THEN
+	    // automatic, from the usable size (block length or MaxMessageSize)
+	    IF #Size >= 8192 THEN
+	        #BlockSize := 128;
+	    ELSIF #Size >= 3072 THEN
+	        #BlockSize := 64;
+	    ELSE
+	        #BlockSize := 32;
+	    END_IF;
+	ELSE
+	    #BlockSize := #Definition.TimeBlockSize;
+	END_IF;
+	#Writer.BlockLength := "TSF_BlockLength"(Block := #Block);
+	#Writer.DataType := #Definition.DataType;
+	#HeaderEnd := "TSF_WriteHeader"(Definition := #Definition, Block := #Block, Writer := #Writer);
+	#Writer.HeaderEnd := #HeaderEnd;
+	#Writer.ValueStart := #HeaderEnd + #TimeArea;
+	#Writer.TailStart := #Writer.ValueStart + #ValueArea;
+	"TSF_T2Init"(Start := #HeaderEnd, LimitPos := #Writer.ValueStart, BlockSize := #BlockSize, IsInt32 := FALSE,
+	             Stream := #Writer.TimeStream);
+	CASE #Writer.DataType OF
+	    0:
+	        "TSF_RInit"(Start := #Writer.ValueStart, LimitPos := #Writer.TailStart, Block := #Block,
+	                    Stream := #Writer.BoolStream);
+	    1:
+	        "TSF_T2Init"(Start := #Writer.ValueStart, LimitPos := #Writer.TailStart, BlockSize := #BlockSize,
+	                     IsInt32 := TRUE, Stream := #Writer.IntStream);
+	    2:
+	        "TSF_T2Init"(Start := #Writer.ValueStart, LimitPos := #Writer.TailStart, BlockSize := #BlockSize,
+	                     IsInt32 := FALSE, Stream := #Writer.IntStream);
+	    3:
+	        "TSF_GInit"(Start := #Writer.ValueStart, LimitPos := #Writer.TailStart, IsDouble := FALSE,
+	                    Stream := #Writer.FloatStream);
+	    ELSE
+	        "TSF_GInit"(Start := #Writer.ValueStart, LimitPos := #Writer.TailStart, IsDouble := TRUE,
+	                    Stream := #Writer.FloatStream);
+	END_CASE;
+	"TSF_ResetData"(Writer := #Writer, Block := #Block);
+	"TSF_SetState"(State := 1, Writer := #Writer);   // recording
+	#TSF_Init := 16#0000;
+END_FUNCTION
+
+(* Rejection checks of an append (order BUSY, TYPE, TIME_ORDER, FULL, as the Java model).
+   ValueType = the append function's data type, ValueFits = the value stream has room. *)
+FUNCTION "TSF_CheckAppend" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Timestamp : "TSF_Int64";
+      ValueType : USInt;
+      ValueFits : Bool;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+      TimeFits : Bool;
+      Ordered : Bool;
+   END_VAR
+
+BEGIN
+	// TSF_Common, TSF_I64Less and TSF_T2Fits inline (an FC call costs several microseconds on an S7-1200)
+	IF #Writer.State = 0
+	    OR UPPER_BOUND(ARR := #Block, DIM := 1) - LOWER_BOUND(ARR := #Block, DIM := 1) + 1 <> #Writer.BlockLength THEN
+	    #TSF_CheckAppend := "TSF_Common"(Writer := #Writer, Block := #Block);   // not initialised or block changed
+	    RETURN;
+	END_IF;
+	IF #Writer.TimeStream.Open THEN
+	    #TimeFits := #Writer.TimeStream.Write + #Writer.TimeStream.HeaderLen
+	        + (#Writer.TimeStream.Pending + 1) * #Writer.TimeStream.RawLen <= #Writer.TimeStream.LimitPos;
+	ELSE
+	    #TimeFits := #Writer.TimeStream.Write + #Writer.TimeStream.HeaderLen <= #Writer.TimeStream.LimitPos;
+	END_IF;
+	// time order: LastTimestamp < Timestamp, signed 64-bit
+	IF #Writer.LastTimestamp.Hi <> #Timestamp.Hi THEN
+	    #Ordered := DWORD_TO_DINT(#Writer.LastTimestamp.Hi) < DWORD_TO_DINT(#Timestamp.Hi);
+	ELSE
+	    #Ordered := DWORD_TO_UDINT(#Writer.LastTimestamp.Lo) < DWORD_TO_UDINT(#Timestamp.Lo);
+	END_IF;
+	#Code := 16#0000;
+	IF #Writer.State <> 1 THEN
+	    #Code := 16#8201;   // rejected: busy
+	ELSIF #ValueType <> #Writer.DataType THEN
+	    #Code := 16#8204;   // rejected: wrong type
+	ELSIF #Writer.Stats.Count > 0 AND NOT #Ordered THEN
+	    #Code := 16#8203;   // rejected: time order
+	ELSIF NOT #TimeFits OR NOT #ValueFits THEN
+	    #Writer.Full := TRUE;
+	    #Code := 16#8202;   // rejected: full
+	END_IF;
+	IF #Code <> 16#0000 THEN
+	    #Writer.RejectedCount := #Writer.RejectedCount + 1;
+	END_IF;
+	#TSF_CheckAppend := #Code;
+END_FUNCTION
+
+(* Records one sample of a BOOLEAN series. *)
+FUNCTION "TSF_AppendBool" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Timestamp : "TSF_Int64";
+      Value : Bool;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+   END_VAR
+
+BEGIN
+	#Code := "TSF_CheckAppend"(Timestamp := #Timestamp, ValueType := 0,
+	                           ValueFits := "TSF_RFits"(Stream := #Writer.BoolStream),
+	                           Writer := #Writer, Block := #Block);
+	IF #Code = 16#0000 THEN
+	    "TSF_T2Append"(Value := #Timestamp, Block := #Block, Stream := #Writer.TimeStream);
+	    "TSF_RAppend"(Value := #Value, Block := #Block, Stream := #Writer.BoolStream);
+	    "TSF_StatsBool"(Stamp := #Timestamp, Value := #Value, Stats := #Writer.Stats);
+	    #Writer.LastTimestamp := #Timestamp;
+	    "TSF_UpdateStatus"(Writer := #Writer);
+	END_IF;
+	#TSF_AppendBool := #Code;
+END_FUNCTION
+
+(* Records one sample of an INT32 series. *)
+FUNCTION "TSF_AppendDInt" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Timestamp : "TSF_Int64";
+      Value : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+      Wide : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	#Code := "TSF_CheckAppend"(Timestamp := #Timestamp, ValueType := 1,
+	                           ValueFits := "TSF_T2Fits"(Stream := #Writer.IntStream),
+	                           Writer := #Writer, Block := #Block);
+	IF #Code = 16#0000 THEN
+	    #Wide := "TSF_I64FromDInt"(Value := #Value);
+	    "TSF_T2Append"(Value := #Timestamp, Block := #Block, Stream := #Writer.TimeStream);
+	    "TSF_T2Append"(Value := #Wide, Block := #Block, Stream := #Writer.IntStream);
+	    "TSF_StatsLong"(Stamp := #Timestamp, Value := #Wide, IsInt64 := FALSE, Stats := #Writer.Stats);
+	    #Writer.LastTimestamp := #Timestamp;
+	    "TSF_UpdateStatus"(Writer := #Writer);
+	END_IF;
+	#TSF_AppendDInt := #Code;
+END_FUNCTION
+
+(* Records one sample of an INT64 series (Codesys: TSF_AppendLInt). *)
+FUNCTION "TSF_AppendInt64" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Timestamp : "TSF_Int64";
+      Value : "TSF_Int64";
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+   END_VAR
+
+BEGIN
+	#Code := "TSF_CheckAppend"(Timestamp := #Timestamp, ValueType := 2,
+	                           ValueFits := "TSF_T2Fits"(Stream := #Writer.IntStream),
+	                           Writer := #Writer, Block := #Block);
+	IF #Code = 16#0000 THEN
+	    "TSF_T2Append"(Value := #Timestamp, Block := #Block, Stream := #Writer.TimeStream);
+	    "TSF_T2Append"(Value := #Value, Block := #Block, Stream := #Writer.IntStream);
+	    "TSF_StatsLong"(Stamp := #Timestamp, Value := #Value, IsInt64 := TRUE, Stats := #Writer.Stats);
+	    #Writer.LastTimestamp := #Timestamp;
+	    "TSF_UpdateStatus"(Writer := #Writer);
+	END_IF;
+	#TSF_AppendInt64 := #Code;
+END_FUNCTION
+
+(* Records one sample of a FLOAT series. *)
+FUNCTION "TSF_AppendReal" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Timestamp : "TSF_Int64";
+      Value : Real;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Bits : "TSF_Int64";
+      Code : Word;
+   END_VAR
+
+BEGIN
+	#Bits.Hi := 0;
+	#Bits.Lo := "TSF_RealToBits"(Value := #Value);
+	#Code := "TSF_CheckAppend"(Timestamp := #Timestamp, ValueType := 3,
+	                           ValueFits := "TSF_GFits"(Bits := #Bits, Stream := #Writer.FloatStream),
+	                           Writer := #Writer, Block := #Block);
+	IF #Code = 16#0000 THEN
+	    "TSF_T2Append"(Value := #Timestamp, Block := #Block, Stream := #Writer.TimeStream);
+	    "TSF_GAppend"(Bits := #Bits, Block := #Block, Stream := #Writer.FloatStream);
+	    "TSF_StatsFloat"(Stamp := #Timestamp, Value := #Value, Bits := #Bits.Lo, Stats := #Writer.Stats);
+	    #Writer.LastTimestamp := #Timestamp;
+	    "TSF_UpdateStatus"(Writer := #Writer);
+	END_IF;
+	#TSF_AppendReal := #Code;
+END_FUNCTION
+
+(* Records one sample of a DOUBLE series. *)
+FUNCTION "TSF_AppendLReal" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Timestamp : "TSF_Int64";
+      Value : LReal;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Bits : "TSF_Int64";
+      Code : Word;
+   END_VAR
+
+BEGIN
+	#Bits := "TSF_LRealToBits"(Value := #Value);
+	#Code := "TSF_CheckAppend"(Timestamp := #Timestamp, ValueType := 4,
+	                           ValueFits := "TSF_GFits"(Bits := #Bits, Stream := #Writer.FloatStream),
+	                           Writer := #Writer, Block := #Block);
+	IF #Code = 16#0000 THEN
+	    "TSF_T2Append"(Value := #Timestamp, Block := #Block, Stream := #Writer.TimeStream);
+	    "TSF_GAppend"(Bits := #Bits, Block := #Block, Stream := #Writer.FloatStream);
+	    "TSF_StatsDouble"(Stamp := #Timestamp, Value := #Value, Bits := #Bits, Stats := #Writer.Stats);
+	    #Writer.LastTimestamp := #Timestamp;
+	    "TSF_UpdateStatus"(Writer := #Writer);
+	END_IF;
+	#TSF_AppendLReal := #Code;
+END_FUNCTION
+
+(* Closes the streams, writes the head again with the sizes, writes the tail and describes the
+   message as three segments of the block; no recorded data moves. *)
+FUNCTION "TSF_Prepare" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+      TimeEnd : DInt;
+      ValueEnd : DInt;
+      TimeLength : DInt;
+      ValueLength : DInt;
+      MetaOffset : DInt;
+      TailEnd : DInt;
+      Start : DInt;
+   END_VAR
+
+BEGIN
+	#Code := "TSF_Common"(Writer := #Writer, Block := #Block);
+	IF #Code <> 16#0000 THEN
+	    #TSF_Prepare := #Code;
+	    RETURN;
+	END_IF;
+	IF #Writer.State <> 1 THEN
+	    #TSF_Prepare := 16#8302;   // not recording
+	    RETURN;
+	END_IF;
+	IF #Writer.Stats.Count = 0 THEN
+	    #TSF_Prepare := 16#8301;   // nothing recorded
+	    RETURN;
+	END_IF;
+	#TimeEnd := "TSF_T2Finish"(Block := #Block, Stream := #Writer.TimeStream);
+	CASE #Writer.DataType OF
+	    0:
+	        #ValueEnd := "TSF_RFinish"(Block := #Block, Stream := #Writer.BoolStream);
+	    1, 2:
+	        #ValueEnd := "TSF_T2Finish"(Block := #Block, Stream := #Writer.IntStream);
+	    ELSE
+	        #ValueEnd := "TSF_GFinish"(Block := #Block, Stream := #Writer.FloatStream);
+	END_CASE;
+	#TimeLength := #TimeEnd - #Writer.HeaderEnd;
+	#ValueLength := #ValueEnd - #Writer.ValueStart;
+	#Start := "TSF_WriteHead"(TimeLength := #TimeLength, ValueLength := #ValueLength, Block := #Block, Writer := #Writer);
+	#MetaOffset := #TimeEnd - #Start + #ValueLength;
+	#TailEnd := "TSF_WriteTail"(MetaOffset := #MetaOffset, Block := #Block, Writer := #Writer);
+	#Writer.SegStart[1] := #Start;
+	#Writer.SegLength[1] := #TimeEnd - #Start;
+	#Writer.SegStart[2] := #Writer.ValueStart;
+	#Writer.SegLength[2] := #ValueLength;
+	#Writer.SegStart[3] := #Writer.TailStart;
+	#Writer.SegLength[3] := #TailEnd - #Writer.TailStart;
+	#Writer.MsgLength := #TimeEnd - #Start + #ValueLength + (#TailEnd - #Writer.TailStart);
+	#Writer.Error := FALSE;
+	#Writer.ErrorID := 16#0000;
+	"TSF_SetState"(State := 2, Writer := #Writer);   // prepared
+	"TSF_UpdateStatus"(Writer := #Writer);
+	#TSF_Prepare := 16#0000;
+END_FUNCTION
+
+(* Locks the prepared message while it is copied or sent: Prepared -> Locked. *)
+FUNCTION "TSF_Lock" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+   END_VAR
+
+BEGIN
+	#Code := "TSF_Common"(Writer := #Writer, Block := #Block);
+	IF #Code <> 16#0000 THEN
+	    #TSF_Lock := #Code;
+	    RETURN;
+	END_IF;
+	IF #Writer.State <> 2 THEN
+	    #TSF_Lock := "TSF_Fail"(Code := 16#8401, Writer := #Writer);   // not prepared
+	    RETURN;
+	END_IF;
+	#Writer.Done := FALSE;
+	"TSF_SetState"(State := 3, Writer := #Writer);   // locked
+	#TSF_Lock := 16#0000;
+END_FUNCTION
+
+(* Locked -> Prepared with the same bytes, for example when the transport could not deliver
+   them; Error and ErrorID are not changed. *)
+FUNCTION "TSF_Unlock" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+   END_VAR
+
+BEGIN
+	#Code := "TSF_Common"(Writer := #Writer, Block := #Block);
+	IF #Code <> 16#0000 THEN
+	    #TSF_Unlock := #Code;
+	    RETURN;
+	END_IF;
+	IF #Writer.State <> 3 THEN
+	    #TSF_Unlock := "TSF_Fail"(Code := 16#8402, Writer := #Writer);   // not locked
+	    RETURN;
+	END_IF;
+	"TSF_SetState"(State := 2, Writer := #Writer);   // prepared
+	#TSF_Unlock := 16#0000;
+END_FUNCTION
+
+(* Releases the block after the message was delivered: Locked -> Recording, the block is
+   empty again (header kept). *)
+FUNCTION "TSF_Release" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+   END_VAR
+
+BEGIN
+	#Code := "TSF_Common"(Writer := #Writer, Block := #Block);
+	IF #Code <> 16#0000 THEN
+	    #TSF_Release := #Code;
+	    RETURN;
+	END_IF;
+	IF #Writer.State <> 3 THEN
+	    #TSF_Release := "TSF_Fail"(Code := 16#8402, Writer := #Writer);   // not locked
+	    RETURN;
+	END_IF;
+	"TSF_ResetData"(Writer := #Writer, Block := #Block);
+	#Writer.Error := FALSE;
+	#Writer.ErrorID := 16#0000;
+	#Writer.Done := TRUE;
+	"TSF_SetState"(State := 1, Writer := #Writer);   // recording
+	#TSF_Release := 16#0000;
+END_FUNCTION
+
+// Copies the prepared message (its up to three segments, in order) into Dest from its first
+// element on, for transports that need the message in one piece. Length := MsgLength.
+// Only in Prepared or Locked; the writer is not changed. Refusals return the code only
+// (Error/ErrorID are not set, except by the checks every function does: 16#8F01, 16#8F02):
+// 16#8401 no prepared message, 16#8501 Dest smaller than the message, 16#8502 a block move
+// failed (Length stays 0).
+// MOVE_BLK_VARIANT counts SRC_INDEX/DEST_INDEX from the first element, whatever the array bounds.
+FUNCTION "TSF_CopyMessage" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_OUTPUT
+      Length : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+      Block : Array[*] of Byte;
+      Dest : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Code : Word;
+      Seg : Int;
+      Pos : DInt;
+      Ret : Int;
+   END_VAR
+
+BEGIN
+	#Length := 0;
+	#Code := "TSF_Common"(Writer := #Writer, Block := #Block);
+	IF #Code <> 16#0000 THEN
+	    #TSF_CopyMessage := #Code;
+	    RETURN;
+	END_IF;
+	IF #Writer.State <> 2 AND #Writer.State <> 3 THEN
+	    #TSF_CopyMessage := 16#8401;   // not prepared
+	    RETURN;
+	END_IF;
+	IF "TSF_BlockLength"(Block := #Dest) < #Writer.MsgLength THEN
+	    #TSF_CopyMessage := 16#8501;   // buffer too small
+	    RETURN;
+	END_IF;
+	#Pos := 0;
+	FOR #Seg := 1 TO 3 DO
+	    IF #Writer.SegLength[#Seg] > 0 THEN
+	        #Ret := MOVE_BLK_VARIANT(SRC := #Block, COUNT := DINT_TO_UDINT(#Writer.SegLength[#Seg]),
+	                                 SRC_INDEX := #Writer.SegStart[#Seg], DEST_INDEX := #Pos, DEST => #Dest);
+	        IF #Ret <> 0 THEN
+	            #TSF_CopyMessage := 16#8502;   // copy failed
+	            RETURN;
+	        END_IF;
+	        #Pos := #Pos + #Writer.SegLength[#Seg];
+	    END_IF;
+	END_FOR;
+	#Length := #Writer.MsgLength;
+	#TSF_CopyMessage := 16#0000;
+END_FUNCTION

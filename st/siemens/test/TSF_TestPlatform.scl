@@ -1,0 +1,232 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* Platform gate for Siemens S7-1500 and S7-1200: checks the platform assumptions the writer relies on. Needs TSF_Int64.udt, TSF_Int64.scl,
+   TSF_FloatBits.scl and TSF_Clock.scl. Call an instance from OB1 (or a cyclic OB); it runs once.
+   Watch: Finished, Passed, FailedCheck (number of the first failing check, 0 = none),
+   NowMs (Hi/Lo of the clock in ms since 1970 UTC, compare with the CPU time). *)
+
+(* Writes 16#A1 to the first and 16#D4 to the last element of a block of any bounds and returns
+   its length: checks Array[*] as an in/out parameter. *)
+FUNCTION "TSF_TestBlockEnds" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Low : DInt;
+      High : DInt;
+   END_VAR
+
+BEGIN
+	#Low := LOWER_BOUND(ARR := #Block, DIM := 1);
+	#High := UPPER_BOUND(ARR := #Block, DIM := 1);
+	#Block[#Low] := 16#A1;
+	#Block[#High] := 16#D4;
+	#TSF_TestBlockEnds := #High - #Low + 1;
+END_FUNCTION
+
+(* TRUE if Value has the halves Hi and Lo. *)
+FUNCTION "TSF_TestIs" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : "TSF_Int64";
+      Hi : DWord;
+      Lo : DWord;
+   END_VAR
+
+BEGIN
+	#TSF_TestIs := #Value.Hi = #Hi AND #Value.Lo = #Lo;
+END_FUNCTION
+
+FUNCTION_BLOCK "TSF_TestPlatform"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_OUTPUT
+      Finished : Bool;
+      Passed : Bool;
+      FailedCheck : Int;
+      NowMs : "TSF_Int64";
+   END_VAR
+   VAR
+      Buf0 : Array[0..7] of Byte;
+      Buf1 : Array[1..8] of Byte;
+   END_VAR
+   VAR_TEMP
+      Ok : Bool;
+      R1 : Real;
+      R2 : Real;
+      L1 : LReal;
+      L2 : LReal;
+      V : "TSF_Int64";
+      X : "TSF_Int64";
+      Zero : "TSF_Int64";
+      One : "TSF_Int64";
+      MinusOne : "TSF_Int64";
+      Length : DInt;
+      Clock : DTL;
+   END_VAR
+
+BEGIN
+	IF #Finished THEN
+	    RETURN;
+	END_IF;
+	#FailedCheck := 0;
+	#Zero := "TSF_I64Make"(Hi := 0, Lo := 0);
+	#One := "TSF_I64Make"(Hi := 0, Lo := 1);
+	#MinusOne := "TSF_I64Make"(Hi := 16#FFFFFFFF, Lo := 16#FFFFFFFF);
+
+	// 1: Real bit view, both ways
+	#R1 := 1.5;
+	#Ok := "TSF_RealToBits"(Value := #R1) = 16#3FC00000
+	    AND "TSF_BitsToReal"(Bits := 16#3FC00000) = 1.5;
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 1; END_IF;
+
+	// 2: LReal bit view, both ways
+	#L1 := 1.5;
+	#Ok := "TSF_TestIs"(Value := "TSF_LRealToBits"(Value := #L1), Hi := 16#3FF80000, Lo := 0)
+	    AND "TSF_BitsToLReal"(Bits := "TSF_I64Make"(Hi := 16#3FF80000, Lo := 0)) = 1.5;
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 2; END_IF;
+
+	// 3: NaN bits survive a copy as Real (standard NaN and a NaN with payload 1)
+	#R1 := "TSF_BitsToReal"(Bits := 16#7FC00000);
+	#R2 := #R1;
+	#Ok := "TSF_RealToBits"(Value := #R2) = 16#7FC00000;
+	#R1 := "TSF_BitsToReal"(Bits := 16#7FC00001);
+	#R2 := #R1;
+	#Ok := #Ok AND "TSF_RealToBits"(Value := #R2) = 16#7FC00001;
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 3; END_IF;
+
+	// 4: NaN bits survive a copy as LReal; -0.0 keeps its sign
+	#L1 := "TSF_BitsToLReal"(Bits := "TSF_I64Make"(Hi := 16#7FF80000, Lo := 1));
+	#L2 := #L1;
+	#Ok := "TSF_TestIs"(Value := "TSF_LRealToBits"(Value := #L2), Hi := 16#7FF80000, Lo := 1);
+	#L1 := "TSF_BitsToLReal"(Bits := "TSF_I64Make"(Hi := 16#80000000, Lo := 0));
+	#L2 := #L1;
+	#Ok := #Ok AND "TSF_TestIs"(Value := "TSF_LRealToBits"(Value := #L2), Hi := 16#80000000, Lo := 0);
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 4; END_IF;
+
+	// 5: add and subtract with carry, borrow and wrap-around (UDInt wraps)
+	#Ok := "TSF_TestIs"(Value := "TSF_I64Add"(A := #MinusOne, B := #One), Hi := 0, Lo := 0)
+	    AND "TSF_TestIs"(Value := "TSF_I64Sub"(A := #Zero, B := #One), Hi := 16#FFFFFFFF, Lo := 16#FFFFFFFF)
+	    AND "TSF_TestIs"(Value := "TSF_I64Add"(A := "TSF_I64Make"(Hi := 0, Lo := 16#FFFFFFFF), B := #One),
+	                     Hi := 1, Lo := 0)
+	    AND "TSF_TestIs"(Value := "TSF_I64Sub"(A := "TSF_I64Make"(Hi := 1, Lo := 0), B := #One),
+	                     Hi := 0, Lo := 16#FFFFFFFF)
+	    AND "TSF_TestIs"(Value := "TSF_I64Sub"(A := "TSF_I64Make"(Hi := 16#80000000, Lo := 0), B := #One),
+	                     Hi := 16#7FFFFFFF, Lo := 16#FFFFFFFF);
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 5; END_IF;
+
+	// 6: signed and unsigned compare, equality
+	#X := "TSF_I64Make"(Hi := 16#80000000, Lo := 0);   // Long.MIN_VALUE
+	#V := "TSF_I64Make"(Hi := 16#7FFFFFFF, Lo := 16#FFFFFFFF);   // Long.MAX_VALUE
+	#Ok := "TSF_I64Less"(A := #MinusOne, B := #Zero)
+	    AND NOT "TSF_I64Less"(A := #Zero, B := #MinusOne)
+	    AND "TSF_I64Less"(A := #X, B := #V)
+	    AND "TSF_I64Less"(A := #Zero, B := "TSF_I64Make"(Hi := 0, Lo := 16#80000000))
+	    AND NOT "TSF_I64Less"(A := #One, B := #One)
+	    AND "TSF_I64LessU"(A := #Zero, B := #MinusOne)
+	    AND "TSF_I64LessU"(A := #V, B := #X)
+	    AND "TSF_I64Equal"(A := #V, B := #V)
+	    AND NOT "TSF_I64Equal"(A := #V, B := #X);
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 6; END_IF;
+
+	// 7: shifts by 0, 1, 31, 32, 33 and 63
+	#V := "TSF_I64Make"(Hi := 16#81234567, Lo := 16#89ABCDEF);
+	#Ok := "TSF_TestIs"(Value := "TSF_I64Shl"(Value := #V, Num := 0), Hi := 16#81234567, Lo := 16#89ABCDEF)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shl"(Value := #V, Num := 1), Hi := 16#02468ACF, Lo := 16#13579BDE)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shl"(Value := #V, Num := 31), Hi := 16#C4D5E6F7, Lo := 16#80000000)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shl"(Value := #V, Num := 32), Hi := 16#89ABCDEF, Lo := 0)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shl"(Value := #V, Num := 33), Hi := 16#13579BDE, Lo := 0)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shl"(Value := #V, Num := 63), Hi := 16#80000000, Lo := 0)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shr"(Value := #V, Num := 0), Hi := 16#81234567, Lo := 16#89ABCDEF)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shr"(Value := #V, Num := 1), Hi := 16#4091A2B3, Lo := 16#C4D5E6F7)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shr"(Value := #V, Num := 31), Hi := 1, Lo := 16#02468ACF)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shr"(Value := #V, Num := 32), Hi := 0, Lo := 16#81234567)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shr"(Value := #V, Num := 33), Hi := 0, Lo := 16#4091A2B3)
+	    AND "TSF_TestIs"(Value := "TSF_I64Shr"(Value := #V, Num := 63), Hi := 0, Lo := 1);
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 7; END_IF;
+
+	// 8: zero counts and bit length of 0, 1, 2^32 and 2^63
+	#X := "TSF_I64Make"(Hi := 1, Lo := 0);
+	#V := "TSF_I64Make"(Hi := 16#80000000, Lo := 0);
+	#Ok := "TSF_I64LeadingZeros"(Value := #Zero) = 64
+	    AND "TSF_I64TrailingZeros"(Value := #Zero) = 64
+	    AND "TSF_I64BitLength"(Value := #Zero) = 0
+	    AND "TSF_I64LeadingZeros"(Value := #One) = 63
+	    AND "TSF_I64TrailingZeros"(Value := #One) = 0
+	    AND "TSF_I64BitLength"(Value := #One) = 1
+	    AND "TSF_I64LeadingZeros"(Value := #X) = 31
+	    AND "TSF_I64TrailingZeros"(Value := #X) = 32
+	    AND "TSF_I64BitLength"(Value := #X) = 33
+	    AND "TSF_I64LeadingZeros"(Value := #V) = 0
+	    AND "TSF_I64TrailingZeros"(Value := #V) = 63
+	    AND "TSF_I64BitLength"(Value := #V) = 64;
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 8; END_IF;
+
+	// 9: XOR, from and to DInt
+	#V := "TSF_I64Make"(Hi := 16#81234567, Lo := 16#89ABCDEF);
+	#Ok := "TSF_TestIs"(Value := "TSF_I64Xor"(A := #V, B := "TSF_I64Make"(Hi := 16#0F0F0F0F, Lo := 16#0F0F0F0F)),
+	                    Hi := 16#8E2C4A68, Lo := 16#86A4C2E0)
+	    AND "TSF_TestIs"(Value := "TSF_I64FromDInt"(Value := -2), Hi := 16#FFFFFFFF, Lo := 16#FFFFFFFE)
+	    AND "TSF_TestIs"(Value := "TSF_I64FromDInt"(Value := 5), Hi := 0, Lo := 5)
+	    AND "TSF_I64ToDInt"(Value := "TSF_I64FromDInt"(Value := -2)) = -2;
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 9; END_IF;
+
+	// 10: multiply by a UDInt (wraps around)
+	#Ok := "TSF_TestIs"(Value := "TSF_I64MulU"(Value := "TSF_I64Make"(Hi := 1, Lo := 1), Factor := 86400000),
+	                    Hi := 16#05265C00, Lo := 16#05265C00)
+	    AND "TSF_TestIs"(Value := "TSF_I64MulU"(Value := #MinusOne, Factor := 16#FFFFFFFF),
+	                     Hi := 16#FFFFFFFF, Lo := 1);
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 10; END_IF;
+
+	// 11: DTL to ms: 1970-01-01, 2000-02-29 12:34:56.789, 2038-01-19 03:14:08, 2262-04-11 23:47:16.854
+	#Clock.YEAR := 1970; #Clock.MONTH := 1; #Clock.DAY := 1;
+	#Clock.HOUR := 0; #Clock.MINUTE := 0; #Clock.SECOND := 0; #Clock.NANOSECOND := 0;
+	#Ok := "TSF_TestIs"(Value := "TSF_DtlToMs"(Value := #Clock), Hi := 0, Lo := 0);
+	#Clock.YEAR := 2000; #Clock.MONTH := 2; #Clock.DAY := 29;
+	#Clock.HOUR := 12; #Clock.MINUTE := 34; #Clock.SECOND := 56; #Clock.NANOSECOND := 789000000;
+	#Ok := #Ok AND "TSF_TestIs"(Value := "TSF_DtlToMs"(Value := #Clock), Hi := 16#000000DD, Lo := 16#9D5A0C95);
+	#Clock.YEAR := 2038; #Clock.MONTH := 1; #Clock.DAY := 19;
+	#Clock.HOUR := 3; #Clock.MINUTE := 14; #Clock.SECOND := 8; #Clock.NANOSECOND := 0;
+	#Ok := #Ok AND "TSF_TestIs"(Value := "TSF_DtlToMs"(Value := #Clock), Hi := 16#000001F4, Lo := 0);
+	#Clock.YEAR := 2262; #Clock.MONTH := 4; #Clock.DAY := 11;
+	#Clock.HOUR := 23; #Clock.MINUTE := 47; #Clock.SECOND := 16; #Clock.NANOSECOND := 854775807;
+	#Ok := #Ok AND "TSF_TestIs"(Value := "TSF_DtlToMs"(Value := #Clock), Hi := 16#00000863, Lo := 16#7BD05AF6);
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 11; END_IF;
+
+	// 12: Array[*] as in/out parameter, with lower bounds 0 and 1
+	#Buf0[0] := 0; #Buf0[7] := 0;
+	#Buf1[1] := 0; #Buf1[8] := 0;
+	#Length := "TSF_TestBlockEnds"(Block := #Buf0);
+	#Ok := #Length = 8 AND #Buf0[0] = 16#A1 AND #Buf0[7] = 16#D4;
+	#Length := "TSF_TestBlockEnds"(Block := #Buf1);
+	#Ok := #Ok AND #Length = 8 AND #Buf1[1] = 16#A1 AND #Buf1[8] = 16#D4;
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 12; END_IF;
+
+	// 13: clock between 2025-01-01 and 2100-01-01 (UTC, ms)
+	#NowMs := "TSF_NowMs"();
+	#Ok := NOT "TSF_I64Less"(A := #NowMs, B := "TSF_I64Make"(Hi := 16#00000194, Lo := 16#1F297C00))
+	    AND "TSF_I64Less"(A := #NowMs, B := "TSF_I64Make"(Hi := 16#000003BB, Lo := 16#2CC3D800));
+	IF NOT #Ok AND #FailedCheck = 0 THEN #FailedCheck := 13; END_IF;
+
+	#Passed := #FailedCheck = 0;
+	#Finished := TRUE;
+END_FUNCTION_BLOCK
