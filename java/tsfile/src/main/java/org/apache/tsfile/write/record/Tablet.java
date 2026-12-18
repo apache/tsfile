@@ -1314,8 +1314,7 @@ public class Tablet implements Accountable {
             return false;
           }
         }
-      } else if (variantColumnIndexes != null
-          && values[i] instanceof Binary[] left
+      } else if (values[i] instanceof Binary[] left
           && thatValues[i] instanceof Binary[] right
           && bitMaps != null
           && bitMaps[i] != null) {
