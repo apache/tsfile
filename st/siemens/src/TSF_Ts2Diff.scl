@@ -1,0 +1,394 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: TS_2DIFF stream (as the Codesys TSF_Ts2Diff.st). Used for the time stream (64-bit) and for INT32 (32-bit
+   variant) and INT64 values. Each block = header (packNum, packWidth, minDeltaBase,
+   firstValue) + bit-packed deltas. While a block is open its deltas are kept raw (4/8 bytes
+   each) right after the reserved header; closing the block packs them in place (at most 128
+   deltas). Values are "TSF_Int64"; INT32 values are sign-extended.
+   Speed (S7-1200): an FC call costs several microseconds, so appending and closing a block do
+   their 64-bit arithmetic inline on the DWord halves instead of calling TSF_Int64.scl. The
+   stream tracks the largest delta as well as the smallest: delta - min grows with the delta,
+   so the packed width is the bit length of MaxDelta - MinDelta and closing a block needs a
+   single pass over the raw deltas.
+   Needs TSF_Types.udt, TSF_Bytes.scl. *)
+
+FUNCTION "TSF_T2HeaderLen" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      IsInt32 : Bool;
+   END_VAR
+
+BEGIN
+	IF #IsInt32 THEN
+	    #TSF_T2HeaderLen := 16;
+	ELSE
+	    #TSF_T2HeaderLen := 24;
+	END_IF;
+END_FUNCTION
+
+FUNCTION "TSF_T2RawLen" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      IsInt32 : Bool;
+   END_VAR
+
+BEGIN
+	IF #IsInt32 THEN
+	    #TSF_T2RawLen := 4;
+	ELSE
+	    #TSF_T2RawLen := 8;
+	END_IF;
+END_FUNCTION
+
+(* Sets up an empty stream in [Start, LimitPos). *)
+FUNCTION "TSF_T2Init" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Start : DInt;
+      LimitPos : DInt;
+      BlockSize : USInt;
+      IsInt32 : Bool;
+   END_VAR
+   VAR_IN_OUT
+      Stream : "TSF_Ts2DiffState";
+   END_VAR
+
+BEGIN
+	#Stream.Start := #Start;
+	#Stream.LimitPos := #LimitPos;
+	#Stream.BlockSize := #BlockSize;
+	#Stream.IsInt32 := #IsInt32;
+	#Stream.HeaderLen := "TSF_T2HeaderLen"(IsInt32 := #IsInt32);
+	#Stream.RawLen := "TSF_T2RawLen"(IsInt32 := #IsInt32);
+	#Stream.Write := #Start;
+	#Stream.Open := FALSE;
+	#Stream.Pending := 0;
+	#Stream.First.Hi := 0; #Stream.First.Lo := 0;
+	#Stream.Previous.Hi := 0; #Stream.Previous.Lo := 0;
+	#Stream.MinDelta.Hi := 0; #Stream.MinDelta.Lo := 0;
+	#Stream.MaxDelta.Hi := 0; #Stream.MaxDelta.Lo := 0;
+END_FUNCTION
+
+FUNCTION "TSF_T2Reset" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Stream : "TSF_Ts2DiffState";
+   END_VAR
+
+BEGIN
+	#Stream.Write := #Stream.Start;
+	#Stream.Open := FALSE;
+	#Stream.Pending := 0;
+END_FUNCTION
+
+(* TRUE if one more value fits, including the header of the open block. *)
+FUNCTION "TSF_T2Fits" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Stream : "TSF_Ts2DiffState";
+   END_VAR
+
+BEGIN
+	IF #Stream.Open THEN
+	    #TSF_T2Fits := #Stream.Write + #Stream.HeaderLen + (#Stream.Pending + 1) * #Stream.RawLen <= #Stream.LimitPos;
+	ELSE
+	    #TSF_T2Fits := #Stream.Write + #Stream.HeaderLen <= #Stream.LimitPos;
+	END_IF;
+END_FUNCTION
+
+(* End of the used part of the area. *)
+FUNCTION "TSF_T2Used" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Stream : "TSF_Ts2DiffState";
+   END_VAR
+
+BEGIN
+	IF #Stream.Open THEN
+	    #TSF_T2Used := #Stream.Write + #Stream.HeaderLen + #Stream.Pending * #Stream.RawLen;
+	ELSE
+	    #TSF_T2Used := #Stream.Write;
+	END_IF;
+END_FUNCTION
+
+(* Closes the open block: packs the raw deltas in place, minus MinDelta, with the width of
+   MaxDelta - MinDelta, and writes the block header. In place: packed value I never reaches
+   beyond raw value I, which was read before; the bits are collected in a DWord and written
+   byte by byte, the padding bits of the last byte as zeros. *)
+FUNCTION "TSF_T2CloseBlock" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_Ts2DiffState";
+   END_VAR
+   VAR_TEMP
+      Lb : DInt;
+      Width : DInt;
+      Hi : DWord;
+      Lo : DWord;
+      UHi : UDInt;
+      I : DInt;
+      J : Int;
+      First : Int;
+      FirstBits : DInt;
+      K : DInt;
+      Piece : Array[0..3] of DWord;
+      Src : DInt;
+      Dst : DInt;
+      DataStart : DInt;
+      Acc : DWord;
+      AccBits : DInt;
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#Lb := LOWER_BOUND(ARR := #Block, DIM := 1);
+	// width = bit length of MaxDelta - MinDelta (the 32-bit variant: the difference is < 2^32)
+	#Width := 0;
+	IF #Stream.Pending > 0 THEN
+	    #UHi := DWORD_TO_UDINT(#Stream.MaxDelta.Hi) - DWORD_TO_UDINT(#Stream.MinDelta.Hi);
+	    IF DWORD_TO_UDINT(#Stream.MaxDelta.Lo) < DWORD_TO_UDINT(#Stream.MinDelta.Lo) THEN
+	        #UHi := #UHi - 1;   // borrow
+	    END_IF;
+	    #Lo := UDINT_TO_DWORD(DWORD_TO_UDINT(#Stream.MaxDelta.Lo) - DWORD_TO_UDINT(#Stream.MinDelta.Lo));
+	    #Hi := UDINT_TO_DWORD(#UHi);
+	    IF #Stream.IsInt32 THEN
+	        #Hi := 0;
+	    END_IF;
+	    IF #Hi <> 0 THEN
+	        #Width := 32;
+	        #Lo := #Hi;
+	    END_IF;
+	    // bit length of Lo, binary search
+	    IF #Lo <> 0 THEN
+	        #Width := #Width + 1;
+	        IF (#Lo AND 16#FFFF0000) <> 0 THEN #Width := #Width + 16; #Lo := SHR(IN := #Lo, N := 16); END_IF;
+	        IF (#Lo AND 16#0000FF00) <> 0 THEN #Width := #Width + 8; #Lo := SHR(IN := #Lo, N := 8); END_IF;
+	        IF (#Lo AND 16#000000F0) <> 0 THEN #Width := #Width + 4; #Lo := SHR(IN := #Lo, N := 4); END_IF;
+	        IF (#Lo AND 16#0000000C) <> 0 THEN #Width := #Width + 2; #Lo := SHR(IN := #Lo, N := 2); END_IF;
+	        IF (#Lo AND 16#00000002) <> 0 THEN #Width := #Width + 1; END_IF;
+	    END_IF;
+	END_IF;
+	#DataStart := #Stream.Write + #Stream.HeaderLen;
+	#Dst := #Lb + #DataStart;
+	#Acc := 0;
+	#AccBits := 0;
+	#Src := #Dst;
+	IF #Width > 0 AND #Width <= 24 THEN
+	    // usual case: the difference is below 2^24, so the low halves give it exactly, and one
+	    // value fits the accumulator with the at most 7 bits still waiting
+	    FOR #I := 0 TO #Stream.Pending - 1 DO
+	        #Src := #Src + #Stream.RawLen;
+	        #Lo := SHL(IN := BYTE_TO_DWORD(#Block[#Src - 4]), N := 24) OR SHL(IN := BYTE_TO_DWORD(#Block[#Src - 3]), N := 16)
+	            OR SHL(IN := BYTE_TO_DWORD(#Block[#Src - 2]), N := 8) OR BYTE_TO_DWORD(#Block[#Src - 1]);
+	        #Acc := SHL(IN := #Acc, N := DINT_TO_USINT(#Width))
+	            OR UDINT_TO_DWORD(DWORD_TO_UDINT(#Lo) - DWORD_TO_UDINT(#Stream.MinDelta.Lo));
+	        #AccBits := #AccBits + #Width;
+	        WHILE #AccBits >= 8 DO
+	            #AccBits := #AccBits - 8;
+	            #Block[#Dst] := DWORD_TO_BYTE(SHR(IN := #Acc, N := DINT_TO_USINT(#AccBits)));
+	            #Dst := #Dst + 1;
+	        END_WHILE;
+	    END_FOR;
+	ELSIF #Width > 24 THEN
+	    // the value goes out in 16-bit pieces, the first one shorter
+	    #First := DINT_TO_INT(4 - (#Width + 15) / 16);
+	    #FirstBits := #Width - 16 * (3 - INT_TO_DINT(#First));
+	    FOR #I := 0 TO #Stream.Pending - 1 DO
+	        // raw delta I, minus MinDelta
+	        IF #Stream.IsInt32 THEN
+	            #Lo := SHL(IN := BYTE_TO_DWORD(#Block[#Src]), N := 24) OR SHL(IN := BYTE_TO_DWORD(#Block[#Src + 1]), N := 16)
+	                OR SHL(IN := BYTE_TO_DWORD(#Block[#Src + 2]), N := 8) OR BYTE_TO_DWORD(#Block[#Src + 3]);
+	            #Src := #Src + 4;
+	            #Hi := 0;
+	        ELSE
+	            #Hi := SHL(IN := BYTE_TO_DWORD(#Block[#Src]), N := 24) OR SHL(IN := BYTE_TO_DWORD(#Block[#Src + 1]), N := 16)
+	                OR SHL(IN := BYTE_TO_DWORD(#Block[#Src + 2]), N := 8) OR BYTE_TO_DWORD(#Block[#Src + 3]);
+	            #Lo := SHL(IN := BYTE_TO_DWORD(#Block[#Src + 4]), N := 24) OR SHL(IN := BYTE_TO_DWORD(#Block[#Src + 5]), N := 16)
+	                OR SHL(IN := BYTE_TO_DWORD(#Block[#Src + 6]), N := 8) OR BYTE_TO_DWORD(#Block[#Src + 7]);
+	            #Src := #Src + 8;
+	            #UHi := DWORD_TO_UDINT(#Hi) - DWORD_TO_UDINT(#Stream.MinDelta.Hi);
+	            IF DWORD_TO_UDINT(#Lo) < DWORD_TO_UDINT(#Stream.MinDelta.Lo) THEN
+	                #UHi := #UHi - 1;   // borrow
+	            END_IF;
+	            #Hi := UDINT_TO_DWORD(#UHi);
+	        END_IF;
+	        // the 32-bit variant: raw and MinDelta are sign-extended, so the low half is the exact difference
+	        #Lo := UDINT_TO_DWORD(DWORD_TO_UDINT(#Lo) - DWORD_TO_UDINT(#Stream.MinDelta.Lo));
+	        #Piece[0] := SHR(IN := #Hi, N := 16);
+	        #Piece[1] := #Hi AND 16#0000FFFF;
+	        #Piece[2] := SHR(IN := #Lo, N := 16);
+	        #Piece[3] := #Lo AND 16#0000FFFF;
+	        #K := #FirstBits;
+	        FOR #J := #First TO 3 DO
+	            #Acc := SHL(IN := #Acc, N := DINT_TO_USINT(#K)) OR #Piece[#J];
+	            #AccBits := #AccBits + #K;
+	            WHILE #AccBits >= 8 DO
+	                #AccBits := #AccBits - 8;
+	                #Block[#Dst] := DWORD_TO_BYTE(SHR(IN := #Acc, N := DINT_TO_USINT(#AccBits)));
+	                #Dst := #Dst + 1;
+	            END_WHILE;
+	            #K := 16;
+	        END_FOR;
+	    END_FOR;
+	END_IF;
+	IF #AccBits > 0 THEN
+	    #Block[#Dst] := DWORD_TO_BYTE(SHL(IN := #Acc, N := DINT_TO_USINT(8 - #AccBits)));
+	    #Dst := #Dst + 1;
+	END_IF;
+	#O := "TSF_PutDWord"(Off := #Stream.Write, Value := DINT_TO_DWORD(#Stream.Pending), Block := #Block);
+	#O := "TSF_PutDWord"(Off := #O, Value := DINT_TO_DWORD(#Width), Block := #Block);
+	IF #Stream.IsInt32 THEN
+	    #O := "TSF_PutDWord"(Off := #O, Value := #Stream.MinDelta.Lo, Block := #Block);
+	    #O := "TSF_PutDWord"(Off := #O, Value := #Stream.First.Lo, Block := #Block);
+	ELSE
+	    #O := "TSF_PutI64"(Off := #O, Value := #Stream.MinDelta, Block := #Block);
+	    #O := "TSF_PutI64"(Off := #O, Value := #Stream.First, Block := #Block);
+	END_IF;
+	#Stream.Write := #Dst - #Lb;
+	#Stream.Open := FALSE;
+	#Stream.Pending := 0;
+END_FUNCTION
+
+(* Appends a value (check TSF_T2Fits first). INT32 streams use the low half, sign-extended. *)
+FUNCTION "TSF_T2Append" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : "TSF_Int64";
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_Ts2DiffState";
+   END_VAR
+   VAR_TEMP
+      VHi : DWord;
+      DHi : DWord;
+      DLo : DWord;
+      UHi : UDInt;
+      Base : DInt;
+      Less : Bool;
+   END_VAR
+
+BEGIN
+	IF #Stream.IsInt32 THEN
+	    IF (#Value.Lo AND 16#80000000) <> 0 THEN
+	        #VHi := 16#FFFFFFFF;
+	    ELSE
+	        #VHi := 0;
+	    END_IF;
+	ELSE
+	    #VHi := #Value.Hi;
+	END_IF;
+	IF NOT #Stream.Open THEN
+	    #Stream.Open := TRUE;
+	    #Stream.Pending := 0;
+	    #Stream.First.Hi := #VHi;
+	    #Stream.First.Lo := #Value.Lo;
+	    #Stream.Previous := #Stream.First;
+	    IF #Stream.IsInt32 THEN
+	        #Stream.MinDelta.Hi := 16#00000000;   // 2147483647
+	        #Stream.MinDelta.Lo := 16#7FFFFFFF;
+	        #Stream.MaxDelta.Hi := 16#FFFFFFFF;   // -2147483648
+	        #Stream.MaxDelta.Lo := 16#80000000;
+	    ELSE
+	        #Stream.MinDelta.Hi := 16#7FFFFFFF;   // the largest 64-bit value
+	        #Stream.MinDelta.Lo := 16#FFFFFFFF;
+	        #Stream.MaxDelta.Hi := 16#80000000;   // the smallest 64-bit value
+	        #Stream.MaxDelta.Lo := 16#00000000;
+	    END_IF;
+	    RETURN;
+	END_IF;
+	// delta = value - previous, two's complement wrap-around like the Java model
+	#DLo := UDINT_TO_DWORD(DWORD_TO_UDINT(#Value.Lo) - DWORD_TO_UDINT(#Stream.Previous.Lo));
+	IF #Stream.IsInt32 THEN
+	    IF (#DLo AND 16#80000000) <> 0 THEN
+	        #DHi := 16#FFFFFFFF;
+	    ELSE
+	        #DHi := 0;
+	    END_IF;
+	ELSE
+	    #UHi := DWORD_TO_UDINT(#VHi) - DWORD_TO_UDINT(#Stream.Previous.Hi);
+	    IF DWORD_TO_UDINT(#Value.Lo) < DWORD_TO_UDINT(#Stream.Previous.Lo) THEN
+	        #UHi := #UHi - 1;   // borrow
+	    END_IF;
+	    #DHi := UDINT_TO_DWORD(#UHi);
+	END_IF;
+	// the raw delta, big-endian
+	#Base := LOWER_BOUND(ARR := #Block, DIM := 1) + #Stream.Write + #Stream.HeaderLen + #Stream.Pending * #Stream.RawLen;
+	IF NOT #Stream.IsInt32 THEN
+	    #Block[#Base] := DWORD_TO_BYTE(SHR(IN := #DHi, N := 24));
+	    #Block[#Base + 1] := DWORD_TO_BYTE(SHR(IN := #DHi, N := 16));
+	    #Block[#Base + 2] := DWORD_TO_BYTE(SHR(IN := #DHi, N := 8));
+	    #Block[#Base + 3] := DWORD_TO_BYTE(#DHi);
+	    #Base := #Base + 4;
+	END_IF;
+	#Block[#Base] := DWORD_TO_BYTE(SHR(IN := #DLo, N := 24));
+	#Block[#Base + 1] := DWORD_TO_BYTE(SHR(IN := #DLo, N := 16));
+	#Block[#Base + 2] := DWORD_TO_BYTE(SHR(IN := #DLo, N := 8));
+	#Block[#Base + 3] := DWORD_TO_BYTE(#DLo);
+	// MinDelta and MaxDelta, signed 64-bit compare
+	IF #DHi <> #Stream.MinDelta.Hi THEN
+	    #Less := DWORD_TO_DINT(#DHi) < DWORD_TO_DINT(#Stream.MinDelta.Hi);
+	ELSE
+	    #Less := DWORD_TO_UDINT(#DLo) < DWORD_TO_UDINT(#Stream.MinDelta.Lo);
+	END_IF;
+	IF #Less THEN
+	    #Stream.MinDelta.Hi := #DHi;
+	    #Stream.MinDelta.Lo := #DLo;
+	END_IF;
+	IF #DHi <> #Stream.MaxDelta.Hi THEN
+	    #Less := DWORD_TO_DINT(#Stream.MaxDelta.Hi) < DWORD_TO_DINT(#DHi);
+	ELSE
+	    #Less := DWORD_TO_UDINT(#Stream.MaxDelta.Lo) < DWORD_TO_UDINT(#DLo);
+	END_IF;
+	IF #Less THEN
+	    #Stream.MaxDelta.Hi := #DHi;
+	    #Stream.MaxDelta.Lo := #DLo;
+	END_IF;
+	#Stream.Previous.Hi := #VHi;
+	#Stream.Previous.Lo := #Value.Lo;
+	#Stream.Pending := #Stream.Pending + 1;
+	IF #Stream.Pending = USINT_TO_DINT(#Stream.BlockSize) THEN
+	    "TSF_T2CloseBlock"(Block := #Block, Stream := #Stream);
+	END_IF;
+END_FUNCTION
+
+(* Closes the open block; returns the end of the stream. *)
+FUNCTION "TSF_T2Finish" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_Ts2DiffState";
+   END_VAR
+
+BEGIN
+	IF #Stream.Open THEN
+	    "TSF_T2CloseBlock"(Block := #Block, Stream := #Stream);
+	END_IF;
+	#TSF_T2Finish := #Stream.Write;
+END_FUNCTION
