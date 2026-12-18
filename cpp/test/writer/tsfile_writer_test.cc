@@ -215,6 +215,57 @@ TEST_F(TsFileWriterTest, FailedInitializationCannotSucceedOnRetry) {
     EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
 }
 
+TEST_F(TsFileWriterTest, TableFailedInitializationCannotSucceedOnRetry) {
+    auto table_schema = std::make_shared<TableSchema>(
+        "retry",
+        std::vector<MeasurementSchema*>{
+            new MeasurementSchema("value", INT64, DICTIONARY, UNCOMPRESSED)},
+        std::vector<ColumnCategory>{ColumnCategory::FIELD});
+    ASSERT_EQ(tsfile_writer_->register_table(table_schema), E_OK);
+
+    ValueChunkWriter value_chunk;
+    const int init_error =
+        value_chunk.init(*table_schema->get_measurement_schemas()[0]);
+    ASSERT_NE(init_error, E_OK);
+
+    // Leave the value NULL: a stale writer can otherwise accept the retry
+    // without ever using the encoder that failed to initialize.
+    Tablet tablet(table_schema->get_measurement_names(),
+                  table_schema->get_data_types(), 1);
+    tablet.set_table_name("retry");
+    ASSERT_EQ(tablet.add_timestamp(0, 17), E_OK);
+    EXPECT_EQ(tsfile_writer_->write_table(tablet), init_error);
+    ASSERT_EQ(tsfile_writer_->get_schema_group_map()->size(), 1U);
+    auto* schema = tsfile_writer_->get_schema_group_map()
+                       ->begin()
+                       ->second->measurement_schema_map_.at("value");
+    EXPECT_EQ(schema->value_chunk_writer_, nullptr);
+    EXPECT_EQ(tsfile_writer_->write_table(tablet), init_error);
+    ASSERT_EQ(schema->value_chunk_writer_, nullptr);
+
+    // Correcting the encoding must allow a fresh writer and a real round trip.
+    schema->encoding_ = PLAIN;
+    table_schema->get_measurement_schemas()[0]->encoding_ = PLAIN;
+    ASSERT_EQ(tablet.add_value(0, "value", int64_t{42}), E_OK);
+    ASSERT_EQ(tsfile_writer_->write_table(tablet), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query("retry", {"value"}, 0, INT64_MAX, result), E_OK);
+    ASSERT_NE(result, nullptr);
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(result->get_value<int64_t>("time"), 17);
+    EXPECT_EQ(result->get_value<int64_t>("value"), 42);
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(result);
+    EXPECT_EQ(reader.close(), E_OK);
+}
+
 TEST_F(TsFileWriterTest, AlignedRegistrationRejectsUnsupportedType) {
     MeasurementSchema unsupported("s1", UNKNOWN, PLAIN, UNCOMPRESSED);
     for (int attempt = 0; attempt < 2; ++attempt) {
