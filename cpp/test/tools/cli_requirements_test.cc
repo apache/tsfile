@@ -97,7 +97,7 @@ std::string read_file(const std::string& path) {
 std::string global_usage() {
     return "Usage: tsfile-cli <command> [options]\n"
            "Commands: ls schema meta stats count sketch head cat export "
-           "write\n"
+           "write analyze\n"
            "Formats: table ndjson csv\n"
            "Common read options:\n"
            "  -f, --format table|ndjson|csv  output format (default: "
@@ -113,6 +113,9 @@ std::string global_usage() {
            "  -o, --output <file>            single-object export target\n"
            "      --type table|ndjson|csv    export file type\n"
            "      --force                    replace a regular output file\n"
+           "Analyze options:\n"
+           "      --by column|type|encoding|compression  group storage by "
+           "key\n"
            "Write options:\n"
            "      --table <name>             target table name\n"
            "      --tag <name> STRING        declare a TAG column\n"
@@ -351,8 +354,8 @@ TEST(CliRequirements, HelpListsExactlyCurrentCommandSurface) {
 
 TEST(CliRequirements, CommandHelpIsSpecificAndDocumentsSyntaxFieldsExamples) {
     const std::vector<std::string> commands = {
-        "ls",     "schema", "meta", "stats",  "count",
-        "sketch", "head",   "cat",  "export", "write"};
+        "ls",   "schema", "meta",   "stats", "count",  "sketch",
+        "head", "cat",    "export", "write", "analyze"};
     for (const auto& command : commands) {
         std::ostringstream out;
         std::ostringstream err;

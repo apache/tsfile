@@ -311,6 +311,22 @@ ParsedArgs parse_args(const std::vector<std::string>& args) {
                 return p;
             }
             output_dir_set = true;
+        } else if (a == "--by") {
+            if (p.by_set) {
+                p.error = "--by specified more than once";
+                return p;
+            }
+            if (!need_value(a, val)) {
+                return p;
+            }
+            if (val != "column" && val != "type" && val != "encoding" &&
+                val != "compression") {
+                p.error = "unsupported --by '" + val +
+                          "'; expected column, type, encoding, or compression";
+                return p;
+            }
+            p.by = val;
+            p.by_set = true;
         } else if (a == "--columns") {
             p.error = "Unknown flag: --columns";
             return p;
