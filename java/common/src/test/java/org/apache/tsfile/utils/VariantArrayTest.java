@@ -31,7 +31,9 @@ import java.io.EOFException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.Random;
+import java.util.Set;
 import java.util.function.IntPredicate;
 
 import static org.apache.tsfile.enums.TSDataType.BLOB;
@@ -227,11 +229,49 @@ public class VariantArrayTest {
       assertEquals(0, a.compareRows(i, b, j));
       assertEquals(a.hashRow(i), b.hashRow(j));
     }
-    for (int i = 0; i < 15; i++) {
-      for (int k = 0; k < 15; k++) {
-        assertEquals(Integer.compare(i, k), Integer.signum(a.compareRows(i, k)));
+    int[] order = {0, 1, 4, 2, 6, 7, 3, 5, 8, 9, 10, 11, 12, 13, 14};
+    for (int i = 0; i < order.length; i++) {
+      for (int k = 0; k < order.length; k++) {
+        assertEquals(Integer.compare(i, k), Integer.signum(a.compareRows(order[i], order[k])));
       }
     }
+  }
+
+  @Test
+  public void testNumericOrderingPreservesTypedEquality() {
+    VariantArray a = new VariantArray(9);
+    a.setInt(0, 1);
+    a.setLong(1, 1L);
+    a.setFloat(2, 1f);
+    a.setDouble(3, 1d);
+    for (int i = 1; i < 4; i++) {
+      assertEquals(0, a.compareRows(0, i));
+      assertFalse(a.positionEquals(0, a, i));
+    }
+    a.setDouble(4, 1.5);
+    a.setDouble(5, 0x1.0p53);
+    a.setLong(6, (1L << 53) + 1);
+    a.setLong(7, Long.MAX_VALUE);
+    a.setDouble(8, 0x1.0p63);
+    VariantArray other = a.copyOf(9);
+    for (int i = 4; i < 9; i++) {
+      for (int j = 0; j < i; j++) {
+        assertTrue(a.compareRows(i, other, j) > 0);
+        assertTrue(other.compareRows(j, a, i) < 0);
+      }
+    }
+  }
+
+  @Test
+  public void testSwapWithTrailingVacancies() {
+    VariantArray a = new VariantArray(4);
+    a.setInt(0, 42);
+    a.swap(2, 3);
+    assertEquals(1, a.getRowCount());
+    a.swap(0, 3);
+    assertTrue(a.isVacant(0));
+    assertEquals(42, a.getInt(3));
+    assertEquals(4, a.getRowCount());
   }
 
   @Test
@@ -834,6 +874,108 @@ public class VariantArrayTest {
         () ->
             VariantArray.deserialize(
                 new DataInputStream(new ByteArrayInputStream(truncated)), 1, i -> false));
+  }
+
+  @Test
+  public void testBulkStreamGroupsAndSingleMaskScan() throws Exception {
+    int rows = 5 * 8201;
+    VariantArray a = new VariantArray(rows);
+    for (int i = 0; i < rows; i += 5) {
+      a.setInt(i, i);
+      a.setLong(i + 1, -(long) i);
+      a.setFloat(i + 2, Float.intBitsToFloat(0x7fc00001));
+      a.setDouble(i + 3, Double.longBitsToDouble(0x7ff8000000000001L));
+      a.setBoolean(i + 4, (i & 1) == 0);
+    }
+    checkRoundTrip(a, 0, rows, i -> false);
+    checkRoundTrip(a, 0, rows, i -> i % 257 == 0);
+    int[] calls = {0};
+    VariantArray.SerializationPlan plan =
+        a.prepareSerialization(
+            0,
+            rows,
+            i -> {
+              calls[0]++;
+              return i % 257 == 0;
+            });
+    ByteBuffer data = ByteBuffer.allocate(plan.serializedSize());
+    plan.writeTo(data);
+    assertEquals(rows, calls[0]);
+    assertFalse(data.hasRemaining());
+    data.flip();
+    VariantArray decoded = VariantArray.deserialize(data, rows);
+    for (int i = 0; i < rows; i++) {
+      assertTrue(i % 257 == 0 ? decoded.isVacant(i) : a.positionEquals(i, decoded, i));
+    }
+  }
+
+  @Test
+  public void testFixedWidthStreamUsesBulkIO() throws Exception {
+    VariantArray a = new VariantArray(4097);
+    for (int i = 0; i < a.capacity(); i++) {
+      a.setLong(i, i);
+    }
+    class CountingOutput extends ByteArrayOutputStream {
+      int calls;
+
+      @Override
+      public void write(int value) {
+        calls++;
+        super.write(value);
+      }
+
+      @Override
+      public void write(byte[] bytes, int off, int len) {
+        calls++;
+        super.write(bytes, off, len);
+      }
+    }
+    CountingOutput out = new CountingOutput();
+    a.serialize(0, a.capacity(), i -> false, new DataOutputStream(out));
+    assertTrue(out.calls < 16);
+    class CountingInput extends ByteArrayInputStream {
+      int calls;
+
+      CountingInput(byte[] data) {
+        super(data);
+      }
+
+      @Override
+      public int read() {
+        calls++;
+        return super.read();
+      }
+
+      @Override
+      public int read(byte[] bytes, int off, int len) {
+        calls++;
+        return super.read(bytes, off, len);
+      }
+    }
+    CountingInput in = new CountingInput(out.toByteArray());
+    VariantArray decoded = VariantArray.deserialize(new DataInputStream(in), a.capacity());
+    assertTrue(in.calls < 16);
+    assertEquals(4096, decoded.getLong(4096));
+  }
+
+  @Test
+  public void testDistinctGroupErrors() {
+    byte code = INT32.getType();
+    Set<String> messages = new HashSet<>();
+    for (byte[] bytes :
+        new byte[][] {
+          {code, END},
+          {code, 99},
+          {code, DOUBLE.getType()},
+          {code, code, 0, 0, 0, 1, code},
+          {code, code, 0}
+        }) {
+      IllegalArgumentException error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> VariantArray.deserialize(ByteBuffer.wrap(bytes), 1));
+      assertTrue(messages.add(error.getMessage()));
+    }
   }
 
   @Test

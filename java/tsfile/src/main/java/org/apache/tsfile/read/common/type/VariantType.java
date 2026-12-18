@@ -484,6 +484,6 @@ public class VariantType extends AbstractType {
 
   // Vacant rows are the in-memory null representation of a VARIANT array.
   private static IntPredicate rowNullPredicate(VariantArray array, int startRow) {
-    return i -> array.getValueType(startRow + i) == null;
+    return i -> array.isVacant(startRow + i);
   }
 }
