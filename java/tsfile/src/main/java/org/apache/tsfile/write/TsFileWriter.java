@@ -23,7 +23,6 @@ import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
-import org.apache.tsfile.encrypt.IEncryptor;
 import org.apache.tsfile.enums.ColumnCategory;
 import org.apache.tsfile.exception.write.ConflictDataTypeException;
 import org.apache.tsfile.exception.write.NoDeviceException;
@@ -59,7 +58,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.TreeMap;
 
 /**
@@ -202,11 +200,7 @@ public class TsFileWriter implements AutoCloseable {
    */
   protected TsFileWriter(TsFileIOWriter fileWriter, Schema schema, TSFileConfig conf)
       throws IOException {
-    this(
-        fileWriter,
-        schema,
-        conf,
-        new EncryptParameter(conf.getEncryptType(), conf.getEncryptKey()));
+    this(fileWriter, schema, conf, EncryptUtils.getEncryptParameter());
   }
 
   protected TsFileWriter(
@@ -231,6 +225,7 @@ public class TsFileWriter implements AutoCloseable {
     if (this.pageSize >= chunkGroupSizeThreshold) {
       LOG.warn(Messages.get("log.write.page_size_warn"), pageSize, chunkGroupSizeThreshold);
     }
+    EncryptParameter.requireWritable(firstEncryptParam);
     EncryptParameter fileEncryptParameter = fileWriter.getEncryptParameter();
     if (fileWriter instanceof RestorableTsFileIOWriter
         && firstEncryptParam != null
@@ -250,22 +245,8 @@ public class TsFileWriter implements AutoCloseable {
       fileWriter.setEncryptParam(this.secondEncryptParam);
       fileWriter.writeEncryptionHeaderIfNecessary();
     } else {
-      this.secondEncryptParam = EncryptUtils.getEncryptParameter(firstEncryptParam);
-      String encryptLevel;
-      if (firstEncryptParam != null
-          && !Objects.equals(firstEncryptParam.getType(), "UNENCRYPTED")
-          && !Objects.equals(
-              firstEncryptParam.getType(), "org.apache.tsfile.encrypt.UNENCRYPTED")) {
-        encryptLevel = "2";
-        String str =
-            EncryptUtils.getKeyStr(
-                IEncryptor.getEncryptor(firstEncryptParam.getType(), firstEncryptParam.getKey())
-                    .encrypt(secondEncryptParam.getKey()));
-        fileWriter.setEncryptParam(encryptLevel, secondEncryptParam.getType(), str);
-      } else {
-        encryptLevel = "0";
-        fileWriter.setEncryptParam(encryptLevel, "org.apache.tsfile.encrypt.UNENCRYPTED", "");
-      }
+      this.secondEncryptParam = EncryptUtils.getEncryptParameter();
+      fileWriter.setEncryptParam(this.secondEncryptParam);
     }
   }
 

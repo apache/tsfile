@@ -937,7 +937,6 @@ cpdef object get_tsfile_config():
         "time_compress_type_": CompressorPy(int(g_config_value_.time_compress_type_)),
         "chunk_group_size_threshold_": g_config_value_.chunk_group_size_threshold_,
         "record_count_for_next_mem_check_": g_config_value_.record_count_for_next_mem_check_,
-        "encrypt_flag_": g_config_value_.encrypt_flag_,
         "boolean_encoding_type_": TSEncodingPy(int(g_config_value_.boolean_encoding_type_)),
         "int32_encoding_type_": TSEncodingPy(int(g_config_value_.int32_encoding_type_)),
         "int64_encoding_type_": TSEncodingPy(int(g_config_value_.int64_encoding_type_)),
@@ -1010,6 +1009,12 @@ cpdef int32_t get_thread_count():
     return tsfile_get_thread_count()
 
 cpdef void set_tsfile_config(dict new_config):
+    # Accept saved configurations with the old default, but never silently
+    # write plaintext when callers explicitly request encryption.
+    if "encrypt_flag_" in new_config:
+        _check_bool(new_config["encrypt_flag_"])
+        if new_config["encrypt_flag_"]:
+            raise ValueError("encrypt_flag_ is unsupported by the native writer")
     if "file_read_backend_" in new_config and not isinstance(
         new_config["file_read_backend_"], FileReadBackendPy
     ):
@@ -1065,9 +1070,6 @@ cpdef void set_tsfile_config(dict new_config):
     if "record_count_for_next_mem_check_" in new_config:
         _check_uint32(new_config["record_count_for_next_mem_check_"])
         g_config_value_.record_count_for_next_mem_check_ = new_config["record_count_for_next_mem_check_"]
-    if "encrypt_flag_" in new_config:
-        _check_bool(new_config["encrypt_flag_"])
-        g_config_value_.encrypt_flag_ = <bint> new_config["encrypt_flag_"]
 
     if "boolean_encoding_type_" in new_config:
         if not isinstance(new_config["boolean_encoding_type_"], TSEncodingPy):

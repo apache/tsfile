@@ -19,8 +19,8 @@
 
 package org.apache.tsfile.read;
 
-import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.fileSystem.FSFactoryProducer;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.write.TsFileWriter;
@@ -36,12 +36,7 @@ public class TsFileRestorableReader extends TsFileSequenceReader {
   private static final Logger logger = LoggerFactory.getLogger(TsFileRestorableReader.class);
 
   public TsFileRestorableReader(String file) throws IOException {
-    this(
-        file,
-        true,
-        new EncryptParameter(
-            TSFileDescriptor.getInstance().getConfig().getEncryptType(),
-            TSFileDescriptor.getInstance().getConfig().getEncryptKey()));
+    this(file, true, EncryptUtils.getEncryptParameter());
   }
 
   public TsFileRestorableReader(String file, EncryptParameter param) throws IOException {
@@ -49,12 +44,7 @@ public class TsFileRestorableReader extends TsFileSequenceReader {
   }
 
   public TsFileRestorableReader(String file, boolean autoRepair) throws IOException {
-    this(
-        file,
-        autoRepair,
-        new EncryptParameter(
-            TSFileDescriptor.getInstance().getConfig().getEncryptType(),
-            TSFileDescriptor.getInstance().getConfig().getEncryptKey()));
+    this(file, autoRepair, EncryptUtils.getEncryptParameter());
   }
 
   public TsFileRestorableReader(String file, boolean autoRepair, EncryptParameter param)

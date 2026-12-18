@@ -19,11 +19,13 @@
 
 package org.apache.tsfile.common.conf;
 
-import org.apache.tsfile.encrypt.EncryptUtils;
+import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.exception.encrypt.EncryptException;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.fileSystem.FSType;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.FSUtils;
 
@@ -175,15 +177,6 @@ public class TSFileConfig implements Serializable {
   /** Data compression method, TsFile supports UNCOMPRESSED, SNAPPY, ZSTD or LZ4. */
   private CompressionType compressor = CompressionType.LZ4;
 
-  /** encryptKey, this should be 16 bytes String. */
-  private byte[] encryptKey;
-
-  /** Data encryption method, default encryptType is "UNENCRYPTED". */
-  private String encryptType = "UNENCRYPTED";
-
-  /** Salt for encrypt, this should be 16 bytes String. */
-  private byte[] encryptSalt = EncryptUtils.generateSalt();
-
   /** Line count threshold for checking page memory occupied size. */
   private int pageCheckSizeThreshold = 100;
 
@@ -273,32 +266,56 @@ public class TSFileConfig implements Serializable {
     // do nothing because we already give default value to each field when they are being declared
   }
 
+  /**
+   * @deprecated Encryption is configured per file. The global default is always plaintext.
+   */
+  @Deprecated
   public String getEncryptType() {
-    return this.encryptType;
+    return "UNENCRYPTED";
   }
 
+  /**
+   * @deprecated Pass a page AEAD parameter to the writer to enable encryption.
+   */
+  @Deprecated
   public void setEncryptType(String encryptType) {
-    this.encryptType = encryptType;
+    if (!EncryptParameter.isUnencryptedType(encryptType)) {
+      throw new EncryptException(Messages.get("error.encrypt.legacy_write_unsupported"));
+    }
   }
 
+  /**
+   * @deprecated No global encryption key is stored.
+   */
+  @Deprecated
   public byte[] getEncryptKey() {
-    return this.encryptKey;
+    return null;
   }
 
-  public void setEncryptKey(byte[] encryptKey) {
-    this.encryptKey = encryptKey;
-  }
+  /**
+   * @deprecated Retained for callers that clear the retired global key.
+   */
+  @Deprecated
+  public void setEncryptKey(byte[] encryptKey) {}
 
-  public void setEncryptKeyFromToken(String token) {
-    this.encryptKey = EncryptUtils.getEncryptKeyFromToken(token, encryptSalt);
-  }
+  /**
+   * @deprecated Global tokens are ignored.
+   */
+  @Deprecated
+  public void setEncryptKeyFromToken(String token) {}
 
-  public void setEncryptSalt(byte[] encryptSalt) {
-    this.encryptSalt = encryptSalt;
-  }
+  /**
+   * @deprecated Global salts are ignored.
+   */
+  @Deprecated
+  public void setEncryptSalt(byte[] encryptSalt) {}
 
+  /**
+   * @deprecated No global salt is stored.
+   */
+  @Deprecated
   public byte[] getEncryptSalt() {
-    return this.encryptSalt;
+    return null;
   }
 
   public int getGroupSizeInByte() {

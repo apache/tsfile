@@ -529,6 +529,9 @@ void RestorableTsFileIOWriter::close() {
 
 int RestorableTsFileIOWriter::open(const std::string& file_path,
                                    bool truncate_corrupted) {
+    if (common::g_config_value_.encrypt_flag_) {
+        return common::E_NOT_SUPPORT;
+    }
     if (write_file_ != nullptr) {
         return E_ALREADY_EXIST;
     }

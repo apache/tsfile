@@ -66,6 +66,12 @@ public class TSFileDescriptor {
   public void overwriteConfigByCustomSettings(Properties properties) {
     PropertiesOverWriter writer = new PropertiesOverWriter(properties);
 
+    // The generic setter falls back to defaults on errors. Never downgrade encryption to plaintext.
+    String legacyType = properties.getProperty("encrypt_type");
+    if (legacyType != null) {
+      conf.setEncryptType(legacyType.trim());
+    }
+
     writer.setInt(conf::setGroupSizeInByte, "group_size_in_byte");
     writer.setInt(conf::setPageSizeInByte, "page_size_in_byte");
     if (conf.getPageSizeInByte() > conf.getGroupSizeInByte()) {
@@ -88,9 +94,7 @@ public class TSFileDescriptor {
     writer.setString(conf::setDoubleCompression, "double_compressor");
     writer.setString(conf::setTextCompression, "text_compressor");
     writer.setInt(conf::setBatchSize, "batch_size");
-    writer.setString(conf::setEncryptType, "encrypt_type");
     writer.setBoolean(conf::setLz4UseJni, "lz4_use_jni");
-    conf.setEncryptKeyFromToken(System.getenv("user_encrypt_token"));
   }
 
   private static class PropertiesOverWriter {

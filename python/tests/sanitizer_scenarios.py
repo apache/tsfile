@@ -369,9 +369,7 @@ def metadata_reads(base):
             assert reader.get_all_table_schemas()
             assert reader.get_all_devices()
             properties = reader.get_tsfile_properties()
-            assert properties["encryptType"] == (
-                b"org.apache.tsfile.encrypt.UNENCRYPTED"
-            )
+            assert {"encryptLevel", "encryptType", "encryptKey"}.isdisjoint(properties)
             assert "owner" not in properties
         with TsFileReader(tree_path) as reader:
             schemas = reader.get_all_timeseries_schemas()

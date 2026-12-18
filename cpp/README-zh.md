@@ -282,5 +282,9 @@ writer.add_tsfile_property("empty-property", std::vector<uint8_t>());
 storage::TsFileProperties properties = reader.get_tsfile_properties();
 ```
 
+新文件会忽略 `encryptLevel`、`encryptType` 和 `encryptKey` 三个保留属性，
+包括从旧文件复制的同名属性。C++ 写入器仅支持明文。将旧配置 `encrypt_flag_`
+设为 true 时，写入器初始化会返回 `E_NOT_SUPPORT`。
+
 Property value 本身不保存数据类型。整数、浮点数或结构体应由应用使用明确、可跨语言的
 字节编码进行转换。

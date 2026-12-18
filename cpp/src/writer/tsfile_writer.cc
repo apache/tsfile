@@ -127,6 +127,17 @@ int TsFileWriter::init(RandomAccessWriteFile* write_file) {
     } else if (!write_file->is_opened()) {
         return E_INVALID_ARG;
     }
+    auto* io_writer = new TsFileIOWriter();
+    const int ret = io_writer->init(write_file);
+    if (ret != E_OK) {
+        delete io_writer;
+        // Wrappers may still call close() after a failed initialization.
+        if (io_writer_ == nullptr) {
+            unrecoverable_ = true;
+        }
+        return ret;
+    }
+    io_writer_ = io_writer;
     write_file_ = write_file;
     write_file_created_ = false;
     io_writer_owned_ = true;
@@ -143,8 +154,6 @@ int TsFileWriter::init(RandomAccessWriteFile* write_file) {
     unrecoverable_ = false;
     start_file_done_ = false;
     record_count_since_last_flush_ = 0;
-    io_writer_ = new TsFileIOWriter();
-    io_writer_->init(write_file_);
     return E_OK;
 }
 
@@ -309,6 +318,9 @@ int TsFileWriter::register_table(
 
 int TsFileWriter::open(const std::string& file_path, int flags, mode_t mode) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (common::g_config_value_.encrypt_flag_) {
+        return common::E_NOT_SUPPORT;
+    }
     if (write_file_ != nullptr || io_writer_ != nullptr) {
         return E_ALREADY_EXIST;
     }

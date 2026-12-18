@@ -28,7 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.InvocationTargetException;
 
-/** encrypt data according to tsfileconfig. */
+/** Decrypts page data for page AEAD providers and legacy readers. */
 public interface IDecryptor {
 
   static final Logger logger = LoggerFactory.getLogger(IDecryptor.class);
