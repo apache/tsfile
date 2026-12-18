@@ -70,6 +70,14 @@ public final class VariantArray implements Accountable {
   private static final double[] EMPTY_DOUBLE = new double[0];
   private static final Binary[] EMPTY_BINARY = new Binary[0];
 
+  // Physical group indexes shared by WIDTH, GROUP_TYPE_ORDINALS and sizes.
+  private static final int BOOLEAN_GROUP = 0;
+  private static final int INT_GROUP = 1;
+  private static final int LONG_GROUP = 2;
+  private static final int FLOAT_GROUP = 3;
+  private static final int DOUBLE_GROUP = 4;
+  private static final int BINARY_GROUP = 5;
+
   // Bytes per fixed-width value, including just the length prefix for binary values.
   private static final int[] WIDTH = {1, 4, 8, 4, 8, 4};
   private static final int UNALLOCATED = -1;
@@ -155,12 +163,12 @@ public final class VariantArray implements Accountable {
       throw unsupported(null);
     }
     return switch (type) {
-      case BOOLEAN -> 0;
-      case INT32, DATE -> 1;
-      case INT64, TIMESTAMP -> 2;
-      case FLOAT -> 3;
-      case DOUBLE -> 4;
-      case TEXT, STRING, BLOB, OBJECT -> 5;
+      case BOOLEAN -> BOOLEAN_GROUP;
+      case INT32, DATE -> INT_GROUP;
+      case INT64, TIMESTAMP -> LONG_GROUP;
+      case FLOAT -> FLOAT_GROUP;
+      case DOUBLE -> DOUBLE_GROUP;
+      case TEXT, STRING, BLOB, OBJECT -> BINARY_GROUP;
       case VECTOR, UNKNOWN, VARIANT -> throw unsupported(type);
     };
   }
@@ -258,7 +266,11 @@ public final class VariantArray implements Accountable {
   }
 
   /**
-   * Clears a row in O(1), extending the written range if needed. Index setup adds O(rowCount).
+   * Writes a null at {@code row}. A null occupies a logical row even though it has no physical
+   * slot. For example, column builders call {@code clear(getRowCount())} to append a null without
+   * letting the next write overwrite it. Clearing an existing row leaves the row count unchanged.
+   *
+   * <p>Takes O(1) after optional O(rowCount) reverse index setup.
    *
    * @param row zero-based row index
    */
@@ -285,7 +297,7 @@ public final class VariantArray implements Accountable {
       owners[g][slot] = movedRow;
     }
     sizes[g] = last;
-    if (g == 5) {
+    if (g == BINARY_GROUP) {
       // Moving a value via putBinary already replaced the charge for the removed slot.
       retainedBinaryBytes -= binaryValues[last].ramBytesUsed();
       binaryValues[last] = null;
@@ -326,12 +338,12 @@ public final class VariantArray implements Accountable {
 
   private int groupCapacity(int g) {
     return switch (g) {
-      case 0 -> booleanValues.length;
-      case 1 -> intValues.length;
-      case 2 -> longValues.length;
-      case 3 -> floatValues.length;
-      case 4 -> doubleValues.length;
-      case 5 -> binaryValues.length;
+      case BOOLEAN_GROUP -> booleanValues.length;
+      case INT_GROUP -> intValues.length;
+      case LONG_GROUP -> longValues.length;
+      case FLOAT_GROUP -> floatValues.length;
+      case DOUBLE_GROUP -> doubleValues.length;
+      case BINARY_GROUP -> binaryValues.length;
       default -> throw invalid(g);
     };
   }
@@ -345,19 +357,19 @@ public final class VariantArray implements Accountable {
 
   private void resizeGroup(int g, int length) {
     switch (g) {
-      case 0 -> booleanValues = Arrays.copyOf(booleanValues, length);
-      case 1 -> intValues = Arrays.copyOf(intValues, length);
-      case 2 -> longValues = Arrays.copyOf(longValues, length);
-      case 3 -> floatValues = Arrays.copyOf(floatValues, length);
-      case 4 -> doubleValues = Arrays.copyOf(doubleValues, length);
-      case 5 -> binaryValues = Arrays.copyOf(binaryValues, length);
+      case BOOLEAN_GROUP -> booleanValues = Arrays.copyOf(booleanValues, length);
+      case INT_GROUP -> intValues = Arrays.copyOf(intValues, length);
+      case LONG_GROUP -> longValues = Arrays.copyOf(longValues, length);
+      case FLOAT_GROUP -> floatValues = Arrays.copyOf(floatValues, length);
+      case DOUBLE_GROUP -> doubleValues = Arrays.copyOf(doubleValues, length);
+      case BINARY_GROUP -> binaryValues = Arrays.copyOf(binaryValues, length);
       default -> throw invalid(g);
     }
   }
 
   /** Stores a {@code BOOLEAN} value at {@code row} in amortized O(1). */
   public void setBoolean(int row, boolean value) {
-    int slot = reserveSlot(row, TSDataType.BOOLEAN.getType(), 0);
+    int slot = reserveSlot(row, TSDataType.BOOLEAN.getType(), BOOLEAN_GROUP);
     booleanValues[slot] = value;
   }
 
@@ -382,10 +394,10 @@ public final class VariantArray implements Accountable {
    * @throws IllegalArgumentException if the type is incompatible
    */
   public void setInt(int row, int value, TSDataType type) {
-    if (group(type) != 1) {
+    if (group(type) != INT_GROUP) {
       throw unsupported(type);
     }
-    int slot = reserveSlot(row, type.getType(), 1);
+    int slot = reserveSlot(row, type.getType(), INT_GROUP);
     intValues[slot] = value;
   }
 
@@ -410,10 +422,10 @@ public final class VariantArray implements Accountable {
    * @throws IllegalArgumentException if the type is incompatible
    */
   public void setLong(int row, long value, TSDataType type) {
-    if (group(type) != 2) {
+    if (group(type) != LONG_GROUP) {
       throw unsupported(type);
     }
-    int slot = reserveSlot(row, type.getType(), 2);
+    int slot = reserveSlot(row, type.getType(), LONG_GROUP);
     longValues[slot] = value;
   }
 
@@ -426,7 +438,7 @@ public final class VariantArray implements Accountable {
 
   /** Stores a {@code FLOAT} value at {@code row} in amortized O(1). */
   public void setFloat(int row, float value) {
-    int slot = reserveSlot(row, TSDataType.FLOAT.getType(), 3);
+    int slot = reserveSlot(row, TSDataType.FLOAT.getType(), FLOAT_GROUP);
     floatValues[slot] = value;
   }
 
@@ -439,7 +451,7 @@ public final class VariantArray implements Accountable {
 
   /** Stores a {@code DOUBLE} value at {@code row} in amortized O(1). */
   public void setDouble(int row, double value) {
-    int slot = reserveSlot(row, TSDataType.DOUBLE.getType(), 4);
+    int slot = reserveSlot(row, TSDataType.DOUBLE.getType(), DOUBLE_GROUP);
     doubleValues[slot] = value;
   }
 
@@ -462,10 +474,10 @@ public final class VariantArray implements Accountable {
    */
   public void setBinary(int row, Binary value, TSDataType type) {
     Objects.requireNonNull(value.getValues());
-    if (group(type) != 5) {
+    if (group(type) != BINARY_GROUP) {
       throw unsupported(type);
     }
-    int slot = reserveSlot(row, type.getType(), 5);
+    int slot = reserveSlot(row, type.getType(), BINARY_GROUP);
     putBinary(slot, value);
   }
 
@@ -529,9 +541,9 @@ public final class VariantArray implements Accountable {
     }
   }
 
-  private int offset(int row, int expected) {
+  private int offset(int row, int expectedGroup) {
     TSDataType type = getValueType(row);
-    if (type == null || group(type) != expected) {
+    if (type == null || group(type) != expectedGroup) {
       throw unsupported(type);
     }
     return offsets[row];
@@ -539,32 +551,32 @@ public final class VariantArray implements Accountable {
 
   /** Reads {@code row} stored as {@code BOOLEAN} in O(1). */
   public boolean getBoolean(int row) {
-    return booleanValues[offset(row, 0)];
+    return booleanValues[offset(row, BOOLEAN_GROUP)];
   }
 
   /** Reads {@code row} stored as {@code INT32} or {@code DATE} in O(1). */
   public int getInt(int row) {
-    return intValues[offset(row, 1)];
+    return intValues[offset(row, INT_GROUP)];
   }
 
   /** Reads {@code row} stored as {@code INT64} or {@code TIMESTAMP} in O(1). */
   public long getLong(int row) {
-    return longValues[offset(row, 2)];
+    return longValues[offset(row, LONG_GROUP)];
   }
 
   /** Reads {@code row} stored as {@code FLOAT} in O(1). */
   public float getFloat(int row) {
-    return floatValues[offset(row, 3)];
+    return floatValues[offset(row, FLOAT_GROUP)];
   }
 
   /** Reads {@code row} stored as {@code DOUBLE} in O(1). */
   public double getDouble(int row) {
-    return doubleValues[offset(row, 4)];
+    return doubleValues[offset(row, DOUBLE_GROUP)];
   }
 
   /** Returns the shared binary reference for {@code row} in O(1). */
   public Binary getBinary(int row) {
-    return binaryValues[offset(row, 5)];
+    return binaryValues[offset(row, BINARY_GROUP)];
   }
 
   /**
@@ -580,10 +592,10 @@ public final class VariantArray implements Accountable {
     }
     int slot = offsets[row];
     return switch (group(type)) {
-      case 1 -> intValues[slot];
-      case 2 -> (int) longValues[slot];
-      case 3 -> (int) floatValues[slot];
-      case 4 -> (int) doubleValues[slot];
+      case INT_GROUP -> intValues[slot];
+      case LONG_GROUP -> (int) longValues[slot];
+      case FLOAT_GROUP -> (int) floatValues[slot];
+      case DOUBLE_GROUP -> (int) doubleValues[slot];
       default -> throw unsupported(type);
     };
   }
@@ -601,10 +613,10 @@ public final class VariantArray implements Accountable {
     }
     int slot = offsets[row];
     return switch (group(type)) {
-      case 1 -> intValues[slot];
-      case 2 -> longValues[slot];
-      case 3 -> (long) floatValues[slot];
-      case 4 -> (long) doubleValues[slot];
+      case INT_GROUP -> intValues[slot];
+      case LONG_GROUP -> longValues[slot];
+      case FLOAT_GROUP -> (long) floatValues[slot];
+      case DOUBLE_GROUP -> (long) doubleValues[slot];
       default -> throw unsupported(type);
     };
   }
@@ -622,10 +634,10 @@ public final class VariantArray implements Accountable {
     }
     int slot = offsets[row];
     return switch (group(type)) {
-      case 1 -> intValues[slot];
-      case 2 -> longValues[slot];
-      case 3 -> floatValues[slot];
-      case 4 -> (float) doubleValues[slot];
+      case INT_GROUP -> intValues[slot];
+      case LONG_GROUP -> longValues[slot];
+      case FLOAT_GROUP -> floatValues[slot];
+      case DOUBLE_GROUP -> (float) doubleValues[slot];
       default -> throw unsupported(type);
     };
   }
@@ -643,10 +655,10 @@ public final class VariantArray implements Accountable {
     }
     int slot = offsets[row];
     return switch (group(type)) {
-      case 1 -> intValues[slot];
-      case 2 -> longValues[slot];
-      case 3 -> floatValues[slot];
-      case 4 -> doubleValues[slot];
+      case INT_GROUP -> intValues[slot];
+      case LONG_GROUP -> longValues[slot];
+      case FLOAT_GROUP -> floatValues[slot];
+      case DOUBLE_GROUP -> doubleValues[slot];
       default -> throw unsupported(type);
     };
   }
@@ -690,12 +702,12 @@ public final class VariantArray implements Accountable {
     }
     int slot = offsets[row];
     return switch (group(type)) {
-      case 0 -> booleanValues[slot];
-      case 1 -> intValues[slot];
-      case 2 -> longValues[slot];
-      case 3 -> floatValues[slot];
-      case 4 -> doubleValues[slot];
-      case 5 -> binaryValues[slot];
+      case BOOLEAN_GROUP -> booleanValues[slot];
+      case INT_GROUP -> intValues[slot];
+      case LONG_GROUP -> longValues[slot];
+      case FLOAT_GROUP -> floatValues[slot];
+      case DOUBLE_GROUP -> doubleValues[slot];
+      case BINARY_GROUP -> binaryValues[slot];
       default -> throw unsupported(type);
     };
   }
@@ -736,12 +748,12 @@ public final class VariantArray implements Accountable {
       return typeOrder;
     }
     return switch (GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(typeCode)]) {
-      case 0 -> Boolean.compare(booleanValues[a], other.booleanValues[b]);
-      case 1 -> Integer.compare(intValues[a], other.intValues[b]);
-      case 2 -> Long.compare(longValues[a], other.longValues[b]);
-      case 3 -> Float.compare(floatValues[a], other.floatValues[b]);
-      case 4 -> Double.compare(doubleValues[a], other.doubleValues[b]);
-      case 5 -> binaryValues[a].compareTo(other.binaryValues[b]);
+      case BOOLEAN_GROUP -> Boolean.compare(booleanValues[a], other.booleanValues[b]);
+      case INT_GROUP -> Integer.compare(intValues[a], other.intValues[b]);
+      case LONG_GROUP -> Long.compare(longValues[a], other.longValues[b]);
+      case FLOAT_GROUP -> Float.compare(floatValues[a], other.floatValues[b]);
+      case DOUBLE_GROUP -> Double.compare(doubleValues[a], other.doubleValues[b]);
+      case BINARY_GROUP -> binaryValues[a].compareTo(other.binaryValues[b]);
       default -> throw invalid(typeCode);
     };
   }
@@ -777,12 +789,12 @@ public final class VariantArray implements Accountable {
     int typeCode = Byte.toUnsignedInt(types[row]);
     int hash =
         switch (GROUP_BY_TYPE_ORDINAL[typeCode]) {
-          case 0 -> Boolean.hashCode(booleanValues[slot]);
-          case 1 -> Integer.hashCode(intValues[slot]);
-          case 2 -> Long.hashCode(longValues[slot]);
-          case 3 -> Float.hashCode(floatValues[slot]);
-          case 4 -> Double.hashCode(doubleValues[slot]);
-          case 5 -> binaryValues[slot].hashCode();
+          case BOOLEAN_GROUP -> Boolean.hashCode(booleanValues[slot]);
+          case INT_GROUP -> Integer.hashCode(intValues[slot]);
+          case LONG_GROUP -> Long.hashCode(longValues[slot]);
+          case FLOAT_GROUP -> Float.hashCode(floatValues[slot]);
+          case DOUBLE_GROUP -> Double.hashCode(doubleValues[slot]);
+          case BINARY_GROUP -> binaryValues[slot].hashCode();
           default -> throw invalid(typeCode);
         };
     return 31 * typeCode + hash;
@@ -825,7 +837,7 @@ public final class VariantArray implements Accountable {
       return 0;
     }
     int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
-    return g == 5 ? binaryValues[slot].getLength() : WIDTH[g];
+    return g == BINARY_GROUP ? binaryValues[slot].getLength() : WIDTH[g];
   }
 
   /**
@@ -942,7 +954,7 @@ public final class VariantArray implements Accountable {
     Objects.checkFromIndexSize(offset, length, positions.length);
     Objects.checkFromIndexSize(rowOffset, 0, capacity());
     VariantArray copy = new VariantArray(length, false);
-    if (sizes[5] == capacity() && length > 0) {
+    if (sizes[BINARY_GROUP] == capacity() && length > 0) {
       copy.binaryValues = new Binary[length];
       for (int i = 0; i < length; i++) {
         int row = positions[offset + i];
@@ -957,7 +969,7 @@ public final class VariantArray implements Accountable {
       copy.retainedBinaryBytes =
           RamUsageEstimator.sizeOf(copy.binaryValues)
               - RamUsageEstimator.shallowSizeOf(copy.binaryValues);
-      copy.sizes[5] = length;
+      copy.sizes[BINARY_GROUP] = length;
       copy.rowCount = length;
       return copy;
     }
@@ -990,12 +1002,12 @@ public final class VariantArray implements Accountable {
         offsets[i] = dest;
         // All target arrays are exact-sized and initially empty.
         switch (g) {
-          case 0 -> booleanValues[dest] = src.booleanValues[slot];
-          case 1 -> intValues[dest] = src.intValues[slot];
-          case 2 -> longValues[dest] = src.longValues[slot];
-          case 3 -> floatValues[dest] = src.floatValues[slot];
-          case 4 -> doubleValues[dest] = src.doubleValues[slot];
-          case 5 -> {
+          case BOOLEAN_GROUP -> booleanValues[dest] = src.booleanValues[slot];
+          case INT_GROUP -> intValues[dest] = src.intValues[slot];
+          case LONG_GROUP -> longValues[dest] = src.longValues[slot];
+          case FLOAT_GROUP -> floatValues[dest] = src.floatValues[slot];
+          case DOUBLE_GROUP -> doubleValues[dest] = src.doubleValues[slot];
+          case BINARY_GROUP -> {
             Binary value = src.binaryValues[slot];
             retainedBinaryBytes += value.ramBytesUsed();
             binaryValues[dest] = value;
@@ -1154,7 +1166,7 @@ public final class VariantArray implements Accountable {
         }
         int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
         sizes[g]--;
-        if (g == 5) {
+        if (g == BINARY_GROUP) {
           binaryValues[offsets[row]] = null;
         }
         offsets[row] = UNALLOCATED;
@@ -1186,12 +1198,13 @@ public final class VariantArray implements Accountable {
         ensureOwnerCapacity(g, end);
       }
       switch (g) {
-        case 0 -> System.arraycopy(src.booleanValues, 0, booleanValues, sizes[g], count);
-        case 1 -> System.arraycopy(src.intValues, 0, intValues, sizes[g], count);
-        case 2 -> System.arraycopy(src.longValues, 0, longValues, sizes[g], count);
-        case 3 -> System.arraycopy(src.floatValues, 0, floatValues, sizes[g], count);
-        case 4 -> System.arraycopy(src.doubleValues, 0, doubleValues, sizes[g], count);
-        case 5 -> System.arraycopy(src.binaryValues, 0, binaryValues, sizes[g], count);
+        case BOOLEAN_GROUP ->
+            System.arraycopy(src.booleanValues, 0, booleanValues, sizes[g], count);
+        case INT_GROUP -> System.arraycopy(src.intValues, 0, intValues, sizes[g], count);
+        case LONG_GROUP -> System.arraycopy(src.longValues, 0, longValues, sizes[g], count);
+        case FLOAT_GROUP -> System.arraycopy(src.floatValues, 0, floatValues, sizes[g], count);
+        case DOUBLE_GROUP -> System.arraycopy(src.doubleValues, 0, doubleValues, sizes[g], count);
+        case BINARY_GROUP -> System.arraycopy(src.binaryValues, 0, binaryValues, sizes[g], count);
         default -> throw invalid(g);
       }
     }
@@ -1236,12 +1249,12 @@ public final class VariantArray implements Accountable {
 
   private void copySlot(VariantArray src, int g, int from, int to) {
     switch (g) {
-      case 0 -> putBoolean(to, src.booleanValues[from]);
-      case 1 -> putInt(to, src.intValues[from]);
-      case 2 -> putLong(to, src.longValues[from]);
-      case 3 -> putFloat(to, src.floatValues[from]);
-      case 4 -> putDouble(to, src.doubleValues[from]);
-      case 5 -> putBinary(to, src.binaryValues[from]);
+      case BOOLEAN_GROUP -> putBoolean(to, src.booleanValues[from]);
+      case INT_GROUP -> putInt(to, src.intValues[from]);
+      case LONG_GROUP -> putLong(to, src.longValues[from]);
+      case FLOAT_GROUP -> putFloat(to, src.floatValues[from]);
+      case DOUBLE_GROUP -> putDouble(to, src.doubleValues[from]);
+      case BINARY_GROUP -> putBinary(to, src.binaryValues[from]);
       default -> throw invalid(g);
     }
   }
@@ -1261,25 +1274,25 @@ public final class VariantArray implements Accountable {
   public void reset() {
     Arrays.fill(types, 0, rowCount, (byte) 0);
     Arrays.fill(offsets, 0, rowCount, UNALLOCATED);
-    if (shouldRelease(0)) {
+    if (shouldRelease(BOOLEAN_GROUP)) {
       booleanValues = EMPTY_BOOLEAN;
     }
-    if (shouldRelease(1)) {
+    if (shouldRelease(INT_GROUP)) {
       intValues = EMPTY_INT;
     }
-    if (shouldRelease(2)) {
+    if (shouldRelease(LONG_GROUP)) {
       longValues = EMPTY_LONG;
     }
-    if (shouldRelease(3)) {
+    if (shouldRelease(FLOAT_GROUP)) {
       floatValues = EMPTY_FLOAT;
     }
-    if (shouldRelease(4)) {
+    if (shouldRelease(DOUBLE_GROUP)) {
       doubleValues = EMPTY_DOUBLE;
     }
-    if (shouldRelease(5)) {
+    if (shouldRelease(BINARY_GROUP)) {
       binaryValues = EMPTY_BINARY;
     } else {
-      Arrays.fill(binaryValues, 0, sizes[5], null);
+      Arrays.fill(binaryValues, 0, sizes[BINARY_GROUP], null);
     }
     retainedBinaryBytes = 0;
     Arrays.fill(sizes, 0);
@@ -1315,7 +1328,7 @@ public final class VariantArray implements Accountable {
       int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
       groups |= 1 << g;
       bytes += WIDTH[g];
-      if (g == 5) {
+      if (g == BINARY_GROUP) {
         bytes += binaryValues[offsets[row]].getLength();
       }
     }
@@ -1437,12 +1450,12 @@ public final class VariantArray implements Accountable {
 
   private void writeGroup(int g, DataOutputStream stream, ByteBuffer buffer) throws IOException {
     int size = sizes[g];
-    if (buffer != null && g >= 1 && g <= 4) {
+    if (buffer != null && g >= INT_GROUP && g <= DOUBLE_GROUP) {
       switch (g) {
-        case 1 -> buffer.asIntBuffer().put(intValues, 0, size);
-        case 2 -> buffer.asLongBuffer().put(longValues, 0, size);
-        case 3 -> buffer.asFloatBuffer().put(floatValues, 0, size);
-        case 4 -> buffer.asDoubleBuffer().put(doubleValues, 0, size);
+        case INT_GROUP -> buffer.asIntBuffer().put(intValues, 0, size);
+        case LONG_GROUP -> buffer.asLongBuffer().put(longValues, 0, size);
+        case FLOAT_GROUP -> buffer.asFloatBuffer().put(floatValues, 0, size);
+        case DOUBLE_GROUP -> buffer.asDoubleBuffer().put(doubleValues, 0, size);
         default -> throw invalid(g);
       }
       buffer.position(buffer.position() + size * WIDTH[g]);
@@ -1456,12 +1469,13 @@ public final class VariantArray implements Accountable {
   private void writeValue(int g, int slot, DataOutputStream stream, ByteBuffer buffer)
       throws IOException {
     switch (g) {
-      case 0 -> writeByte(stream, buffer, (byte) (booleanValues[slot] ? 1 : 0));
-      case 1 -> writeInt(stream, buffer, intValues[slot]);
-      case 2 -> writeLong(stream, buffer, longValues[slot]);
-      case 3 -> writeInt(stream, buffer, Float.floatToRawIntBits(floatValues[slot]));
-      case 4 -> writeLong(stream, buffer, Double.doubleToRawLongBits(doubleValues[slot]));
-      case 5 -> {
+      case BOOLEAN_GROUP -> writeByte(stream, buffer, (byte) (booleanValues[slot] ? 1 : 0));
+      case INT_GROUP -> writeInt(stream, buffer, intValues[slot]);
+      case LONG_GROUP -> writeLong(stream, buffer, longValues[slot]);
+      case FLOAT_GROUP -> writeInt(stream, buffer, Float.floatToRawIntBits(floatValues[slot]));
+      case DOUBLE_GROUP ->
+          writeLong(stream, buffer, Double.doubleToRawLongBits(doubleValues[slot]));
+      case BINARY_GROUP -> {
         byte[] bytes = binaryValues[slot].getValues();
         writeInt(stream, buffer, bytes.length);
         if (buffer != null) {
@@ -1677,12 +1691,12 @@ public final class VariantArray implements Accountable {
 
   private void readGroup(int g, int size, DataInputStream stream, ByteBuffer buffer)
       throws IOException {
-    if (buffer != null && g >= 1 && g <= 4) {
+    if (buffer != null && g >= INT_GROUP && g <= DOUBLE_GROUP) {
       switch (g) {
-        case 1 -> buffer.asIntBuffer().get(intValues);
-        case 2 -> buffer.asLongBuffer().get(longValues);
-        case 3 -> buffer.asFloatBuffer().get(floatValues);
-        case 4 -> buffer.asDoubleBuffer().get(doubleValues);
+        case INT_GROUP -> buffer.asIntBuffer().get(intValues);
+        case LONG_GROUP -> buffer.asLongBuffer().get(longValues);
+        case FLOAT_GROUP -> buffer.asFloatBuffer().get(floatValues);
+        case DOUBLE_GROUP -> buffer.asDoubleBuffer().get(doubleValues);
         default -> throw invalid(g);
       }
       buffer.position(buffer.position() + size * WIDTH[g]);
@@ -1690,13 +1704,13 @@ public final class VariantArray implements Accountable {
     }
     for (int i = 0; i < size; i++) {
       switch (g) {
-        case 0 ->
+        case BOOLEAN_GROUP ->
             booleanValues[i] = decodeBoolean(buffer != null ? buffer.get() : stream.readByte());
-        case 1 -> intValues[i] = stream.readInt();
-        case 2 -> longValues[i] = stream.readLong();
-        case 3 -> floatValues[i] = stream.readFloat();
-        case 4 -> doubleValues[i] = stream.readDouble();
-        case 5 -> {
+        case INT_GROUP -> intValues[i] = stream.readInt();
+        case LONG_GROUP -> longValues[i] = stream.readLong();
+        case FLOAT_GROUP -> floatValues[i] = stream.readFloat();
+        case DOUBLE_GROUP -> doubleValues[i] = stream.readDouble();
+        case BINARY_GROUP -> {
           int length = buffer != null ? buffer.getInt() : stream.readInt();
           if (length < 0 || (buffer != null && length > buffer.remaining())) {
             throw invalid(length);

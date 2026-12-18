@@ -539,6 +539,22 @@ public class VariantArrayTest {
   }
 
   @Test
+  public void testClearAtAppendPositionReservesNullRow() {
+    VariantArray a = new VariantArray(3);
+    a.setInt(0, 7);
+    a.clear(a.getRowCount());
+    assertEquals(2, a.getRowCount());
+
+    a.appendFrom(a, 0);
+    assertNull(a.getValueType(1));
+    assertEquals(7, a.getInt(2));
+
+    a.clear(2);
+    assertNull(a.getValueType(2));
+    assertEquals(3, a.getRowCount());
+  }
+
+  @Test
   public void testAppendIncludingUnusedRows() {
     VariantArray a = new VariantArray(9);
     a.setInt(0, 1);
