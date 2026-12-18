@@ -23,7 +23,6 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.constant.TestConstant;
 import org.apache.tsfile.encoding.encoder.PlainEncoder;
 import org.apache.tsfile.encrypt.EncryptParameter;
-import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.encrypt.EncryptionProviderRegistry;
 import org.apache.tsfile.encrypt.IDecryptor;
 import org.apache.tsfile.encrypt.IEncrypt;
@@ -61,13 +60,16 @@ import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
 import org.apache.tsfile.write.chunk.ChunkWriterImpl;
 import org.apache.tsfile.write.chunk.TimeChunkWriter;
 import org.apache.tsfile.write.chunk.ValueChunkWriter;
+import org.apache.tsfile.write.page.PageBodyEncoder;
 import org.apache.tsfile.write.record.TSRecord;
 import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.record.datapoint.LongDataPoint;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 import org.apache.tsfile.write.schema.VectorMeasurementSchema;
+import org.apache.tsfile.write.writer.ForceAppendTsFileWriter;
 import org.apache.tsfile.write.writer.LocalTsFileOutput;
+import org.apache.tsfile.write.writer.RestorableTsFileIOWriter;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 
 import org.junit.After;
@@ -82,8 +84,10 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -183,6 +187,10 @@ public class TDEPageAeadTsFileTest {
       writer.endFile();
     }
 
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+      assertTrue(reader.hasFileEncryptionHeader());
+      assertTrue(reader.getTsFileProperties().isEmpty());
+    }
     try (TsFileReader reader = new TsFileReader(new TsFileSequenceReader(file.getPath()))) {
       QueryDataSet data =
           reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
@@ -191,94 +199,108 @@ public class TDEPageAeadTsFileTest {
     }
   }
 
+  // Written by the pre-retirement TsFileIOWriter at 9bfc319a with the test LegacyEncryptor
+  // below. Keep the serialized input independent of the current writer.
+  private static final String LEGACY_FILE =
+      "VHNGaWxlBAABBGQxBQRzMRkCBwAhF8UuD/6D+hV5beP+zJBvD3zmNg//g9hhAgAEczECCAEAAAAA"
+          + "AAAAAQAAAAAAAAABAAAAAAAAAAsAAAAAAAAACwAAAAAAAAALAAAAAAAAAAtAJgAAAAAAAAAAAAAA"
+          + "AAAMAQRzMQAAAAAAAAAuAAAAAAAAAHUDAQRkMQEBBGQxAAAAAAAAAHUAAAAAAAAAigEAAAAAAAAA"
+          + "AC0fBAAAAAAAAAAAAAAAAAABAAEAAAgAAAAAAAAAAAAAAoACBQYYZW5jcnlwdExldmVsAjIUZW5j"
+          + "cnlwdEtleXYtMTE4LDgzLDEwNCwtOTgsLTMyLC05NSw3MSwtMTksOSwtMTAyLC00OCwtMTQsLTk0"
+          + "LC01Miw1OCw3MxZlbmNyeXB0VHlwZXpvcmcuYXBhY2hlLnRzZmlsZS53cml0ZS5UREVQYWdlQWVh"
+          + "ZFRzRmlsZVRlc3QkTGVnYWN5RW5jcnlwdG9yAAAA51RzRmlsZQ==";
+  private static final String LEGACY_ALIGNED_FILE =
+      "VHNGaWxlBAABBGQxhQRkMRQGBwQYEvU2Dv+hp5WHbGP9w5D/DnzmN0UEczEZAgcEHReFNg//glhq"
+          + "h2zBgjyR/4585jYP/4PYQAKABGQxBggBAAAAAAAAAAEAAAAAAAAAAQAAAAAAAAAMQARzMQIIAQAA"
+          + "AAAAAAABAAAAAAAAAAEAAAAAAAAAKgAAAAAAAAAqAAAAAAAAACoAAAAAAAAAKkBFAAAAAAAAAAAA"
+          + "AAAAACgBAAAAAAAAAABKAAAAAAAAALADAQRkMQEBBGQxAAAAAAAAALAAAAAAAAAAwwEAAAAAAAAA"
+          + "AEkfRAAAAAAAAAAAAAAEAAABQAEAAAgAAAAAAAQEAAAAAoACBQYYZW5jcnlwdExldmVsAjIUZW5j"
+          + "cnlwdEtleXYtMTE4LDgzLDEwNCwtOTgsLTMyLC05NSw3MSwtMTksOSwtMTAyLC00OCwtMTQsLTk0"
+          + "LC01Miw1OCw3MxZlbmNyeXB0VHlwZXpvcmcuYXBhY2hlLnRzZmlsZS53cml0ZS5UREVQYWdlQWVh"
+          + "ZFRzRmlsZVRlc3QkTGVnYWN5RW5jcnlwdG9yAAAA51RzRmlsZQ==";
+
+  private static EncryptParameter legacyParameter() {
+    return new EncryptParameter(
+        LegacyEncryptor.class.getName(), "legacy-key-123456".getBytes(StandardCharsets.UTF_8));
+  }
+
   @Test
-  public void testWritePlaintextPageToLegacyEncryptedTarget() throws Exception {
-    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
-    Pair<PageHeader, ByteBuffer> sourcePage = createCompressedPlaintextPage(schema);
-    byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
+  public void testLegacyWriteAndAppendRejectedBeforeModifyingFile() throws Exception {
+    byte[] original = Base64.getDecoder().decode(LEGACY_FILE);
+    Files.write(file.toPath(), original);
+    try (EncryptParameter legacy = legacyParameter()) {
+      assertThrows(EncryptException.class, () -> new TsFileIOWriter(file, legacy));
+      assertThrows(EncryptException.class, () -> new TsFileWriter(file, legacy));
+      assertThrows(EncryptException.class, () -> new RestorableTsFileIOWriter(file, legacy));
+      assertThrows(EncryptException.class, () -> new ForceAppendTsFileWriter(file, legacy));
+      assertThrows(EncryptException.class, () -> new ForceAppendTsFileWriter(file));
+      assertThrows(
+          EncryptException.class,
+          () -> RestorableTsFileIOWriter.getWriterForAppendingDataOnCompletedTsFile(file));
+    }
+    assertArrayEquals(original, Files.readAllBytes(file.toPath()));
+  }
 
-    try (EncryptParameter first = new EncryptParameter(LegacyEncryptor.class.getName(), key);
-        EncryptParameter second = EncryptUtils.getEncryptParameter(first)) {
-      try (TsFileIOWriter writer = new TsFileIOWriter(file, first)) {
-        writer.startChunkGroup(
-            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
-        ChunkWriterImpl targetWriter = new ChunkWriterImpl(schema, second);
-        targetWriter.writePlaintextPageHeaderAndDataIntoBuff(sourcePage.right, sourcePage.left);
-        targetWriter.writeToFileWriter(writer);
-        writer.endChunkGroup();
-        writer.endFile();
-      }
-
-      try (TsFileReader reader =
-          new TsFileReader(new TsFileSequenceReader(file.getPath(), first))) {
-        QueryDataSet data =
-            reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
-        assertEquals(42L, data.next().getFields().get(0).getLongV());
-        assertFalse(data.hasNext());
-      }
+  @Test
+  public void testLegacyTargetRejectedForFileAndPageWrites() throws Exception {
+    try (EncryptParameter legacy = legacyParameter();
+        TsFileIOWriter writer = new TsFileIOWriter(file)) {
+      assertThrows(EncryptException.class, () -> writer.setEncryptParam(legacy));
+      assertThrows(
+          EncryptException.class, () -> writer.setEncryptParam("2", legacy.getType(), "1,2"));
+      ByteBuffer body = ByteBuffer.wrap(new byte[] {1, 2, 3});
+      assertThrows(
+          EncryptException.class, () -> PageBodyEncoder.encryptPageBody(body, 3, legacy, 0, -1));
+      assertEquals(0, body.position());
+      assertTrue(EncryptParameter.isUnencrypted(writer.getEncryptParameter()));
     }
   }
 
   @Test
-  public void testWriteAlignedPlaintextPagesToLegacyEncryptedTarget() throws Exception {
-    VectorMeasurementSchema schema =
-        new VectorMeasurementSchema("d1", new String[] {"s1"}, new TSDataType[] {TSDataType.INT64});
-    AlignedChunkWriterImpl sourceWriter = new AlignedChunkWriterImpl(schema);
-    sourceWriter.write(1L, 42L, false);
-    sourceWriter.write(1L);
-    sourceWriter.sealCurrentPage();
-
-    TimeChunkWriter timeWriter = sourceWriter.getTimeChunkWriter();
-    ValueChunkWriter valueWriter = sourceWriter.getValueChunkWriterByIndex(0);
-    Chunk timeChunk =
-        new Chunk(
-            new ChunkHeader(
-                schema.getMeasurementName(),
-                timeWriter.getByteBuffer().capacity(),
-                TSDataType.VECTOR,
-                schema.getTimeCompressor(),
-                schema.getTimeTSEncoding(),
-                timeWriter.getNumOfPages()),
-            timeWriter.getByteBuffer(),
-            null,
-            timeWriter.getStatistics());
-    Chunk valueChunk =
-        new Chunk(
-            new ChunkHeader(
-                valueWriter.getMeasurementId(),
-                valueWriter.getByteBuffer().capacity(),
-                valueWriter.getDataType(),
-                valueWriter.getCompressionType(),
-                valueWriter.getEncodingType(),
-                valueWriter.getNumOfPages()),
-            valueWriter.getByteBuffer(),
-            null,
-            valueWriter.getStatistics());
-    Pair<PageHeader, ByteBuffer> timePage = readSinglePage(timeChunk);
-    Pair<PageHeader, ByteBuffer> valuePage = readSinglePage(valueChunk);
-    byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
-
-    try (EncryptParameter first = new EncryptParameter(LegacyEncryptor.class.getName(), key);
-        EncryptParameter second = EncryptUtils.getEncryptParameter(first)) {
-      try (TsFileIOWriter writer = new TsFileIOWriter(file, first)) {
-        writer.startChunkGroup(
-            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
-        AlignedChunkWriterImpl targetWriter = new AlignedChunkWriterImpl(schema, second);
-        targetWriter.writePlaintextPageHeaderAndDataIntoTimeBuff(timePage.right, timePage.left);
-        targetWriter.writePlaintextPageHeaderAndDataIntoValueBuff(
-            valuePage.right, valuePage.left, 0);
-        targetWriter.writeToFileWriter(writer);
-        writer.endChunkGroup();
-        writer.endFile();
+  public void testNewFilesOmitLegacyProperties() throws Exception {
+    try (TsFileIOWriter writer = new TsFileIOWriter(file)) {
+      for (String key : Arrays.asList("encryptLevel", "encryptKey", "encryptType")) {
+        writer.addTsFileProperty(key, new byte[] {1});
       }
+      writer.addTsFileProperty("owner", new byte[] {42});
+      writer.endFile();
+    }
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+      assertFalse(reader.hasFileEncryptionHeader());
+      assertTrue(EncryptParameter.isUnencrypted(reader.getEncryptParam()));
+      assertEquals(1, reader.getTsFileProperties().size());
+      assertArrayEquals(new byte[] {42}, reader.getTsFileProperties().get("owner"));
+    }
+  }
 
-      try (TsFileReader reader =
-          new TsFileReader(new TsFileSequenceReader(file.getPath(), first))) {
-        QueryDataSet data =
-            reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
-        assertEquals(42L, data.next().getFields().get(0).getLongV());
-        assertFalse(data.hasNext());
-      }
+  @Test
+  public void testLegacyCiphertextCannotBeCopiedIntoPlaintextFile() throws Exception {
+    Files.write(file.toPath(), Base64.getDecoder().decode(LEGACY_FILE));
+    File target = File.createTempFile("plaintext", ".tsfile", file.getParentFile());
+    try (EncryptParameter first = legacyParameter();
+        TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath(), first);
+        Chunk source =
+            reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0));
+        TsFileIOWriter writer = new TsFileIOWriter(target)) {
+      assertThrows(IOException.class, () -> writer.writeChunk(source));
+      assertThrows(EncryptException.class, () -> source.rewrite(TSDataType.DOUBLE));
+    } finally {
+      Files.deleteIfExists(target.toPath());
+    }
+  }
+
+  @Test
+  public void testLegacyAlignedFileRequiresExplicitKey() throws Exception {
+    Files.write(file.toPath(), Base64.getDecoder().decode(LEGACY_ALIGNED_FILE));
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+      assertThrows(EncryptException.class, () -> reader.getEncryptParam());
+    }
+    try (EncryptParameter first = legacyParameter();
+        TsFileReader reader = new TsFileReader(new TsFileSequenceReader(file.getPath(), first))) {
+      QueryDataSet data =
+          reader.query(QueryExpression.create(Arrays.asList(new Path("d1", "s1", true)), null));
+      assertEquals(42L, data.next().getFields().get(0).getLongV());
+      assertFalse(data.hasNext());
     }
   }
 
@@ -508,20 +530,8 @@ public class TDEPageAeadTsFileTest {
 
   @Test
   public void testLegacyEncryptedChunkDecryptsToPlaintext() throws Exception {
-    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
-    byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
-    try (EncryptParameter first = new EncryptParameter(LegacyEncryptor.class.getName(), key);
-        EncryptParameter second = EncryptUtils.getEncryptParameter(first)) {
-      try (TsFileIOWriter writer = new TsFileIOWriter(file, first)) {
-        writer.startChunkGroup(
-            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
-        ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema, second);
-        chunkWriter.write(1L, 11L);
-        chunkWriter.writeToFileWriter(writer);
-        writer.endChunkGroup();
-        writer.endFile();
-      }
-
+    Files.write(file.toPath(), Base64.getDecoder().decode(LEGACY_FILE));
+    try (EncryptParameter first = legacyParameter()) {
       try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath(), first);
           Chunk source =
               reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0));
@@ -639,19 +649,8 @@ public class TDEPageAeadTsFileTest {
 
   @Test
   public void testLegacyDecryptToPlaintextRejectsTruncatedPageBody() throws Exception {
-    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT64, TSEncoding.PLAIN);
-    byte[] key = "legacy-key-123456".getBytes(StandardCharsets.UTF_8);
-    try (EncryptParameter first = new EncryptParameter(LegacyEncryptor.class.getName(), key);
-        EncryptParameter second = EncryptUtils.getEncryptParameter(first)) {
-      try (TsFileIOWriter writer = new TsFileIOWriter(file, first)) {
-        writer.startChunkGroup(
-            org.apache.tsfile.file.metadata.IDeviceID.Factory.DEFAULT_FACTORY.create("d1"));
-        ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema, second);
-        chunkWriter.write(1L, 11L);
-        chunkWriter.writeToFileWriter(writer);
-        writer.endChunkGroup();
-        writer.endFile();
-      }
+    Files.write(file.toPath(), Base64.getDecoder().decode(LEGACY_FILE));
+    try (EncryptParameter first = legacyParameter()) {
       try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath(), first);
           Chunk source =
               reader.readMemChunk(reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0))) {

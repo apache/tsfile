@@ -78,18 +78,7 @@ class TsFileIOWriter {
           file_(nullptr),
           write_file_created_(false),
           generate_table_schema_(false),
-          schema_(std::make_shared<Schema>()) {
-        if (common::g_config_value_.encrypt_flag_) {
-            // TODO: support encrypt
-            encrypt_level_ = "2";
-            encrypt_type_ = "";
-            encrypt_key_ = "";
-        } else {
-            encrypt_level_ = "0";
-            encrypt_type_ = "org.apache.tsfile.encrypt.UNENCRYPTED";
-            encrypt_key_ = "";
-        }
-    }
+          schema_(std::make_shared<Schema>()) {}
     ~TsFileIOWriter() { destroy(); }
     int init(RandomAccessWriteFile* write_file);
     void destroy();
@@ -244,9 +233,8 @@ class TsFileIOWriter {
     bool write_file_created_;
     bool generate_table_schema_;
     std::shared_ptr<Schema> schema_;
-    std::string encrypt_level_;
-    std::string encrypt_type_;
-    std::string encrypt_key_;
+    // Keep the layout used by clients with the old inline constructor.
+    std::string reserved_[3];
     TsFileProperties tsfile_properties_;
     bool is_aligned_ = false;
     bool footer_rollback_failed_ = false;

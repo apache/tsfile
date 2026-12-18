@@ -242,14 +242,8 @@ public class Chunk implements AutoCloseable {
   }
 
   /**
-   * Rewrites an aligned value chunk while preserving encryption. The receiver and {@code timeChunk}
-   * must use a compatible encryption context: both plaintext, or both encrypted with the same
-   * Page-AEAD file context or the same legacy encryption algorithm and key. The underlying aligned
-   * reader decrypts time and value pages with the time chunk's encryption parameter, so mixed
-   * Page-AEAD/legacy encryption, Page-AEAD chunks with different file contexts, and
-   * legacy-encrypted chunks with different algorithms or keys are not supported. This method does
-   * not perform additional defensive validation for these unsupported contexts; callers must ensure
-   * compatibility.
+   * Rewrites an aligned value chunk while preserving plaintext or page AEAD encryption. Use {@link
+   * #rewrite(TSDataType, Chunk, boolean)} with {@code false} to convert legacy ciphertext.
    *
    * <p>When no type conversion is required, this method does not invoke an aligned reader and
    * returns the receiver unchanged. The receiver chunk is consumed and closed when a new chunk is
@@ -268,7 +262,8 @@ public class Chunk implements AutoCloseable {
    * value pages with the time chunk's encryption parameter, so mixed Page-AEAD/legacy encryption,
    * Page-AEAD chunks with different file contexts, and legacy-encrypted chunks with different
    * algorithms or keys are not supported. This method does not perform additional defensive
-   * validation for these unsupported contexts; callers must ensure compatibility.
+   * validation for these unsupported contexts. Callers must ensure compatibility. Converting legacy
+   * encrypted input requires {@code encryptRewrittenChunk} to be false.
    *
    * <p>When no type conversion is required, this method does not invoke an aligned reader and
    * returns the receiver unchanged, or decrypts it independently when {@code encryptRewrittenChunk}
@@ -290,7 +285,8 @@ public class Chunk implements AutoCloseable {
       return decryptToPlaintext();
     }
     try {
-      if (isEncrypted(encryptParam) != isEncrypted(timeChunk.getEncryptParam())) {
+      if (EncryptParameter.isUnencrypted(encryptParam)
+          != EncryptParameter.isUnencrypted(timeChunk.getEncryptParam())) {
         throw new IllegalArgumentException(
             Messages.get("error.read.aligned_rewrite_mixed_encryption"));
       }
@@ -379,7 +375,8 @@ public class Chunk implements AutoCloseable {
    * Rewrites a non-aligned chunk. When {@code encryptRewrittenChunk} is false, the returned chunk
    * contains unencrypted compressed pages suitable for compaction handoff. The source chunk is
    * consumed and closed when a new chunk is returned. The source remains owned by the caller only
-   * when this method returns the source unchanged.
+   * when this method returns the source unchanged. Converting legacy encrypted input requires
+   * {@code encryptRewrittenChunk} to be false.
    */
   public Chunk rewrite(TSDataType newType, boolean encryptRewrittenChunk) throws IOException {
     if (newType == null || newType == chunkHeader.getDataType()) {
@@ -455,7 +452,7 @@ public class Chunk implements AutoCloseable {
    * count, layout, and statistics are preserved.
    */
   public Chunk decryptToPlaintext() throws IOException {
-    if (!isEncrypted(encryptParam)) {
+    if (EncryptParameter.isUnencrypted(encryptParam)) {
       return this;
     }
     try {
@@ -565,23 +562,12 @@ public class Chunk implements AutoCloseable {
     }
   }
 
-  private static boolean isEncrypted(EncryptParameter parameter) {
-    if (parameter == null) {
-      return false;
-    }
-    if (parameter.isTdePageAead()) {
-      return true;
-    }
-    String type = parameter.getType();
-    return type != null
-        && !"UNENCRYPTED".equals(type)
-        && !"org.apache.tsfile.encrypt.UNENCRYPTED".equals(type);
-  }
-
   private EncryptParameter getRewrittenEncryptParameter(boolean encryptRewrittenChunk) {
-    return encryptRewrittenChunk
-        ? encryptParam
-        : new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    if (encryptRewrittenChunk) {
+      EncryptParameter.requireWritable(encryptParam);
+      return encryptParam;
+    }
+    return EncryptUtils.getEncryptParameter();
   }
 
   private byte[] decryptPageBody(

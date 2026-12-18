@@ -49,6 +49,9 @@ typedef struct ConfigValue {
     CompressionType time_compress_type_ = kTimeCompressionDefault;
     int64_t chunk_group_size_threshold_ = 128 * 1024 * 1024;
     int32_t record_count_for_next_mem_check_ = 100;
+    // Retained for ABI compatibility. The native writer has never supported
+    // encryption. Requesting it now fails instead of marking plaintext as
+    // encrypted.
     bool encrypt_flag_ = false;
     TSEncoding boolean_encoding_type_ = PLAIN;
     TSEncoding int32_encoding_type_ = TS_2DIFF;

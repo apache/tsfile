@@ -20,6 +20,7 @@ package org.apache.tsfile.common.conf;
 
 import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.exception.encrypt.EncryptException;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 
@@ -60,6 +61,7 @@ public class TSFileDescriptorTest {
       writer.write("float_precision=4\n");
       writer.write("zstd_compression_level=5\n");
       writer.write("batch_size=100\n");
+      writer.write("encrypt_type=UNENCRYPTED\n");
     }
     String configDirectory = tempFolder.getRoot().getAbsolutePath();
 
@@ -111,6 +113,27 @@ public class TSFileDescriptorTest {
       descriptor.overwriteConfigByCustomSettings(properties);
       Assert.assertEquals(3, config.getZstdCompressionLevel());
     }
+  }
+
+  @Test
+  public void testLegacyEncryptionIsNotLoaded() {
+    Assert.assertEquals("UNENCRYPTED", tsFileConfig2.getEncryptType());
+    Assert.assertNull(tsFileConfig2.getEncryptKey());
+    Assert.assertNull(tsFileConfig2.getEncryptSalt());
+    tsFileConfig2.setEncryptType("org.apache.tsfile.encrypt.UNENCRYPTED");
+    tsFileConfig2.setEncryptKeyFromToken("ignored");
+    Assert.assertNull(tsFileConfig2.getEncryptKey());
+    Assert.assertThrows(
+        EncryptException.class, () -> tsFileConfig2.setEncryptType("example.LegacyCipher"));
+  }
+
+  @Test
+  public void testLegacyEncryptionRequestCannotFallBackToPlaintext() {
+    TSFileDescriptor descriptor = new TSFileDescriptor();
+    Properties properties = new Properties();
+    properties.setProperty("encrypt_type", "example.LegacyCipher");
+    Assert.assertThrows(
+        EncryptException.class, () -> descriptor.overwriteConfigByCustomSettings(properties));
   }
 
   @Test

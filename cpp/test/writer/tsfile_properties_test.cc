@@ -17,6 +17,7 @@
  * under the License.
  */
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 
 #include <cstdio>
@@ -24,6 +25,7 @@
 
 #include "common/constant/tsfile_constant.h"
 #include "common/global.h"
+#include "file/write_file.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_writer.h"
 
@@ -69,6 +71,33 @@ class TsFilePropertiesTest : public ::testing::Test {
 
     std::string file_name_;
 };
+
+TEST_F(TsFilePropertiesTest, RejectsUnsupportedEncryptionBeforeCreatingFile) {
+    TsFileWriter writer;
+    const bool original = common::g_config_value_.encrypt_flag_;
+    common::g_config_value_.encrypt_flag_ = true;
+    const int result = writer.open(file_name_);
+    common::g_config_value_.encrypt_flag_ = original;
+    ASSERT_EQ(common::E_NOT_SUPPORT, result);
+    // open uses O_EXCL, so this also checks the rejected open left no file.
+    ASSERT_EQ(common::E_OK, writer.open(file_name_));
+    EXPECT_EQ(common::E_OK, writer.close());
+}
+
+TEST_F(TsFilePropertiesTest, RejectsUnsupportedEncryptionWithExistingSink) {
+    WriteFile sink;
+    ASSERT_EQ(common::E_OK,
+              sink.create(file_name_, O_RDWR | O_CREAT | O_EXCL, 0666));
+    TsFileWriter writer;
+    const bool original = common::g_config_value_.encrypt_flag_;
+    common::g_config_value_.encrypt_flag_ = true;
+    const int result = writer.init(&sink);
+    common::g_config_value_.encrypt_flag_ = original;
+    ASSERT_EQ(common::E_NOT_SUPPORT, result);
+    EXPECT_NE(common::E_OK, writer.close());
+    ASSERT_EQ(common::E_OK, writer.init(&sink));
+    EXPECT_EQ(common::E_OK, writer.close());
+}
 
 TEST_F(TsFilePropertiesTest, WriterPreservesBinaryNullAndEmptyValues) {
     TsFileWriter writer;
@@ -117,13 +146,9 @@ TEST_F(TsFilePropertiesTest, WriterPreservesBinaryNullAndEmptyValues) {
     EXPECT_TRUE(properties.at("null").is_null);
     EXPECT_TRUE(properties.at("null").value.empty());
 
-    ASSERT_FALSE(properties.at("encryptLevel").is_null);
-    EXPECT_EQ(Bytes("0"), properties.at("encryptLevel").value);
-    ASSERT_FALSE(properties.at("encryptType").is_null);
-    EXPECT_EQ(Bytes("org.apache.tsfile.encrypt.UNENCRYPTED"),
-              properties.at("encryptType").value);
-    EXPECT_TRUE(properties.at("encryptKey").is_null);
-    EXPECT_TRUE(properties.at("encryptKey").value.empty());
+    EXPECT_EQ(0u, properties.count("encryptLevel"));
+    EXPECT_EQ(0u, properties.count("encryptType"));
+    EXPECT_EQ(0u, properties.count("encryptKey"));
     EXPECT_EQ(common::E_OK, reader.close());
 }
 
