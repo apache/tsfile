@@ -312,8 +312,14 @@ cdef class ResultSetPy:
         if cur_line > 0:
             self._row_pending = False
 
-        df = pd.DataFrame(data_container)
         data_type_dict = {col: dtype for col, dtype in zip(column_names, data_type)}
+        # pandas infers float64 for a list of integers and None, which rounds
+        # values above 2**53 before astype() can see them. Build the nullable
+        # integer columns directly from the Python integers instead.
+        for col, dtype in data_type_dict.items():
+            if dtype in ("Int32", "Int64"):
+                data_container[col] = pd.Series(data_container[col], dtype=dtype)
+        df = pd.DataFrame(data_container)
         df = df.astype(data_type_dict)
         return df
 
