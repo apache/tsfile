@@ -513,6 +513,13 @@ if (BUILD_BENCHMARK)
     target_link_libraries(gorilla_v1_batch_decode_benchmark PRIVATE
             tsfile Threads::Threads)
 
+    add_executable(point_query_benchmark
+            bench_mark/point_query_benchmark.cc)
+    target_include_directories(point_query_benchmark PRIVATE
+            ${PROJECT_SRC_DIR})
+    target_link_libraries(point_query_benchmark PRIVATE
+            tsfile Threads::Threads)
+
     add_executable(sprintz_batch_decode_benchmark
             bench_mark/sprintz_batch_decode_benchmark.cc)
     target_include_directories(sprintz_batch_decode_benchmark PRIVATE
