@@ -25,6 +25,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class StringContainerTest {
@@ -82,61 +83,37 @@ public class StringContainerTest {
   @Test
   public void testGetSubString() {
     StringContainer a = new StringContainer();
-    try {
-      a.getSubString(0);
-    } catch (Exception e) {
-      assertTrue(e instanceof IndexOutOfBoundsException);
-    }
+    assertThrows(IndexOutOfBoundsException.class, () -> a.getSubString(0));
     a.addHead("a", "bbb", "cc");
     assertEquals("a", a.getSubString(0));
     assertEquals("cc", a.getSubString(-1));
     assertEquals("bbb", a.getSubString(-2));
-    try {
-      a.getSubString(4);
-    } catch (Exception e) {
-      assertTrue(e instanceof IndexOutOfBoundsException);
-    }
+    assertThrows(IndexOutOfBoundsException.class, () -> a.getSubString(4));
     a.addTail("dd", "eeee");
     assertEquals("a", a.getSubString(0));
     assertEquals("cc", a.getSubString(-3));
     assertEquals("dd", a.getSubString(3));
     assertEquals("eeee", a.getSubString(-1));
-    try {
-      a.getSubString(9);
-    } catch (Exception e) {
-      assertTrue(e instanceof IndexOutOfBoundsException);
-    }
+    assertThrows(IndexOutOfBoundsException.class, () -> a.getSubString(9));
   }
 
   @Test
   public void testGetSubStringContainer() {
     StringContainer a = new StringContainer();
-    try {
-      a.getSubStringContainer(0, 1);
-    } catch (Exception e) {
-      assertTrue(e instanceof IndexOutOfBoundsException);
-    }
+    assertThrows(IndexOutOfBoundsException.class, () -> a.getSubStringContainer(0, 1));
     a.addTail("a", "bbb", "cc");
     assertEquals("", a.getSubStringContainer(1, 0).toString());
     assertEquals("a", a.getSubStringContainer(0, 0).toString());
     assertEquals("bbbcc", a.getSubStringContainer(1, -1).toString());
     assertEquals("bbb", a.getSubStringContainer(-2, -2).toString());
-    try {
-      a.getSubStringContainer(1, 4);
-    } catch (Exception e) {
-      assertTrue(e instanceof IndexOutOfBoundsException);
-    }
+    assertThrows(IndexOutOfBoundsException.class, () -> a.getSubStringContainer(1, 4));
     a.addHead("dd", "eeee");
     assertEquals("eeeea", a.getSubStringContainer(1, 2).toString());
     assertEquals("eeeea", a.getSubStringContainer(1, -3).toString());
     assertEquals("dd", a.getSubStringContainer(0, 0).toString());
     assertEquals("cc", a.getSubStringContainer(-1, -1).toString());
     assertEquals("ddeeeeabbbcc", a.getSubStringContainer(-5, -1).toString());
-    try {
-      a.getSubString(9);
-    } catch (Exception e) {
-      assertTrue(e instanceof IndexOutOfBoundsException);
-    }
+    assertThrows(IndexOutOfBoundsException.class, () -> a.getSubString(9));
   }
 
   @Test
