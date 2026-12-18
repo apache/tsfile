@@ -148,4 +148,82 @@ TEST(ChimpCodecTest, FactoryAllocatesChimpCodecs) {
     DecoderFactory::free(double_decoder);
 }
 
+TEST(ChimpCodecTest, RejectsCase2BeforeLeadingZerosInitialized) {
+    // Int32: 32-bit first value (0) followed by control bits 10 (case 2)
+    // before any case 1 / case 3 has initialized stored_leading_zeros_.
+    {
+        common::ByteStream stream(64, common::MOD_DEFAULT);
+        MsbBitWriter writer;
+        ASSERT_EQ(writer.write_bits(0, 32, stream), common::E_OK);
+        ASSERT_EQ(writer.write_bits(2, 2, stream), common::E_OK);
+        ASSERT_EQ(writer.flush_partial(stream), common::E_OK);
+
+        IntChimpDecoder decoder;
+        int32_t actual = 0;
+        EXPECT_EQ(decoder.read_int32(actual, stream),
+                  common::E_TSFILE_CORRUPTED);
+    }
+    // Int64: 64-bit first value (0) followed by control bits 10 (case 2).
+    {
+        common::ByteStream stream(64, common::MOD_DEFAULT);
+        MsbBitWriter writer;
+        ASSERT_EQ(writer.write_bits(0, 64, stream), common::E_OK);
+        ASSERT_EQ(writer.write_bits(2, 2, stream), common::E_OK);
+        ASSERT_EQ(writer.flush_partial(stream), common::E_OK);
+
+        LongChimpDecoder decoder;
+        int64_t actual = 0;
+        EXPECT_EQ(decoder.read_int64(actual, stream),
+                  common::E_TSFILE_CORRUPTED);
+    }
+}
+
+TEST(ChimpCodecTest, RejectsCase1WithNegativeTrailingZeros) {
+    // Int32 case 1: leading_zeros index 7 (= 24) + significant_bits = 0 (= 32)
+    // yields trailing_zeros = 32 - 32 - 24 = -24, which must be rejected.
+    {
+        common::ByteStream stream(64, common::MOD_DEFAULT);
+        MsbBitWriter writer;
+        ASSERT_EQ(writer.write_bits(0, 32, stream), common::E_OK);
+        // Control bits = 01 (case 1)
+        ASSERT_EQ(writer.write_bits(1, 2, stream), common::E_OK);
+        // index (PREVIOUS_VALUES_LOG2 bits) = 0
+        ASSERT_EQ(writer.write_bits(
+                      0, ChimpTraits<int32_t>::PREVIOUS_VALUES_LOG2, stream),
+                  common::E_OK);
+        // leading_zeros code = 7 (24 leading zeros)
+        ASSERT_EQ(writer.write_bits(7, 3, stream), common::E_OK);
+        // significant_bits (5 bits) = 0 -> decoded as 32
+        ASSERT_EQ(writer.write_bits(0, 5, stream), common::E_OK);
+        ASSERT_EQ(writer.write_bits(0, 32, stream), common::E_OK);
+        ASSERT_EQ(writer.flush_partial(stream), common::E_OK);
+
+        IntChimpDecoder decoder;
+        int32_t actual = 0;
+        EXPECT_EQ(decoder.read_int32(actual, stream),
+                  common::E_TSFILE_CORRUPTED);
+    }
+    // Int64 case 1: leading_zeros index 7 (= 24) + significant_bits = 0 (= 64)
+    // yields trailing_zeros = 64 - 64 - 24 = -24.
+    {
+        common::ByteStream stream(64, common::MOD_DEFAULT);
+        MsbBitWriter writer;
+        ASSERT_EQ(writer.write_bits(0, 64, stream), common::E_OK);
+        ASSERT_EQ(writer.write_bits(1, 2, stream), common::E_OK);
+        ASSERT_EQ(writer.write_bits(
+                      0, ChimpTraits<int64_t>::PREVIOUS_VALUES_LOG2, stream),
+                  common::E_OK);
+        ASSERT_EQ(writer.write_bits(7, 3, stream), common::E_OK);
+        // significant_bits (6 bits) = 0 -> decoded as 64
+        ASSERT_EQ(writer.write_bits(0, 6, stream), common::E_OK);
+        ASSERT_EQ(writer.write_bits(0, 64, stream), common::E_OK);
+        ASSERT_EQ(writer.flush_partial(stream), common::E_OK);
+
+        LongChimpDecoder decoder;
+        int64_t actual = 0;
+        EXPECT_EQ(decoder.read_int64(actual, stream),
+                  common::E_TSFILE_CORRUPTED);
+    }
+}
+
 }  // namespace storage

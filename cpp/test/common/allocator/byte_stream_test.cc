@@ -408,6 +408,59 @@ TEST_F(SerializationUtilTest, WriteReadIntLEPaddedBitWidthBoundaryValue) {
     }
 }
 
+TEST_F(SerializationUtilTest, VarUintBoundsAndMaxValue) {
+    // Max uint32_t (0xFFFFFFFF) uses 5 bytes with 0x0F in the final byte;
+    // must round-trip without signed left-shift UB in both overloads.
+    {
+        uint32_t value = 0;
+        ASSERT_EQ(SerializationUtil::write_var_uint(0xFFFFFFFFu, *byte_stream_),
+                  common::E_OK);
+        EXPECT_EQ(SerializationUtil::read_var_uint(value, *byte_stream_),
+                  common::E_OK);
+        EXPECT_EQ(value, 0xFFFFFFFFu);
+
+        char raw[5] = {'\xFF', '\xFF', '\xFF', '\xFF', '\x0F'};
+        int offset = 0;
+        value = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(value, raw, 5, &offset),
+                  common::E_OK);
+        EXPECT_EQ(value, 0xFFFFFFFFu);
+        EXPECT_EQ(offset, 5);
+    }
+    // 5th byte carrying bits above bit 31 (0x10) must be rejected.
+    {
+        uint8_t bad_fifth[5] = {0x80, 0x80, 0x80, 0x80, 0x10};
+        byte_stream_->reset();
+        ASSERT_EQ(byte_stream_->write_buf(bad_fifth, sizeof(bad_fifth)),
+                  common::E_OK);
+        uint32_t value = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(value, *byte_stream_),
+                  common::E_TSFILE_CORRUPTED);
+
+        int offset = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(
+                      value, reinterpret_cast<char*>(bad_fifth),
+                      sizeof(bad_fifth), &offset),
+                  common::E_TSFILE_CORRUPTED);
+    }
+    // More than 5 continuation bytes must be rejected without shift >= 32 UB.
+    {
+        uint8_t overlong[6] = {0x80, 0x80, 0x80, 0x80, 0x80, 0x00};
+        byte_stream_->reset();
+        ASSERT_EQ(byte_stream_->write_buf(overlong, sizeof(overlong)),
+                  common::E_OK);
+        uint32_t value = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(value, *byte_stream_),
+                  common::E_TSFILE_CORRUPTED);
+
+        int offset = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(
+                      value, reinterpret_cast<char*>(overlong),
+                      sizeof(overlong), &offset),
+                  common::E_TSFILE_CORRUPTED);
+    }
+}
+
 // Regression: total_size_ was widened to uint64_t but the read-cursor APIs
 // stayed uint32_t.  A stream that legitimately reaches >4 GiB would have
 // remaining_size() / read_pos() / set_read_pos() truncating to the low 32

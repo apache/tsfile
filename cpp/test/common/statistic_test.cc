@@ -249,4 +249,68 @@ TEST(TimeStatisticTest, BasicFunctionality) {
     EXPECT_EQ(stat.end_time_, 2000);
 }
 
+TEST(StatisticFactoryTest, UnsupportedDataTypeReturnsNullptr) {
+    common::PageArena pa;
+    pa.init(1024, common::MOD_STATISTIC_OBJ);
+    const common::TSDataType unsupported[] = {
+        common::UNKNOWN,
+        common::NULL_TYPE,
+        common::INVALID_DATATYPE,
+        static_cast<common::TSDataType>(99),
+    };
+    for (common::TSDataType dt : unsupported) {
+        EXPECT_EQ(StatisticFactory::alloc_statistic(dt), nullptr);
+        EXPECT_EQ(StatisticFactory::alloc_statistic_with_pa(dt, &pa), nullptr);
+    }
+    StatisticFactory::free(nullptr);
+}
+
+TEST(StatisticFactoryTest, UnsupportedDataTypeReturnsTypeError) {
+    common::PageArena pa;
+    pa.init(1024, common::MOD_STATISTIC_OBJ);
+    const common::TSDataType unsupported[] = {
+        common::UNKNOWN,
+        common::NULL_TYPE,
+        common::INVALID_DATATYPE,
+        static_cast<common::TSDataType>(99),
+    };
+    Int32Statistic sentinel;
+    for (common::TSDataType dt : unsupported) {
+        Statistic* stat = &sentinel;
+        EXPECT_EQ(StatisticFactory::alloc_statistic(dt, stat),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(stat, nullptr);
+        stat = &sentinel;
+        EXPECT_EQ(StatisticFactory::alloc_statistic_with_pa(dt, &pa, stat),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(stat, nullptr);
+    }
+}
+
+TEST(StatisticFactoryTest, SupportedDataTypesReturnAllocatedStatistics) {
+    common::PageArena pa;
+    pa.init(4096, common::MOD_STATISTIC_OBJ);
+    const common::TSDataType supported[] = {
+        common::BOOLEAN, common::DATE,      common::INT32,  common::INT64,
+        common::FLOAT,   common::DOUBLE,    common::STRING, common::TEXT,
+        common::BLOB,    common::TIMESTAMP, common::VECTOR,
+    };
+    for (common::TSDataType dt : supported) {
+        SCOPED_TRACE(dt);
+        Statistic* heap_stat = nullptr;
+        ASSERT_EQ(StatisticFactory::alloc_statistic(dt, heap_stat),
+                  common::E_OK);
+        ASSERT_NE(heap_stat, nullptr);
+        EXPECT_EQ(heap_stat->get_type(), dt);
+        StatisticFactory::free(heap_stat);
+        Statistic* arena_stat = nullptr;
+        ASSERT_EQ(
+            StatisticFactory::alloc_statistic_with_pa(dt, &pa, arena_stat),
+            common::E_OK);
+        ASSERT_NE(arena_stat, nullptr);
+        EXPECT_EQ(arena_stat->get_type(), dt);
+        // The owning arena releases these statistics as a group.
+    }
+}
+
 }  // namespace storage

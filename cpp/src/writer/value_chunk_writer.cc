@@ -39,15 +39,15 @@ int ValueChunkWriter::init(const std::string& measurement_name,
 }
 
 int ValueChunkWriter::init(const MeasurementSchema& schema) {
-    int ret = E_OK;
-    chunk_statistic_ = StatisticFactory::alloc_statistic(schema.data_type_);
-    if (chunk_statistic_ == nullptr) {
-        return E_OOM;
-    } else if (RET_FAIL(value_page_writer_.init(schema))) {
-    } else if (IS_NULL((
-                   first_page_statistic_ =
-                       StatisticFactory::alloc_statistic(schema.data_type_)))) {
-        ret = E_OOM;
+    Statistic* statistic = nullptr;
+    int ret = StatisticFactory::alloc_statistic(schema.data_type_, statistic);
+    if (ret != E_OK) {
+        return ret;
+    }
+    chunk_statistic_ = statistic;
+    if (RET_FAIL(value_page_writer_.init(schema))) {
+    } else if (RET_FAIL(StatisticFactory::alloc_statistic(
+                   schema.data_type_, first_page_statistic_))) {
     } else {
         data_type_ = schema.data_type_;
         chunk_header_.measurement_name_ = schema.measurement_name_;
