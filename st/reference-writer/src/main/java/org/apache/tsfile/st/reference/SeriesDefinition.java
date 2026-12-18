@@ -132,7 +132,7 @@ public final class SeriesDefinition {
     return result;
   }
 
-  private static void checkCharacters(String what, String name) {
+  static void checkCharacters(String what, String name) {
     if (name.isEmpty()) {
       throw new IllegalArgumentException(what + " must not be empty");
     }
@@ -168,7 +168,7 @@ public final class SeriesDefinition {
     }
   }
 
-  private static byte[] checkName(String what, String name) {
+  static byte[] checkName(String what, String name) {
     byte[] utf8 = name.getBytes(StandardCharsets.UTF_8);
     if (utf8.length == 0 || utf8.length > ByteWriter.ZSTR_MAX_BYTES) {
       throw new IllegalArgumentException(

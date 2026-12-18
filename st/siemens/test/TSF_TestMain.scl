@@ -221,6 +221,8 @@ BEGIN
 	                        Got := "TSF_TestB"(B := #Writer.Full), Res := #Res) AND #Ok;
 	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 8, Expected := UDINT_TO_DWORD(#VecStep.RejectedCount),
 	                        Got := UDINT_TO_DWORD(#Writer.RejectedCount), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 20, Expected := UDINT_TO_DWORD(#VecStep.TimeOrderCount),
+	                        Got := UDINT_TO_DWORD(#Writer.TimeOrderCount), Res := #Res) AND #Ok;
 	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 9, Expected := UDINT_TO_DWORD(#VecStep.SampleCount),
 	                        Got := UDINT_TO_DWORD(#Writer.SampleCount), Res := #Res) AND #Ok;
 	// the reference reports no message length outside Prepared and Locked
@@ -649,7 +651,7 @@ VERSION : 0.1
    END_VAR
    VAR_OUTPUT
       Summary : "TSF_TestSummary";
-      Results : Array[1..39] of "TSF_TestCase";   // step cases, as many as "TSF_TestVectors".Cases
+      Results : Array[1..40] of "TSF_TestCase";   // step cases, as many as "TSF_TestVectors".Cases
       RecResults : Array[1..30] of "TSF_TestCase";   // recording cases, as many as "TSF_TestVectors".Rec
       Timing : "TSF_TestTiming";
    END_VAR
@@ -697,7 +699,7 @@ BEGIN
 	    #Summary.Finished := FALSE;
 	    #Summary.Passed := 0;
 	    #Summary.Failed := 0;
-	    FOR #I := 1 TO 39 DO
+	    FOR #I := 1 TO 40 DO
 	        IF #I <= #CaseCount THEN
 	            "TSF_TestClearCase"(CaseName := "TSF_TestVectors".Cases[#I].CaseName, Res := #Results[#I]);
 	        ELSE
@@ -726,7 +728,7 @@ BEGIN
 	    #TimingPass := 0;
 	    #CaseNo := 1;
 	    #RecNo := 1;
-	    IF #CaseCount > 39 OR #RecCount > 30 THEN
+	    IF #CaseCount > 40 OR #RecCount > 30 THEN
 	        // the vectors were regenerated with more cases: enlarge Results / RecResults
 	        #Summary.Failed := 1;
 	        #Phase := 3;

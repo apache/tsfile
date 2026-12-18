@@ -47,8 +47,12 @@ VAR_OUTPUT
     Busy : BOOL;
     Done : BOOL;
     Error : BOOL;
-    (* error number of the failed file function, 0 = none *)
+    (* error number of the failed file function, 0 = none; SHORT_WRITE when a write wrote fewer
+       bytes than asked without reporting an error *)
     ErrorId : UDINT;
+END_VAR
+VAR CONSTANT
+    SHORT_WRITE : UDINT := 16#FFFFFFFF;
 END_VAR
 VAR
     (* empty: the boot directory; otherwise an absolute directory ending in a separator *)
@@ -113,11 +117,16 @@ CASE Step OF
     4:
         FWrite(bExecute := FALSE);
         IF NOT FWrite.bBusy THEN
-            IF FWrite.bError AND NOT Error THEN
+            IF FWrite.bError THEN
                 Error := TRUE;
                 ErrorId := FWrite.nErrId;
-            END_IF
-            IF Seg < 3 THEN
+                Step := 5;
+            ELSIF FWrite.cbWrite <> DINT_TO_UDINT(Length[Seg]) THEN
+                (* a short write (for example a full disk) does not set bError *)
+                Error := TRUE;
+                ErrorId := SHORT_WRITE;
+                Step := 5;
+            ELSIF Seg < 3 THEN
                 Seg := Seg + 1;
                 Step := 3;
             ELSE

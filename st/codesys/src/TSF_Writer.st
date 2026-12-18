@@ -264,6 +264,9 @@ ELSIF NOT TSF_T2Fits(Writer.TimeStream) OR NOT ValueFits THEN
 END_IF
 IF Code <> TSF_OK THEN
     Writer.RejectedCount := Writer.RejectedCount + 1;
+    IF Code = TSF_E_REJECTED_TIME_ORDER THEN
+        Writer.TimeOrderCount := Writer.TimeOrderCount + 1;
+    END_IF
 END_IF
 TSF_CheckAppend := Code;
 END_FUNCTION

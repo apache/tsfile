@@ -100,6 +100,32 @@ public class StatisticsBytesTest {
     }
   }
 
+  @Test
+  public void alignedColumns() throws IOException {
+    List<AlignedDefinition.Column> columns = new ArrayList<>();
+    columns.add(new AlignedDefinition.Column("f", DataType.FLOAT));
+    columns.add(new AlignedDefinition.Column("d", DataType.DOUBLE));
+    List<Object[]> floats = cases(DataType.FLOAT);
+    List<Object[]> doubles = cases(DataType.DOUBLE);
+    for (int k = 0; k < floats.size(); k++) {
+      Object[] f = floats.get(k);
+      Object[] d = doubles.get(k);
+      Rows rows = new Rows(DEVICE, columns);
+      for (int i = 0; i < f.length; i++) {
+        rows.add(1000L + i, f[i], d[i]);
+      }
+      byte[] block = new byte[4096];
+      AlignedBlock aligned = new AlignedBlock(block, rows.definition());
+      rows.appendTo(aligned);
+      assertEquals(PrepareResult.READY, aligned.prepare());
+      byte[] message = TestFiles.message(block, aligned);
+      byte[] wantF = standard(DataType.FLOAT, f);
+      byte[] wantD = standard(DataType.DOUBLE, d);
+      assertTrue("FLOAT column " + describe(f), indexOf(message, wantF) >= 0);
+      assertTrue("DOUBLE column " + describe(d), indexOf(message, wantD) >= 0);
+    }
+  }
+
   private static String describe(Object[] values) {
     StringBuilder b = new StringBuilder("[");
     for (Object v : values) {

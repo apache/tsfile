@@ -79,6 +79,7 @@ VERSION : 0.1
       ErrorID : Word;
       Full : Bool;
       RejectedCount : UDInt;
+      TimeOrderCount : UDInt;
       SampleCount : UDInt;
       MsgLength : DInt;
       Crc : DWord;
@@ -94,7 +95,7 @@ VERSION : 0.1
       Ran : Bool;
       Passed : Bool;
       FirstBadStep : Int;   // first step whose result or status differs, -1 = none; recording cases use 0
-      BadField : USInt;   // 1 Result, 2 State, 3 Busy, 4 Done, 5 Error, 6 ErrorID, 7 Full, 8 RejectedCount, 9 SampleCount, 10 MsgLength, 11 Crc, 12 block size not supported, 13 block never full, 14-17 "TSF_CopyMessage" (result, Length, copied byte, refusal)
+      BadField : USInt;   // 1 Result, 2 State, 3 Busy, 4 Done, 5 Error, 6 ErrorID, 7 Full, 8 RejectedCount, 9 SampleCount, 10 MsgLength, 11 Crc, 12 block size not supported, 13 block never full, 14-17 "TSF_CopyMessage" (result, Length, copied byte, refusal), 20 TimeOrderCount (step cases)
       Expected : DWord;   // all compared values fit 32 bits
       Got : DWord;
       FirstBadWindow : DInt;   // recording cases: first 256-byte window whose CRC differs, -1 = none
@@ -161,6 +162,120 @@ VERSION : 0.1
       Stamp : "TSF_Int64";   // the sample computed by TSF_PatternNext
       Bits : "TSF_Int64";
       Finished : Bool;
+   END_STRUCT;
+
+END_TYPE
+
+(* Aligned recording case (TSF_AlignedTestVectors.db): columns Columns[ColumnFirst ..
+   ColumnFirst + ColumnCount - 1], rows explicit (Pattern 0: timestamps Rows[RowFirst ..], values
+   Cells[CellFirst ..] row by row) or computed as StAlignedPatterns.java (2 regular, 3 irregular,
+   5 noisy), expected results from the reference writer. *)
+TYPE "TSF_VecAlignedCase"
+VERSION : 0.1
+   STRUCT
+      CaseName : String[31];
+      DevicePath : String[127];
+      Pattern : USInt;
+      Period : DInt;   // milliseconds between rows (irregular: plus 0 .. Period / 2 - 1)
+      Count : DInt;   // number of rows, 0 = until full
+      BlockSize : DInt;
+      Seed : DWord;
+      ColumnFirst : Int;
+      ColumnCount : Int;
+      RowFirst : Int;
+      CellFirst : Int;
+      MsgLength : DInt;
+      RowCount : UDInt;
+      RejectedCount : UDInt;
+      SegCount : USInt;
+      Crc : DWord;
+      WindowFirst : Int;
+      WindowCount : Int;
+      GoldenFirst : Int;   // golden cases: expected message Golden[GoldenFirst ..], else 0
+      GoldenLength : Int;
+   END_STRUCT;
+
+END_TYPE
+
+(* A column of an aligned case. *)
+TYPE "TSF_VecAlignedColumn"
+VERSION : 0.1
+   STRUCT
+      ColumnName : String[15];
+      DataType : USInt;
+      Weight : USInt;   // step cases: weight of the value area, 0 = default
+      Presence : USInt;   // 0 always, 1 three rows in four (random), 2 never
+   END_STRUCT;
+
+END_TYPE
+
+(* One generated row of an aligned recording case ("TSF_ATestGen"), recorded by "TSF_ATestPut". *)
+TYPE "TSF_ATestRowData"
+VERSION : 0.1
+   STRUCT
+      Stamp : "TSF_Int64";
+      ColumnCount : Int;
+      Present : Array[1..16] of Bool;
+      DataType : Array[1..16] of USInt;
+      Bits : Array[1..16] of "TSF_Int64";
+   END_STRUCT;
+
+END_TYPE
+
+(* One value of an explicit row. *)
+TYPE "TSF_VecCell"
+VERSION : 0.1
+   STRUCT
+      Present : Bool;
+      Bits : "TSF_Int64";
+   END_STRUCT;
+
+END_TYPE
+
+(* An aligned step case: definition (columns Columns[ColumnFirst ..]; a ColumnCount above 16 is
+   passed as is with the first 16 columns), block size and the steps Steps[StepFirst ..
+   StepFirst + StepCount - 1]. *)
+TYPE "TSF_VecAlignedStepCase"
+VERSION : 0.1
+   STRUCT
+      CaseName : String[31];
+      DevicePath : String[127];
+      ColumnFirst : Int;
+      ColumnCount : Int;
+      TimeWeight : USInt;
+      TimeBlockSize : USInt;
+      MaxRows : DInt;
+      MaxMessageSize : DInt;
+      BlockSize : DInt;
+      StepFirst : Int;
+      StepCount : Int;
+   END_STRUCT;
+
+END_TYPE
+
+(* One step of an aligned step case with its expected result and status. *)
+TYPE "TSF_VecAlignedStep"
+VERSION : 0.1
+   STRUCT
+      Op : USInt;   // 1 INIT, 2 APPEND_ROW, 3 PREPARE, 4 LOCK, 5 UNLOCK, 6 RELEASE, 7 SET
+      Column : USInt;   // SET: column, value type and raw bits (TSF_AlignedSetBits); APPEND_ROW: timestamp
+      VType : USInt;
+      Stamp : "TSF_Int64";
+      Bits : "TSF_Int64";
+      Arg : DWord;   // SET/APPEND_ROW/PREPARE: 1 = pass a block of another length
+      Result : Word;
+      State : USInt;
+      Busy : Bool;
+      Done : Bool;
+      Error : Bool;
+      ErrorID : Word;
+      Full : Bool;
+      RejectedCount : UDInt;
+      TimeOrderCount : UDInt;
+      RowCount : UDInt;
+      MsgLength : DInt;
+      SegCount : USInt;
+      Crc : DWord;
    END_STRUCT;
 
 END_TYPE

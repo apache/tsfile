@@ -24,7 +24,9 @@ import org.apache.tsfile.read.TsFileCheckStatus;
 import org.junit.Test;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -109,6 +111,56 @@ public class HeadEncodingTest {
     return head;
   }
 
+  /** Aligned: time chunk and every value chunk, walking the chunks by their data sizes. */
+  private static void checkAligned(byte[] block, AlignedBlock aligned, int columns) {
+    byte[] message = TestFiles.message(block, aligned);
+    Parser p = new Parser(message);
+    p.fileStart();
+    assertEquals(0x85, message[p.pos++] & 0xFF);
+    p.zstr();
+    int chunkData = p.sizeField("time chunk data size");
+    p.skip(3);
+    int dataStart = p.pos;
+    int pageU = p.sizeField("time page uncompressed size");
+    assertEquals(pageU, p.sizeField("time page compressed size"));
+    assertEquals("time chunk data size", p.pos - dataStart + pageU, chunkData);
+    Segment[] segments = aligned.messageSegments();
+    assertEquals("message starts after the saving", p.saving, segments[0].start());
+    assertEquals(
+        "time chunk head ends where the time stream starts",
+        aligned.areas().headerEnd(),
+        segments[0].start() + p.pos);
+    p.skip(pageU);
+    for (int c = 1; c <= columns; c++) {
+      int headPos = p.pos;
+      p.saving = 0;
+      assertEquals(0x45, message[p.pos++] & 0xFF);
+      p.zstr();
+      int data = p.sizeField("value chunk data size of column " + c);
+      p.skip(3);
+      if (data > 0) {
+        int ds = p.pos;
+        int u = p.sizeField("value page uncompressed size of column " + c);
+        assertEquals(u, p.sizeField("value page compressed size of column " + c));
+        assertEquals("value chunk data size of column " + c, p.pos - ds + u, data);
+        p.skip(u);
+      }
+      assertTrue(
+          "column " + c + " head segment found", headSegment(segments, aligned, c, p.saving));
+      assertTrue(headPos < p.pos);
+    }
+  }
+
+  private static boolean headSegment(Segment[] segments, AlignedBlock aligned, int c, int saving) {
+    int start = aligned.areas().headStart(c) + saving;
+    for (Segment s : segments) {
+      if (s.start() == start) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static SeriesBlock record(byte[] block, DataType type, int n) {
     SeriesBlock series = new SeriesBlock(block, new SeriesDefinition(DEVICE, "temp", type));
     for (int i = 0; i < n; i++) {
@@ -170,6 +222,30 @@ public class HeadEncodingTest {
     p.sizeField("chunk data size");
     p.skip(3);
     return p.sizeField("page size");
+  }
+
+  @Test
+  public void alignedWithGapsAndEmptyColumn() {
+    List<AlignedDefinition.Column> columns = new ArrayList<>();
+    for (DataType t : DataType.values()) {
+      columns.add(new AlignedDefinition.Column("v_" + t.name().toLowerCase(), t));
+    }
+    columns.add(new AlignedDefinition.Column("never", DataType.DOUBLE));
+    for (int n : new int[] {1, 3, 20, 200}) {
+      Rows rows = new Rows(DEVICE, columns);
+      for (int i = 0; i < n; i++) {
+        Object[] v = new Object[columns.size()];
+        for (int c = 0; c < columns.size() - 1; c++) {
+          v[c] = (c == 1 && i % 2 == 0) ? null : Samples.value(columns.get(c).dataType(), i * 1.5);
+        }
+        rows.add(1000L + 10L * i, v);
+      }
+      byte[] block = new byte[65536];
+      AlignedBlock aligned = new AlignedBlock(block, rows.definition());
+      rows.appendTo(aligned);
+      assertEquals(PrepareResult.READY, aligned.prepare());
+      checkAligned(block, aligned, columns.size());
+    }
   }
 
   /** A failed delivery keeps the bytes and segments; preparing is not repeated. */

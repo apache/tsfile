@@ -140,6 +140,32 @@ public class LifecycleTest {
     assertThrows(IllegalStateException.class, s::release);
   }
 
+  /** Samples refused for their time are counted on their own, and also in the rejected count. */
+  @Test
+  public void timeOrderRejectionsAreCountedSeparately() {
+    SeriesBlock s = series(new byte[4096]);
+    assertEquals(AppendResult.OK, s.append(100L, 1.0));
+    assertEquals(0, s.status().timeOrderCount());
+    assertEquals(AppendResult.REJECTED_TIME_ORDER, s.append(100L, 2.0));
+    assertEquals(1, s.status().timeOrderCount());
+    assertEquals(1, s.status().rejectedCount());
+    assertEquals(AppendResult.REJECTED_TIME_ORDER, s.append(99L, 2.0));
+    assertEquals(2, s.status().timeOrderCount());
+    assertEquals(2, s.status().rejectedCount());
+    assertEquals(AppendResult.REJECTED_TYPE, s.append(101L, 2));
+    assertEquals(2, s.status().timeOrderCount());
+    assertEquals(3, s.status().rejectedCount());
+    s.prepare();
+    assertEquals(AppendResult.REJECTED_BUSY, s.append(50L, 2.0));
+    assertEquals(2, s.status().timeOrderCount());
+    assertEquals(4, s.status().rejectedCount());
+    s.lock();
+    s.release();
+    assertEquals(AppendResult.OK, s.append(101L, 3.0));
+    assertEquals(2, s.status().timeOrderCount());
+    assertEquals(4, s.status().rejectedCount());
+  }
+
   @Test
   public void statusAfterEachStep() {
     SeriesBlock s = series(new byte[4096]);

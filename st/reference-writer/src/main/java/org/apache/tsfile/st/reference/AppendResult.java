@@ -19,7 +19,7 @@
 
 package org.apache.tsfile.st.reference;
 
-/** Outcome of {@code SeriesBlock.append}. */
+/** Outcome of {@code SeriesBlock.append} and {@code AlignedBlock.appendRow}. */
 public enum AppendResult {
   /** Sample encoded into the block. */
   OK,
@@ -30,5 +30,7 @@ public enum AppendResult {
   /** Timestamp not greater than the previous one. */
   REJECTED_TIME_ORDER,
   /** Value type does not match the series' data type. */
-  REJECTED_TYPE
+  REJECTED_TYPE,
+  /** Aligned row without any value set; the row is counted as rejected. */
+  REJECTED_EMPTY_ROW
 }
