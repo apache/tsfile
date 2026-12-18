@@ -51,9 +51,12 @@ class SprintzDecoder : public Decoder {
     virtual int recalculate() = 0;
 
    protected:
+    // Values per packed block (the packers unpack exactly 8 at a time).
+    enum { kBlockSize = 8 };
+
     SprintzDecoder()
         : bit_width_(0),
-          block_size_(8),
+          block_size_(kBlockSize),
           is_block_read_(false),
           current_count_(0),
           decode_size_(0) {}
