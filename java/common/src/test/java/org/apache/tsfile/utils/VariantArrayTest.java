@@ -621,20 +621,22 @@ public class VariantArrayTest {
   }
 
   @Test
-  public void testRejectInvalidTagsAndGroups() {
-    byte tag = INT32.getType();
-    // Unsupported row tags, missing, unknown, aliased, unexpected or duplicate groups,
+  public void testRejectInvalidTypeCodesAndGroups() {
+    byte int32Code = INT32.getType();
+    // Unsupported row type codes, missing, unknown, aliased, unexpected or duplicate groups,
     // a value for an all-null column and an invalid boolean.
     for (byte[] bytes :
         new byte[][] {
           {END, END},
+          {TSDataType.VECTOR.getType(), END},
+          {TSDataType.UNKNOWN.getType(), END},
           {TSDataType.VARIANT.getType(), END},
-          {tag, END},
-          {tag, 99},
-          {tag, DATE.getType()},
-          {tag, DOUBLE.getType()},
-          {tag, tag, 0, 0, 0, 7, tag},
-          {NULL, tag},
+          {int32Code, END},
+          {int32Code, 99},
+          {int32Code, DATE.getType()},
+          {int32Code, DOUBLE.getType()},
+          {int32Code, int32Code, 0, 0, 0, 7, int32Code},
+          {NULL, int32Code},
           {0, 0, 2, END}
         }) {
       ByteBuffer data = ByteBuffer.wrap(bytes);
@@ -681,7 +683,7 @@ public class VariantArrayTest {
   }
 
   @Test
-  public void testPermutedSliceAcrossTagAndBitmapBoundaries() throws Exception {
+  public void testPermutedSliceAcrossTypeCodeAndBitmapBoundaries() throws Exception {
     VariantArray a = new VariantArray(520);
     for (int i = 0; i < 520; i++) {
       if (i % 3 == 0) {
@@ -735,7 +737,10 @@ public class VariantArrayTest {
   public void testRejectedInputs() {
     VariantArray a = new VariantArray(2);
     a.setInt(0, 7);
-    assertThrows(IllegalArgumentException.class, () -> a.setInt(0, 5, DOUBLE));
+    for (TSDataType type :
+        new TSDataType[] {DOUBLE, TSDataType.VECTOR, TSDataType.UNKNOWN, TSDataType.VARIANT}) {
+      assertThrows(IllegalArgumentException.class, () -> a.setInt(0, 5, type));
+    }
     assertThrows(IllegalArgumentException.class, () -> a.getLong(0));
     assertThrows(IndexOutOfBoundsException.class, () -> a.copyFrom(a, 0, 1, 2));
     assertThrows(IllegalArgumentException.class, () -> a.serializedSize(0, 2, i -> false));
@@ -894,7 +899,7 @@ public class VariantArrayTest {
 
   @Test
   public void testTruncatedStreamHeader() throws Exception {
-    byte[] block = new byte[18002]; // 9000 BOOLEAN tags, group tag, 9000 values, end.
+    byte[] block = new byte[18002]; // 9000 BOOLEAN type codes, group header, 9000 values, end.
     block[block.length - 1] = END;
     for (int bytes : new int[] {0, 1, 8999, 9000, 9001, 18000, 18001}) {
       DataInputStream in = new DataInputStream(new ByteArrayInputStream(block, 0, bytes));

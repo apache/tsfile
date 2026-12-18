@@ -73,21 +73,21 @@ public final class VariantArray implements Accountable {
   // Bytes per fixed-width value, including just the length prefix for binary values.
   private static final int[] WIDTH = {1, 4, 8, 4, 8, 4};
   private static final int UNALLOCATED = -1;
-  private static final byte NULL_TAG = -1;
-  private static final byte END_TAG = -2;
-  // Group headers use stable type codes, not the internal group indexes.
-  private static final byte[] GROUP_TAGS = {
+  private static final byte NULL_MARKER = -1;
+  private static final byte END_MARKER = -2;
+  // Group headers use stable TSDataType.getType() codes, not enum.ordinal() or group indexes.
+  private static final byte[] GROUP_TYPE_ORDINALS = {
     TSDataType.BOOLEAN.getType(), TSDataType.INT32.getType(), TSDataType.INT64.getType(),
     TSDataType.FLOAT.getType(), TSDataType.DOUBLE.getType(), TSDataType.TEXT.getType()
   };
-  // Unsupported tags (including NULL_TAG) do not belong to any physical group.
-  private static final byte[] GROUP_BY_TAG = new byte[256];
+  // Unsupported type codes (including NULL_MARKER) do not belong to any physical group.
+  private static final byte[] GROUP_BY_TYPE_ORDINAL = new byte[256];
 
   static {
-    Arrays.fill(GROUP_BY_TAG, (byte) -1);
+    Arrays.fill(GROUP_BY_TYPE_ORDINAL, (byte) -1);
     for (TSDataType type : TSDataType.values()) {
       if (type != TSDataType.VECTOR && type != TSDataType.UNKNOWN && type != TSDataType.VARIANT) {
-        GROUP_BY_TAG[Byte.toUnsignedInt(type.getType())] = (byte) group(type);
+        GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(type.getType())] = (byte) group(type);
       }
     }
   }
@@ -95,7 +95,7 @@ public final class VariantArray implements Accountable {
   private static final long INSTANCE_SIZE =
       RamUsageEstimator.shallowSizeOfInstance(VariantArray.class);
 
-  // Each row stores a logical tag and a physical slot, or UNALLOCATED for a gap.
+  // Each row stores a logical type code and a physical slot, or UNALLOCATED for a gap.
   private byte[] types;
   private int[] offsets;
 
@@ -112,7 +112,7 @@ public final class VariantArray implements Accountable {
 
   // Physical groups (g) in serialization order: boolean, int, long, float, double, binary.
   // Each group occupies slots [0, sizes[g]).
-  private final int[] sizes = new int[GROUP_TAGS.length];
+  private final int[] sizes = new int[GROUP_TYPE_ORDINALS.length];
 
   // owners[g][slot] maps a dense slot back to its row. Append-only arrays need no index.
   private int[][] owners;
@@ -149,7 +149,7 @@ public final class VariantArray implements Accountable {
     this.offsets = offsets;
   }
 
-  // Physical storage is shared, while the original logical tag stays on each row.
+  // Physical storage is shared, while the original logical type stays on each row.
   private static int group(TSDataType type) {
     if (type == null) {
       throw unsupported(null);
@@ -161,7 +161,7 @@ public final class VariantArray implements Accountable {
       case FLOAT -> 3;
       case DOUBLE -> 4;
       case TEXT, STRING, BLOB, OBJECT -> 5;
-      default -> throw unsupported(type);
+      case VECTOR, UNKNOWN, VARIANT -> throw unsupported(type);
     };
   }
 
@@ -243,7 +243,7 @@ public final class VariantArray implements Accountable {
     for (int row = start; row < end; row++) {
       int slot = offsets[row];
       if (slot != UNALLOCATED) {
-        owners[GROUP_BY_TAG[Byte.toUnsignedInt(types[row])]][slot] = row;
+        owners[GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])]][slot] = row;
       }
     }
   }
@@ -268,7 +268,7 @@ public final class VariantArray implements Accountable {
     if (slot == UNALLOCATED) {
       return;
     }
-    int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[row])];
+    int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
     releaseSlot(g, slot);
     offsets[row] = UNALLOCATED;
     types[row] = 0;
@@ -293,11 +293,11 @@ public final class VariantArray implements Accountable {
   }
 
   // Allocate before releasing the old slot. The index never outgrows its value array.
-  private int reserveSlot(int row, byte tag, int g) {
+  private int reserveSlot(int row, byte typeCode, int g) {
     int old = offsets[row];
-    int previous = GROUP_BY_TAG[Byte.toUnsignedInt(types[row])];
+    int previous = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
     if (old != UNALLOCATED && previous == g) {
-      types[row] = tag;
+      types[row] = typeCode;
       return old;
     }
     int slot = sizes[g];
@@ -315,7 +315,7 @@ public final class VariantArray implements Accountable {
     }
     needsOrderCheck |= row < rowCount;
     rowCount = Math.max(rowCount, row + 1);
-    types[row] = tag;
+    types[row] = typeCode;
     offsets[row] = slot;
     sizes[g]++;
     if (owners != null) {
@@ -491,8 +491,8 @@ public final class VariantArray implements Accountable {
   }
 
   /**
-   * Uses wrapper tags. Use {@link #setValue(int, TsPrimitiveType, TSDataType)} to preserve tags.
-   * Runs in amortized O(1).
+   * Uses the wrapper's type. Use {@link #setValue(int, TsPrimitiveType, TSDataType)} to preserve
+   * the original logical type. Runs in amortized O(1).
    *
    * @param row zero-based row index
    * @param value wrapped scalar, or {@code null} to clear the row
@@ -525,7 +525,7 @@ public final class VariantArray implements Accountable {
       case FLOAT -> setFloat(row, value.getFloat());
       case DOUBLE -> setDouble(row, value.getDouble());
       case TEXT, STRING, OBJECT, BLOB -> setBinary(row, value.getBinary(), type);
-      default -> throw unsupported(type);
+      case VECTOR, UNKNOWN, VARIANT -> throw unsupported(type);
     }
   }
 
@@ -673,7 +673,7 @@ public final class VariantArray implements Accountable {
       case INT64, TIMESTAMP -> new Binary(String.valueOf(longValues[slot]), StandardCharsets.UTF_8);
       case FLOAT -> new Binary(String.valueOf(floatValues[slot]), StandardCharsets.UTF_8);
       case DOUBLE -> new Binary(String.valueOf(doubleValues[slot]), StandardCharsets.UTF_8);
-      default -> throw unsupported(type);
+      case VECTOR, UNKNOWN, VARIANT -> throw unsupported(type);
     };
   }
 
@@ -730,19 +730,19 @@ public final class VariantArray implements Accountable {
     if (a == UNALLOCATED || b == UNALLOCATED) {
       return Integer.compare(a, b);
     }
-    byte tag = types[left];
-    int typeOrder = Byte.compareUnsigned(tag, other.types[right]);
+    byte typeCode = types[left];
+    int typeOrder = Byte.compareUnsigned(typeCode, other.types[right]);
     if (typeOrder != 0) {
       return typeOrder;
     }
-    return switch (GROUP_BY_TAG[Byte.toUnsignedInt(tag)]) {
+    return switch (GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(typeCode)]) {
       case 0 -> Boolean.compare(booleanValues[a], other.booleanValues[b]);
       case 1 -> Integer.compare(intValues[a], other.intValues[b]);
       case 2 -> Long.compare(longValues[a], other.longValues[b]);
       case 3 -> Float.compare(floatValues[a], other.floatValues[b]);
       case 4 -> Double.compare(doubleValues[a], other.doubleValues[b]);
       case 5 -> binaryValues[a].compareTo(other.binaryValues[b]);
-      default -> throw invalid(tag);
+      default -> throw invalid(typeCode);
     };
   }
 
@@ -774,18 +774,18 @@ public final class VariantArray implements Accountable {
     if (slot == UNALLOCATED) {
       return 0;
     }
-    int tag = Byte.toUnsignedInt(types[row]);
+    int typeCode = Byte.toUnsignedInt(types[row]);
     int hash =
-        switch (GROUP_BY_TAG[tag]) {
+        switch (GROUP_BY_TYPE_ORDINAL[typeCode]) {
           case 0 -> Boolean.hashCode(booleanValues[slot]);
           case 1 -> Integer.hashCode(intValues[slot]);
           case 2 -> Long.hashCode(longValues[slot]);
           case 3 -> Float.hashCode(floatValues[slot]);
           case 4 -> Double.hashCode(doubleValues[slot]);
           case 5 -> binaryValues[slot].hashCode();
-          default -> throw invalid(tag);
+          default -> throw invalid(typeCode);
         };
-    return 31 * tag + hash;
+    return 31 * typeCode + hash;
   }
 
   /**
@@ -796,12 +796,12 @@ public final class VariantArray implements Accountable {
    * @param right second row index
    */
   public void swap(int left, int right) {
-    byte tag = types[left];
+    byte typeCode = types[left];
     int index = offsets[left];
     types[left] = types[right];
     needsOrderCheck |= left != right;
     offsets[left] = offsets[right];
-    types[right] = tag;
+    types[right] = typeCode;
     offsets[right] = index;
     rowCount = Math.max(rowCount, Math.max(left, right) + 1);
     if (owners != null) {
@@ -811,7 +811,8 @@ public final class VariantArray implements Accountable {
   }
 
   /**
-   * Measures the stored payload only, excluding the tag, slot offset, and binary length prefix.
+   * Measures the stored payload only, excluding the type code, slot offset, and binary length
+   * prefix.
    *
    * <p>Runs in O(1).
    *
@@ -823,7 +824,7 @@ public final class VariantArray implements Accountable {
     if (slot == UNALLOCATED) {
       return 0;
     }
-    int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[row])];
+    int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
     return g == 5 ? binaryValues[slot].getLength() : WIDTH[g];
   }
 
@@ -976,7 +977,7 @@ public final class VariantArray implements Accountable {
     rowCount = capacity();
     for (int i = 0; i < rowCount; i++) {
       if (offsets[i] != UNALLOCATED) {
-        sizes[GROUP_BY_TAG[Byte.toUnsignedInt(types[i])]]++;
+        sizes[GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[i])]]++;
       }
     }
     allocateGroups();
@@ -984,7 +985,7 @@ public final class VariantArray implements Accountable {
     for (int i = 0; i < rowCount; i++) {
       int slot = offsets[i];
       if (slot != UNALLOCATED) {
-        int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[i])];
+        int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[i])];
         int dest = sizes[g]++;
         offsets[i] = dest;
         // All target arrays are exact-sized and initially empty.
@@ -1082,9 +1083,9 @@ public final class VariantArray implements Accountable {
       if (src.offsets[from] == UNALLOCATED) {
         clear(to);
       } else {
-        byte tag = src.types[from];
-        int g = GROUP_BY_TAG[Byte.toUnsignedInt(tag)];
-        int slot = reserveSlot(to, tag, g);
+        byte typeCode = src.types[from];
+        int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(typeCode)];
+        int slot = reserveSlot(to, typeCode, g);
         copySlot(src, g, src.offsets[from], slot);
       }
     }
@@ -1106,11 +1107,11 @@ public final class VariantArray implements Accountable {
       needsOrderCheck |= src.needsOrderCheck;
       // All physical slots are included, even when the source rows have been permuted.
       System.arraycopy(src.types, 0, types, destPos, count);
-      int firstGroup = GROUP_BY_TAG[Byte.toUnsignedInt(src.types[0])];
+      int firstGroup = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(src.types[0])];
       if (rowCount == 0) {
         System.arraycopy(src.offsets, 0, offsets, destPos, count);
       } else if (src.sizes[firstGroup] == count) {
-        // No vacant rows and only one physical group, even for mixed INT32/DATE tags.
+        // No vacant rows and only one physical group, even for mixed INT32/DATE types.
         int base = sizes[firstGroup];
         for (int i = 0; i < count; i++) {
           offsets[destPos + i] = src.offsets[i] + base;
@@ -1121,7 +1122,7 @@ public final class VariantArray implements Accountable {
           offsets[destPos + i] =
               slot == UNALLOCATED
                   ? UNALLOCATED
-                  : slot + sizes[GROUP_BY_TAG[Byte.toUnsignedInt(src.types[i])]];
+                  : slot + sizes[GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(src.types[i])]];
         }
       }
       for (int g = 0; g < sizes.length; g++) {
@@ -1151,7 +1152,7 @@ public final class VariantArray implements Accountable {
         if (offsets[row] == UNALLOCATED) {
           continue;
         }
-        int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[row])];
+        int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
         sizes[g]--;
         if (g == 5) {
           binaryValues[offsets[row]] = null;
@@ -1203,15 +1204,15 @@ public final class VariantArray implements Accountable {
     if (slot == UNALLOCATED) {
       return;
     }
-    byte tag = src.types[from];
-    int g = GROUP_BY_TAG[Byte.toUnsignedInt(tag)];
+    byte typeCode = src.types[from];
+    int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(typeCode)];
     int dest = sizes[g];
     if (owners != null) {
       prepareOwner(g, dest, to);
     }
     // The destination is vacant. If the typed put fails, restore the mapping and
     // live prefix before propagating the failure. rowCount advances only on success.
-    types[to] = tag;
+    types[to] = typeCode;
     offsets[to] = dest;
     sizes[g] = dest + 1;
     try {
@@ -1301,7 +1302,7 @@ public final class VariantArray implements Accountable {
    */
   public int serializedSize(int start, int count, IntPredicate isNull) {
     Objects.checkFromIndexSize(start, count, capacity());
-    long bytes = count + 1L; // One tag per row and the end tag.
+    long bytes = count + 1L; // One type code per row and the end marker.
     int groups = 0;
     for (int i = 0; i < count; i++) {
       if (isNull.test(i)) {
@@ -1311,7 +1312,7 @@ public final class VariantArray implements Accountable {
       if (offsets[row] == UNALLOCATED) {
         throw invalid(i);
       }
-      int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[row])];
+      int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
       groups |= 1 << g;
       bytes += WIDTH[g];
       if (g == 5) {
@@ -1335,23 +1336,23 @@ public final class VariantArray implements Accountable {
       }
     }
     IntPredicate nulls = live == count ? null : isNull;
-    writeTags(start, count, nulls, stream, buffer);
+    writeTypeCodes(start, count, nulls, stream, buffer);
     if (canWriteDirectly(start, count, live)) {
       for (int g = 0; g < sizes.length; g++) {
         if (sizes[g] != 0) {
-          writeByte(stream, buffer, GROUP_TAGS[g]);
+          writeByte(stream, buffer, GROUP_TYPE_ORDINALS[g]);
           writeGroup(g, stream, buffer);
         }
       }
     } else if (live > 0) {
       writeSelected(start, count, nulls, stream, buffer);
     }
-    writeByte(stream, buffer, END_TAG);
+    writeByte(stream, buffer, END_MARKER);
   }
 
-  // Nulls need a distinct tag on the wire. Patch the buffer in place, or batch stream writes
+  // Nulls need a distinct marker on the wire. Patch the buffer in place, or batch stream writes
   // with bounded scratch space instead of copying the whole column.
-  private void writeTags(
+  private void writeTypeCodes(
       int start, int count, IntPredicate nulls, DataOutputStream stream, ByteBuffer buffer)
       throws IOException {
     if (buffer != null) {
@@ -1360,20 +1361,20 @@ public final class VariantArray implements Accountable {
       if (nulls != null) {
         for (int i = 0; i < count; i++) {
           if (nulls.test(i)) {
-            buffer.put(pos + i, NULL_TAG);
+            buffer.put(pos + i, NULL_MARKER);
           }
         }
       }
     } else if (nulls == null) {
       stream.write(types, start, count);
     } else {
-      byte[] tags = new byte[Math.min(256, count)];
+      byte[] typeCodes = new byte[Math.min(256, count)];
       for (int i = 0; i < count; ) {
-        int n = Math.min(tags.length, count - i);
+        int n = Math.min(typeCodes.length, count - i);
         for (int j = 0; j < n; j++) {
-          tags[j] = nulls.test(i + j) ? NULL_TAG : types[start + i + j];
+          typeCodes[j] = nulls.test(i + j) ? NULL_MARKER : types[start + i + j];
         }
-        stream.write(tags, 0, n);
+        stream.write(typeCodes, 0, n);
         i += n;
       }
     }
@@ -1394,7 +1395,7 @@ public final class VariantArray implements Accountable {
     int[] next = new int[sizes.length];
     for (int row = start; row < start + count; row++) {
       if (offsets[row] != UNALLOCATED) {
-        int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[row])];
+        int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
         if (offsets[row] != next[g]++) {
           return false;
         }
@@ -1411,7 +1412,7 @@ public final class VariantArray implements Accountable {
     long[][] rows = new long[sizes.length][];
     for (int i = 0; i < count; i++) {
       if (nulls == null || !nulls.test(i)) {
-        int g = GROUP_BY_TAG[Byte.toUnsignedInt(types[start + i])];
+        int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[start + i])];
         if (rows[g] == null) {
           rows[g] = new long[(count - 1) / Long.SIZE + 1];
         }
@@ -1422,7 +1423,7 @@ public final class VariantArray implements Accountable {
       if (rows[g] == null) {
         continue;
       }
-      writeByte(stream, buffer, GROUP_TAGS[g]);
+      writeByte(stream, buffer, GROUP_TYPE_ORDINALS[g]);
       int base = start;
       for (long word : rows[g]) {
         // Visit the lowest remaining row, then clear its bit.
@@ -1501,10 +1502,10 @@ public final class VariantArray implements Accountable {
   }
 
   /**
-   * Writes one logical type tag per row (0xff for null), then each nonempty physical group prefixed
-   * by its type code, and a final 0xfe. Values in a group follow logical row order, so the reader
-   * can derive group sizes and offsets from the tags. The caller supplies the row count separately.
-   * Values are big-endian and the stream remains open.
+   * Writes one logical type code per row (0xff for null), then each nonempty physical group
+   * prefixed by its type code, and a final 0xfe. Values in a group follow logical row order, so the
+   * reader can derive group sizes and offsets from the type codes. The caller supplies the row
+   * count separately. Values are big-endian and the stream remains open.
    *
    * <p>Runs in O(count + payload), where payload is the total number of unmasked binary bytes.
    *
@@ -1558,7 +1559,7 @@ public final class VariantArray implements Accountable {
    *
    * @param buffer source buffer positioned at the start of the block
    * @param count number of rows originally serialized
-   * @param isNull optional null mask to validate against the encoded tags, indexed from zero
+   * @param isNull optional null mask to validate against the encoded type codes, indexed from zero
    * @return a new array containing the decoded rows in their original logical order
    * @throws IllegalArgumentException if the count is invalid, the data is truncated, or the encoded
    *     groups are inconsistent with the types or mask
@@ -1581,7 +1582,7 @@ public final class VariantArray implements Accountable {
     return a;
   }
 
-  /** Reads a block without an external null mask. Nulls are encoded in the row tags. */
+  /** Reads a block without an external null mask. Nulls are encoded in the row type codes. */
   public static VariantArray deserialize(ByteBuffer buffer, int count) {
     return deserialize(buffer, count, null);
   }
@@ -1597,18 +1598,18 @@ public final class VariantArray implements Accountable {
   private int rebuildOffsets(IntPredicate isNull) {
     int groups = 0;
     for (int i = 0; i < types.length; i++) {
-      byte tag = types[i];
-      if (isNull != null && isNull.test(i) != (tag == NULL_TAG)) {
+      byte typeCode = types[i];
+      if (isNull != null && isNull.test(i) != (typeCode == NULL_MARKER)) {
         throw invalid(i);
       }
-      if (tag == NULL_TAG) {
+      if (typeCode == NULL_MARKER) {
         types[i] = 0;
         offsets[i] = UNALLOCATED;
         continue;
       }
-      int g = GROUP_BY_TAG[Byte.toUnsignedInt(tag)];
+      int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(typeCode)];
       if (g < 0) {
-        throw invalid(tag);
+        throw invalid(typeCode);
       }
       offsets[i] = sizes[g]++;
       groups |= 1 << g;
@@ -1624,25 +1625,25 @@ public final class VariantArray implements Accountable {
    *
    * @param in input positioned at the start of the block
    * @param count number of encoded rows
-   * @param isNull optional null mask to validate against the encoded tags, indexed from zero
+   * @param isNull optional null mask to validate against the encoded type codes, indexed from zero
    * @return decoded rows in logical order
    * @throws IOException on truncated input or an I/O failure
-   * @throws IllegalArgumentException for invalid tags, groups, lengths or boolean values
+   * @throws IllegalArgumentException for invalid type codes, groups, lengths or boolean values
    */
   public static VariantArray deserialize(DataInputStream in, int count, IntPredicate isNull)
       throws IOException {
     checkCapacity(count);
-    // Read the tags before allocating offsets for a possibly truncated stream.
-    byte[] tags = in.readNBytes(count);
-    if (tags.length != count) {
+    // Read the type codes before allocating offsets for a possibly truncated stream.
+    byte[] typeCodes = in.readNBytes(count);
+    if (typeCodes.length != count) {
       throw new EOFException();
     }
-    VariantArray a = new VariantArray(tags, new int[count]);
+    VariantArray a = new VariantArray(typeCodes, new int[count]);
     a.readGroups(isNull, in, null);
     return a;
   }
 
-  /** Reads a block without an external null mask. Nulls are encoded in the row tags. */
+  /** Reads a block without an external null mask. Nulls are encoded in the row type codes. */
   public static VariantArray deserialize(DataInputStream in, int count) throws IOException {
     return deserialize(in, count, null);
   }
@@ -1652,17 +1653,17 @@ public final class VariantArray implements Accountable {
       throws IOException {
     int pending = rebuildOffsets(isNull);
     while (true) {
-      byte tag = buffer != null ? buffer.get() : stream.readByte();
-      if (tag == END_TAG) {
+      byte typeCode = buffer != null ? buffer.get() : stream.readByte();
+      if (typeCode == END_MARKER) {
         if (pending != 0) {
           throw invalid(pending);
         }
         rowCount = types.length;
         return;
       }
-      int g = GROUP_BY_TAG[Byte.toUnsignedInt(tag)];
-      if (g < 0 || GROUP_TAGS[g] != tag || (pending & (1 << g)) == 0) {
-        throw invalid(tag);
+      int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(typeCode)];
+      if (g < 0 || GROUP_TYPE_ORDINALS[g] != typeCode || (pending & (1 << g)) == 0) {
+        throw invalid(typeCode);
       }
       pending &= ~(1 << g);
       int size = sizes[g];
