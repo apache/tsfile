@@ -175,7 +175,10 @@ class DoubleSprintzDecoder : public SprintzDecoder {
     }
 
     int recalculate() override {
-        int ret = common::E_OK;
+        const bool delta = predict_scheme_ == "delta";
+        if (!delta && predict_scheme_ != "fire") {
+            return common::E_DECODE_ERR;
+        }
         for (int i = 0; i < block_size_; ++i) {
             // Mapped residuals use the full unsigned range; undo the
             // mapping without signed overflow.
@@ -185,58 +188,39 @@ class DoubleSprintzDecoder : public SprintzDecoder {
                                      : static_cast<int64_t>(v / 2 + 1);
         }
 
-        const int64_t base_bits =
-            common::double_to_long_canonical(current_buffer_[0]);
-        if (predict_scheme_ == "delta") {
-            int64_t corrected0 =
-                static_cast<int64_t>(static_cast<uint64_t>(convert_buffer_[0]) +
-                                     static_cast<uint64_t>(base_bits));
-            convert_buffer_[0] = corrected0;
-            double d0;
-            std::memcpy(&d0, &corrected0, sizeof(corrected0));
-            current_buffer_[1] = d0;
-
-            for (int i = 1; i < block_size_; ++i) {
-                convert_buffer_[i] = static_cast<int64_t>(
+        // The delta and FIRE arithmetic runs entirely on the int64_t bit
+        // patterns. Reconstruct them into a local block (updating
+        // convert_buffer_ and the member predictor in place would keep the
+        // running value and predictor state in memory, putting a store-to-load
+        // forward on the loop-carried dependency chain) and reinterpret them
+        // as double once, when the block is copied into current_buffer_.
+        static_assert(sizeof(double) == sizeof(int64_t), "bit pattern size");
+        int64_t block[kBlockSize];
+        // Java: Double.doubleToLongBits(preValue)
+        int64_t prev = common::double_to_long_canonical(current_buffer_[0]);
+        if (delta) {
+            for (int i = 0; i < block_size_; ++i) {
+                // Java: convertBuffer[i] += convertBuffer[i - 1];
+                prev = static_cast<int64_t>(
                     static_cast<uint64_t>(convert_buffer_[i]) +
-                    static_cast<uint64_t>(convert_buffer_[i - 1]));
-                int64_t bits = convert_buffer_[i];
-                double di;
-                std::memcpy(&di, &bits, sizeof(bits));
-                current_buffer_[i + 1] = di;
+                    static_cast<uint64_t>(prev));
+                block[i] = prev;
             }
-
-        } else if (predict_scheme_ == "fire") {
-            fire_pred_.reset();
-            int64_t p = fire_pred_.predict(base_bits);
-            int64_t e0 = convert_buffer_[0];
-            int64_t corrected0 = static_cast<int64_t>(
-                static_cast<uint64_t>(p) + static_cast<uint64_t>(e0));
-            convert_buffer_[0] = corrected0;
-            double d0;
-            std::memcpy(&d0, &corrected0, sizeof(corrected0));
-            current_buffer_[1] = d0;
-            fire_pred_.train(base_bits, corrected0, e0);
-
-            for (int i = 1; i < block_size_; ++i) {
-                uint64_t prev_bits_i;
-                std::memcpy(&prev_bits_i, &current_buffer_[i],
-                            sizeof(prev_bits_i));
-                int64_t err = convert_buffer_[i];
-                int64_t pred = fire_pred_.predict(prev_bits_i);
-                int64_t corrected = static_cast<int64_t>(
-                    static_cast<uint64_t>(pred) + static_cast<uint64_t>(err));
-                convert_buffer_[i] = corrected;
-                double di;
-                std::memcpy(&di, &corrected, sizeof(corrected));
-                current_buffer_[i + 1] = di;
-                fire_pred_.train(prev_bits_i, corrected, err);
-            }
-
         } else {
-            ret = common::E_DECODE_ERR;
+            LongFire fire = fire_pred_;
+            fire.reset();
+            for (int i = 0; i < block_size_; ++i) {
+                int64_t err = convert_buffer_[i];
+                int64_t cur = static_cast<int64_t>(
+                    static_cast<uint64_t>(fire.predict(prev)) +
+                    static_cast<uint64_t>(err));
+                fire.train(prev, cur, err);
+                block[i] = cur;
+                prev = cur;
+            }
         }
-        return ret;
+        std::memcpy(current_buffer_.data() + 1, block, sizeof(block));
+        return common::E_OK;
     }
 
    private:
