@@ -238,8 +238,10 @@ public class TsFileTableFilterTranslator {
 
   private long timestampMicros(Timestamp timestamp) {
     Instant instant = timestamp.toInstant();
-    return Math.addExact(
-        Math.multiplyExact(instant.getEpochSecond(), 1_000_000L), instant.getNano() / 1_000L);
+    return BigInteger.valueOf(instant.getEpochSecond())
+        .multiply(BigInteger.valueOf(1_000_000L))
+        .add(BigInteger.valueOf(instant.getNano() / 1_000L))
+        .longValueExact();
   }
 
   private long ceilDiv(long value, long divisor) {

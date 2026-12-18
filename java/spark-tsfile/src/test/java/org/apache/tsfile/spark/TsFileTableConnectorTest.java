@@ -924,6 +924,17 @@ public class TsFileTableConnectorTest {
   }
 
   @Test
+  public void pushesTimestampUsFilterAtLongMinValue() {
+    TsFileTableOptions options = readTimestampOptions("/tmp/weather.tsfile", "weather", "us");
+
+    assertPushedTimeRange(
+        new EqualTo("time", timestampMicros(Long.MIN_VALUE)),
+        options,
+        Long.MIN_VALUE,
+        Long.MIN_VALUE);
+  }
+
+  @Test
   public void leavesUnsupportedFiltersAsResiduals() {
     TsFileTableFilterTranslator translator =
         new TsFileTableFilterTranslator(
