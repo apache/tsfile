@@ -176,7 +176,7 @@ public final class VariantArray implements Accountable {
     }
   }
 
-  private int grow(int length) {
+  private int sizeToGrow(int length) {
     if (length == 0) {
       return Math.max(4, Math.min(64, capacity()));
     }
@@ -252,7 +252,7 @@ public final class VariantArray implements Accountable {
   private void ensureOwnerCapacity(int g, int required) {
     int[] rows = owners[g];
     if (required > rows.length) {
-      int length = Math.min(groupCapacity(g), Math.max(required, grow(rows.length)));
+      int length = Math.min(groupCapacity(g), Math.max(required, sizeToGrow(rows.length)));
       owners[g] = Arrays.copyOf(rows, length);
     }
   }
@@ -340,7 +340,7 @@ public final class VariantArray implements Accountable {
     if (slot < groupCapacity(g)) {
       return;
     }
-    resizeGroup(g, grow(slot));
+    resizeGroup(g, sizeToGrow(slot));
   }
 
   private void resizeGroup(int g, int length) {
@@ -363,7 +363,7 @@ public final class VariantArray implements Accountable {
 
   private void putBoolean(int slot, boolean value) {
     if (slot == booleanValues.length) {
-      booleanValues = Arrays.copyOf(booleanValues, grow(slot));
+      booleanValues = Arrays.copyOf(booleanValues, sizeToGrow(slot));
     }
     booleanValues[slot] = value;
   }
@@ -391,7 +391,7 @@ public final class VariantArray implements Accountable {
 
   private void putInt(int slot, int value) {
     if (slot == intValues.length) {
-      intValues = Arrays.copyOf(intValues, grow(slot));
+      intValues = Arrays.copyOf(intValues, sizeToGrow(slot));
     }
     intValues[slot] = value;
   }
@@ -419,7 +419,7 @@ public final class VariantArray implements Accountable {
 
   private void putLong(int slot, long value) {
     if (slot == longValues.length) {
-      longValues = Arrays.copyOf(longValues, grow(slot));
+      longValues = Arrays.copyOf(longValues, sizeToGrow(slot));
     }
     longValues[slot] = value;
   }
@@ -432,7 +432,7 @@ public final class VariantArray implements Accountable {
 
   private void putFloat(int slot, float value) {
     if (slot == floatValues.length) {
-      floatValues = Arrays.copyOf(floatValues, grow(slot));
+      floatValues = Arrays.copyOf(floatValues, sizeToGrow(slot));
     }
     floatValues[slot] = value;
   }
@@ -445,7 +445,7 @@ public final class VariantArray implements Accountable {
 
   private void putDouble(int slot, double value) {
     if (slot == doubleValues.length) {
-      doubleValues = Arrays.copyOf(doubleValues, grow(slot));
+      doubleValues = Arrays.copyOf(doubleValues, sizeToGrow(slot));
     }
     doubleValues[slot] = value;
   }
@@ -471,7 +471,7 @@ public final class VariantArray implements Accountable {
 
   private void putBinary(int slot, Binary value) {
     if (slot == binaryValues.length) {
-      int length = grow(slot);
+      int length = sizeToGrow(slot);
       // For a binary-only batch, skip the last resize if the next two growths
       // would already cover the entire row capacity.
       if (slot == rowCount && capacity() <= growBulk(length)) {
