@@ -24,6 +24,7 @@
 #include <limits>
 #include <sstream>
 
+#include "commands/layout_parse.h"
 #include "common/allocator/byte_stream.h"
 #include "common/device_id.h"
 #include "format/output_format.h"
@@ -173,23 +174,6 @@ std::string statistic_string(storage::Statistic* stat) {
         default:
             return stat->to_string();
     }
-}
-
-bool is_chunk_marker(unsigned char marker) {
-    const unsigned char marker_type = marker & 0x3F;
-    return marker == static_cast<unsigned char>(storage::CHUNK_HEADER_MARKER) ||
-           marker == static_cast<unsigned char>(
-                         storage::ONLY_ONE_PAGE_CHUNK_HEADER_MARKER) ||
-           marker_type ==
-               static_cast<unsigned char>(storage::CHUNK_HEADER_MARKER) ||
-           marker_type == static_cast<unsigned char>(
-                              storage::ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
-}
-
-bool is_one_page_chunk(char chunk_type) {
-    return (static_cast<unsigned char>(chunk_type) & 0x3F) ==
-           static_cast<unsigned char>(
-               storage::ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
 }
 
 int64_t read_i64_from_big_endian(char* buffer) {
@@ -828,16 +812,13 @@ int SketchLayout::parse_chunk_group_header(int64_t marker_offset,
     if (ret != common::E_OK) {
         return ret;
     }
-    common::ByteStream bs;
-    bs.wrap_from(buf.data(), read_size);
-    std::shared_ptr<storage::IDeviceID> device_id =
-        std::make_shared<storage::StringArrayDeviceID>();
-    ret = device_id->deserialize(bs);
+    std::shared_ptr<storage::IDeviceID> device_id;
+    ret = decode_chunk_group_id(buf.data(), read_size, &device_id,
+                                &group->device_id_size);
     if (ret != common::E_OK) {
         return ret;
     }
     group->device = device_id->get_device_name();
-    group->device_id_size = bs.read_pos();
     if (group->device_id_size == 0) {
         return common::E_TSFILE_CORRUPTED;
     }
@@ -920,14 +901,13 @@ int SketchLayout::parse_chunk_header(int64_t chunk_offset, ChunkSketch* chunk) {
         if (ret != common::E_OK) {
             return ret;
         }
-        common::ByteStream bs;
-        bs.wrap_from(buf.data(), probe);
         storage::ChunkHeader header;
-        ret = header.deserialize_from(bs);
+        uint32_t header_size = 0;
+        ret = decode_chunk_header(buf.data(), probe, &header, &header_size);
         if (ret == common::E_OK) {
             chunk->offset = chunk_offset;
             chunk->header = header;
-            chunk->header_size = bs.read_pos();
+            chunk->header_size = header_size;
             return common::E_OK;
         }
         if (probe == max_probe) {

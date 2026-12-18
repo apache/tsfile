@@ -53,7 +53,8 @@ namespace {
 
 void print_usage(std::ostream& os) {
     os << "Usage: tsfile-cli <command> [options]\n"
-          "Commands: ls schema meta stats count sketch head cat export write\n"
+          "Commands: ls schema meta stats count sketch head cat export write "
+          "analyze\n"
           "Formats: table ndjson csv\n"
           "Common read options:\n"
           "  -f, --format table|ndjson|csv  output format (default: table)\n"
@@ -68,6 +69,8 @@ void print_usage(std::ostream& os) {
           "  -o, --output <file>            single-object export target\n"
           "      --type table|ndjson|csv    export file type\n"
           "      --force                    replace a regular output file\n"
+          "Analyze options:\n"
+          "      --by column|type|encoding|compression  group storage by key\n"
           "Write options:\n"
           "      --table <name>             target table name\n"
           "      --tag <name> STRING        declare a TAG column\n"
@@ -149,6 +152,54 @@ void print_command_usage(const std::string& command, std::ostream& os) {
               "Examples:\n"
               "  tsfile-cli sketch data.tsfile\n"
               "  tsfile-cli sketch -o layout.txt data.tsfile\n";
+    } else if (command == "analyze") {
+        os << "Usage: tsfile-cli analyze [--by column|type|encoding|"
+              "compression] [-f|--format table|ndjson|csv] <file.tsfile>\n"
+              "Explains where the bytes of one file went, from physical "
+              "chunk and page headers and stored statistics; no values are "
+              "decoded and the file is never modified.\n"
+              "Result fields: without --by, metric,value with metrics "
+              "file_bytes,data_bytes,metadata_bytes,framing_bytes,"
+              "chunk_groups,chunks,pages,field_points,compressed_bytes,"
+              "uncompressed_bytes,compression_ratio,"
+              "file_bytes_per_field_point,chunk_bytes_min,chunk_bytes_median,"
+              "chunk_bytes_max,page_bytes_min,page_bytes_median,"
+              "page_bytes_max; with --by column, object,column,category,"
+              "data_type,encoding,compression,chunks,pages,points,"
+              "compressed_bytes,uncompressed_bytes,compression_ratio,"
+              "payload_pct; with --by type, encoding or compression, the "
+              "same measures keyed by data_type, encoding or compression "
+              "alone.\n"
+              "Formulas: file_bytes = data_bytes + metadata_bytes + "
+              "framing_bytes. data_bytes spans the first chunk group marker "
+              "up to the separator, including every header. metadata_bytes "
+              "covers the indexes and footer after the separator, excluding "
+              "the footer length and trailing magic. framing_bytes is the "
+              "18 bytes of file header, separator, footer length and "
+              "trailing magic. compressed_bytes and uncompressed_bytes sum "
+              "the page payload sizes in page headers, excluding the headers; "
+              "compression_ratio = uncompressed_bytes / compressed_bytes. "
+              "payload_pct = 100 * group compressed_bytes / total "
+              "compressed_bytes. points counts non-null values of a FIELD "
+              "column and the timestamps of a TIME column; a shared aligned "
+              "time chunk is one row named time, counted once. field_points "
+              "excludes time. file_bytes_per_field_point = file_bytes / "
+              "field_points.\n"
+              "Size distributions: chunk_bytes_* and page_bytes_* are the "
+              "min, median and max serialized sizes, each object's own "
+              "header included; the median of an even count is the lower "
+              "middle value. Empty pages count as pages.\n"
+              "Defaults: --format table; one row per column (table or "
+              "device plus column) for --by column, ordered by descending "
+              "compressed_bytes then key. Ratios are rounded to two decimals "
+              "and are NULL (n/a in table format) when the denominator is "
+              "zero, as is any point count that the index cannot supply. "
+              "Scope and query flags (-d, -t, -m, -n, --start, ...) are not "
+              "accepted; analyze always covers the whole file.\n"
+              "Examples:\n"
+              "  tsfile-cli analyze data.tsfile\n"
+              "  tsfile-cli analyze --by column -f csv data.tsfile\n"
+              "  tsfile-cli analyze --by compression -f ndjson data.tsfile\n";
     } else if (command == "head") {
         os << "Usage: tsfile-cli head [-d|--device <device> | "
               "-t|--table <table>] [-m|--measurements <field>]... "
@@ -260,14 +311,18 @@ int validate_file_model(storage::TsFileReader& reader, std::ostream& err) {
 
 bool is_known_command(const std::string& c) {
     static const std::set<std::string> kCmds = {
-        "ls",     "schema", "meta", "stats",  "count",
-        "sketch", "head",   "cat",  "export", "write"};
+        "ls",   "schema", "meta",   "stats", "count",  "sketch",
+        "head", "cat",    "export", "write", "analyze"};
     return kCmds.find(c) != kCmds.end();
 }
 
 bool validate_command_flags(const ParsedArgs& p, std::ostream& err) {
     if (p.has_seed) {
         err << "Error: --seed is not supported by tsfile-cli\n";
+        return false;
+    }
+    if (p.by_set && p.command != "analyze") {
+        err << "Error: --by is only valid for analyze\n";
         return false;
     }
     if (!p.devices.empty() && !p.tables.empty()) {
@@ -677,6 +732,8 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out,
         code = cmd_export(p, reader, fmt, out, err);
     } else if (p.command == "sketch") {
         code = cmd_sketch(p, out, err);
+    } else if (p.command == "analyze") {
+        code = cmd_analyze(p, reader, fmt, out, err);
     } else {
         err << "Unknown command: " << p.command << "\n";
         code = kExitUsage;
