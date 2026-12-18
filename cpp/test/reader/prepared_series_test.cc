@@ -194,6 +194,12 @@ TEST_P(NonAlignedPreparedSeriesOffsetTest, AppliesRowOffset) {
         {99, 150, 60, 7},         // Offset beyond the filtered rows.
         {9998, 10005, 3, 4},      // Filter and offset crossing a page boundary.
         {0, 139999, 30, 0},
+        {5000, 9999, 0, -1},      // Stops at the end of the first page.
+        {0, 9999, 0, -1},         // Ends on a page edge (large pages).
+        {10000, 10000, 0, -1},    // One row on a page boundary.
+        {20000, 30000, 7, 100},   // Bounded range in the middle of a chunk.
+        {69990, 70010, 0, -1},    // Across the chunk boundary.
+        {139990, 139999, 0, -1},  // Tail of the last page.
     };
     auto metadata = reader.get_timeseries_metadata();
     ASSERT_EQ(1U, metadata.size());
@@ -962,6 +968,220 @@ TEST_F(PreparedSeriesBatchTest, MultiPreparedOffsetLimitAcrossPagesAndChunks) {
                              << "] offset=" << w.offset
                              << " limit=" << w.limit);
                 EXPECT_EQ(expected_times(w), run(w, block_rows));
+            }
+        }
+    }
+    common::g_config_value_.parallel_read_enabled_ = saved_parallel;
+    ASSERT_EQ(common::E_OK, common::set_thread_count(saved_threads));
+    EXPECT_EQ(common::E_OK, reader.close());
+}
+
+// A time range that ends before the last page of a chunk must not drop rows
+// or leave a later chunk unread: readers stop scanning a chunk once a page
+// starts past the range. Compare every read path (regular table query,
+// prepared single column, prepared multi column) against the generator for
+// ranges before, inside, between and after the pages of a two-chunk series.
+TEST_F(PreparedSeriesBatchTest, TimeRangeEndingBeforeLastPageReturnsAllRows) {
+    constexpr int kChunkRows = 25000;
+    constexpr int kChunks = 2;
+    constexpr int kRows = kChunkRows * kChunks;
+    constexpr int kPageRows = 4000;
+    PagePointGuard guard(kPageRows);
+    auto value_is_null = [](int64_t t) { return t % 97 == 5; };
+    auto value2_is_null = [](int64_t t) { return t % 89 == 7; };
+    {
+        WriteFile write_file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(common::E_OK, write_file.create(file_name_, flags, 0666));
+        std::vector<common::ColumnSchema> columns = {
+            common::ColumnSchema("device", common::STRING,
+                                 common::ColumnCategory::TAG),
+            common::ColumnSchema("value", common::DOUBLE,
+                                 common::ColumnCategory::FIELD),
+            common::ColumnSchema("value2", common::INT64,
+                                 common::ColumnCategory::FIELD),
+        };
+        TableSchema schema("weather", columns);
+        TsFileTableWriter writer(&write_file, &schema);
+        for (int chunk = 0; chunk < kChunks; ++chunk) {
+            Tablet tablet(
+                "weather", {"device", "value", "value2"},
+                {common::STRING, common::DOUBLE, common::INT64},
+                {common::ColumnCategory::TAG, common::ColumnCategory::FIELD,
+                 common::ColumnCategory::FIELD},
+                kChunkRows);
+            for (int row = 0; row < kChunkRows; ++row) {
+                const int64_t t =
+                    static_cast<int64_t>(chunk) * kChunkRows + row;
+                ASSERT_EQ(common::E_OK, tablet.add_timestamp(row, t));
+                ASSERT_EQ(common::E_OK, tablet.add_value(row, "device", "d0"));
+                if (!value_is_null(t)) {
+                    ASSERT_EQ(common::E_OK,
+                              tablet.add_value(row, "value",
+                                               static_cast<double>(t) + 0.5));
+                }
+                if (!value2_is_null(t)) {
+                    ASSERT_EQ(common::E_OK,
+                              tablet.add_value(row, "value2", t * 10));
+                }
+            }
+            ASSERT_EQ(common::E_OK, writer.write_table(tablet));
+            ASSERT_EQ(common::E_OK, writer.flush());
+        }
+        ASSERT_EQ(common::E_OK, writer.close());
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(common::E_OK, reader.open(file_name_));
+    auto tag = Expression::compare("device", Expression::CompareOp::EQ,
+                                   Expression::Literal::string("d0"));
+    std::shared_ptr<PreparedSeries> prepared_value;
+    std::shared_ptr<PreparedSeries> prepared_value2;
+    ASSERT_EQ(common::E_OK, reader.prepare_table_series(
+                                "weather", "value", tag.get(), prepared_value));
+    ASSERT_EQ(common::E_OK,
+              reader.prepare_table_series("weather", "value2", tag.get(),
+                                          prepared_value2));
+
+    struct Range {
+        int64_t start;
+        int64_t end;
+        int offset;
+        int limit;
+    };
+    const std::vector<Range> ranges = {
+        {-100, -1, 0, -1},          // before the data
+        {-100, 0, 0, -1},           // first row only
+        {0, 3999, 0, -1},           // exactly the first page
+        {0, 4000, 0, -1},           // one row into the second page
+        {4000, 4000, 0, -1},        // first row of a page
+        {3999, 4000, 0, -1},        // across a page boundary
+        {8100, 8200, 0, -1},        // inside one page
+        {8100, 8200, 10, 20},       // inside one page, with offset/limit
+        {0, 11999, 7, 100},         // ends on a page's last row
+        {12000, 12000, 0, -1},      // starts on a later page
+        {20000, 24999, 0, -1},      // last pages of the first chunk
+        {24990, 25010, 0, -1},      // across the chunk boundary
+        {24990, 25010, 5, 10},      // across the chunk boundary, offset/limit
+        {25000, 25000, 0, -1},      // first row of the second chunk
+        {26000, 30000, 100, 2000},  // inside the second chunk
+        {49999, 70000, 0, -1},      // last row and beyond
+        {50000, 70000, 0, -1},      // entirely after the data
+        {0, 49999, 0, -1},          // the whole series
+        {0, 49999, 48000, -1},      // tail through offset
+        {10, 5, 0, -1},             // inverted range
+    };
+
+    auto expected_times = [&](const Range& r) {
+        std::vector<int64_t> times;
+        const int64_t first = std::max<int64_t>(r.start, 0);
+        const int64_t last = std::min<int64_t>(r.end, kRows - 1);
+        for (int64_t t = first; t <= last; ++t) times.push_back(t);
+        if (r.offset >= static_cast<int>(times.size())) {
+            return std::vector<int64_t>();
+        }
+        times.erase(times.begin(), times.begin() + r.offset);
+        if (r.limit >= 0 && r.limit < static_cast<int>(times.size())) {
+            times.resize(r.limit);
+        }
+        return times;
+    };
+
+    // Reads every block of `result`, checking each value against the
+    // generator; `columns` is the number of value columns (1 or 2).
+    auto drain = [&](ResultSet* result, int columns) {
+        std::vector<int64_t> times;
+        auto* table_result = dynamic_cast<TableResultSet*>(result);
+        if (table_result == nullptr) {
+            ADD_FAILURE() << "no table result";
+            return times;
+        }
+        common::TsBlock* block = nullptr;
+        int ret = common::E_OK;
+        while ((ret = table_result->get_next_tsblock(block)) == common::E_OK) {
+            common::RowIterator rows(block);
+            while (rows.has_next()) {
+                uint32_t len = 0;
+                bool is_null = false;
+                const char* time_buf = rows.read(0, &len, &is_null);
+                EXPECT_FALSE(is_null);
+                int64_t t = 0;
+                std::memcpy(&t, time_buf, sizeof(t));
+                times.push_back(t);
+                const char* value_buf = rows.read(1, &len, &is_null);
+                EXPECT_EQ(value_is_null(t), is_null) << "time " << t;
+                if (!is_null) {
+                    double value = 0.0;
+                    std::memcpy(&value, value_buf, sizeof(value));
+                    EXPECT_DOUBLE_EQ(static_cast<double>(t) + 0.5, value);
+                }
+                if (columns > 1) {
+                    const char* value2_buf = rows.read(2, &len, &is_null);
+                    EXPECT_EQ(value2_is_null(t), is_null) << "time " << t;
+                    if (!is_null) {
+                        int64_t value2 = 0;
+                        std::memcpy(&value2, value2_buf, sizeof(value2));
+                        EXPECT_EQ(t * 10, value2);
+                    }
+                }
+                rows.next();
+            }
+            block = nullptr;
+        }
+        EXPECT_EQ(common::E_NO_MORE_DATA, ret);
+        return times;
+    };
+
+    struct Mode {
+        bool parallel;
+        int threads;
+    };
+    const int saved_threads = common::g_config_value_.thread_count_;
+    const bool saved_parallel = common::g_config_value_.parallel_read_enabled_;
+    for (const Mode& mode : {Mode{true, 1}, Mode{true, 4}, Mode{false, 1}}) {
+        ASSERT_EQ(common::E_OK, common::set_thread_count(mode.threads));
+        common::g_config_value_.parallel_read_enabled_ = mode.parallel;
+        for (const Range& r : ranges) {
+            SCOPED_TRACE(::testing::Message()
+                         << "parallel=" << mode.parallel
+                         << " threads=" << mode.threads << " range=[" << r.start
+                         << "," << r.end << "] offset=" << r.offset
+                         << " limit=" << r.limit);
+            const std::vector<int64_t> expected = expected_times(r);
+            for (uint32_t block_rows : {0u, 1000u, 4096u}) {
+                SCOPED_TRACE(::testing::Message()
+                             << "block_rows=" << block_rows);
+                ResultSet* result = nullptr;
+                ASSERT_EQ(common::E_OK,
+                          reader.query_prepared(prepared_value, r.start, r.end,
+                                                r.offset, r.limit, result,
+                                                block_rows));
+                EXPECT_EQ(expected, drain(result, 1));
+                reader.destroy_query_data_set(result);
+
+                result = nullptr;
+                ASSERT_EQ(common::E_OK,
+                          reader.query_prepared_multi(
+                              {prepared_value, prepared_value2}, r.start, r.end,
+                              r.offset, r.limit, result, block_rows));
+                EXPECT_EQ(expected, drain(result, 2));
+                reader.destroy_query_data_set(result);
+            }
+            if (r.offset == 0 && r.limit < 0) {
+                // The regular table query (no offset/limit) reads one block of
+                // up to batch_size rows at a time.
+                for (int batch_size : {1000, 4096}) {
+                    ResultSet* result = nullptr;
+                    ASSERT_EQ(
+                        common::E_OK,
+                        reader.query("weather", {"value"}, r.start, r.end,
+                                     result, tag.get(), nullptr, batch_size));
+                    EXPECT_EQ(expected, drain(result, 1));
+                    reader.destroy_query_data_set(result);
+                }
             }
         }
     }

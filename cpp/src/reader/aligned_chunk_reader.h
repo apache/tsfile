@@ -245,6 +245,15 @@ class AlignedChunkReader : public IChunkReader {
                                   int want_size = 0, bool may_shrink = true);
     bool cur_page_may_satisfy_filter(Filter* filter);
     bool cur_page_fully_satisfies_filter(Filter* filter);
+    // True when the current time page starts after every timestamp the filter
+    // accepts, so this page and all later ones of the chunk can be skipped.
+    bool cur_time_page_after_filter(Filter* filter) const {
+        const Statistic* stat = cur_time_page_header_.statistic_;
+        return filter != nullptr && stat != nullptr &&
+               filter->excludes_times_from(stat->start_time_);
+    }
+    // Mark the time and value chunks as fully read.
+    void finish_chunk();
     int skip_cur_page();
     int decode_cur_time_page_data();
     int decode_cur_value_page_data();
