@@ -1102,7 +1102,7 @@ class SerializationUtil {
         // Follow readUnsignedVarInt in ReadWriteForEncodingUtils.java
         int ret = common::E_OK;
         ui32 = 0;
-        for (int i = 0; i < 35; i += 7) {
+        for (int i = 0; i < 32; i += 7) {
             uint8_t ui8 = 0;
             if (RET_FAIL(read_ui8(ui8, in))) {
                 return ret;
@@ -1121,7 +1121,7 @@ class SerializationUtil {
                                              int in_buf_len, int* ret_offset) {
         ui32 = 0;
         int offset = 0;
-        for (int i = 0; i < 35; i += 7) {
+        for (int i = 0; i < 32; i += 7) {
             if (offset >= in_buf_len) {
                 return common::E_BUF_NOT_ENOUGH;
             }
