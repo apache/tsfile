@@ -163,6 +163,7 @@ int PreparedSeriesTsBlockReader::has_next(bool& has_next) {
             }
         }
         ssi_->set_max_block_rows(desired_rows);
+        ssi_->set_row_limit_hint(remaining_limit_ > 0 ? remaining_limit_ : -1);
         int ret = ssi_->get_next(block_, true);
         if (ret == common::E_NO_MORE_DATA) {
             exhausted_ = true;

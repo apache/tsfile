@@ -95,6 +95,11 @@ class TsFileSeriesScanIterator {
     void set_max_block_rows(uint32_t max_block_rows) {
         max_block_rows_ = max_block_rows;
     }
+    // Upper bound on the rows the caller will still consume (-1: unknown).
+    // Unlike set_row_range()'s limit it does not change what is returned; it
+    // only lets the multi-column aligned reader avoid decoding pages that a
+    // limited read will never reach.
+    void set_row_limit_hint(int64_t rows) { row_limit_hint_ = rows; }
 
     // Optional factory for the output TsBlock. A device-ordered scan reads one
     // series at a time and would otherwise allocate (and fault in) a fresh
@@ -264,6 +269,7 @@ class TsFileSeriesScanIterator {
     uint32_t max_block_rows_;
     int row_offset_;
     int row_limit_;
+    int64_t row_limit_hint_ = -1;
     TsBlockFactory tsblock_factory_ = nullptr;
     void* tsblock_factory_ctx_ = nullptr;
 };

@@ -2096,7 +2096,18 @@ int AlignedChunkReader::decode_all_planned_pages() {
     build_filter_column_mask();
 
 #ifdef ENABLE_THREADS
-    if (decode_pool_ != nullptr && value_columns_.size() > 1) {
+    // Pre-decoding the whole plan only pays off when the caller consumes it.
+    // A limited read that needs fewer rows than the plan holds decodes lazily.
+    bool plan_exceeds_limit = false;
+    if (row_limit_hint_ >= 0) {
+        int64_t planned_rows = 0;
+        for (const auto& page : chunk_pages_) {
+            planned_rows += page.row_end - page.row_begin;
+        }
+        plan_exceeds_limit = planned_rows > row_limit_hint_;
+    }
+    if (decode_pool_ != nullptr && value_columns_.size() > 1 &&
+        !plan_exceeds_limit) {
         page_plan_lazy_ = false;
         // Lazily grow the per-task time decoder/compressor pool. Both
         // factories can return nullptr on OOM/unsupported config; without

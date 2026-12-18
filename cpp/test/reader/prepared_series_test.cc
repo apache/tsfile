@@ -748,5 +748,227 @@ TEST_F(PreparedSeriesBatchTest, MultiPreparedUnboundedTimeFilterWithOffset) {
     EXPECT_EQ(common::E_OK, reader.close());
 }
 
+// Multi-column prepared reads with a row limit decode the page plan lazily
+// instead of pre-decoding every planned page. Whatever the decode strategy
+// (worker pool of one or several threads, or no pool), the rows, nulls and
+// values must equal the ones that were written.
+TEST_F(PreparedSeriesBatchTest, MultiPreparedOffsetLimitAcrossPagesAndChunks) {
+    constexpr int kChunkRows = 25000;
+    constexpr int kChunks = 2;
+    constexpr int kRows = kChunkRows * kChunks;
+    constexpr int kPageRows = 4000;
+    PagePointGuard guard(kPageRows);
+    auto value_is_null = [](int64_t t) { return t % 97 == 5; };
+    auto value2_is_null = [](int64_t t) { return t % 89 == 7; };
+    {
+        WriteFile write_file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(common::E_OK, write_file.create(file_name_, flags, 0666));
+        std::vector<common::ColumnSchema> columns = {
+            common::ColumnSchema("device", common::STRING,
+                                 common::ColumnCategory::TAG),
+            common::ColumnSchema("value", common::DOUBLE,
+                                 common::ColumnCategory::FIELD),
+            common::ColumnSchema("value2", common::INT64,
+                                 common::ColumnCategory::FIELD),
+        };
+        TableSchema schema("weather", columns);
+        TsFileTableWriter writer(&write_file, &schema);
+        for (int chunk = 0; chunk < kChunks; ++chunk) {
+            Tablet tablet(
+                "weather", {"device", "value", "value2"},
+                {common::STRING, common::DOUBLE, common::INT64},
+                {common::ColumnCategory::TAG, common::ColumnCategory::FIELD,
+                 common::ColumnCategory::FIELD},
+                kChunkRows);
+            for (int row = 0; row < kChunkRows; ++row) {
+                const int64_t t =
+                    static_cast<int64_t>(chunk) * kChunkRows + row;
+                ASSERT_EQ(common::E_OK, tablet.add_timestamp(row, t));
+                ASSERT_EQ(common::E_OK, tablet.add_value(row, "device", "d0"));
+                if (!value_is_null(t)) {
+                    ASSERT_EQ(common::E_OK,
+                              tablet.add_value(row, "value",
+                                               static_cast<double>(t) + 0.5));
+                }
+                if (!value2_is_null(t)) {
+                    ASSERT_EQ(common::E_OK,
+                              tablet.add_value(row, "value2", t * 10));
+                }
+            }
+            ASSERT_EQ(common::E_OK, writer.write_table(tablet));
+            ASSERT_EQ(common::E_OK, writer.flush());
+        }
+        ASSERT_EQ(common::E_OK, writer.close());
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(common::E_OK, reader.open(file_name_));
+    FileGeneration generation;
+    generation.mapped_index_identity = 1;
+    generation.file_id = 0;
+    struct stat file_stat {};
+    ASSERT_EQ(0, stat(file_name_.c_str(), &file_stat));
+    generation.file_size = static_cast<uint64_t>(file_stat.st_size);
+    std::shared_ptr<PreparedSeries> prepared_value;
+    std::shared_ptr<PreparedSeries> prepared_value2;
+    for (const auto& device_entry : reader.get_timeseries_metadata()) {
+        for (const auto& index : device_entry.second) {
+            auto* aligned = dynamic_cast<AlignedTimeseriesIndex*>(index.get());
+            if (aligned == nullptr || aligned->value_ts_idx_ == nullptr) {
+                continue;
+            }
+            const std::string name =
+                aligned->value_ts_idx_->get_measurement_name().to_std_string();
+            PreparedLocator locator;
+            locator.locator_id = name == "value" ? 0 : 1;
+            locator.layout = 1;
+            locator.flags = 1;
+            locator.value_metadata_offset =
+                aligned->value_ts_idx_->get_metadata_offset();
+            locator.value_metadata_length =
+                aligned->value_ts_idx_->get_metadata_length();
+            locator.time_metadata_offset =
+                aligned->time_ts_idx_->get_metadata_offset();
+            locator.time_metadata_length =
+                aligned->time_ts_idx_->get_metadata_length();
+            auto& slot = name == "value" ? prepared_value : prepared_value2;
+            ASSERT_EQ(common::E_OK,
+                      reader.prepare_series(generation, locator, slot));
+        }
+    }
+    ASSERT_NE(nullptr, prepared_value);
+    ASSERT_NE(nullptr, prepared_value2);
+
+    struct Window {
+        int64_t start;
+        int64_t end;
+        int offset;
+        int limit;
+    };
+    const int64_t min_time = std::numeric_limits<int64_t>::min();
+    const int64_t max_time = std::numeric_limits<int64_t>::max();
+    const std::vector<Window> windows = {
+        {min_time, max_time, 0, -1},
+        {min_time, max_time, 5, 10},       // inside the first page
+        {min_time, max_time, 3999, 2},     // across a page boundary
+        {min_time, max_time, 4000, 100},   // starts on a page boundary
+        {min_time, max_time, 24995, 10},   // across the chunk boundary
+        {min_time, max_time, 25000, 7},    // starts on the chunk boundary
+        {min_time, max_time, 100, 20000},  // limit spans several pages
+        {min_time, max_time, 100, 30000},  // limit spans the whole chunk
+        {min_time, max_time, 49990, 100},  // limit exceeds the data
+        {min_time, max_time, 50000, 5},    // offset at the end
+        {min_time, max_time, 60000, 5},    // offset past the end
+        {min_time, max_time, 7, 0},        // limit 0
+        {min_time, max_time, 7, 1},        // limit 1
+        {min_time, max_time, 0, 4001},     // one row past a page
+        {0, 3999, 0, -1},                  // ends on a page's last row
+        {4000, 7999, 0, 2},                // starts on a page's first row
+        {3990, 4010, 5, 10},               // window across a page boundary
+        {24000, 26000, 100, 1500},         // window across the chunk
+        {10, 60000, 49000, 5000},          // bounded range, tail offset
+        {60000, 70000, 0, -1},             // entirely after the data
+        {100, 50, 0, -1},                  // inverted range
+        {100, 100, 0, -1},                 // one row
+        {100, 100, 1, -1},                 // one row, offset consumes it
+    };
+
+    // Expected rows come from the generator, not from another read path.
+    auto expected_times = [&](const Window& w) {
+        std::vector<int64_t> times;
+        const int64_t first = std::max<int64_t>(w.start, 0);
+        const int64_t last = std::min<int64_t>(w.end, kRows - 1);
+        for (int64_t t = first; t <= last; ++t) times.push_back(t);
+        if (w.offset >= static_cast<int>(times.size()))
+            return std::vector<int64_t>();
+        times.erase(times.begin(), times.begin() + w.offset);
+        if (w.limit >= 0 && w.limit < static_cast<int>(times.size())) {
+            times.resize(w.limit);
+        }
+        return times;
+    };
+
+    auto run = [&](const Window& w, uint32_t block_rows) {
+        ResultSet* result = nullptr;
+        EXPECT_EQ(common::E_OK,
+                  reader.query_prepared_multi({prepared_value, prepared_value2},
+                                              w.start, w.end, w.offset, w.limit,
+                                              result, block_rows));
+        std::vector<int64_t> times;
+        auto* table_result = dynamic_cast<TableResultSet*>(result);
+        if (table_result == nullptr) {
+            ADD_FAILURE() << "no table result";
+            reader.destroy_query_data_set(result);
+            return times;
+        }
+        common::TsBlock* block = nullptr;
+        int ret = common::E_OK;
+        while ((ret = table_result->get_next_tsblock(block)) == common::E_OK) {
+            if (block_rows != 0) {
+                EXPECT_LE(block->get_row_count(), block_rows);
+            }
+            common::RowIterator rows(block);
+            while (rows.has_next()) {
+                uint32_t len = 0;
+                bool is_null = false;
+                const char* time_buf = rows.read(0, &len, &is_null);
+                EXPECT_FALSE(is_null);
+                int64_t t = 0;
+                std::memcpy(&t, time_buf, sizeof(t));
+                times.push_back(t);
+                const char* value_buf = rows.read(1, &len, &is_null);
+                EXPECT_EQ(value_is_null(t), is_null) << "time " << t;
+                if (!is_null) {
+                    double value = 0.0;
+                    std::memcpy(&value, value_buf, sizeof(value));
+                    EXPECT_DOUBLE_EQ(static_cast<double>(t) + 0.5, value);
+                }
+                const char* value2_buf = rows.read(2, &len, &is_null);
+                EXPECT_EQ(value2_is_null(t), is_null) << "time " << t;
+                if (!is_null) {
+                    int64_t value2 = 0;
+                    std::memcpy(&value2, value2_buf, sizeof(value2));
+                    EXPECT_EQ(t * 10, value2);
+                }
+                rows.next();
+            }
+            block = nullptr;
+        }
+        EXPECT_EQ(common::E_NO_MORE_DATA, ret);
+        reader.destroy_query_data_set(result);
+        return times;
+    };
+
+    // Worker pool of one thread, of several threads, and no pool at all.
+    struct Mode {
+        bool parallel;
+        int threads;
+    };
+    const int saved_threads = common::g_config_value_.thread_count_;
+    const bool saved_parallel = common::g_config_value_.parallel_read_enabled_;
+    for (const Mode& mode : {Mode{true, 1}, Mode{true, 4}, Mode{false, 1}}) {
+        ASSERT_EQ(common::E_OK, common::set_thread_count(mode.threads));
+        common::g_config_value_.parallel_read_enabled_ = mode.parallel;
+        for (uint32_t block_rows : {0u, 700u, 4096u}) {
+            for (const Window& w : windows) {
+                SCOPED_TRACE(::testing::Message()
+                             << "parallel=" << mode.parallel << " threads="
+                             << mode.threads << " block_rows=" << block_rows
+                             << " range=[" << w.start << "," << w.end
+                             << "] offset=" << w.offset
+                             << " limit=" << w.limit);
+                EXPECT_EQ(expected_times(w), run(w, block_rows));
+            }
+        }
+    }
+    common::g_config_value_.parallel_read_enabled_ = saved_parallel;
+    ASSERT_EQ(common::E_OK, common::set_thread_count(saved_threads));
+    EXPECT_EQ(common::E_OK, reader.close());
+}
+
 }  // namespace
 }  // namespace storage
