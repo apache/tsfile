@@ -274,7 +274,9 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
 #endif
 
     uint32_t index_node_map_size = 0;
-    SerializationUtil::read_var_uint(index_node_map_size, in);
+    if (RET_FAIL(SerializationUtil::read_var_uint(index_node_map_size, in))) {
+        return ret;
+    }
     for (uint32_t i = 0; i < index_node_map_size; i++) {
         std::string key;
         common::SerializationUtil::read_var_str(key, in);
@@ -284,7 +286,10 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
     }
 
     uint32_t table_schemas_size = 0;
-    common::SerializationUtil::read_var_uint(table_schemas_size, in);
+    if (RET_FAIL(
+            common::SerializationUtil::read_var_uint(table_schemas_size, in))) {
+        return ret;
+    }
     for (uint32_t i = 0; i < table_schemas_size; i++) {
         std::string table_name;
         common::SerializationUtil::read_var_str(table_name, in);

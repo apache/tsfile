@@ -676,6 +676,60 @@ TEST_F(TsFileMetaTest, AcceptsBloomFilterWithoutProperties) {
     EXPECT_EQ(0U, out_->remaining_size());
 }
 
+TEST_F(TsFileMetaTest, RejectsInvalidIndexNodeMapCount) {
+    for (uint8_t fifth_byte : {0x80, 0x10}) {
+        SCOPED_TRACE(static_cast<int>(fifth_byte));
+        common::ByteStream in(1024, common::MOD_DEFAULT);
+        const uint8_t invalid_count[] = {0x80, 0x80,       0x80,
+                                         0x80, fifth_byte, 0x00};
+        ASSERT_EQ(common::E_OK,
+                  in.write_buf(reinterpret_cast<const char*>(invalid_count),
+                               sizeof(invalid_count)));
+        ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, in));
+
+        TsFileMeta meta(&pa_);
+        meta.meta_offset_ = -1;
+        EXPECT_EQ(common::E_TSFILE_CORRUPTED, meta.deserialize_from(in));
+        EXPECT_EQ(-1, meta.meta_offset_);
+        EXPECT_EQ(9U, in.remaining_size());
+    }
+}
+
+TEST_F(TsFileMetaTest, RejectsInvalidTableSchemaCount) {
+    for (uint8_t fifth_byte : {0x80, 0x10}) {
+        SCOPED_TRACE(static_cast<int>(fifth_byte));
+        common::ByteStream in(1024, common::MOD_DEFAULT);
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(0, in));
+        const uint8_t invalid_count[] = {0x80, 0x80,       0x80,
+                                         0x80, fifth_byte, 0x00};
+        ASSERT_EQ(common::E_OK,
+                  in.write_buf(reinterpret_cast<const char*>(invalid_count),
+                               sizeof(invalid_count)));
+        ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, in));
+
+        TsFileMeta meta(&pa_);
+        meta.meta_offset_ = -1;
+        EXPECT_EQ(common::E_TSFILE_CORRUPTED, meta.deserialize_from(in));
+        EXPECT_EQ(-1, meta.meta_offset_);
+        EXPECT_EQ(9U, in.remaining_size());
+    }
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedIndexNodeMapCount) {
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0x80, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedTableSchemaCount) {
+    ASSERT_EQ(common::E_OK,
+              common::SerializationUtil::write_var_uint(0, *out_));
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0x80, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
 TEST_F(TsFileMetaTest, RejectsTruncatedMetaOffset) {
     ASSERT_EQ(common::E_OK,
               common::SerializationUtil::write_var_uint(0, *out_));
