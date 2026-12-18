@@ -394,6 +394,10 @@ public class VariantTabletTest {
     other.getBitMaps()[0].mark(0);
     assertFalse(other.equals(dense));
     assertFalse(dense.equals(other));
+
+    dense.addTimestamp(1, 2);
+    assertEquals(42, variant(dense, 0, 0).getInt());
+    assertTrue(dense.isNull(1, 0));
   }
 
   @Test
@@ -508,6 +512,75 @@ public class VariantTabletTest {
   }
 
   @Test
+  public void overwriteAfterDeserializationPreservesOtherRows() throws IOException {
+    Tablet t = singleVariantTablet();
+    t.addTimestamp(0, 1);
+    t.addValue(0, 0, 42);
+    t.addTimestamp(1, 2);
+    Tablet copy = roundTrip(t);
+    copy.addValue(1, 0, true);
+    Tablet updated = roundTrip(copy);
+    assertEquals(42, variant(updated, 0, 0).getInt());
+    assertTrue(variant(updated, 1, 0).getBoolean());
+  }
+
+  @Test
+  public void writeAfterAppendToEmptyTabletPreservesRows() throws IOException {
+    Tablet source = tablet(2);
+    source.addTimestamp(0, 1);
+    source.addTimestamp(1, 2);
+    source.addValue(0, "v", 42);
+    source.addValue(0, "n", 7);
+    source.addValue(1, "n", 8);
+    Tablet target = tablet(4);
+    assertTrue(target.append(roundTrip(source)));
+    target.addTimestamp(2, 3);
+    target.addValue(2, "v", true);
+    Tablet copy = roundTrip(target);
+    assertEquals(42, variant(copy, 0, 1).getInt());
+    assertNull(copy.getValue(1, 1));
+    assertEquals(7, copy.getValue(0, 3));
+    assertEquals(8, copy.getValue(1, 3));
+    assertNull(copy.getValue(2, 3));
+  }
+
+  @Test
+  public void appendDenseColumnWithoutGrowthPreservesUnusedCapacity() throws IOException {
+    Tablet target = tablet(100);
+    target.addTimestamp(0, 1);
+    target.addValue(0, "v", 42);
+    Tablet tail = tablet(1);
+    tail.addTimestamp(0, 2);
+    tail.addValue(0, "v", 7);
+    assertTrue(target.append(roundTrip(tail)));
+    target.addTimestamp(80, 3);
+    Tablet copy = roundTrip(target);
+    assertEquals(42, variant(copy, 0, 1).getInt());
+    assertEquals(7, variant(copy, 1, 1).getInt());
+    assertNull(copy.getValue(80, 1));
+  }
+
+  @Test
+  public void appendWithSpareCapacityMarksUnwrittenRowsNull() throws IOException {
+    Tablet t = tablet(2);
+    Tablet tail = tablet(2);
+    for (Tablet part : List.of(t, tail)) {
+      part.addTimestamp(0, 1);
+      part.addValue(0, "v", 42);
+      part.addValue(0, "n", 7);
+    }
+    assertTrue(t.append(tail, 100));
+    t.addTimestamp(80, 3);
+    for (int row = 2; row <= 80; row++) {
+      assertTrue(t.isNull(row, 1));
+      assertTrue(t.isNull(row, 3));
+    }
+    Tablet copy = roundTrip(t);
+    assertEquals(42, variant(copy, 1, 1).getInt());
+    assertEquals(7, copy.getValue(1, 3));
+  }
+
+  @Test
   public void resetAfterDeserializationClearsEveryVariantColumn() throws IOException {
     Tablet t = tablet(2);
     for (int i = 0; i < 2; i++) {
@@ -521,5 +594,9 @@ public class VariantTabletTest {
     assertEquals(0, copy.getRowSize());
     assertEquals(0, variantColumn(copy).getRowCount());
     assertEquals(0, ((VariantArray) copy.getValues()[2]).getRowCount());
+    copy.addTimestamp(0, 3);
+    copy.addValue(0, "v", 42);
+    assertNull(copy.getValue(0, 2));
+    assertEquals(42, variant(roundTrip(copy), 0, 1).getInt());
   }
 }

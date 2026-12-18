@@ -100,10 +100,13 @@ public class Tablet implements Accountable {
 
   private BitMap[] bitMaps;
 
-  /**
-   * For compatibility with the usage of directly modifying Tablet content through public fields.
-   */
-  private boolean autoUpdateBitMaps = false;
+  private enum BitMapMode {
+    MANUAL, // A fresh tablet may be filled through the exposed arrays.
+    IMPORTED, // Existing rows have valid null masks, possibly omitted for dense columns.
+    AUTO // API writes maintain the masks and unused capacity is marked null.
+  }
+
+  private BitMapMode bitMapMode = BitMapMode.MANUAL;
 
   private int rowSize;
 
@@ -257,6 +260,7 @@ public class Tablet implements Accountable {
     this.maxRowNumber = maxRowNumber;
     // rowSize == maxRowNumber in this case
     this.rowSize = maxRowNumber;
+    this.bitMapMode = BitMapMode.IMPORTED;
   }
 
   @TableModel
@@ -277,6 +281,7 @@ public class Tablet implements Accountable {
     this.maxRowNumber = maxRowNumber;
     // rowSize == maxRowNumber in this case
     this.rowSize = maxRowNumber;
+    this.bitMapMode = BitMapMode.IMPORTED;
   }
 
   private void indexSchemas(List<IMeasurementSchema> columns) {
@@ -369,8 +374,8 @@ public class Tablet implements Accountable {
   @TsFileApi
   public void addTimestamp(int rowIndex, long timestamp) {
     timestamps[rowIndex] = timestamp;
-    this.rowSize = Math.max(this.rowSize, rowIndex + 1);
     initBitMapsWithApiUsage();
+    this.rowSize = Math.max(this.rowSize, rowIndex + 1);
   }
 
   public void addValue(final String measurementId, final int rowIndex, final Object value) {
@@ -842,15 +847,24 @@ public class Tablet implements Accountable {
   }
 
   private void initBitMapsWithApiUsage() {
+    if (bitMapMode == BitMapMode.AUTO) {
+      return;
+    }
     if (bitMaps == null) {
       initBitMaps();
     }
-    if (!autoUpdateBitMaps) {
-      autoUpdateBitMaps = true;
-      for (BitMap bitMap : bitMaps) {
-        bitMap.markAll();
+    for (int i = 0; i < bitMaps.length; i++) {
+      // A missing bitmap means all existing rows in this column are non-null.
+      if (bitMaps[i] == null) {
+        bitMaps[i] = new BitMap(maxRowNumber);
+      }
+      if (bitMapMode == BitMapMode.MANUAL) {
+        bitMaps[i].markAll();
+      } else {
+        bitMaps[i].markRange(rowSize, maxRowNumber - rowSize);
       }
     }
+    bitMapMode = BitMapMode.AUTO;
   }
 
   public List<IMeasurementSchema> getSchemas() {
@@ -865,6 +879,9 @@ public class Tablet implements Accountable {
   /** Clears the row count, VARIANT storage and null markers for reuse. */
   public void reset() {
     this.rowSize = 0;
+    if (bitMapMode == BitMapMode.IMPORTED) {
+      bitMapMode = BitMapMode.MANUAL;
+    }
     if (variantColumnIndexes != null && values != null) {
       for (int column : variantColumnIndexes) {
         if (values[column] instanceof VariantArray array) {
@@ -877,7 +894,7 @@ public class Tablet implements Accountable {
         if (bitMap == null) {
           continue;
         }
-        if (autoUpdateBitMaps) {
+        if (bitMapMode == BitMapMode.AUTO) {
           bitMap.markAll();
         } else {
           bitMap.reset();
@@ -1447,6 +1464,9 @@ public class Tablet implements Accountable {
   }
 
   public void setRowSize(int rowSize) {
+    if (bitMapMode == BitMapMode.IMPORTED && rowSize > this.rowSize) {
+      initBitMapsWithApiUsage();
+    }
     this.rowSize = rowSize;
   }
 
@@ -1476,6 +1496,7 @@ public class Tablet implements Accountable {
 
   public void setBitMaps(BitMap[] bitMaps) {
     this.bitMaps = bitMaps;
+    bitMapMode = BitMapMode.IMPORTED;
   }
 
   /**
@@ -1614,67 +1635,39 @@ public class Tablet implements Accountable {
   }
 
   private void appendBitMaps(Tablet another, int prevCapacity, int preferredCapacity) {
-    if (bitMaps == null && another.bitMaps == null) {
-      return;
+    if (bitMapMode != BitMapMode.AUTO) {
+      bitMapMode = BitMapMode.IMPORTED;
+      if (bitMaps == null && another.bitMaps == null) {
+        return;
+      }
     }
-
     if (bitMaps == null) {
-      appendBitMapsWhenThisNull(another, prevCapacity, preferredCapacity);
-    } else if (another.bitMaps == null) {
-      appendBitMapsWhenThatNull(another, prevCapacity, preferredCapacity);
-    } else {
-      appendBitMapsWhenNoNull(another, prevCapacity, preferredCapacity);
+      bitMaps = new BitMap[schemas.size()];
     }
-  }
-
-  private void appendBitMapsWhenThisNull(Tablet another, int prevCapacity, int preferredCapacity) {
-    int thisSize = rowSize;
-    int thatSize = another.rowSize;
-    bitMaps = new BitMap[schemas.size()];
-    int totalSize = Math.max(prevCapacity, Math.max(thisSize + thatSize, preferredCapacity));
+    int end = rowSize + another.rowSize;
+    int capacity = Math.max(prevCapacity, Math.max(end, preferredCapacity));
     for (int i = 0; i < bitMaps.length; i++) {
-      if (another.bitMaps[i] != null) {
-        bitMaps[i] = new BitMap(totalSize);
-        bitMaps[i].append(another.bitMaps[i], thisSize, thatSize);
-      }
-    }
-  }
-
-  private void appendBitMapsWhenThatNull(Tablet another, int prevCapacity, int preferredCapacity) {
-    int thisSize = rowSize;
-    int thatSize = another.rowSize;
-    int totalSize = Math.max(prevCapacity, Math.max(thisSize + thatSize, preferredCapacity));
-    for (BitMap bitMap : bitMaps) {
-      if (bitMap != null) {
-        bitMap.extend(totalSize);
-        for (int j = 0; j < thatSize; j++) {
-          bitMap.unmark(j + thisSize);
+      BitMap source = another.bitMaps == null ? null : another.bitMaps[i];
+      BitMap target = bitMaps[i];
+      int previousSize = target == null ? 0 : target.getSize();
+      if (target == null) {
+        if (source == null && bitMapMode != BitMapMode.AUTO) {
+          continue;
         }
+        target = new BitMap(capacity);
+        bitMaps[i] = target;
+      } else if (capacity > previousSize) {
+        target.extend(capacity);
       }
-    }
-  }
-
-  private void appendBitMapsWhenNoNull(Tablet another, int prevCapacity, int preferredCapacity) {
-    int thisSize = rowSize;
-    int thatSize = another.rowSize;
-    int totalSize = Math.max(prevCapacity, Math.max(thisSize + thatSize, preferredCapacity));
-
-    for (int i = 0; i < bitMaps.length; i++) {
-      if (bitMaps[i] == null && another.bitMaps[i] == null) {
-        continue;
+      if (source == null) {
+        target.unmarkRange(rowSize, another.rowSize);
+      } else {
+        target.append(source, rowSize, another.rowSize);
       }
-
-      if (bitMaps[i] == null && another.bitMaps[i] != null) {
-        bitMaps[i] = new BitMap(totalSize);
-        bitMaps[i].append(another.bitMaps[i], thisSize, thatSize);
-      } else if (bitMaps[i] != null && another.bitMaps[i] == null) {
-        bitMaps[i].extend(totalSize);
-        for (int j = 0; j < thatSize; j++) {
-          bitMaps[i].unmark(j + thisSize);
-        }
-      } else if (bitMaps[i] != null && another.bitMaps[i] != null) {
-        bitMaps[i].extend(totalSize);
-        bitMaps[i].append(another.bitMaps[i], thisSize, thatSize);
+      // Existing spare capacity is already marked. Only initialize the newly allocated tail.
+      if (bitMapMode == BitMapMode.AUTO && capacity > previousSize && capacity > end) {
+        int start = Math.max(previousSize, end);
+        target.markRange(start, capacity - start);
       }
     }
   }
