@@ -877,7 +877,7 @@ public class VariantArrayTest {
   }
 
   @Test
-  public void testBulkStreamGroupsAndSingleMaskScan() throws Exception {
+  public void testBulkStreamGroupsWithAndWithoutNulls() throws Exception {
     int rows = 5 * 8201;
     VariantArray a = new VariantArray(rows);
     for (int i = 0; i < rows; i += 5) {
@@ -889,24 +889,6 @@ public class VariantArrayTest {
     }
     checkRoundTrip(a, 0, rows, i -> false);
     checkRoundTrip(a, 0, rows, i -> i % 257 == 0);
-    int[] calls = {0};
-    VariantArray.SerializationPlan plan =
-        a.prepareSerialization(
-            0,
-            rows,
-            i -> {
-              calls[0]++;
-              return i % 257 == 0;
-            });
-    ByteBuffer data = ByteBuffer.allocate(plan.serializedSize());
-    plan.writeTo(data);
-    assertEquals(rows, calls[0]);
-    assertFalse(data.hasRemaining());
-    data.flip();
-    VariantArray decoded = VariantArray.deserialize(data, rows);
-    for (int i = 0; i < rows; i++) {
-      assertTrue(i % 257 == 0 ? decoded.isVacant(i) : a.positionEquals(i, decoded, i));
-    }
   }
 
   @Test

@@ -914,11 +914,8 @@ public class Tablet implements Accountable {
 
   /** Serialize {@link Tablet} */
   public ByteBuffer serialize() throws IOException {
-    // Keep plans local: callers can mutate the exposed values and bitmaps between calls.
-    VariantArray.SerializationPlan[] plans =
-        variantColumnIndexes == null ? null : new VariantArray.SerializationPlan[schemas.size()];
-    final ByteBuffer buffer = ByteBuffer.allocate(serializedSize(plans));
-    writeTablet(buffer, plans);
+    final ByteBuffer buffer = ByteBuffer.allocate(serializedSize());
+    writeTablet(buffer);
     buffer.flip();
     return buffer;
   }
@@ -933,27 +930,23 @@ public class Tablet implements Accountable {
     final ByteOrder previousOrder = buffer.order();
     buffer.order(ByteOrder.BIG_ENDIAN);
     try {
-      writeTablet(buffer, null);
+      writeTablet(buffer);
     } finally {
       buffer.order(previousOrder);
     }
   }
 
-  private void writeTablet(ByteBuffer buffer, VariantArray.SerializationPlan[] plans) {
+  private void writeTablet(ByteBuffer buffer) {
     ReadWriteIOUtils.write(insertTargetName, buffer);
     ReadWriteIOUtils.write(rowSize, buffer);
     writeMeasurementSchemas(buffer);
     writeTimes(buffer);
     writeBitMaps(buffer);
-    writeValues(buffer, plans);
+    writeValues(buffer);
   }
 
   /** Return the exact serialized byte size of this tablet. */
   public int serializedSize() {
-    return serializedSize(null);
-  }
-
-  private int serializedSize(VariantArray.SerializationPlan[] plans) {
     checkColumnStorage(schemas);
     int size = 0;
     size = Math.addExact(size, ReadWriteIOUtils.sizeToWrite(insertTargetName));
@@ -961,7 +954,7 @@ public class Tablet implements Accountable {
     size = Math.addExact(size, serializedSizeOfMeasurementSchemas());
     size = Math.addExact(size, serializedSizeOfTimes());
     size = Math.addExact(size, serializedSizeOfBitMaps());
-    size = Math.addExact(size, serializedSizeOfValues(plans));
+    size = Math.addExact(size, serializedSizeOfValues());
     return size;
   }
 
@@ -1016,12 +1009,12 @@ public class Tablet implements Accountable {
     return size;
   }
 
-  private int serializedSizeOfValues(VariantArray.SerializationPlan[] plans) {
+  private int serializedSizeOfValues() {
     int size = Byte.BYTES;
     if (values != null) {
       final int columnCount = schemas == null ? 0 : schemas.size();
       for (int i = 0; i < columnCount; i++) {
-        size = Math.addExact(size, serializedSizeOfColumn(i, plans));
+        size = Math.addExact(size, serializedSizeOfColumn(i));
       }
     }
     return size;
@@ -1032,15 +1025,11 @@ public class Tablet implements Accountable {
     return maps == null || maps[column] == null ? row -> false : maps[column]::isMarked;
   }
 
-  private int serializedSizeOfColumn(int index, VariantArray.SerializationPlan[] plans) {
+  private int serializedSizeOfColumn(int index) {
     Object column = values[index];
     int size = Byte.BYTES;
     if (column == null) {
       return size;
-    }
-    if (plans != null && column instanceof VariantArray array) {
-      plans[index] = array.prepareSerialization(0, rowSize, nullMask(bitMaps, index));
-      return Math.addExact(size, plans[index].serializedSize());
     }
     int bytes =
         column instanceof VariantArray array
@@ -1150,16 +1139,14 @@ public class Tablet implements Accountable {
     }
   }
 
-  private void writeValues(ByteBuffer buffer, VariantArray.SerializationPlan[] plans) {
+  private void writeValues(ByteBuffer buffer) {
     ReadWriteIOUtils.write(BytesUtils.boolToByte(values != null), buffer);
     if (values != null) {
       int size = schemas == null ? 0 : schemas.size();
       for (int i = 0; i < size; i++) {
         final Object column = values[i];
         ReadWriteIOUtils.write(BytesUtils.boolToByte(column != null), buffer);
-        if (plans != null && plans[i] != null) {
-          plans[i].writeTo(buffer);
-        } else if (column instanceof VariantArray array) {
+        if (column instanceof VariantArray array) {
           array.serialize(0, rowSize, nullMask(bitMaps, i), buffer);
         } else if (column != null) {
           Type.fromTsDataType(schemas.get(i).getType()).serializeArray(column, rowSize, buffer);

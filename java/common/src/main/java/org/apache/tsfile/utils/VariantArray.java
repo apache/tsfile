@@ -31,7 +31,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.Objects;
 import java.util.function.IntPredicate;
 
@@ -1357,67 +1356,18 @@ public final class VariantArray implements Accountable {
    * @throws ArithmeticException if the byte count exceeds {@link Integer#MAX_VALUE}
    */
   public int serializedSize(int start, int count, IntPredicate isNull) {
-    return Math.toIntExact(scan(start, count, isNull, null));
-  }
-
-  /**
-   * Computes the size and row selection together. Use the plan before modifying this array. The
-   * supplied mask is read once, with indexes relative to start.
-   */
-  public SerializationPlan prepareSerialization(int start, int count, IntPredicate isNull) {
-    return new SerializationPlan(start, count, isNull);
-  }
-
-  /** A short-lived view of a serialization range. The source values are not copied. */
-  public final class SerializationPlan {
-    private final int start;
-    private final int count;
-    private final long bytes;
-    private int live;
-    private BitSet nulls;
-
-    private SerializationPlan(int start, int count, IntPredicate isNull) {
-      this.start = start;
-      this.count = count;
-      bytes = scan(start, count, isNull, this);
-    }
-
-    public int serializedSize() {
-      return Math.toIntExact(bytes);
-    }
-
-    public void writeTo(ByteBuffer buffer) {
-      ByteBuffer out = buffer.duplicate().order(ByteOrder.BIG_ENDIAN);
-      try {
-        writeBlock(this, null, out);
-      } catch (IOException impossible) {
-        throw new AssertionError(impossible);
-      }
-      buffer.position(out.position());
-    }
-  }
-
-  // Bit g in groupMask accounts for exactly one header for physical group g.
-  private long scan(int start, int count, IntPredicate isNull, SerializationPlan plan) {
     Objects.checkFromIndexSize(start, count, capacity());
     long bytes = count + 1L; // One type code per row and the end marker.
+    // Bit g accounts for one header for physical group g.
     int groupMask = 0;
-    int live = 0;
     for (int i = 0; i < count; i++) {
       if (isNull.test(i)) {
-        if (plan != null) {
-          if (plan.nulls == null) {
-            plan.nulls = new BitSet(count);
-          }
-          plan.nulls.set(i);
-        }
         continue;
       }
       int row = start + i;
       if (isVacant(row)) {
         throw invalid("vacant_row", row);
       }
-      live++;
       int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
       groupMask |= 1 << g;
       bytes += WIDTH[g];
@@ -1425,18 +1375,25 @@ public final class VariantArray implements Accountable {
         bytes += binaryValues[offsets[row]].getLength();
       }
     }
-    if (plan != null) {
-      plan.live = live;
-    }
-    return bytes + Integer.bitCount(groupMask);
+    return Math.toIntExact(bytes + Integer.bitCount(groupMask));
   }
 
-  private void writeBlock(SerializationPlan plan, DataOutputStream stream, ByteBuffer buffer)
+  private void writeBlock(
+      int start, int count, IntPredicate isNull, DataOutputStream stream, ByteBuffer buffer)
       throws IOException {
-    int start = plan.start;
-    int count = plan.count;
-    writeTypeCodes(start, count, plan.nulls, stream, buffer);
-    if (canWriteDirectly(start, count, plan.live)) {
+    Objects.checkFromIndexSize(start, count, capacity());
+    int live = 0;
+    for (int i = 0; i < count; i++) {
+      if (!isNull.test(i)) {
+        if (isVacant(start + i)) {
+          throw invalid("vacant_row", start + i);
+        }
+        live++;
+      }
+    }
+    IntPredicate nulls = live == count ? null : isNull;
+    writeTypeCodes(start, count, nulls, stream, buffer);
+    if (canWriteDirectly(start, count, live)) {
       ByteBuffer scratch = null;
       for (int g = 0; g < sizes.length; g++) {
         if (sizes[g] != 0) {
@@ -1451,36 +1408,37 @@ public final class VariantArray implements Accountable {
           }
         }
       }
-    } else if (plan.live > 0) {
-      writeSelected(start, count, plan.nulls, stream, buffer);
+    } else if (live > 0) {
+      writeSelected(start, count, nulls, stream, buffer);
     }
     writeByte(stream, buffer, END_MARKER);
   }
 
-  // Patch null markers without evaluating the caller's mask again.
+  // Nulls need a distinct marker on the wire. Patch the buffer in place, or batch stream writes
+  // with bounded scratch space instead of copying the whole column.
   private void writeTypeCodes(
-      int start, int count, BitSet nulls, DataOutputStream stream, ByteBuffer buffer)
+      int start, int count, IntPredicate nulls, DataOutputStream stream, ByteBuffer buffer)
       throws IOException {
     if (buffer != null) {
       int pos = buffer.position();
       buffer.put(types, start, count);
       if (nulls != null) {
-        for (int i = nulls.nextSetBit(0); i >= 0; i = nulls.nextSetBit(i + 1)) {
-          buffer.put(pos + i, NULL_MARKER);
+        for (int i = 0; i < count; i++) {
+          if (nulls.test(i)) {
+            buffer.put(pos + i, NULL_MARKER);
+          }
         }
       }
     } else if (nulls == null) {
       stream.write(types, start, count);
     } else {
-      byte[] codes = new byte[Math.min(256, count)];
-      int j = nulls.nextSetBit(0);
+      byte[] typeCodes = new byte[Math.min(256, count)];
       for (int i = 0; i < count; ) {
-        int n = Math.min(codes.length, count - i);
-        System.arraycopy(types, start + i, codes, 0, n);
-        for (; j >= 0 && j < i + n; j = nulls.nextSetBit(j + 1)) {
-          codes[j - i] = NULL_MARKER;
+        int n = Math.min(typeCodes.length, count - i);
+        for (int j = 0; j < n; j++) {
+          typeCodes[j] = nulls.test(i + j) ? NULL_MARKER : types[start + i + j];
         }
-        stream.write(codes, 0, n);
+        stream.write(typeCodes, 0, n);
         i += n;
       }
     }
@@ -1513,11 +1471,11 @@ public final class VariantArray implements Accountable {
 
   // For partial or reordered groups, use one bit per row in each active group.
   private void writeSelected(
-      int start, int count, BitSet nulls, DataOutputStream stream, ByteBuffer buffer)
+      int start, int count, IntPredicate nulls, DataOutputStream stream, ByteBuffer buffer)
       throws IOException {
     long[][] rows = new long[sizes.length][];
     for (int i = 0; i < count; i++) {
-      if (nulls == null || !nulls.get(i)) {
+      if (nulls == null || !nulls.test(i)) {
         int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[start + i])];
         if (rows[g] == null) {
           rows[g] = new long[(count - 1) / Long.SIZE + 1];
@@ -1668,7 +1626,7 @@ public final class VariantArray implements Accountable {
    */
   public void serialize(int start, int count, IntPredicate isNull, DataOutputStream out)
       throws IOException {
-    writeBlock(prepareSerialization(start, count, isNull), out, null);
+    writeBlock(start, count, isNull, out, null);
   }
 
   /**
@@ -1687,7 +1645,13 @@ public final class VariantArray implements Accountable {
    * @throws java.nio.ReadOnlyBufferException if the destination is read-only
    */
   public void serialize(int start, int count, IntPredicate isNull, ByteBuffer buffer) {
-    prepareSerialization(start, count, isNull).writeTo(buffer);
+    ByteBuffer out = buffer.duplicate().order(ByteOrder.BIG_ENDIAN);
+    try {
+      writeBlock(start, count, isNull, null, out);
+    } catch (IOException impossible) {
+      throw new AssertionError(impossible);
+    }
+    buffer.position(out.position());
   }
 
   private static IllegalArgumentException invalid(String reason, Object... details) {
