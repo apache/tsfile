@@ -18,6 +18,8 @@
 """Batch mode of ``query_table_on_tree``: it must return exactly what the
 row-by-row mode returns, for every batch size."""
 
+import itertools
+
 import pandas as pd
 import pytest
 
@@ -50,6 +52,7 @@ DEVICES = {
     ],
 }
 ROWS_PER_DEVICE = 10
+TIME = "time"
 
 
 def _value(data_type, t, index):
@@ -195,3 +198,34 @@ def test_shipped_iotdb_fixture(tmp_path):
     actual = pd.concat(frames, ignore_index=True)
     assert list(actual.columns) == list(expected.columns)
     assert _normalise(actual) == _normalise(expected)
+
+
+def test_java_written_aligned_file():
+    """A file written by the Java TsFileWriter, with three aligned devices and
+    one non-aligned device, reads the same way in both modes."""
+    import os
+
+    path = os.path.join(
+        os.path.dirname(__file__), "resources", "java_aligned_tree.tsfile"
+    )
+    for columns, (start, end), batch_size in itertools.product(
+        SELECTIONS, RANGES, [1, 3, 1000]
+    ):
+        with TsFileReader(path) as reader:
+            expected = _row_frame(reader, columns, start, end)
+            frames = _batch_frames(reader, columns, start, end, batch_size)
+        if expected.empty:
+            assert all(frame.empty for frame in frames)
+            continue
+        actual = pd.concat(frames, ignore_index=True)
+        assert list(actual.columns) == list(expected.columns)
+        assert _normalise(actual) == _normalise(expected)
+        assert all(0 < len(frame) <= batch_size for frame in frames)
+
+    with TsFileReader(path) as reader:
+        frame = _row_frame(reader, [], -(2**63), 2**63 - 1)
+    device = frame[frame["col_1"] == "db1"].sort_values(TIME)
+    assert device["temperature"].tolist() == [t * 10 for t in range(10)]
+    assert [None if pd.isna(v) else int(v) for v in device["level"]] == [
+        None if t % 3 == 0 else t * 100 for t in range(10)
+    ]
