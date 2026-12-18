@@ -348,6 +348,11 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
                          int64_t start_time, int64_t end_time,
                          ErrorCode* err_code);
 
+    ResultSet tsfile_query_table_on_tree_batch(TsFileReader reader,
+                         char** columns, uint32_t column_num,
+                         int64_t start_time, int64_t end_time,
+                         int batch_size, ErrorCode* err_code);
+
     ResultSet tsfile_reader_query_tree_by_row(TsFileReader reader,
                                               char** device_ids,
                                               int device_ids_len,

@@ -952,6 +952,58 @@ TEST(CWrapperExtendedTest, TreeRecordHelpersAndTableOnTree) {
     std::remove(path.c_str());
 }
 
+TEST(CWrapperExtendedTest, QueryTableOnTreeBatchReturnsArrowBlocks) {
+    const std::string path = unique_path("cwrapper_ext_tree_batch");
+    write_tree_file(path);
+
+    ERRNO err = RET_OK;
+    TsFileReader reader = tsfile_reader_new(path.c_str(), &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, reader);
+
+    CStrArray sensor_names({"s_int64", "s_float", "s_double"});
+    for (int batch_size : {1, 2, 100}) {
+        ResultSet result = tsfile_query_table_on_tree_batch(
+            reader, sensor_names.data(), sensor_names.size(), 0, 100,
+            batch_size, &err);
+        ASSERT_EQ(RET_OK, err) << "batch_size=" << batch_size;
+        ASSERT_NE(nullptr, result);
+        int64_t total_rows = 0;
+        while (true) {
+            ArrowArray array{};
+            ArrowSchema schema{};
+            const ERRNO ret = tsfile_result_set_get_next_tsblock_as_arrow(
+                result, &array, &schema);
+            if (ret == RET_NO_MORE_DATA) {
+                break;
+            }
+            ASSERT_EQ(RET_OK, ret);
+            EXPECT_GT(array.length, 0);
+            EXPECT_LE(array.length, batch_size);
+            total_rows += array.length;
+            if (array.release != nullptr) {
+                array.release(&array);
+            }
+            if (schema.release != nullptr) {
+                schema.release(&schema);
+            }
+        }
+        EXPECT_EQ(3, total_rows) << "batch_size=" << batch_size;
+        free_tsfile_result_set(&result);
+    }
+
+    // A batch size of zero keeps the row-by-row mode.
+    ResultSet row_result = tsfile_query_table_on_tree_batch(
+        reader, sensor_names.data(), sensor_names.size(), 0, 100, 0, &err);
+    ASSERT_EQ(RET_OK, err);
+    ASSERT_NE(nullptr, row_result);
+    EXPECT_EQ(3, count_result_rows(row_result, &err));
+    free_tsfile_result_set(&row_result);
+
+    tsfile_reader_close(reader);
+    std::remove(path.c_str());
+}
+
 TEST(CWrapperExtendedTest, GenericWriterWritesTable) {
     const std::string path = unique_path("cwrapper_ext_generic");
     std::remove(path.c_str());
