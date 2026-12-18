@@ -91,8 +91,9 @@ jobs:
           distribution: corretto
           java-version: 17
 
-      - name: Cache Maven packages
-        uses: actions/cache@v6
+      - name: Restore Maven packages
+        id: m2-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-cppcheck-${{ hashFiles('**/pom.xml') }}
@@ -148,6 +149,13 @@ jobs:
             -Denable.lzma2=ON \
             cmake:generate@cmake-generate-test-compile
           test -s cpp/target/build/compile_commands.json
+
+      - name: Save Maven packages
+        if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
 
       - name: Run Cppcheck
         shell: bash
