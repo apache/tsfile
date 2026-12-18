@@ -786,14 +786,19 @@ cdef class TsFileReaderPy:
 
     @_reader_operation
     def query_table_on_tree(self, column_names : List[str],
-                            start_time : int = INT64_MIN, end_time : int = INT64_MAX) -> ResultSetPy:
+                            start_time : int = INT64_MIN, end_time : int = INT64_MAX,
+                            batch_size : int = 0) -> ResultSetPy:
         """
         Execute a time range query on specified columns on tree structure.
+
+        :param batch_size: <= 0 for row-by-row mode; > 0 for batch (TsBlock) mode, which
+            read_arrow_record_batch and read_arrow_batch consume.
         :return: query result handler.
         """
         cdef ResultSet result;
         ## No need to convert column names to lowercase, as measurement names in the tree model are case-sensitive.
-        result = tsfile_reader_query_table_on_tree_c(self.reader, column_names, start_time, end_time)
+        result = tsfile_reader_query_table_on_tree_c(self.reader, column_names, start_time, end_time,
+                                                     batch_size)
         pyresult = ResultSetPy(self, True)
         pyresult.init_c(result, "root")
         self.activate_result_set_list.add(pyresult)

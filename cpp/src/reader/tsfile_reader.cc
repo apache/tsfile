@@ -476,7 +476,7 @@ int TsFileReader::query_table(const std::string& table_name,
 
 int TsFileReader::query_table_on_tree(
     const std::vector<std::string>& measurement_names, int64_t star_time,
-    int64_t end_time, ResultSet*& result_set) {
+    int64_t end_time, ResultSet*& result_set, int batch_size) {
     if (tsfile_executor_ == nullptr) {
         return E_INVALID_ARG;
     }
@@ -557,7 +557,7 @@ int TsFileReader::query_table_on_tree(
     TimeFilter::Ptr time_filter(new TimeBetween(star_time, end_time, false));
     ret = table_query_executor().query_on_tree(
         satisfied_device_ids, columns_names, measurement_names_to_query,
-        std::move(time_filter), result_set);
+        std::move(time_filter), result_set, batch_size);
     return ret;
 }
 

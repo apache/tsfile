@@ -86,7 +86,8 @@ class TableQueryExecutor {
     int query_on_tree(const std::vector<std::shared_ptr<IDeviceID>>& devices,
                       const std::vector<std::string>& tag_columns,
                       const std::vector<std::string>& field_columns,
-                      TimeFilter::Ptr time_filter, ResultSet*& ret_qds);
+                      TimeFilter::Ptr time_filter, ResultSet*& ret_qds,
+                      int batch_size = -1);
     void destroy_query_data_set(ResultSet* qds);
 
    private:
