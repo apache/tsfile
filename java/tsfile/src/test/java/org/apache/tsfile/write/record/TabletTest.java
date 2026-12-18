@@ -482,6 +482,31 @@ public class TabletTest {
   }
 
   @Test
+  public void testBinaryColumnEqualityWithNullAfterRoundTrip() throws IOException {
+    for (TSDataType type :
+        EnumSet.of(TSDataType.TEXT, TSDataType.STRING, TSDataType.BLOB, TSDataType.OBJECT)) {
+      Tablet tablet =
+          new Tablet("t", List.of("v"), List.of(type), List.of(ColumnCategory.FIELD), 2);
+      tablet.addTimestamp(0, 1L);
+      tablet.addTimestamp(1, 2L);
+      if (type == TSDataType.OBJECT) {
+        tablet.addValue(1, 0, true, 0L, new byte[] {1});
+      } else {
+        tablet.addValue(1, 0, new byte[] {1});
+      }
+
+      Tablet copy = Tablet.deserialize(tablet.serialize());
+      assertTrue(copy.isNull(0, 0));
+      assertEquals(type.name(), tablet, copy);
+      assertEquals(type.name(), copy, tablet);
+      assertEquals(tablet.hashCode(), copy.hashCode());
+
+      ((Binary[]) copy.getValues()[0])[1] = Binary.EMPTY_VALUE;
+      Assert.assertNotEquals(type.name(), tablet, copy);
+    }
+  }
+
+  @Test
   public void testSerializeDateColumnWithNullValue() throws IOException {
     final List<IMeasurementSchema> measurementSchemas = new ArrayList<>();
     measurementSchemas.add(new MeasurementSchema("s1", TSDataType.DATE, TSEncoding.PLAIN));
@@ -511,8 +536,10 @@ public class TabletTest {
 
   @Test
   public void testSerializedSizeMatchesActualSize() throws IOException {
-    // tree model: single column per type
-    for (final TSDataType type : SERIALIZABLE_DATA_TYPES) {
+    // VARIANT is restricted to table model FIELD columns.
+    final List<TSDataType> treeTypes = new ArrayList<>(SERIALIZABLE_DATA_TYPES);
+    treeTypes.remove(TSDataType.VARIANT);
+    for (final TSDataType type : treeTypes) {
       for (final int rowCount : ROW_COUNTS_FOR_SIZE_TEST) {
         assertSerializedSizeMatches(
             createAndFillTreeTablet(
@@ -545,10 +572,9 @@ public class TabletTest {
     }
 
     // all types combined
-    final List<TSDataType> treeTypes = SERIALIZABLE_DATA_TYPES;
     final List<TSDataType> tableTypes = new ArrayList<>();
     tableTypes.add(TSDataType.STRING);
-    tableTypes.addAll(treeTypes);
+    tableTypes.addAll(SERIALIZABLE_DATA_TYPES);
     for (final int rowCount : new int[] {1, 25, 100}) {
       assertSerializedSizeMatches(
           createAndFillTreeTablet(
