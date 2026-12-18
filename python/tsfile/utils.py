@@ -23,7 +23,7 @@ import pandas as pd
 from pandas.core.dtypes.common import is_integer_dtype, is_object_dtype
 from pandas.core.interchange.dataframe_protocol import DataFrame
 
-from tsfile import ColumnSchema, TableSchema, ColumnCategory, TSDataType, TIME_COLUMN
+from tsfile import ColumnSchema, TableSchema, ColumnCategory, TSDataType
 from tsfile.exceptions import TableNotExistError, ColumnNotExistError
 from tsfile.tsfile_reader import DEFAULT_FRAME_ROWS, MAX_FRAME_ROWS, TsFileReaderPy
 from tsfile.tsfile_table_writer import (
@@ -127,12 +127,10 @@ def to_dataframe(
             is_tree_model = len(table_schema) == 0
             time_column = None
             column_name_to_query = []
-            no_field_query = True
             if is_tree_model:
                 if _column_names is None:
                     print("columns name is None, return all columns")
                 # When querying tables in the tree, only measurements are allowed currently.
-                no_field_query = False
             else:
                 _table_name = _table_name.lower() if _table_name else None
                 _column_names = (
@@ -163,19 +161,8 @@ def to_dataframe(
                             raise ColumnNotExistError(
                                 context=f"Column '{column}' does not exist"
                             )
-                        if (
-                            table_schema.get_column(column).get_category()
-                            == ColumnCategory.FIELD
-                        ):
-                            no_field_query = False
-                    if no_field_query:
-                        if time_column is not None:
-                            column_name_to_query.append(time_column)
-                        column_name_to_query.extend(column_names_in_file)
-                    else:
-                        column_name_to_query = _column_names
+                    column_name_to_query = _column_names
                 else:
-                    no_field_query = False
                     column_name_to_query = column_names_in_file
 
             if max_row_num is not None and max_row_num <= 0:
@@ -213,11 +200,6 @@ def to_dataframe(
                 )
                 frame_arg = None
 
-            # The projection of a TAG-only query is the same for every frame.
-            projection = None
-            if no_field_query and _column_names is not None:
-                projection = [TIME_COLUMN] + _column_names
-
             with query_result as result:
                 while (dataframe := result.read_data_frame(frame_arg)) is not None:
                     if time_column is not None:
@@ -226,8 +208,6 @@ def to_dataframe(
                             dataframe.columns = [time_column] + list(
                                 dataframe.columns[1:]
                             )
-                    if projection is not None:
-                        dataframe = dataframe[projection]
                     if is_iterator:
                         # A native batch is bounded by batch_size; split anyway
                         # so the per-frame cap holds without dropping rows.
