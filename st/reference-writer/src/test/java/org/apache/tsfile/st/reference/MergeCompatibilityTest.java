@@ -37,6 +37,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -66,6 +67,26 @@ public class MergeCompatibilityTest {
     }
   }
 
+  @Test
+  public void alignedColumns() throws Exception {
+    List<AlignedDefinition.Column> columns = new ArrayList<>();
+    for (DataType t : DataType.values()) {
+      columns.add(new AlignedDefinition.Column("v_" + t.name().toLowerCase(), t));
+    }
+    Rows first = rows(columns, 0, 30);
+    Rows second = rows(columns, 30, 30);
+    File a = alignedFile("merge-aligned-a", first);
+    File b = alignedFile("merge-aligned-b", second);
+    File merged = new File(TestFiles.DIR, "merge-aligned-merged.tsfile");
+    List<String> names = new ArrayList<>();
+    names.add("");
+    for (AlignedDefinition.Column c : columns) {
+      names.add(c.name());
+    }
+    merge(a, b, merged, names);
+    checkMerged(merged, names);
+  }
+
   /** The merge procedure itself is sound: files of the standard writer pass it. */
   @Test
   public void standardWriterFilesPassTheSameMerge() throws Exception {
@@ -76,6 +97,18 @@ public class MergeCompatibilityTest {
       merge(a, b, merged, List.of("temp"));
       checkMerged(merged, List.of("temp"));
     }
+    List<AlignedDefinition.Column> columns = new ArrayList<>();
+    List<String> names = new ArrayList<>();
+    names.add("");
+    for (DataType t : DataType.values()) {
+      columns.add(new AlignedDefinition.Column("v_" + t.name().toLowerCase(), t));
+      names.add("v_" + t.name().toLowerCase());
+    }
+    File a = AlignedCheck.writeStandard("merge-aligned-a", rows(columns, 0, 30));
+    File b = AlignedCheck.writeStandard("merge-aligned-b", rows(columns, 30, 30));
+    File merged = new File(TestFiles.DIR, "merge-aligned-merged-standard.tsfile");
+    merge(a, b, merged, names);
+    checkMerged(merged, names);
   }
 
   private static File standardFile(String name, DataType type, Samples samples) throws Exception {
@@ -120,6 +153,22 @@ public class MergeCompatibilityTest {
     return s;
   }
 
+  private static Rows rows(List<AlignedDefinition.Column> columns, int from, int n) {
+    Rows rows = new Rows(DEVICE, columns);
+    for (int i = from; i < from + n; i++) {
+      Object[] v = new Object[columns.size()];
+      for (int c = 0; c < v.length; c++) {
+        // every third value of every other column missing
+        v[c] =
+            (c % 2 == 1 && i % 3 == 0)
+                ? null
+                : Samples.value(columns.get(c).dataType(), Math.cos(i * 0.2 + c) * 40);
+      }
+      rows.add(1000L + 100L * i, v);
+    }
+    return rows;
+  }
+
   private static File singleFile(String name, DataType type, Samples samples) throws IOException {
     byte[] block = new byte[16384];
     SeriesBlock series = new SeriesBlock(block, new SeriesDefinition(DEVICE, "temp", type));
@@ -129,6 +178,14 @@ public class MergeCompatibilityTest {
     }
     assertEquals(PrepareResult.READY, series.prepare());
     return TestFiles.write(name, block, series);
+  }
+
+  private static File alignedFile(String name, Rows rows) throws IOException {
+    byte[] block = new byte[32768];
+    AlignedBlock aligned = new AlignedBlock(block, rows.definition());
+    rows.appendTo(aligned);
+    assertEquals(PrepareResult.READY, aligned.prepare());
+    return TestFiles.write(name, TestFiles.message(block, aligned));
   }
 
   /** Merges the chunks of {@code b} after those of {@code a}, measurement by measurement. */

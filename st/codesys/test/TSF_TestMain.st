@@ -152,6 +152,7 @@ Ok := TSF_TestExpect(Res, StepNo, 5, BOOL_TO_LWORD(VecStep.Error), BOOL_TO_LWORD
 Ok := TSF_TestExpect(Res, StepNo, 6, WORD_TO_LWORD(VecStep.ErrorID), WORD_TO_LWORD(Writer.ErrorID)) AND Ok;
 Ok := TSF_TestExpect(Res, StepNo, 7, BOOL_TO_LWORD(VecStep.Full), BOOL_TO_LWORD(Writer.Full)) AND Ok;
 Ok := TSF_TestExpect(Res, StepNo, 8, UDINT_TO_LWORD(VecStep.RejectedCount), UDINT_TO_LWORD(Writer.RejectedCount)) AND Ok;
+Ok := TSF_TestExpect(Res, StepNo, 20, UDINT_TO_LWORD(VecStep.TimeOrderCount), UDINT_TO_LWORD(Writer.TimeOrderCount)) AND Ok;
 Ok := TSF_TestExpect(Res, StepNo, 9, UDINT_TO_LWORD(VecStep.SampleCount), UDINT_TO_LWORD(Writer.SampleCount)) AND Ok;
 IF Writer.State = TSF_PREPARED OR Writer.State = TSF_LOCKED THEN
     Ok := TSF_TestExpect(Res, StepNo, 10, DINT_TO_LWORD(VecStep.MsgLength), DINT_TO_LWORD(Writer.MsgLength)) AND Ok;
