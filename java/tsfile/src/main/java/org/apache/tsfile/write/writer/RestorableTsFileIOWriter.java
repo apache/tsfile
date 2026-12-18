@@ -19,8 +19,8 @@
 
 package org.apache.tsfile.write.writer;
 
-import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.NotCompatibleTsFileException;
 import org.apache.tsfile.file.metadata.ChunkGroupMetadata;
@@ -94,12 +94,7 @@ public class RestorableTsFileIOWriter extends TsFileIOWriter {
    * @throws IOException if write failed, or the file is broken but autoRepair==false.
    */
   public RestorableTsFileIOWriter(File file, long maxMetadataSize) throws IOException {
-    this(
-        file,
-        true,
-        new EncryptParameter(
-            TSFileDescriptor.getInstance().getConfig().getEncryptType(),
-            TSFileDescriptor.getInstance().getConfig().getEncryptKey()));
+    this(file, true, EncryptUtils.getEncryptParameter());
   }
 
   public RestorableTsFileIOWriter(File file, long maxMetadataSize, EncryptParameter param)
@@ -111,12 +106,7 @@ public class RestorableTsFileIOWriter extends TsFileIOWriter {
   }
 
   public RestorableTsFileIOWriter(File file, boolean truncate) throws IOException {
-    this(
-        file,
-        truncate,
-        new EncryptParameter(
-            TSFileDescriptor.getInstance().getConfig().getEncryptType(),
-            TSFileDescriptor.getInstance().getConfig().getEncryptKey()));
+    this(file, truncate, EncryptUtils.getEncryptParameter());
   }
 
   public RestorableTsFileIOWriter(File file, boolean truncate, EncryptParameter param)
@@ -124,6 +114,7 @@ public class RestorableTsFileIOWriter extends TsFileIOWriter {
     if (logger.isDebugEnabled()) {
       logger.debug(Messages.get("log.write.writer_opened"), file.getName());
     }
+    EncryptParameter.requireWritable(param);
     this.file = file;
     this.out = FSFactoryProducer.getFileOutputFactory().getTsFileOutput(file.getPath(), true);
     this.param = param != null && param.isTdePageAead() ? param.copy() : param;
@@ -208,6 +199,8 @@ public class RestorableTsFileIOWriter extends TsFileIOWriter {
       // this tsfile is complete
       if (reader.isComplete()) {
         reader.loadMetadataSize();
+        // Reject legacy ciphertext before truncating the only copy of its data key.
+        EncryptParameter.requireWritable(reader.getEncryptParam());
         position = reader.getFileMetadataPos();
       }
     }

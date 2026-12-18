@@ -55,6 +55,9 @@ int64_t TsFileIOWriter::get_meta_size() const {
 }
 
 int TsFileIOWriter::init(RandomAccessWriteFile* write_file) {
+    if (common::g_config_value_.encrypt_flag_) {
+        return common::E_NOT_SUPPORT;
+    }
     int ret = E_OK;
     const uint32_t page_size = 1024;
     meta_allocator_.init(page_size, MOD_TSFILE_WRITER_META);
@@ -541,13 +544,10 @@ int TsFileIOWriter::write_file_index() {
         tsfile_meta.table_metadata_index_node_map_ = table_nodes_map;
         tsfile_meta.table_schemas_ = schema_->table_schema_map_;
         tsfile_meta.tsfile_properties_ = tsfile_properties_;
-        tsfile_meta.tsfile_properties_["encryptLevel"] = TsFilePropertyValue(
-            reinterpret_cast<const uint8_t*>(encrypt_level_.data()),
-            static_cast<uint32_t>(encrypt_level_.size()));
-        tsfile_meta.tsfile_properties_["encryptType"] = TsFilePropertyValue(
-            reinterpret_cast<const uint8_t*>(encrypt_type_.data()),
-            static_cast<uint32_t>(encrypt_type_.size()));
-        tsfile_meta.tsfile_properties_["encryptKey"] = TsFilePropertyValue();
+        // Never propagate legacy encryption metadata copied from another file.
+        tsfile_meta.tsfile_properties_.erase("encryptLevel");
+        tsfile_meta.tsfile_properties_.erase("encryptType");
+        tsfile_meta.tsfile_properties_.erase("encryptKey");
 #if DEBUG_SE
         auto tsfile_meta_offset = write_stream_.total_size();
 #endif

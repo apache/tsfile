@@ -32,9 +32,9 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Parameters required to encrypt or decrypt one TsFile.
  *
- * <p>The two-argument constructor preserves the legacy encryption API. New file-level encryption
- * schemes should use {@link #pageAeadBuilder()} and identify an {@link IEncryptProvider} and one of
- * its immutable encryption profiles by stable ids. Runtime implementation class names and algorithm
+ * <p>The two-argument constructor supports plaintext and reading legacy files. New encrypted files
+ * must use {@link #pageAeadBuilder()} and identify an {@link IEncryptProvider} and one of its
+ * immutable encryption profiles by stable ids. Runtime implementation class names and algorithm
  * implementation details are deliberately not part of the persisted parameters.
  */
 public class EncryptParameter implements AutoCloseable, Destroyable {
@@ -56,6 +56,21 @@ public class EncryptParameter implements AutoCloseable, Destroyable {
   private final FileEncryptContext fileEncryptContext;
   private transient volatile boolean destroyed;
 
+  public static boolean isUnencryptedType(String type) {
+    return "UNENCRYPTED".equals(type) || UNENCRYPTED.class.getName().equals(type);
+  }
+
+  public static boolean isUnencrypted(EncryptParameter parameter) {
+    return parameter == null || (!parameter.pageAead && isUnencryptedType(parameter.type));
+  }
+
+  /** Reject legacy targets before opening a file or writing any page data. */
+  public static void requireWritable(EncryptParameter parameter) {
+    if (!isUnencrypted(parameter) && !parameter.isTdePageAead()) {
+      throw new EncryptException(Messages.get("error.encrypt.legacy_write_unsupported"));
+    }
+  }
+
   public EncryptParameter(String type, byte[] key) {
     this.type = type;
     this.key = key;
@@ -66,8 +81,8 @@ public class EncryptParameter implements AutoCloseable, Destroyable {
     this.keyVersion = null;
     this.wrappedDataKey = null;
     this.fileCryptoId = null;
-    this.nextChunkOrdinal = new AtomicLong();
-    this.newFileClaimed = new AtomicBoolean();
+    this.nextChunkOrdinal = null;
+    this.newFileClaimed = null;
     this.fileEncryptContext = null;
   }
 

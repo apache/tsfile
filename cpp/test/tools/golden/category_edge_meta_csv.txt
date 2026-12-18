@@ -1,2 +1,2 @@
 size_bytes,format_version,model
-222,4,table
+145,4,table

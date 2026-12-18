@@ -36,6 +36,14 @@ an explicit portable encoding for numbers or structures.
 - C: use the declarations and matching free function in
   `cpp/src/cwrapper/tsfile_cwrapper.h`; do not guess buffer ownership.
 
+New files omit the reserved legacy keys `encryptLevel`, `encryptType`, and
+`encryptKey` even if supplied as custom properties. Allow these keys to be
+absent when inspecting a file. For page AEAD use the Java reader's
+`hasFileEncryptionHeader()`. Older AEAD files can contain `encryptLevel=0`.
+See [Java file encryption](../../../java/tsfile/README.md#file-encryption)
+for legacy reads and per-file encryption. Java rejects encryption requests in
+`encrypt_type` and ignores `user_encrypt_token`. Native writers cannot encrypt files.
+
 The Java table point-count metadata is a reserved use of file properties. Use
 `references/java-tools.md` for inspection or backfill instead of editing those
 keys directly.

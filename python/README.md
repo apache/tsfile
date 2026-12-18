@@ -130,6 +130,12 @@ with TsFileReader("example.tsfile") as reader:
     properties = reader.get_tsfile_properties()
 ```
 
+New files omit the reserved legacy keys `encryptLevel`, `encryptType`, and
+`encryptKey`. Readers can return them for older files. Python writes plaintext
+and no longer lists `encrypt_flag_` in `get_tsfile_config()`. Passing `True` for
+this key to `set_tsfile_config()` raises `ValueError`. Saved configurations
+with `False` are accepted.
+
 Values do not carry a data type; use an explicit portable encoding when storing
 numbers or structures.
 

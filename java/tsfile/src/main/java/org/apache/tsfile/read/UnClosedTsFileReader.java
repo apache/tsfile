@@ -19,8 +19,8 @@
 
 package org.apache.tsfile.read;
 
-import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.exception.NotImplementedException;
 import org.apache.tsfile.file.metadata.TsFileMetadata;
 
@@ -33,19 +33,19 @@ public class UnClosedTsFileReader extends TsFileSequenceReader {
 
   // ioSizeRecorder can be null
   public UnClosedTsFileReader(String file, LongConsumer ioSizeRecorder) throws IOException {
-    this(
-        file,
-        new EncryptParameter(
-            TSFileDescriptor.getInstance().getConfig().getEncryptType(),
-            TSFileDescriptor.getInstance().getConfig().getEncryptKey()),
-        ioSizeRecorder);
+    this(file, EncryptUtils.getEncryptParameter(), ioSizeRecorder);
   }
 
   // ioSizeRecorder can be null
   public UnClosedTsFileReader(
       String file, EncryptParameter encryptParam, LongConsumer ioSizeRecorder) throws IOException {
     super(file, false, ioSizeRecorder, encryptParam);
-    this.dataEncryptParam = super.getEncryptParam();
+    try {
+      this.dataEncryptParam = super.getEncryptParam();
+    } catch (IOException | RuntimeException e) {
+      close();
+      throw e;
+    }
   }
 
   /** unclosed file has no tail magic data. */
