@@ -252,8 +252,7 @@ TEST(AlignedSprintzTimeFilterTest, AlternatingNullsTimeFilteredQuery) {
             new MeasurementSchema("anchor", INT64, PLAIN, UNCOMPRESSED),
             new MeasurementSchema("value", INT32, SPRINTZ, UNCOMPRESSED)};
         ASSERT_EQ(writer.register_aligned_timeseries(device, schemas), E_OK);
-        auto tablet_schema =
-            std::make_shared<std::vector<MeasurementSchema>>();
+        auto tablet_schema = std::make_shared<std::vector<MeasurementSchema>>();
         tablet_schema->emplace_back("anchor", INT64, PLAIN, UNCOMPRESSED);
         tablet_schema->emplace_back("value", INT32, SPRINTZ, UNCOMPRESSED);
         for (int base = 0; base < kTotalRows; base += kChunkRows) {
@@ -265,9 +264,9 @@ TEST(AlignedSprintzTimeFilterTest, AlternatingNullsTimeFilteredQuery) {
                 ASSERT_EQ(tablet.add_value(i, 0, static_cast<int64_t>(t)),
                           E_OK);
                 if (t % 2 == 0) {
-                    ASSERT_EQ(tablet.add_value(i, 1, static_cast<int32_t>(
-                                                         3 * t + 7)),
-                              E_OK);
+                    ASSERT_EQ(
+                        tablet.add_value(i, 1, static_cast<int32_t>(3 * t + 7)),
+                        E_OK);
                 }
             }
             ASSERT_EQ(writer.write_tablet_aligned(tablet), E_OK);
@@ -289,12 +288,11 @@ TEST(AlignedSprintzTimeFilterTest, AlternatingNullsTimeFilteredQuery) {
                          << "range=" << start << ".." << end);
             ResultSet* result = nullptr;
             ASSERT_EQ(
-                reader.query(
-                    QueryExpression::create(
-                        paths, new Expression(GLOBALTIME_EXPR,
-                                              TimeFilter::between(start, end,
-                                                                  false))),
-                    result),
+                reader.query(QueryExpression::create(
+                                 paths, new Expression(GLOBALTIME_EXPR,
+                                                       TimeFilter::between(
+                                                           start, end, false))),
+                             result),
                 E_OK);
             ASSERT_NE(result, nullptr);
             int64_t expected_t = start;
