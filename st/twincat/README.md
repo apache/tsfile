@@ -84,8 +84,12 @@ In `MAIN` (PlcTask, 10 ms or slower):
 
     TSF_TestPlatform();
     TSF_TestMain();
+    TSF_AlignedTest();
 
 Activate the configuration, log in, start, and check `TSF_TestPlatform.Passed` = TRUE. Then set
 `TSF_TestMain.Start` to TRUE (write value online) and watch `TSF_TestMain.Summary` until
-`Finished`; all cases, including the 16 KB ones, must pass. Details of the results, the timing and
+`Finished`; all cases, including the 16 KB ones, must pass. Then do the same for the aligned
+writer: set `TSF_AlignedTest.Start` to TRUE and watch `TSF_AlignedTest.Summary` until `Finished`;
+all cases must pass (`Skipped` counts cases with more columns than `TSF_MAX_COLUMNS`, 0 with the
+default of 16). Details of the results, the timing and
 the dump of a failed case: `../README.md` ("Running the tests", "Diagnosing a failed test case").

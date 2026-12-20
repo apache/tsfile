@@ -113,9 +113,13 @@ final class AlignedCheck {
     throw new AssertionError("Unknown measurement '" + name + "'");
   }
 
-  /** Sequential scan from the file header through the time chunk and every value chunk. */
+  /**
+   * Sequential scan from the file header through the time chunk and every value chunk, page by page
+   * (a merged file has chunks of several pages; value page i belongs to time page i).
+   */
   static Rows readSequential(File file, Rows schema) throws IOException {
     long[] times = null;
+    List<long[]> timePages = null;
     Object[][] columns = new Object[schema.columnCount()][];
     try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
       reader.position((long) TSFileConfig.MAGIC_STRING.getBytes().length + 1);
@@ -126,36 +130,60 @@ final class AlignedCheck {
             reader.readChunkGroupHeader();
             break;
           case MetaMarker.ONLY_ONE_PAGE_TIME_CHUNK_HEADER:
+          case MetaMarker.TIME_CHUNK_HEADER:
             {
               ChunkHeader header = reader.readChunkHeader(marker);
               assertEquals(TSDataType.VECTOR, header.getDataType());
               assertEquals("", header.getMeasurementID());
               assertTrue("time chunk before the value chunks", times == null);
-              PageHeader pageHeader = reader.readPageHeader(header.getDataType(), false);
-              ByteBuffer data = reader.readPage(pageHeader, header.getCompressionType());
-              Decoder decoder =
-                  Decoder.getDecoderByType(header.getEncodingType(), TSDataType.INT64);
-              times = new TimePageReader(pageHeader, data, decoder).getNextTimeBatch();
+              boolean pageStatistics = marker == MetaMarker.TIME_CHUNK_HEADER;
+              timePages = new ArrayList<>();
+              int count = 0;
+              long end = reader.position() + header.getDataSize();
+              while (reader.position() < end) {
+                PageHeader pageHeader = reader.readPageHeader(header.getDataType(), pageStatistics);
+                ByteBuffer data = reader.readPage(pageHeader, header.getCompressionType());
+                Decoder decoder =
+                    Decoder.getDecoderByType(header.getEncodingType(), TSDataType.INT64);
+                long[] page = new TimePageReader(pageHeader, data, decoder).getNextTimeBatch();
+                timePages.add(page);
+                count += page.length;
+              }
+              times = new long[count];
+              int at = 0;
+              for (long[] page : timePages) {
+                System.arraycopy(page, 0, times, at, page.length);
+                at += page.length;
+              }
               break;
             }
           case MetaMarker.ONLY_ONE_PAGE_VALUE_CHUNK_HEADER:
+          case MetaMarker.VALUE_CHUNK_HEADER:
             {
               ChunkHeader header = reader.readChunkHeader(marker);
               assertNotNull("value chunk after the time chunk", times);
               int c = columnOf(schema, header.getMeasurementID());
               assertEquals(TsFileCheck.tsType(schema.type(c)), header.getDataType());
+              boolean pageStatistics = marker == MetaMarker.VALUE_CHUNK_HEADER;
               Object[] values = new Object[times.length];
-              if (header.getDataSize() > 0) {
-                PageHeader pageHeader = reader.readPageHeader(header.getDataType(), false);
+              long end = reader.position() + header.getDataSize();
+              int page = 0;
+              int at = 0;
+              while (reader.position() < end) {
+                assertTrue("value page without a time page", page < timePages.size());
+                long[] pageTimes = timePages.get(page);
+                PageHeader pageHeader = reader.readPageHeader(header.getDataType(), pageStatistics);
                 ByteBuffer data = reader.readPage(pageHeader, header.getCompressionType());
                 Decoder decoder =
                     Decoder.getDecoderByType(header.getEncodingType(), header.getDataType());
                 TsPrimitiveType[] read =
                     new ValuePageReader(pageHeader, data, header.getDataType(), decoder)
-                        .nextValueBatch(times);
-                for (int r = 0; r < times.length; r++) {
-                  values[r] = r < read.length && read[r] != null ? read[r].getValue() : null;
+                        .nextValueBatch(pageTimes);
+                for (int r = 0; r < pageTimes.length; r++) {
+                  values[at + r] = r < read.length && read[r] != null ? read[r].getValue() : null;
                 }
+                at += pageTimes.length;
+                page++;
               }
               columns[c - 1] = values;
               break;

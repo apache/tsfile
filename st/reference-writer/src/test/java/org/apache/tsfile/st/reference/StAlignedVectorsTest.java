@@ -60,6 +60,20 @@ public class StAlignedVectorsTest {
     for (StAlignedPatterns.Case c : StAlignedPatterns.cases()) {
       results.add(run(c));
     }
+    // a typed case reuses its base case's stored data, so its message must be the same
+    for (Result r : results) {
+      if (r.c.typedOf != null) {
+        Result base = null;
+        for (Result o : results) {
+          if (o.c.name.equals(r.c.typedOf)) {
+            base = o;
+          }
+        }
+        assertEquals(r.c.name, base.windows, r.windows);
+        assertEquals(r.c.name, base.crc, r.crc);
+        assertEquals(r.c.name, base.msgLength, r.msgLength);
+      }
+    }
     List<StAlignedPatterns.StepCase> steps = StAlignedPatterns.stepCases();
     for (StAlignedPatterns.StepCase c : steps) {
       runSteps(c);
@@ -158,7 +172,8 @@ public class StAlignedVectorsTest {
           if (s.result == StModel.OK) {
             accepted.add(s.time, staged);
           }
-          if (staged != null && s.arg != 1 && s.result != StModel.NOT_INITIALISED) {
+          // every append clears the staged row, accepted or refused (also with a changed block)
+          if (staged != null) {
             staged = new Object[staged.length];
           }
           break;
@@ -235,9 +250,44 @@ public class StAlignedVectorsTest {
 
   // ---------------------------------------------------------------- rendering
 
+  /** The results whose columns, rows, cells, windows and golden bytes are stored. */
+  static List<Result> stored(List<Result> rs) {
+    List<Result> out = new ArrayList<>();
+    for (Result r : rs) {
+      if (r.c.typedOf == null) {
+        out.add(r);
+      }
+    }
+    return out;
+  }
+
+  /** First column, row, cell, window and golden byte of each stored case, by name. */
+  static java.util.Map<String, int[]> firsts(List<Result> rs) {
+    java.util.Map<String, int[]> m = new java.util.HashMap<>();
+    int col = 1;
+    int row = 1;
+    int cell = 1;
+    int win = 1;
+    int gold = 1;
+    for (Result r : stored(rs)) {
+      StAlignedPatterns.Case c = r.c;
+      int rows = c.rows == null ? 0 : c.rows.size();
+      int gl = c.golden == null ? 0 : c.golden.length;
+      m.put(
+          c.name,
+          new int[] {col, rows == 0 ? 0 : row, rows == 0 ? 0 : cell, win, gl == 0 ? 0 : gold});
+      col += c.columns.size();
+      row += rows;
+      cell += rows * c.columns.size();
+      win += r.windows.size();
+      gold += gl;
+    }
+    return m;
+  }
+
   static int columnCount(List<Result> rs) {
     int n = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       n += r.c.columns.size();
     }
     return n;
@@ -261,7 +311,7 @@ public class StAlignedVectorsTest {
 
   static int rowCount(List<Result> rs) {
     int n = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       n += r.c.rows == null ? 0 : r.c.rows.size();
     }
     return n;
@@ -269,7 +319,7 @@ public class StAlignedVectorsTest {
 
   static int cellCount(List<Result> rs) {
     int n = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       n += r.c.rows == null ? 0 : r.c.rows.size() * r.c.columns.size();
     }
     return n;
@@ -277,7 +327,7 @@ public class StAlignedVectorsTest {
 
   static int windowCount(List<Result> rs) {
     int n = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       n += r.windows.size();
     }
     return n;
@@ -285,7 +335,7 @@ public class StAlignedVectorsTest {
 
   static int goldenCount(List<Result> rs) {
     int n = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       n += r.c.golden == null ? 0 : r.c.golden.length;
     }
     return n;
@@ -329,15 +379,11 @@ public class StAlignedVectorsTest {
     b.append("    STEP_COUNT : INT := ").append(nSteps).append(";\n\n");
 
     b.append("    Cases : ARRAY[1..CASE_COUNT] OF TSF_VecAlignedCase := [\n");
-    int col = 1;
-    int row = 1;
-    int cell = 1;
-    int win = 1;
-    int gold = 1;
+    java.util.Map<String, int[]> firsts = firsts(rs);
     for (int i = 0; i < rs.size(); i++) {
       Result r = rs.get(i);
       StAlignedPatterns.Case c = r.c;
-      int rows = c.rows == null ? 0 : c.rows.size();
+      int[] f = firsts.get(c.typedOf == null ? c.name : c.typedOf);
       int gl = c.golden == null ? 0 : c.golden.length;
       b.append("        (Name := '").append(c.name);
       b.append("', DevicePath := '").append(c.device);
@@ -346,31 +392,27 @@ public class StAlignedVectorsTest {
       b.append(", Count := ").append(c.count);
       b.append(", BlockSize := ").append(c.blockSize);
       b.append(", Seed := ").append(dw(c.seed));
-      b.append(",\n         ColumnFirst := ").append(col);
+      b.append(", Typed := ").append(c.typedOf == null ? "FALSE" : "TRUE");
+      b.append(",\n         ColumnFirst := ").append(f[0]);
       b.append(", ColumnCount := ").append(c.columns.size());
-      b.append(", RowFirst := ").append(rows == 0 ? 0 : row);
-      b.append(", CellFirst := ").append(rows == 0 ? 0 : cell);
+      b.append(", RowFirst := ").append(f[1]);
+      b.append(", CellFirst := ").append(f[2]);
       b.append(",\n         MsgLength := ").append(r.msgLength);
       b.append(", RowCount := ").append(r.rowCount);
       b.append(", RejectedCount := ").append(r.rejectedCount);
       b.append(", SegCount := ").append(r.segCount);
       b.append(", Crc := ").append(dw(r.crc));
-      b.append(",\n         WindowFirst := ").append(win);
+      b.append(",\n         WindowFirst := ").append(f[3]);
       b.append(", WindowCount := ").append(r.windows.size());
-      b.append(", GoldenFirst := ").append(gl == 0 ? 0 : gold);
+      b.append(", GoldenFirst := ").append(f[4]);
       b.append(", GoldenLength := ").append(gl);
       b.append(")").append(sep(i + 1, rs.size())).append("\n");
-      col += c.columns.size();
-      row += rows;
-      cell += rows * c.columns.size();
-      win += r.windows.size();
-      gold += gl;
     }
     b.append("    ];\n\n");
 
     b.append("    Columns : ARRAY[1..COLUMN_COUNT] OF TSF_VecAlignedColumn := [\n");
     int k = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       for (StAlignedPatterns.Column c : r.c.columns) {
         k++;
         b.append("        (Name := '").append(c.name);
@@ -394,7 +436,7 @@ public class StAlignedVectorsTest {
 
     b.append("    Rows : ARRAY[1..ROW_COUNT] OF LWORD := [");
     k = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       if (r.c.rows != null) {
         for (long t : r.c.rows.times) {
           b.append(k % 4 == 0 ? "\n        " : " ").append(lw(t));
@@ -410,7 +452,7 @@ public class StAlignedVectorsTest {
 
     b.append("    Cells : ARRAY[1..CELL_COUNT] OF TSF_VecCell := [");
     k = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       Rows rows = r.c.rows;
       if (rows == null) {
         continue;
@@ -432,7 +474,7 @@ public class StAlignedVectorsTest {
 
     b.append("    Windows : ARRAY[1..WINDOW_COUNT] OF DWORD := [");
     k = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       for (long crc : r.windows) {
         b.append(k % 6 == 0 ? "\n        " : " ").append(dw(crc));
         k++;
@@ -443,7 +485,7 @@ public class StAlignedVectorsTest {
 
     b.append("    Golden : ARRAY[1..GOLDEN_COUNT] OF BYTE := [");
     k = 0;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       if (r.c.golden == null) {
         continue;
       }
@@ -534,15 +576,11 @@ public class StAlignedVectorsTest {
         .append("] of \"TSF_VecAlignedStep\";\n");
     b.append("   END_VAR\n\n");
     b.append("BEGIN\n");
-    int col = 1;
-    int row = 1;
-    int cell = 1;
-    int win = 1;
-    int gold = 1;
+    java.util.Map<String, int[]> firsts = firsts(rs);
     for (int i = 0; i < rs.size(); i++) {
       Result r = rs.get(i);
       StAlignedPatterns.Case c = r.c;
-      int rows = c.rows == null ? 0 : c.rows.size();
+      int[] f = firsts.get(c.typedOf == null ? c.name : c.typedOf);
       int gl = c.golden == null ? 0 : c.golden.length;
       String p = "   Cases[" + (i + 1) + "].";
       b.append(p).append("CaseName := '").append(c.name).append("';\n");
@@ -552,27 +590,23 @@ public class StAlignedVectorsTest {
       b.append(p).append("Count := ").append(c.count).append(";\n");
       b.append(p).append("BlockSize := ").append(c.blockSize).append(";\n");
       b.append(p).append("Seed := ").append(dw(c.seed)).append(";\n");
-      b.append(p).append("ColumnFirst := ").append(col).append(";\n");
+      b.append(p).append("Typed := ").append(c.typedOf == null ? "FALSE" : "TRUE").append(";\n");
+      b.append(p).append("ColumnFirst := ").append(f[0]).append(";\n");
       b.append(p).append("ColumnCount := ").append(c.columns.size()).append(";\n");
-      b.append(p).append("RowFirst := ").append(rows == 0 ? 0 : row).append(";\n");
-      b.append(p).append("CellFirst := ").append(rows == 0 ? 0 : cell).append(";\n");
+      b.append(p).append("RowFirst := ").append(f[1]).append(";\n");
+      b.append(p).append("CellFirst := ").append(f[2]).append(";\n");
       b.append(p).append("MsgLength := ").append(r.msgLength).append(";\n");
       b.append(p).append("RowCount := ").append(r.rowCount).append(";\n");
       b.append(p).append("RejectedCount := ").append(r.rejectedCount).append(";\n");
       b.append(p).append("SegCount := ").append(r.segCount).append(";\n");
       b.append(p).append("Crc := ").append(dw(r.crc)).append(";\n");
-      b.append(p).append("WindowFirst := ").append(win).append(";\n");
+      b.append(p).append("WindowFirst := ").append(f[3]).append(";\n");
       b.append(p).append("WindowCount := ").append(r.windows.size()).append(";\n");
-      b.append(p).append("GoldenFirst := ").append(gl == 0 ? 0 : gold).append(";\n");
+      b.append(p).append("GoldenFirst := ").append(f[4]).append(";\n");
       b.append(p).append("GoldenLength := ").append(gl).append(";\n");
-      col += c.columns.size();
-      row += rows;
-      cell += rows * c.columns.size();
-      win += r.windows.size();
-      gold += gl;
     }
     int k = 1;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       for (StAlignedPatterns.Column c : r.c.columns) {
         String p = "   Columns[" + k++ + "].";
         b.append(p).append("ColumnName := '").append(c.name).append("';\n");
@@ -591,7 +625,7 @@ public class StAlignedVectorsTest {
       }
     }
     k = 1;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       if (r.c.rows != null) {
         for (long t : r.c.rows.times) {
           b.append("   Rows[").append(k).append("].Hi := ").append(dw(t >>> 32)).append(";\n");
@@ -601,7 +635,7 @@ public class StAlignedVectorsTest {
       }
     }
     k = 1;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       Rows rows = r.c.rows;
       if (rows == null) {
         continue;
@@ -620,13 +654,13 @@ public class StAlignedVectorsTest {
       }
     }
     k = 1;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       for (long crc : r.windows) {
         b.append("   Windows[").append(k++).append("] := ").append(dw(crc)).append(";\n");
       }
     }
     k = 1;
-    for (Result r : rs) {
+    for (Result r : stored(rs)) {
       if (r.c.golden == null) {
         continue;
       }

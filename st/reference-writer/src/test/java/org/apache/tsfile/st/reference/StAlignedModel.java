@@ -204,6 +204,9 @@ final class StAlignedModel {
   int appendRow(long time, boolean otherBlock) {
     int check = common(otherBlock);
     if (check != OK) {
+      if (aligned != null) {
+        aligned.clearRow(); // TSF_AlignedAppendRow clears the staged row on every refusal
+      }
       return check;
     }
     switch (aligned.appendRow(time)) {

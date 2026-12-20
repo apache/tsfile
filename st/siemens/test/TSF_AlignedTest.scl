@@ -239,6 +239,9 @@ END_FUNCTION
 FUNCTION "TSF_ATestPut" : Word
 { S7_Optimized_Access := 'TRUE' }
 VERSION : 0.1
+   VAR_INPUT
+      Typed : Bool;   // stage through the typed setters instead of TSF_AlignedSetBits
+   END_VAR
    VAR_IN_OUT
       Writer : "TSF_AlignedWriter";
       Block : Array[*] of Byte;
@@ -252,8 +255,34 @@ VERSION : 0.1
 BEGIN
 	FOR #C := 1 TO #Row.ColumnCount DO
 	    IF #Row.Present[#C] THEN
-	        #Code := "TSF_AlignedSetBits"(Column := INT_TO_USINT(#C), ValueType := #Row.DataType[#C], Bits := #Row.Bits[#C],
-	                                      Writer := #Writer, Block := #Block);
+	        IF NOT #Typed THEN
+	            #Code := "TSF_AlignedSetBits"(Column := INT_TO_USINT(#C), ValueType := #Row.DataType[#C], Bits := #Row.Bits[#C],
+	                                          Writer := #Writer, Block := #Block);
+	        ELSE
+	            CASE #Row.DataType[#C] OF
+	                0:
+	                    #Code := "TSF_AlignedSetBool"(Column := INT_TO_USINT(#C),
+	                                                  Value := #Row.Bits[#C].Lo <> 0 OR #Row.Bits[#C].Hi <> 0,
+	                                                  Writer := #Writer, Block := #Block);
+	                1:
+	                    #Code := "TSF_AlignedSetDInt"(Column := INT_TO_USINT(#C), Value := DWORD_TO_DINT(#Row.Bits[#C].Lo),
+	                                                  Writer := #Writer, Block := #Block);
+	                2:
+	                    #Code := "TSF_AlignedSetInt64"(Column := INT_TO_USINT(#C), Value := #Row.Bits[#C],
+	                                                   Writer := #Writer, Block := #Block);
+	                3:
+	                    #Code := "TSF_AlignedSetReal"(Column := INT_TO_USINT(#C), Value := "TSF_BitsToReal"(Bits := #Row.Bits[#C].Lo),
+	                                                  Writer := #Writer, Block := #Block);
+	                ELSE
+	                    #Code := "TSF_AlignedSetLReal"(Column := INT_TO_USINT(#C), Value := "TSF_BitsToLReal"(Bits := #Row.Bits[#C]),
+	                                                   Writer := #Writer, Block := #Block);
+	            END_CASE;
+	            // a refused set is returned instead of appending the row
+	            IF #Code <> 16#0000 THEN
+	                #TSF_ATestPut := #Code;
+	                RETURN;
+	            END_IF;
+	        END_IF;
 	    END_IF;
 	END_FOR;
 	#TSF_ATestPut := "TSF_AlignedAppendRow"(Timestamp := #Row.Stamp, Writer := #Writer, Block := #Block);
@@ -385,8 +414,8 @@ VERSION : 0.1
    END_VAR
    VAR_OUTPUT
       Summary : "TSF_TestSummary";
-      StepResults : Array[1..23] of "TSF_TestCase";   // as many as "TSF_AlignedTestVectors".StepCases
-      Results : Array[1..8] of "TSF_TestCase";   // as many as "TSF_AlignedTestVectors".Cases
+      StepResults : Array[1..24] of "TSF_TestCase";   // as many as "TSF_AlignedTestVectors".StepCases
+      Results : Array[1..9] of "TSF_TestCase";   // as many as "TSF_AlignedTestVectors".Cases
       Timing : "TSF_TestTiming";
    END_VAR
    VAR
@@ -427,6 +456,7 @@ VERSION : 0.1
       Us : LReal;
       Tenth : DInt;
       Index : DInt;
+      RowNo : DInt;   // the accepted row just appended (timing windows)
       Row : "TSF_ATestRowData";
       TimingPass : Int;
       TimingEmptyUs : Array[1..100] of Real;   // shortest time per row of the first / last tenth
@@ -434,6 +464,7 @@ VERSION : 0.1
    END_VAR
    VAR CONSTANT
       TIMING_RUNS : Int := 5;   // runs of the timing case with the same rows
+      MAX_COLUMNS : Int := 16;   // the column limit of "TSF_AlignedDefinition" and "TSF_AlignedInit" (#N > 16)
    END_VAR
 
 BEGIN
@@ -443,14 +474,15 @@ BEGIN
 	    #Summary.Finished := FALSE;
 	    #Summary.Passed := 0;
 	    #Summary.Failed := 0;
-	    FOR #C := 1 TO 23 DO
+	    #Summary.Skipped := 0;
+	    FOR #C := 1 TO 24 DO
 	        IF #C <= #StepCaseCount THEN
 	            "TSF_TestClearCase"(CaseName := "TSF_AlignedTestVectors".StepCases[#C].CaseName, Res := #StepResults[#C]);
 	        ELSE
 	            "TSF_TestClearCase"(CaseName := '', Res := #StepResults[#C]);
 	        END_IF;
 	    END_FOR;
-	    FOR #C := 1 TO 8 DO
+	    FOR #C := 1 TO 9 DO
 	        IF #C <= #CaseCount THEN
 	            "TSF_TestClearCase"(CaseName := "TSF_AlignedTestVectors".Cases[#C].CaseName, Res := #Results[#C]);
 	        ELSE
@@ -460,6 +492,7 @@ BEGIN
 	    #TimingPass := 0;
 	    #Timing.Ran := FALSE;
 	    #Timing.Passed := FALSE;
+	    #Timing.Measured := FALSE;
 	    #Timing.FirstBadStep := -1;
 	    #Timing.Got := 0;
 	    #Timing.SampleCount := 0;
@@ -472,7 +505,7 @@ BEGIN
 	    #Timing.PeakAppendUsFull := 0.0;
 	    #StepCaseNo := 1;
 	    #CaseNo := 1;
-	    IF #StepCaseCount > 23 OR #CaseCount > 8 THEN
+	    IF #StepCaseCount > 24 OR #CaseCount > 9 THEN
 	        // the vectors were regenerated with more cases: enlarge StepResults / Results
 	        #Summary.Failed := 1;
 	        #Phase := 8;
@@ -487,11 +520,25 @@ BEGIN
 	        "TSF_AClearWriter"(Writer := #Writer);
 	        "TSF_TestFill"(Block := #Block4k);
 	        #VecStepCase := "TSF_AlignedTestVectors".StepCases[#StepCaseNo];
+	        // more columns than configured: skipped, unless the case expects TSF_AlignedInit to
+	        // refuse the column count (those run with the first MAX_COLUMNS columns)
+	        IF #VecStepCase.ColumnCount > #MAX_COLUMNS
+	            AND "TSF_AlignedTestVectors".Steps[#VecStepCase.StepFirst].Result <> 16#8109 THEN
+	            #StepResults[#StepCaseNo].Ran := TRUE;
+	            #StepResults[#StepCaseNo].Skipped := TRUE;
+	            #Summary.Skipped := #Summary.Skipped + 1;
+	            IF #StepCaseNo < #StepCaseCount THEN
+	                #StepCaseNo := #StepCaseNo + 1;
+	            ELSE
+	                #Phase := 3;
+	            END_IF;
+	            RETURN;
+	        END_IF;
 	        "TSF_AClearDefinition"(Def := #Def);
 	        #Def.DevicePath := #VecStepCase.DevicePath;
 	        #Def.ColumnCount := INT_TO_USINT(#VecStepCase.ColumnCount);
 	        FOR #C := 1 TO #VecStepCase.ColumnCount DO
-	            IF #C <= 16 THEN
+	            IF #C <= #MAX_COLUMNS THEN
 	                #Def.Measurement[#C] := "TSF_AlignedTestVectors".Columns[#VecStepCase.ColumnFirst + #C - 1].ColumnName;
 	                #Def.DataType[#C] := "TSF_AlignedTestVectors".Columns[#VecStepCase.ColumnFirst + #C - 1].DataType;
 	                #Def.Weight[#C] := "TSF_AlignedTestVectors".Columns[#VecStepCase.ColumnFirst + #C - 1].Weight;
@@ -542,6 +589,18 @@ BEGIN
 
 	    3:  // recording case: definition, block, init
 	        #V := "TSF_AlignedTestVectors".Cases[#CaseNo];
+	        IF #V.ColumnCount > #MAX_COLUMNS THEN
+	            // more columns than configured: skipped before any array is filled
+	            #Results[#CaseNo].Ran := TRUE;
+	            #Results[#CaseNo].Skipped := TRUE;
+	            #Summary.Skipped := #Summary.Skipped + 1;
+	            IF #CaseNo < #CaseCount THEN
+	                #CaseNo := #CaseNo + 1;
+	            ELSE
+	                #Phase := 8;
+	            END_IF;
+	            RETURN;
+	        END_IF;
 	        "TSF_AClearWriter"(Writer := #Writer);
 	        "TSF_AClearDefinition"(Def := #Def);
 	        #Def.DevicePath := #V.DevicePath;
@@ -601,15 +660,17 @@ BEGIN
 	            "TSF_ATestGen"(CaseNo := #CaseNo, G := #Gen, Row := #Row);
 	            #Seconds := RUNTIME(#Mem);
 	            IF #V.BlockSize = 1024 THEN
-	                #Code := "TSF_ATestPut"(Writer := #Writer, Block := #Block1k, Row := #Row);
+	                #Code := "TSF_ATestPut"(Typed := #V.Typed, Writer := #Writer, Block := #Block1k, Row := #Row);
 	            ELSE
-	                #Code := "TSF_ATestPut"(Writer := #Writer, Block := #Block4k, Row := #Row);
+	                #Code := "TSF_ATestPut"(Typed := #V.Typed, Writer := #Writer, Block := #Block4k, Row := #Row);
 	            END_IF;
 	            #Seconds := RUNTIME(#Mem);
 	            #Us := #Seconds * 1000000.0;
 	            IF #TimingPass > 0 AND #Code = 16#0000 THEN
-	                IF #Gen.K < #Tenth THEN
-	                    #Index := #Gen.K + 1;
+	                // the windows count accepted rows: Gen.K also counts rejected attempts
+	                #RowNo := UDINT_TO_DINT(#Writer.SampleCount) - 1;
+	                IF #RowNo < #Tenth THEN
+	                    #Index := #RowNo + 1;
 	                    IF #Us > #Timing.PeakAppendUsEmpty THEN
 	                        #Timing.PeakAppendUsEmpty := #Us;
 	                    END_IF;
@@ -618,8 +679,8 @@ BEGIN
 	                            #TimingEmptyUs[#Index] := LREAL_TO_REAL(#Us);
 	                        END_IF;
 	                    END_IF;
-	                ELSIF #Gen.K >= UDINT_TO_DINT(#V.RowCount) - #Tenth THEN
-	                    #Index := #Gen.K - (UDINT_TO_DINT(#V.RowCount) - #Tenth) + 1;
+	                ELSIF #RowNo >= UDINT_TO_DINT(#V.RowCount) - #Tenth THEN
+	                    #Index := #RowNo - (UDINT_TO_DINT(#V.RowCount) - #Tenth) + 1;
 	                    IF #Us > #Timing.PeakAppendUsFull THEN
 	                        #Timing.PeakAppendUsFull := #Us;
 	                    END_IF;
@@ -657,7 +718,9 @@ BEGIN
 	                                  AvgUs => #Timing.AvgAppendUsEmpty, Times := #TimingEmptyUs);
 	            "TSF_TestTimingStats"(Count := #Tenth, MaxUs => #Timing.MaxAppendUsFull,
 	                                  AvgUs => #Timing.AvgAppendUsFull, Times := #TimingFullUs);
-	            #Timing.Passed := #Timing.MaxAppendUsFull <= 2.0 * #Timing.MaxAppendUsEmpty;
+	            // fewer than 10 accepted rows: no tenth to time, reported as not measured
+	            #Timing.Measured := #Tenth > 0;
+	            #Timing.Passed := #Timing.Measured AND #Timing.MaxAppendUsFull <= 2.0 * #Timing.MaxAppendUsEmpty;
 	            #TimingPass := 0;
 	        END_IF;
 	        IF #Code = 16#0000 AND #V.GoldenLength > 0 THEN

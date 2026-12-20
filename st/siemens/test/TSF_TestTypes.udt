@@ -94,6 +94,7 @@ VERSION : 0.1
       CaseName : String[31];
       Ran : Bool;
       Passed : Bool;
+      Skipped : Bool;   // aligned cases: not run, more columns than the test's MAX_COLUMNS
       FirstBadStep : Int;   // first step whose result or status differs, -1 = none; recording cases use 0
       BadField : USInt;   // 1 Result, 2 State, 3 Busy, 4 Done, 5 Error, 6 ErrorID, 7 Full, 8 RejectedCount, 9 SampleCount, 10 MsgLength, 11 Crc, 12 block size not supported, 13 block never full, 14-17 "TSF_CopyMessage" (result, Length, copied byte, refusal), 20 TimeOrderCount (step cases)
       Expected : DWord;   // all compared values fit 32 bits
@@ -115,6 +116,7 @@ TYPE "TSF_TestTiming"
 VERSION : 0.1
    STRUCT
       Ran : Bool;
+      Measured : Bool;   // FALSE: the case accepted fewer than 10 rows, no tenth to time
       Passed : Bool;
       FirstBadStep : Int;   // 0 = an unexpected result, -1 = none
       Got : Word;   // that result
@@ -136,6 +138,7 @@ VERSION : 0.1
       Finished : Bool;
       Passed : Int;
       Failed : Int;
+      Skipped : Int;   // aligned test: cases with more columns than its MAX_COLUMNS
    END_STRUCT;
 
 END_TYPE
@@ -180,6 +183,7 @@ VERSION : 0.1
       Count : DInt;   // number of rows, 0 = until full
       BlockSize : DInt;
       Seed : DWord;
+      Typed : Bool;   // stage through the typed setters; shares columns, rows and message with another case
       ColumnFirst : Int;
       ColumnCount : Int;
       RowFirst : Int;

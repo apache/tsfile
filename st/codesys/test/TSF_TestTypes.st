@@ -101,6 +101,9 @@ STRUCT
     Count : DINT;
     BlockSize : DINT;
     Seed : DWORD;
+    (* stage the values through the typed setters (TSF_AlignedSetBool, ...) instead of
+       TSF_AlignedSetBits; such a case shares its columns, rows and message with another one *)
+    Typed : BOOL;
     (* columns TSF_AlignedTestVectors.Columns[ColumnFirst .. ColumnFirst + ColumnCount - 1] *)
     ColumnFirst : INT;
     ColumnCount : INT;
@@ -203,6 +206,8 @@ STRUCT
     Name : STRING(63);
     Ran : BOOL;
     Passed : BOOL;
+    (* aligned cases: not run because the case has more columns than TSF_MAX_COLUMNS *)
+    Skipped : BOOL;
     (* first step whose result or status differs, -1 = none; recording cases use 0 for any
        difference outside the window CRCs *)
     FirstBadStep : INT;
@@ -227,6 +232,8 @@ STRUCT
        and its shortest time is kept, which removes interruptions by other tasks:
        Max = longest append, Avg = average append, both after that filtering;
        Peak = longest single measurement including interruptions (for the cycle budget). *)
+    (* timing case only: FALSE when it accepted fewer than 10 rows (no tenth to time) *)
+    TimingMeasured : BOOL;
     MaxAppendUsEmpty : LREAL;
     MaxAppendUsFull : LREAL;
     AvgAppendUsEmpty : LREAL;
@@ -241,5 +248,7 @@ STRUCT
     Finished : BOOL;
     Passed : INT;
     Failed : INT;
+    (* aligned test: cases with more columns than TSF_MAX_COLUMNS (neither passed nor failed) *)
+    Skipped : INT;
 END_STRUCT
 END_TYPE

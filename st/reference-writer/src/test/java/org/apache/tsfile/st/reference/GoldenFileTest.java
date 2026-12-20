@@ -59,7 +59,7 @@ public class GoldenFileTest {
   }
 
   static String name(DataType t) {
-    return t.name().toLowerCase() + "-3-samples.tsfile";
+    return StPatterns.lower(t) + "-3-samples.tsfile";
   }
 
   @Test
@@ -78,7 +78,7 @@ public class GoldenFileTest {
         assertArrayEquals(name(t), in.readAllBytes(), actual);
       }
       TsFileCheck.verify(
-          TestFiles.write("golden-" + t.name().toLowerCase(), actual),
+          TestFiles.write("golden-" + StPatterns.lower(t), actual),
           DEVICE,
           MEASUREMENT,
           goldenSamples(t));

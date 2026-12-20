@@ -68,6 +68,12 @@ final class StAlignedPatterns {
     final int seed;
     final boolean codesysOnly;
 
+    /**
+     * Name of the case whose rows, columns and expected message this one shares; the PLC test
+     * stages its values through the typed setters instead of TSF_AlignedSetBits.
+     */
+    String typedOf;
+
     /** Explicit cases: the rows and the expected message. */
     Rows rows;
 
@@ -198,6 +204,30 @@ final class StAlignedPatterns {
             false));
     seed += 0x01000193;
     cases.add(new Case("a_one_column", d, named("m", dbl), REGULAR, 1000, 1000, 4096, seed, false));
+    // last, so the numbers of the other cases stay the same: the rows and message of
+    // a_golden_all_types, staged through TSF_AlignedSetBool, ...SetDInt, ...SetLInt (SCL
+    // ...SetInt64), ...SetReal and ...SetLReal
+    Case base = null;
+    for (Case c : cases) {
+      if (c.name.equals("a_golden_all_types")) {
+        base = c;
+      }
+    }
+    Case typed =
+        new Case(
+            "a_golden_all_types_typed",
+            base.device,
+            base.columns,
+            EXPLICIT,
+            0,
+            base.count,
+            1024,
+            0,
+            false);
+    typed.rows = base.rows;
+    typed.golden = base.golden;
+    typed.typedOf = base.name;
+    cases.add(typed);
     return cases;
   }
 
@@ -514,6 +544,13 @@ final class StAlignedPatterns {
     rows(lockInit, 3, t0);
     lockInit.op(PREPARE).op(LOCK).op(INIT).op(INIT, 1).op(RELEASE);
     cases.add(lockInit.op(INIT));
+    // an append refused because the block changed clears the staged row like any other refusal:
+    // the next row holds only what was staged for it (column 1 missing)
+    StepCase blockChange = lifecycle("al_block_change_clears_row");
+    blockChange.set(1, 11.0);
+    blockChange.steps.add(new Step(APPEND_ROW, 0, 0, t0, 0, 1));
+    blockChange.set(2, 22).append(t0 + 100);
+    cases.add(blockChange.op(PREPARE));
     // a backward clock jump: rows at and before the last time are refused and counted in
     // TimeOrderCount as well as RejectedCount; an empty row leaves TimeOrderCount alone; init
     // resets it

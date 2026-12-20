@@ -106,33 +106,42 @@ def main():
 
     # aligned writer
     out.append(u"")
-    for name in ("Finished", "Passed", "Failed"):
+    for name in ("Finished", "Passed", "Failed", "Skipped"):
         out.append(u"Aligned.Summary.%s = %s" % (name, read("TSF_AlignedTest.Summary." + name)))
     out.append(u"Aligned.WriterSize = %s" % read("TSF_AlignedTest.WriterSize"))
     out.append(u"aligned case\t" + u"\t".join(FIELDS))
     passed = []
-    n = count("TSF_AlignedTestVectors.STEP_CASE_COUNT", 23)
+    skipped = []
+    n = count("TSF_AlignedTestVectors.STEP_CASE_COUNT", 24)
     for i in range(1, n + 1):
         prefix = u"TSF_AlignedTest.StepResults[%d]." % i
         if read(prefix + "Passed").upper() == u"TRUE":
             passed.append(u"AlignedSteps[%d]" % i)
+        elif read(prefix + "Skipped").upper() == u"TRUE":
+            # more columns than TSF_MAX_COLUMNS: neither passed nor failed
+            skipped.append(u"AlignedSteps[%d]" % i)
         else:
             values = [read(prefix + f) for f in FIELDS]
             out.append(u"AlignedSteps[%d]\t%s" % (i, u"\t".join(values)))
-    n = count("TSF_AlignedTestVectors.CASE_COUNT", 9)
+    n = count("TSF_AlignedTestVectors.CASE_COUNT", 10)
     for i in range(1, n + 1):
         prefix = u"TSF_AlignedTest.Results[%d]." % i
         name = read(prefix + "Name")
         if name.strip("'") == u"a_fill_16k":
+            if read(prefix + "TimingMeasured").upper() != u"TRUE":
+                out.append(u"a_fill_16k timing not measured (fewer than 10 accepted rows)")
             for f in ("MaxAppendUsEmpty", "MaxAppendUsFull", "AvgAppendUsEmpty", "AvgAppendUsFull",
                       "PeakAppendUsEmpty", "PeakAppendUsFull"):
                 out.append(u"a_fill_16k.%s = %s" % (f, read(prefix + f)))
         if read(prefix + "Passed").upper() == u"TRUE":
             passed.append(u"Aligned[%d]" % i)
+        elif read(prefix + "Skipped").upper() == u"TRUE":
+            skipped.append(u"Aligned[%d]" % i)
         else:
             values = [read(prefix + f) for f in FIELDS]
             out.append(u"Aligned[%d]\t%s" % (i, u"\t".join(values)))
     out.append(u"aligned passed: " + u", ".join(passed))
+    out.append(u"aligned skipped (more columns than TSF_MAX_COLUMNS): " + u", ".join(skipped))
 
     path = os.path.join(directory, "results.txt")
     with io.open(path, "w", encoding="utf-8") as f:

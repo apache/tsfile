@@ -176,4 +176,43 @@ public class AlignedSizingTest {
     AlignedDefinition fewRows = new AlignedDefinition(DEVICE, example().columns(), 0, 0, 100, 0);
     assertEquals(100, AlignedSizing.areas(fewRows, 4096).maxRows());
   }
+
+  /** 16 INT32 columns s0..s15 with the given row limit. */
+  static AlignedDefinition sixteenInts(int maxRows) {
+    java.util.List<AlignedDefinition.Column> columns = new java.util.ArrayList<>();
+    for (int c = 0; c < 16; c++) {
+      columns.add(new AlignedDefinition.Column("s" + c, DataType.INT32));
+    }
+    return new AlignedDefinition(DEVICE, columns, 0, 0, maxRows, 0);
+  }
+
+  /** A row limit whose bitmaps exceed the block is refused, not wrapped to a positive space. */
+  @Test
+  public void hugeRowLimitIsRefused() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new AlignedBlock(new byte[4096], sixteenInts(2_000_000_000)));
+  }
+
+  @Test
+  public void bitmapBytesNearTheIntLimit() {
+    assertEquals(268_435_456, AlignedSizing.bitmapBytes(Integer.MAX_VALUE));
+    assertEquals(268_435_456, AlignedSizing.bitmapBytes(Integer.MAX_VALUE - 3));
+    assertEquals(268_435_455, AlignedSizing.bitmapBytes(Integer.MAX_VALUE - 8));
+  }
+
+  /** Large row limits fail only with IllegalArgumentException (no wrap, no other exception). */
+  @Test
+  public void largeRowLimitsOnlyFailWithIllegalArgument() {
+    for (long rows = 1_000; rows <= Integer.MAX_VALUE; rows = rows * 3 + 1) {
+      for (long r : new long[] {rows, Integer.MAX_VALUE - rows % 8}) {
+        try {
+          new AlignedBlock(new byte[4096], sixteenInts((int) r));
+          assertTrue("accepted " + r, r * 16 / 8 < 4096);
+        } catch (IllegalArgumentException expected) {
+          // refused: fine
+        }
+      }
+    }
+  }
 }

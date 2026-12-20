@@ -630,6 +630,7 @@ BEGIN
 	#Res.CaseName := #CaseName;
 	#Res.Ran := FALSE;
 	#Res.Passed := FALSE;
+	#Res.Skipped := FALSE;
 	#Res.FirstBadStep := -1;
 	#Res.BadField := 0;
 	#Res.Expected := 0;

@@ -24,6 +24,7 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
 /**
@@ -178,7 +179,8 @@ public class AlignedSizingEvaluationTest {
     StringBuilder summary = new StringBuilder("worst ratio to optimum:\n");
     for (int i = 0; i < tbs.length; i++) {
       for (int j = 0; j < vbs.length; j++) {
-        summary.append(String.format("tb=%.2f vb=%.2f: %.3f%n", tbs[i], vbs[j], worst[i][j]));
+        summary.append(
+            String.format(Locale.ROOT, "tb=%.2f vb=%.2f: %.3f%n", tbs[i], vbs[j], worst[i][j]));
       }
     }
     System.out.println(summary);
@@ -210,7 +212,8 @@ public class AlignedSizingEvaluationTest {
         }
       }
     }
-    out.append(String.format("worst ratio: %.3f %.3f %.3f%n", worst[0], worst[1], worst[2]));
+    out.append(
+        String.format(Locale.ROOT, "worst ratio: %.3f %.3f %.3f%n", worst[0], worst[1], worst[2]));
     System.out.println(out);
   }
 
@@ -246,5 +249,103 @@ public class AlignedSizingEvaluationTest {
               jitter, aligned, alignedOpt, single, 100.0 * aligned / single));
     }
     System.out.println(out);
+  }
+
+  /** Value of row {@code r} (one per second) of column {@code c}. */
+  interface Values {
+    Object value(DataType t, int c, int r);
+  }
+
+  /** Rows a block accepts with the given row limit (0 = automatic) and values. */
+  static int rowsWith(List<AlignedDefinition.Column> cols, int size, int maxRows, Values v) {
+    AlignedBlock a;
+    try {
+      a = new AlignedBlock(new byte[size], new AlignedDefinition(DEVICE, cols, 0, 0, maxRows, 0));
+    } catch (IllegalArgumentException e) {
+      return 0;
+    }
+    Object[] row = new Object[cols.size()];
+    for (int r = 0; ; r++) {
+      for (int c = 0; c < row.length; c++) {
+        row[c] = v.value(cols.get(c).dataType(), c, r);
+      }
+      if (Rows.appendRow(a, 1_765_000_000_000L + r * 1000L, row) != AppendResult.OK) {
+        return r;
+      }
+    }
+  }
+
+  static int optimumWith(List<AlignedDefinition.Column> cols, int size, Values v) {
+    int lo = 1;
+    int hi = 8 * size;
+    while (lo < hi) {
+      int mid = (lo + hi + 1) >>> 1;
+      if (rowsWith(cols, size, mid, v) >= mid) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return Math.max(rowsWith(cols, size, lo, v), rowsWith(cols, size, lo + 1, v));
+  }
+
+  /**
+   * Highly compressible data, where the automatic row limit stays well under the best one: eight
+   * BOOLEAN columns changing once a minute (a review case), constant INT32 and INT64 columns and
+   * rarely changing FLOAT columns, at regular one-second timestamps.
+   */
+  @Test
+  public void evaluateCompressibleData() {
+    Assume.assumeTrue(Boolean.getBoolean("aligned.evaluate"));
+    Values minuteBits = (t, c, r) -> ((r / 60 + c) % 2) == 0;
+    Values constant =
+        (t, c, r) ->
+            t == DataType.INT32
+                ? (Object) (1000 + c)
+                : t == DataType.INT64 ? (Object) (1_000_000L + c) : 20.0f;
+    Values hourly = (t, c, r) -> 20.0f + (r / 3600 + c) * 0.5f;
+    Object[][] cases = {
+      {
+        "8 BOOLEAN, change once a minute",
+        mix(
+            DataType.BOOLEAN,
+            DataType.BOOLEAN,
+            DataType.BOOLEAN,
+            DataType.BOOLEAN,
+            DataType.BOOLEAN,
+            DataType.BOOLEAN,
+            DataType.BOOLEAN,
+            DataType.BOOLEAN),
+        minuteBits
+      },
+      {
+        "4 INT32 constant",
+        mix(DataType.INT32, DataType.INT32, DataType.INT32, DataType.INT32),
+        constant
+      },
+      {
+        "2 INT32 + 2 INT64 constant",
+        mix(DataType.INT32, DataType.INT32, DataType.INT64, DataType.INT64),
+        constant
+      },
+      {
+        "4 FLOAT, change once an hour",
+        mix(DataType.FLOAT, DataType.FLOAT, DataType.FLOAT, DataType.FLOAT),
+        hourly
+      },
+    };
+    StringBuilder table = new StringBuilder("case size automatic best ratio\n");
+    for (Object[] c : cases) {
+      @SuppressWarnings("unchecked")
+      List<AlignedDefinition.Column> cols = (List<AlignedDefinition.Column>) c[1];
+      for (int size : new int[] {4096, 16384, 65536}) {
+        int auto = rowsWith(cols, size, 0, (Values) c[2]);
+        int best = optimumWith(cols, size, (Values) c[2]);
+        table.append(
+            String.format(
+                Locale.ROOT, "%s %d %d %d %.3f%n", c[0], size, auto, best, (double) auto / best));
+      }
+    }
+    System.out.println(table);
   }
 }

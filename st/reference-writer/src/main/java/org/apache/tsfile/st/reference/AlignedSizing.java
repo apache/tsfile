@@ -95,7 +95,7 @@ public final class AlignedSizing {
 
   /** Bytes of a null bitmap for {@code rows} rows. */
   public static int bitmapBytes(int rows) {
-    return (rows + 7) / 8;
+    return (int) ((rows + 7L) / 8);
   }
 
   /**
@@ -156,6 +156,19 @@ public final class AlignedSizing {
               + " bytes exceeds the limit of "
               + SeriesBlock.MAX_DATA_SPACE
               + " bytes; use a smaller block or a maximum message size");
+    }
+    if (dataSpaceL <= 0) {
+      // the bitmaps alone exceed the space: refused before narrowing to int (a large negative
+      // value would wrap to a positive one)
+      throw new IllegalArgumentException(
+          (def.maxRows() > 0
+                  ? "Row limit of " + def.maxRows() + " leaves"
+                  : "Block of " + usable + " bytes leaves")
+              + " no room for one row: fixed parts "
+              + fixed
+              + " bytes, data space "
+              + dataSpaceL
+              + " bytes");
     }
     int dataSpace = (int) dataSpaceL;
     int[] weights = new int[n];

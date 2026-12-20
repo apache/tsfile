@@ -228,7 +228,7 @@ public class HeadEncodingTest {
   public void alignedWithGapsAndEmptyColumn() {
     List<AlignedDefinition.Column> columns = new ArrayList<>();
     for (DataType t : DataType.values()) {
-      columns.add(new AlignedDefinition.Column("v_" + t.name().toLowerCase(), t));
+      columns.add(new AlignedDefinition.Column("v_" + StPatterns.lower(t), t));
     }
     columns.add(new AlignedDefinition.Column("never", DataType.DOUBLE));
     for (int n : new int[] {1, 3, 20, 200}) {

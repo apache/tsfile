@@ -622,6 +622,10 @@ VAR
 END_VAR
 Code := TSF_ACommon(Writer, Block);
 IF Code <> TSF_OK THEN
+    (* cleared on this refusal too (ColumnCount is 0 if never initialised) *)
+    FOR C := 1 TO Writer.ColumnCount DO
+        Writer.Col[C].Staged := FALSE;
+    END_FOR
     TSF_AlignedAppendRow := Code;
     RETURN;
 END_IF

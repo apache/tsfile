@@ -157,10 +157,18 @@ public final class AlignedBlock {
         timeOrderCount++;
       }
     }
+    clearRow();
+    return result;
+  }
+
+  /**
+   * Discards the staged row. Package-private: the PLC writer also clears it when an append is
+   * refused before the row is checked (a changed block), which this class has no counterpart for.
+   */
+  void clearRow() {
     for (int c = 1; c <= n; c++) {
       staged[c] = false;
     }
-    return result;
   }
 
   private AppendResult checkRow(long timestamp) {

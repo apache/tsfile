@@ -42,7 +42,7 @@ public class AlignedReaderCompatibilityTest {
   static List<AlignedDefinition.Column> allTypes() {
     List<AlignedDefinition.Column> list = new ArrayList<>();
     for (DataType t : DataType.values()) {
-      list.add(new AlignedDefinition.Column("v_" + t.name().toLowerCase(), t));
+      list.add(new AlignedDefinition.Column("v_" + StPatterns.lower(t), t));
     }
     return list;
   }

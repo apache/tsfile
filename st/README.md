@@ -320,9 +320,13 @@ Result := TSF_AlignedAppendRow(Writer, Block, TSF_NowMs());
 value area, and the reserved file end. The space after the fixed parts is shared:
 
 - **Row limit** `MaxRows` (0 = automatic: 8 × space / (2 + 5 × columns)) sets the bitmap size.
-  The automatic limit gives at least about two thirds of the best limit for any data; set it when
-  the data is known: up to twice the automatic value for slowly changing values, about half for
-  noisy ones.
+  The automatic limit was evaluated on mixes of 2, 4 and 8 columns of all types, blocks of 2 to
+  64 KiB, values that change once a minute and random values: there it reaches at least 68 % of
+  the best limit. Highly compressible data needs fewer bytes per row than the rule assumes, and the
+  automatic limit fills the block well under half (46 % for eight BOOLEAN columns changing once a
+  minute in 16 KiB, 46 % to 95 % for constant integers and rarely changing FLOAT values). Set it
+  when the data is known: from a recording (the rows a block accepted with a high limit, less a
+  margin), up to twice the automatic value for slowly changing values, about half for noisy ones.
 - **Weights**: the rest is split between the time area (`TimeWeight`, default 12) and the value
   areas (`Weight[i]`, default BOOLEAN 4, INT32 12, INT64 18, FLOAT 8, DOUBLE 8) in proportion.
   Give a noisy column more weight than a slowly changing one.
@@ -494,16 +498,22 @@ the Codesys and TwinCAT copy cannot fail once the buffer is large enough). Any c
    `TSF_AlignedTestVectors` (lifecycle, whole-row rejections, refusals, 16 columns; one case per
    cycle), then records its recording cases (golden messages compared byte for byte, the others by
    CRC-32 per 256-byte window over the segments, then once more after `TSF_AlignedCopyMessage`),
-   `MaxRowsPerCycle` rows and `MaxCrcBytesPerCycle` bytes per cycle. `Summary`, `StepResults` and
+   `MaxRowsPerCycle` rows and `MaxCrcBytesPerCycle` bytes per cycle. `a_golden_all_types_typed`
+   records the rows of `a_golden_all_types` through the typed setters (`TSF_AlignedSetBool` ...
+   `TSF_AlignedSetLReal`) instead of `TSF_AlignedSetBits` and must give the same message. Cases with
+   more columns than `TSF_MAX_COLUMNS` (if it was lowered) are skipped: they count in
+   `Summary.Skipped`, not as passed or failed. `Summary`, `StepResults` and
    `Results` as for `TSF_TestMain`; `Results` of `a_fill_16k` also holds the row times of the
    first and the last tenth of its rows, measured as in `TSF_TestMain`'s timing case: only the
    sets and `TSF_AlignedAppendRow` are timed (the values are computed before), the case runs 5 times
    with the same rows and every row keeps its shortest time (longest and average of these; the raw
-   peaks in `PeakAppendUs...`); `WriterSize` the memory of one `TSF_AlignedWriter`.
+   peaks in `PeakAppendUs...`; `TimingMeasured` FALSE if it accepted fewer than 10 rows);
+   `WriterSize` the memory of one `TSF_AlignedWriter`.
 4. `export_results.py` writes everything to a file, failed cases first.
 
-On TwinCAT, call both programs from `MAIN` (`TSF_TestPlatform(); TSF_TestMain();`, in the
-PlcTask, 10 ms or slower) and set `TSF_TestMain.Start` online. It runs the same cases as Codesys,
+On TwinCAT, call the programs from `MAIN` (`TSF_TestPlatform(); TSF_TestMain(); TSF_AlignedTest();`,
+in the PlcTask, 10 ms or slower), set `TSF_TestMain.Start` and `TSF_AlignedTest.Start` online and
+read `TSF_TestMain.Summary` and `TSF_AlignedTest.Summary`. It runs the same cases as Codesys,
 including the 16 KB ones; `TSF_TestNowNs` uses the CPU counter (`GETCPUCOUNTER`, 100 ns steps).
 
 On Siemens, call instances of `TSF_TestPlatform` and `TSF_TestMain` from OB1 and set `Start` of
