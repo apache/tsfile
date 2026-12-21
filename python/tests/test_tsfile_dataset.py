@@ -3097,8 +3097,8 @@ def test_list_timeseries_metadata_vectorized_timestamps_and_equivalence(
         return real_to_datetime(*args, **kwargs)
 
     cases = [
-        ([str(table_path)], "weather", "weather.nonexistent"),
-        ([str(tree_path_shallow), str(tree_path_deep)], "root.a.b", "root.missing"),
+        ([str(table_path)], "weather.device_a.temperature", "weather.nonexistent"),
+        ([str(tree_path_shallow), str(tree_path_deep)], "root.a.b.c", "root.missing"),
     ]
 
     for paths, valid_prefix, empty_prefix in cases:
