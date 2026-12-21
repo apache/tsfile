@@ -20,6 +20,8 @@
 #include <gtest/gtest.h>
 #include <sys/stat.h>
 
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -283,6 +285,35 @@ TEST_F(Utf8PathTest, RestorableWriterSelfChecksUtf8Path) {
     EXPECT_FALSE(writer.has_crashed());
     EXPECT_FALSE(writer.can_write());
     writer.close();
+}
+
+// Creating a regular file through a path that ends in a separator must fail
+// the way POSIX open() does (EISDIR), instead of silently dropping the
+// separator and creating a plain file. On Windows ::_wopen() ignores a trailing
+// '/' or '\\', so "name/" used to create a regular file called "name".
+TEST_F(Utf8PathTest, OpenUtf8RejectsCreateWithTrailingSeparator) {
+    const std::string probe = "open_utf8_trailing_slash_probe";
+    ::remove(probe.c_str());
+
+    const int flags = O_WRONLY | O_CREAT | O_TRUNC;
+    errno = 0;
+    const int fd = storage::file_internal::open_utf8(probe + "/", flags, 0666);
+    const int open_errno = errno;
+    if (fd >= 0) {
+#ifdef _WIN32
+        ::_close(fd);
+#else
+        ::close(fd);
+#endif
+    }
+
+    struct stat st;
+    const bool created = ::stat(probe.c_str(), &st) == 0;
+    ::remove(probe.c_str());
+
+    EXPECT_EQ(fd, -1);
+    EXPECT_EQ(open_errno, EISDIR);
+    EXPECT_FALSE(created) << "a trailing separator must not create a file";
 }
 
 #ifdef _WIN32
