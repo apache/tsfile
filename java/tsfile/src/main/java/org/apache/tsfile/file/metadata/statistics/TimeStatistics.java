@@ -23,11 +23,14 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.filter.StatisticsClassException;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.RamUsageEstimator;
+import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
+import org.apache.tsfile.utils.ReadWriteIOUtils;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.util.Objects;
 
 public class TimeStatistics extends Statistics<Long> {
 
@@ -37,6 +40,9 @@ public class TimeStatistics extends Statistics<Long> {
   private static final String TIME = "Time";
   private static final String UPDATE_STATS = "update stats";
 
+  private long firstValue = Long.MAX_VALUE;
+  private long lastValue = Long.MIN_VALUE;
+
   @Override
   public TSDataType getType() {
     return TSDataType.VECTOR;
@@ -45,7 +51,12 @@ public class TimeStatistics extends Statistics<Long> {
   /** The output of this method should be identical to the method "serializeStats(outputStream)". */
   @Override
   public int getStatsSize() {
-    return 0;
+    return Long.BYTES * 2;
+  }
+
+  @Override
+  public int getSerializedSize() {
+    return super.getSerializedSize() + ReadWriteForEncodingUtils.uVarIntSize(-1);
   }
 
   @Override
@@ -55,24 +66,38 @@ public class TimeStatistics extends Statistics<Long> {
 
   @Override
   public void update(long time) {
+    if (getCount() == 0) {
+      firstValue = time;
+    }
+    lastValue = time;
     super.update(time);
     setEmpty(false);
   }
 
   @Override
   public void update(long[] time, int batchSize) {
-    super.update(time, batchSize);
-    if (batchSize > 0) {
-      setEmpty(false);
+    if (batchSize == 0) {
+      return;
     }
+    if (getCount() == 0) {
+      firstValue = time[0];
+    }
+    lastValue = time[batchSize - 1];
+    super.update(time, batchSize);
+    setEmpty(false);
   }
 
   @Override
   public void update(long[] time, int batchSize, int arrayOffset) {
-    super.update(time, batchSize, arrayOffset);
-    if (batchSize > 0) {
-      setEmpty(false);
+    if (batchSize == 0) {
+      return;
     }
+    if (getCount() == 0) {
+      firstValue = time[arrayOffset];
+    }
+    lastValue = time[arrayOffset + batchSize - 1];
+    super.update(time, batchSize, arrayOffset);
+    setEmpty(false);
   }
 
   @Override
@@ -87,12 +112,12 @@ public class TimeStatistics extends Statistics<Long> {
 
   @Override
   public Long getFirstValue() {
-    return getStartTime();
+    return firstValue;
   }
 
   @Override
   public Long getLastValue() {
-    return getEndTime();
+    return lastValue;
   }
 
   @Override
@@ -127,16 +152,79 @@ public class TimeStatistics extends Statistics<Long> {
 
   @SuppressWarnings("rawtypes")
   @Override
-  protected void mergeStatisticsValue(Statistics stats) {}
-
-  @Override
-  public int serializeStats(OutputStream outputStream) {
-    return 0;
+  protected void mergeStatisticsValue(Statistics stats) {
+    TimeStatistics timeStatistics = (TimeStatistics) stats;
+    if (isEmpty) {
+      firstValue = timeStatistics.firstValue;
+      lastValue = timeStatistics.lastValue;
+      return;
+    }
+    // Time statistics describe the timestamp sequence, so merging pages must preserve their
+    // write order even when their timestamp ranges overlap or are out of order.
+    lastValue = timeStatistics.lastValue;
   }
 
   @Override
-  public void deserialize(InputStream inputStream) throws IOException {}
+  public int serialize(OutputStream outputStream) throws IOException {
+    // A negative count is impossible for legacy statistics and marks the extended time layout.
+    int byteLen = ReadWriteForEncodingUtils.writeUnsignedVarInt(-1, outputStream);
+    return byteLen + super.serialize(outputStream);
+  }
 
   @Override
-  public void deserialize(ByteBuffer byteBuffer) {}
+  public int serializeStats(OutputStream outputStream) throws IOException {
+    return ReadWriteIOUtils.write(firstValue, outputStream)
+        + ReadWriteIOUtils.write(lastValue, outputStream);
+  }
+
+  @Override
+  public void deserialize(InputStream inputStream) throws IOException {
+    firstValue = ReadWriteIOUtils.readLong(inputStream);
+    lastValue = ReadWriteIOUtils.readLong(inputStream);
+  }
+
+  @Override
+  public void deserialize(ByteBuffer byteBuffer) {
+    firstValue = ReadWriteIOUtils.readLong(byteBuffer);
+    lastValue = ReadWriteIOUtils.readLong(byteBuffer);
+  }
+
+  void deserialize(InputStream inputStream, boolean hasFirstAndLast) throws IOException {
+    if (hasFirstAndLast) {
+      deserialize(inputStream);
+    } else {
+      firstValue = getStartTime();
+      lastValue = getEndTime();
+    }
+  }
+
+  void deserialize(ByteBuffer byteBuffer, boolean hasFirstAndLast) {
+    if (hasFirstAndLast) {
+      deserialize(byteBuffer);
+    } else {
+      firstValue = getStartTime();
+      lastValue = getEndTime();
+    }
+  }
+
+  @Override
+  public boolean equals(Object o) {
+    if (this == o) {
+      return true;
+    }
+    if (o == null || getClass() != o.getClass()) {
+      return false;
+    }
+    TimeStatistics that = (TimeStatistics) o;
+    return getCount() == that.getCount()
+        && getStartTime() == that.getStartTime()
+        && getEndTime() == that.getEndTime()
+        && firstValue == that.firstValue
+        && lastValue == that.lastValue;
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(getCount(), getStartTime(), getEndTime(), firstValue, lastValue);
+  }
 }

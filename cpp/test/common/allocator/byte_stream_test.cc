@@ -401,9 +401,11 @@ TEST_F(SerializationUtilTest, WriteReadNullableString) {
 
 // Negative String lengths other than the null marker remain corruption errors.
 TEST_F(SerializationUtilTest, ReadNullableStringRejectsOtherNegativeLengths) {
+    PageArena arena(MOD_DEFAULT);
+    arena.init(16, MOD_DEFAULT);
     ASSERT_EQ(SerializationUtil::write_i32(-2, *byte_stream_), E_OK);
     String value("stale", 5);
-    EXPECT_EQ(SerializationUtil::read_str(value, nullptr, *byte_stream_),
+    EXPECT_EQ(SerializationUtil::read_str(value, &arena, *byte_stream_),
               E_TSFILE_CORRUPTED);
     EXPECT_EQ(value.to_std_string(), "stale");
 }

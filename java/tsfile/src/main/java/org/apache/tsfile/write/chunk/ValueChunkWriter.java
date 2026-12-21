@@ -372,7 +372,7 @@ public class ValueChunkWriter {
           Messages.get("log.write.page_header_flush_done_time"), header, pageBuffer.size());
 
       if (header.getStatistics() != null) {
-        statistics.mergeStatistics(header.getStatistics());
+        statistics.mergeStatistics(header.getStatistics(), ignoreTimeForFirstLastValue);
       }
     } catch (IOException e) {
       throw new PageException(Messages.get("error.write.page_write_header_io_exception"), e);

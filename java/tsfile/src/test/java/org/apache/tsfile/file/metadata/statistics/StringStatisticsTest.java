@@ -81,6 +81,22 @@ public class StringStatisticsTest {
     assertEquals(statistics, restoredStatistics);
   }
 
+  // A Binary with null backing bytes uses the null marker and remains equal after deserialization.
+  @Test
+  public void testNullBinaryValueEqualityAfterRoundTrip() throws IOException {
+    StringStatistics statistics = new StringStatistics();
+    statistics.update(1, new Binary((byte[]) null));
+
+    ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+    statistics.serialize(outputStream);
+    Statistics<?> restoredStatistics =
+        Statistics.deserialize(
+            new ByteArrayInputStream(outputStream.toByteArray()), TSDataType.STRING);
+
+    assertEquals(statistics, restoredStatistics);
+    assertEquals(statistics.hashCode(), restoredStatistics.hashCode());
+  }
+
   @Test
   public void testMerge() {
     Statistics<Binary> stringStats1 = new BinaryStatistics();

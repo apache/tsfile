@@ -152,10 +152,20 @@ public abstract class Statistics<T extends Serializable> {
   public static Statistics<? extends Serializable> deserialize(
       InputStream inputStream, TSDataType dataType) throws IOException {
     Statistics<? extends Serializable> statistics = getStatsByType(dataType);
-    statistics.setCount(ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream));
+    int count = ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream);
+    // Time statistics reserve the negative count marker for the extended first/last layout.
+    boolean hasTimeFirstAndLast = dataType == TSDataType.VECTOR && count == -1;
+    if (hasTimeFirstAndLast) {
+      count = ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream);
+    }
+    statistics.setCount(count);
     statistics.setStartTime(ReadWriteIOUtils.readLong(inputStream));
     statistics.setEndTime(ReadWriteIOUtils.readLong(inputStream));
-    statistics.deserialize(inputStream);
+    if (statistics instanceof TimeStatistics timeStatistics) {
+      timeStatistics.deserialize(inputStream, hasTimeFirstAndLast);
+    } else {
+      statistics.deserialize(inputStream);
+    }
     statistics.isEmpty = false;
     return statistics;
   }
@@ -163,10 +173,19 @@ public abstract class Statistics<T extends Serializable> {
   public static Statistics<? extends Serializable> deserialize(
       ByteBuffer buffer, TSDataType dataType) {
     Statistics<? extends Serializable> statistics = getStatsByType(dataType);
-    statistics.setCount(ReadWriteForEncodingUtils.readUnsignedVarInt(buffer));
+    int count = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
+    boolean hasTimeFirstAndLast = dataType == TSDataType.VECTOR && count == -1;
+    if (hasTimeFirstAndLast) {
+      count = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
+    }
+    statistics.setCount(count);
     statistics.setStartTime(ReadWriteIOUtils.readLong(buffer));
     statistics.setEndTime(ReadWriteIOUtils.readLong(buffer));
-    statistics.deserialize(buffer);
+    if (statistics instanceof TimeStatistics timeStatistics) {
+      timeStatistics.deserialize(buffer, hasTimeFirstAndLast);
+    } else {
+      statistics.deserialize(buffer);
+    }
     statistics.isEmpty = false;
     return statistics;
   }

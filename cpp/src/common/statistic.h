@@ -1153,21 +1153,29 @@ class BinaryStatistic : public Statistic
 
 class TimeStatistic : public Statistic {
    public:
-    TimeStatistic() {}
+    TimeStatistic() : first_value_(0), last_value_(0) {}
 
     void clone_from(const TimeStatistic& that) {
         count_ = that.count_;
         start_time_ = that.start_time_;
         end_time_ = that.end_time_;
+        first_value_ = that.first_value_;
+        last_value_ = that.last_value_;
     }
 
     FORCE_INLINE void reset() override {
         count_ = 0;
         start_time_ = 0;
         end_time_ = 0;
+        first_value_ = 0;
+        last_value_ = 0;
     }
 
     FORCE_INLINE void update(int64_t time) override {
+        if (count_ == 0) {
+            first_value_ = time;
+        }
+        last_value_ = time;
         TIME_STAT_UPDATE((time));
         count_++;
     }
@@ -1175,9 +1183,11 @@ class TimeStatistic : public Statistic {
     void update_time_batch(const int64_t* timestamps, uint32_t count) override {
         if (count == 0) return;
         if (count_ == 0) {
+            first_value_ = timestamps[0];
             start_time_ = timestamps[0];
             end_time_ = timestamps[0];
         }
+        last_value_ = timestamps[count - 1];
         // Timestamps are already verified monotonic in TimePageWriter,
         // so first element is min candidate and last is max candidate.
         if (timestamps[0] < start_time_) start_time_ = timestamps[0];
@@ -1190,26 +1200,104 @@ class TimeStatistic : public Statistic {
         return common::VECTOR;
     }
 
+    int serialize_to(common::ByteStream& out) override {
+        // UINT32_MAX is the unsigned-varint encoding of Java's reserved
+        // count=-1 marker.
+        int ret = common::SerializationUtil::write_var_uint(UINT32_MAX, out);
+        if (RET_FAIL(ret)) {
+            return ret;
+        }
+        return Statistic::serialize_to(out);
+    }
+
     int serialize_typed_stat(common::ByteStream& out) override {
-        return common::E_OK;
+        int ret = common::E_OK;
+        if (RET_FAIL(common::SerializationUtil::write_i64(first_value_, out))) {
+        } else if (RET_FAIL(common::SerializationUtil::write_i64(last_value_,
+                                                                 out))) {
+        }
+        return ret;
     }
     int deserialize_typed_stat(common::ByteStream& in) override {
-        return common::E_OK;
+        int ret = common::E_OK;
+        if (RET_FAIL(common::SerializationUtil::read_i64(first_value_, in))) {
+        } else if (RET_FAIL(
+                       common::SerializationUtil::read_i64(last_value_, in))) {
+        }
+        return ret;
+    }
+
+    int deserialize_from(common::ByteStream& in) override {
+        int ret = common::E_OK;
+        uint32_t count = 0;
+        if (RET_FAIL(common::SerializationUtil::read_var_uint(count, in))) {
+            return ret;
+        }
+        bool has_first_and_last = count == UINT32_MAX;
+        if (has_first_and_last &&
+            RET_FAIL(common::SerializationUtil::read_var_uint(count, in))) {
+            return ret;
+        }
+        count_ = static_cast<int32_t>(count);
+        if (RET_FAIL(common::SerializationUtil::read_i64(start_time_, in))) {
+        } else if (RET_FAIL(
+                       common::SerializationUtil::read_i64(end_time_, in))) {
+        } else if (has_first_and_last && RET_FAIL(deserialize_typed_stat(in))) {
+        } else if (!has_first_and_last) {
+            first_value_ = start_time_;
+            last_value_ = end_time_;
+        }
+        return ret;
     }
     int merge_with(Statistic* stat) override {
-        MERGE_TIME_STAT_FROM(TimeStatistic, stat);
+        if (stat == nullptr) {
+            return common::E_INVALID_ARG;
+        }
+        if (stat->get_type() != common::VECTOR) {
+            return common::E_TYPE_NOT_MATCH;
+        }
+        TimeStatistic* time_stat = static_cast<TimeStatistic*>(stat);
+        if (time_stat->count_ == 0) {
+            return common::E_OK;
+        }
+        if (count_ == 0) {
+            clone_from(*time_stat);
+            return common::E_OK;
+        }
+        // Timestamp bounds remain chronological, while first/last follow merge
+        // order so page aggregation preserves the original timestamp sequence.
+        if (time_stat->start_time_ < start_time_) {
+            start_time_ = time_stat->start_time_;
+        }
+        if (time_stat->end_time_ > end_time_) {
+            end_time_ = time_stat->end_time_;
+        }
+        last_value_ = time_stat->last_value_;
+        count_ += time_stat->count_;
+        return common::E_OK;
     }
 
     int deep_copy_from(Statistic* stat) override {
-        DEEP_COPY_TIME_STAT_FROM(TimeStatistic, stat);
+        if (stat == nullptr) {
+            return common::E_INVALID_ARG;
+        }
+        if (stat->get_type() != common::VECTOR) {
+            return common::E_TYPE_NOT_MATCH;
+        }
+        clone_from(*static_cast<TimeStatistic*>(stat));
+        return common::E_OK;
     }
 
     std::string to_string() const override {
         std::ostringstream oss;
         oss << "{count=" << count_ << ", start_time=" << start_time_
-            << ", end_time=" << end_time_ << "}";
+            << ", end_time=" << end_time_ << ", first_value=" << first_value_
+            << ", last_value=" << last_value_ << "}";
         return oss.str();
     }
+
+    int64_t first_value_;
+    int64_t last_value_;
 };
 
 class TimestampStatistics : public Int64Statistic {

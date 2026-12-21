@@ -95,6 +95,10 @@ public class StringStatistics extends Statistics<Binary> {
     return left.compareTo(right);
   }
 
+  private static int hashValue(Binary value) {
+    return value == null || value.getValues() == null ? 0 : value.hashCode();
+  }
+
   public void initializeStats(Binary first, Binary last, Binary min, Binary max) {
     this.firstValue = first;
     this.lastValue = last;
@@ -248,15 +252,16 @@ public class StringStatistics extends Statistics<Binary> {
       return false;
     }
     StringStatistics that = (StringStatistics) o;
-    return Objects.equals(firstValue, that.firstValue)
-        && Objects.equals(lastValue, that.lastValue)
-        && Objects.equals(minValue, that.minValue)
-        && Objects.equals(maxValue, that.maxValue);
+    return compareValues(firstValue, that.firstValue) == 0
+        && compareValues(lastValue, that.lastValue) == 0
+        && compareValues(minValue, that.minValue) == 0
+        && compareValues(maxValue, that.maxValue) == 0;
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), firstValue, lastValue, minValue, maxValue);
+    return Objects.hash(
+        hashValue(firstValue), hashValue(lastValue), hashValue(minValue), hashValue(maxValue));
   }
 
   @Override
