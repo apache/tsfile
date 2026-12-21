@@ -30,8 +30,6 @@ class TimeGtEq;
 
 enum NodeType { LEAF_NODE = 0, AND_NODE, OR_NODE };
 
-static const int64_t INVALID_NEXT_TIMESTAMP = -1;
-
 struct SeriesScanStream {
     TsFileIOReader* io_reader_;
     TsFileSeriesScanIterator* ssi_;
@@ -46,7 +44,7 @@ struct SeriesScanStream {
     ~SeriesScanStream() { destroy(); }
     int init();
     void destroy();
-    int64_t front();
+    bool front(int64_t& timestamp);
     void pop_front(int64_t beyond_this_time);
 
    private:
@@ -58,7 +56,7 @@ struct ValueAt {
     common::TsBlock* tsblock_;
     common::ColIterator* time_col_iter_;
     common::ColIterator* value_col_iter_;
-    int64_t cur_time_;
+    bool exhausted_;
     TimeGtEq* tf_;
     common::TSDataType data_type_;
     TsFileIOReader* io_reader_;
@@ -68,7 +66,7 @@ struct ValueAt {
           tsblock_(nullptr),
           time_col_iter_(nullptr),
           value_col_iter_(nullptr),
-          cur_time_(-1),
+          exhausted_(false),
           tf_(nullptr),
           data_type_(common::INVALID_DATATYPE),
           io_reader_(nullptr) {}
@@ -102,8 +100,8 @@ struct Node {
     ~Node() { destroy(); }
     void destroy() { sss_.destroy(); }
 
-    // if not exist, return INVALID_NEXT_TIMESTAMP
-    int64_t get_cur_timestamp();
+    // Every int64_t is a valid timestamp. Return false at end of stream.
+    bool get_cur_timestamp(int64_t& timestamp);
     void next_timestamp(int64_t beyond_this_time);
 };
 

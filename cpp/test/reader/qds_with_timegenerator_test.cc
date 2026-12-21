@@ -133,13 +133,21 @@ class QDSWithTimeGeneratorTest : public ::testing::Test {
 
     // s1: [1, 8] -> 10 * t
     // s2: {2, 4, 6} -> 100 * t
+    // signed_time: [-2, 1] -> 30 + t
     void write_file() {
         TsFileWriter writer;
         ASSERT_EQ(writer.open(file_), E_OK);
         MeasurementSchema s1_schema("s1", INT64);
         MeasurementSchema s2_schema("s2", INT64);
+        MeasurementSchema signed_schema("signed_time", INT64);
         ASSERT_EQ(writer.register_timeseries(device_, s1_schema), E_OK);
         ASSERT_EQ(writer.register_timeseries(device_, s2_schema), E_OK);
+        ASSERT_EQ(writer.register_timeseries(device_, signed_schema), E_OK);
+        for (int64_t t = -2; t <= 1; ++t) {
+            TsRecord record(t, device_);
+            record.add_point("signed_time", static_cast<int64_t>(30 + t));
+            ASSERT_EQ(writer.write_record(record), E_OK);
+        }
         for (int64_t t = 1; t <= 8; ++t) {
             TsRecord record(t, device_);
             record.add_point("s1", static_cast<int64_t>(10 * t));
@@ -171,6 +179,40 @@ class QDSWithTimeGeneratorTest : public ::testing::Test {
     std::string file_;
     TsFileReader reader_;
 };
+
+TEST_F(QDSWithTimeGeneratorTest, NegativeTimestampsSurviveTimePushdown) {
+    auto* range =
+        new Expression(GLOBALTIME_EXPR, new TimeBetween(-2, 1, false));
+    auto* series = series_expr(device_, "signed_time", nullptr);
+    auto* result =
+        query(new Expression(AND_EXPR, range, series), {"signed_time"});
+    ASSERT_NE(result, nullptr);
+    std::vector<RowSnapshot> rows;
+    collect_rows(result, rows);
+    reader_.destroy_query_data_set(result);
+    EXPECT_EQ(timestamps(rows), (std::vector<int64_t>{-2, -1, 0, 1}));
+    for (const auto& row : rows) {
+        EXPECT_FALSE(row.value1_is_null);
+        EXPECT_EQ(row.value1, 30 + row.timestamp);
+    }
+}
+
+TEST_F(QDSWithTimeGeneratorTest, MinusOneIsAValidIntersectionAndUnion) {
+    for (auto op : {AND_EXPR, OR_EXPR}) {
+        auto* before = series_expr(device_, "signed_time", new TimeLtEq(-1));
+        auto* after = series_expr(device_, "signed_time", new TimeGtEq(-1));
+        auto* result =
+            query(new Expression(op, before, after), {"signed_time"});
+        ASSERT_NE(result, nullptr);
+        std::vector<RowSnapshot> rows;
+        collect_rows(result, rows);
+        reader_.destroy_query_data_set(result);
+        const std::vector<int64_t> expected =
+            op == AND_EXPR ? std::vector<int64_t>{-1}
+                           : std::vector<int64_t>{-2, -1, 0, 1};
+        EXPECT_EQ(timestamps(rows), expected);
+    }
+}
 
 TEST_F(QDSWithTimeGeneratorTest, SingleSeriesWithTimeFilter) {
     ResultSet* result =
