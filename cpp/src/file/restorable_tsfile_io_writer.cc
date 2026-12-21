@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -859,13 +860,17 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
     ChunkGroupMeta* cur_cgm = nullptr;
     std::vector<ChunkGroupMeta*> recovered_cgm_list;
     std::vector<int64_t> cur_group_time_batch;
+    // The writer keeps one ChunkGroupMeta per device and appends every chunk
+    // of that device to it, so several chunk-group sections in the file can
+    // belong to the same recovered meta. Merge them by device identity;
+    // otherwise a later append reuses the first meta while the other metas
+    // stay after it in the footer, which scrambles the chunk order.
+    std::map<std::shared_ptr<IDeviceID>, ChunkGroupMeta*, IDeviceIDComparator>
+        recovered_cgm_by_device;
 
-    auto flush_chunk_group = [this, &cur_device_id, &cur_cgm,
-                              &recovered_cgm_list]() {
+    auto flush_chunk_group = [this, &cur_device_id, &cur_cgm]() {
         if (cur_cgm != nullptr && cur_device_id != nullptr) {
             get_schema()->update_table_schema(cur_cgm);
-            recovered_cgm_list.push_back(cur_cgm);
-            self_check_recovered_cgm_.push_back(cur_cgm);
             cur_cgm = nullptr;
         }
     };
@@ -902,9 +907,18 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
             }
             seg_len = bs.read_pos();
             pos += seg_len;
+            auto recovered_it = recovered_cgm_by_device.find(cur_device_id);
+            if (recovered_it != recovered_cgm_by_device.end()) {
+                cur_cgm = recovered_it->second;
+                cur_device_id = cur_cgm->device_id_;
+                continue;
+            }
             cur_cgm = new (self_check_arena_.alloc(sizeof(ChunkGroupMeta)))
                 ChunkGroupMeta(&self_check_arena_);
             cur_cgm->init(cur_device_id);
+            recovered_cgm_by_device.emplace(cur_device_id, cur_cgm);
+            recovered_cgm_list.push_back(cur_cgm);
+            self_check_recovered_cgm_.push_back(cur_cgm);
             continue;
         }
 
