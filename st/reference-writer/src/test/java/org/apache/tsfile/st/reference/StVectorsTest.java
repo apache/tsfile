@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -257,11 +258,11 @@ public class StVectorsTest {
     }
 
     static String dw(long v) {
-      return String.format("16#%08X", v & 0xFFFFFFFFL);
+      return String.format(Locale.ROOT, "16#%08X", v & 0xFFFFFFFFL);
     }
 
     static String lw(long v) {
-      return String.format("16#%016X", v);
+      return String.format(Locale.ROOT, "16#%016X", v);
     }
 
     static String bool(boolean b) {
@@ -269,7 +270,7 @@ public class StVectorsTest {
     }
 
     static String w(int v) {
-      return String.format("16#%04X", v);
+      return String.format(Locale.ROOT, "16#%04X", v);
     }
 
     static List<RecordingResult> forSiemens(List<RecordingResult> all) {
@@ -458,7 +459,8 @@ public class StVectorsTest {
           continue;
         }
         for (byte x : c.golden) {
-          b.append(g % 12 == 0 ? "\n        " : " ").append(String.format("16#%02X", x & 0xFF));
+          b.append(g % 12 == 0 ? "\n        " : " ")
+              .append(String.format(Locale.ROOT, "16#%02X", x & 0xFF));
           g++;
           if (g < gc) {
             b.append(",");
@@ -571,7 +573,7 @@ public class StVectorsTest {
           b.append("   Golden[")
               .append(g++)
               .append("] := ")
-              .append(String.format("16#%02X", x & 0xFF))
+              .append(String.format(Locale.ROOT, "16#%02X", x & 0xFF))
               .append(";\n");
         }
       }

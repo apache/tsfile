@@ -207,8 +207,14 @@ public class AlignedSizingEvaluationTest {
           }
           out.append(
               String.format(
+                  Locale.ROOT,
                   "%d %d %s: %d %d %d%n",
-                  cols.size(), size, noisy ? "noisy" : "typical", got[0], got[1], got[2]));
+                  cols.size(),
+                  size,
+                  noisy ? "noisy" : "typical",
+                  got[0],
+                  got[1],
+                  got[2]));
         }
       }
     }
@@ -245,8 +251,13 @@ public class AlignedSizingEvaluationTest {
       }
       out.append(
           String.format(
+              Locale.ROOT,
               "jitter %d ms: aligned %d rows (optimum %d), single-series %d rows each: %.0f %%%n",
-              jitter, aligned, alignedOpt, single, 100.0 * aligned / single));
+              jitter,
+              aligned,
+              alignedOpt,
+              single,
+              100.0 * aligned / single));
     }
     System.out.println(out);
   }

@@ -24,6 +24,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -490,7 +491,8 @@ public class StAlignedVectorsTest {
         continue;
       }
       for (byte x : r.c.golden) {
-        b.append(k % 12 == 0 ? "\n        " : " ").append(String.format("16#%02X", x & 0xFF));
+        b.append(k % 12 == 0 ? "\n        " : " ")
+            .append(String.format(Locale.ROOT, "16#%02X", x & 0xFF));
         k++;
         b.append(sep(k, nGold));
       }
@@ -668,7 +670,7 @@ public class StAlignedVectorsTest {
         b.append("   Golden[")
             .append(k++)
             .append("] := ")
-            .append(String.format("16#%02X", x & 0xFF))
+            .append(String.format(Locale.ROOT, "16#%02X", x & 0xFF))
             .append(";\n");
       }
     }

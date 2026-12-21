@@ -20,6 +20,7 @@ package org.apache.tsfile.st.reference;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The aligned test cases of the PLC test programs. The recording rules must stay identical to
@@ -466,7 +467,7 @@ final class StAlignedPatterns {
     StAlignedModel.Definition sixteen = new StAlignedModel.Definition(StPatterns.DEVICE);
     DataType[] types = DataType.values();
     for (int c = 0; c < AlignedDefinition.MAX_COLUMNS; c++) {
-      sixteen.column(String.format("c%02d", 16 - c), types[c % types.length]);
+      sixteen.column(String.format(Locale.ROOT, "c%02d", 16 - c), types[c % types.length]);
     }
     StepCase l7 = new StepCase("al_sixteen_columns", sixteen, StPatterns.BLOCK).op(INIT);
     for (int row = 0; row < 5; row++) {

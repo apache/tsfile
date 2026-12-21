@@ -21,6 +21,7 @@ package org.apache.tsfile.st.reference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The Structured Text aligned writer's behaviour on top of {@link AlignedBlock}: numeric results
@@ -347,7 +348,7 @@ final class StAlignedModel {
   static String[] names(String prefix, int n) {
     String[] out = new String[n];
     for (int i = 0; i < n; i++) {
-      out[i] = String.format("%s%02d", prefix, i + 1);
+      out[i] = String.format(Locale.ROOT, "%s%02d", prefix, i + 1);
     }
     return Arrays.copyOf(out, n);
   }

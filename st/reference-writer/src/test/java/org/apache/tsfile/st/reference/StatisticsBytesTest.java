@@ -26,6 +26,7 @@ import org.junit.Test;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -130,9 +131,9 @@ public class StatisticsBytesTest {
     StringBuilder b = new StringBuilder("[");
     for (Object v : values) {
       if (v instanceof Float) {
-        b.append(String.format("0x%08X ", Float.floatToRawIntBits((Float) v)));
+        b.append(String.format(Locale.ROOT, "0x%08X ", Float.floatToRawIntBits((Float) v)));
       } else {
-        b.append(String.format("0x%016X ", Double.doubleToRawLongBits((Double) v)));
+        b.append(String.format(Locale.ROOT, "0x%016X ", Double.doubleToRawLongBits((Double) v)));
       }
     }
     return b.append(']').toString();
