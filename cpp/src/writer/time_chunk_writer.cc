@@ -36,22 +36,20 @@ int TimeChunkWriter::init(const ColumnSchema& col_schema) {
 int TimeChunkWriter::init(const std::string& measurement_name,
                           TSEncoding encoding,
                           CompressionType compression_type) {
-    int ret = E_OK;
-    chunk_statistic_ = StatisticFactory::alloc_statistic(common::VECTOR);
-    if (chunk_statistic_ == nullptr) {
-        return E_OOM;
-    } else if (RET_FAIL(time_page_writer_.init(encoding, compression_type))) {
-    } else if (IS_NULL(
-                   (first_page_statistic_ =
-                        StatisticFactory::alloc_statistic(common::VECTOR)))) {
-        ret = E_OOM;
-    } else {
-        chunk_header_.measurement_name_ = measurement_name;
-        chunk_header_.data_type_ = common::VECTOR;
-        chunk_header_.compression_type_ = compression_type;
-        chunk_header_.encoding_type_ = encoding;
+    int ret =
+        StatisticFactory::alloc_statistic(common::VECTOR, chunk_statistic_);
+    if (ret != E_OK) return ret;
+    if (RET_FAIL(time_page_writer_.init(encoding, compression_type)) ||
+        RET_FAIL(StatisticFactory::alloc_statistic(common::VECTOR,
+                                                   first_page_statistic_))) {
+        destroy();
+        return ret;
     }
-    return ret;
+    chunk_header_.measurement_name_ = measurement_name;
+    chunk_header_.data_type_ = common::VECTOR;
+    chunk_header_.compression_type_ = compression_type;
+    chunk_header_.encoding_type_ = encoding;
+    return E_OK;
 }
 
 void TimeChunkWriter::reset() {
@@ -60,9 +58,6 @@ void TimeChunkWriter::reset() {
     }
     if (first_page_statistic_ != nullptr) {
         first_page_statistic_->reset();
-    } else {
-        first_page_statistic_ =
-            StatisticFactory::alloc_statistic(common::VECTOR);
     }
     time_page_writer_.reset();
     chunk_header_.reset();
@@ -90,6 +85,14 @@ void TimeChunkWriter::destroy() {
 
 int TimeChunkWriter::seal_cur_page(bool end_chunk) {
     int ret = E_OK;
+    // A previous chunk may have freed the deferred first-page statistic.
+    // Allocate before merging so a failed seal can be retried without double
+    // counting.
+    if (num_of_pages_ == 0 && !end_chunk && first_page_statistic_ == nullptr &&
+        RET_FAIL(StatisticFactory::alloc_statistic(common::VECTOR,
+                                                   first_page_statistic_))) {
+        return ret;
+    }
     if (RET_FAIL(
             chunk_statistic_->merge_with(time_page_writer_.get_statistic()))) {
         return ret;

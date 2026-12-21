@@ -249,19 +249,13 @@ TEST(TimeStatisticTest, BasicFunctionality) {
     EXPECT_EQ(stat.end_time_, 2000);
 }
 
-TEST(StatisticFactoryTest, UnsupportedDataTypeReturnsNullptr) {
-    common::PageArena pa;
-    pa.init(1024, common::MOD_STATISTIC_OBJ);
-    const common::TSDataType unsupported[] = {
-        common::UNKNOWN,
-        common::NULL_TYPE,
-        common::INVALID_DATATYPE,
-        static_cast<common::TSDataType>(99),
-    };
-    for (common::TSDataType dt : unsupported) {
-        EXPECT_EQ(StatisticFactory::alloc_statistic(dt), nullptr);
-        EXPECT_EQ(StatisticFactory::alloc_statistic_with_pa(dt, &pa), nullptr);
-    }
+TEST(StatisticFactoryTest, NullArenaClearsOutput) {
+    Int32Statistic sentinel;
+    Statistic* stat = &sentinel;
+    EXPECT_EQ(
+        StatisticFactory::alloc_statistic_with_pa(common::INT32, nullptr, stat),
+        common::E_INVALID_ARG);
+    EXPECT_EQ(stat, nullptr);
     StatisticFactory::free(nullptr);
 }
 
@@ -278,6 +272,10 @@ TEST(StatisticFactoryTest, UnsupportedDataTypeReturnsTypeError) {
     for (common::TSDataType dt : unsupported) {
         Statistic* stat = &sentinel;
         EXPECT_EQ(StatisticFactory::alloc_statistic(dt, stat),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(stat, nullptr);
+        stat = &sentinel;
+        EXPECT_EQ(StatisticFactory::alloc_chunk_statistic(dt, pa, stat),
                   common::E_TYPE_NOT_SUPPORTED);
         EXPECT_EQ(stat, nullptr);
         stat = &sentinel;
@@ -303,6 +301,12 @@ TEST(StatisticFactoryTest, SupportedDataTypesReturnAllocatedStatistics) {
         ASSERT_NE(heap_stat, nullptr);
         EXPECT_EQ(heap_stat->get_type(), dt);
         StatisticFactory::free(heap_stat);
+        Statistic* chunk_stat = nullptr;
+        ASSERT_EQ(StatisticFactory::alloc_chunk_statistic(dt, pa, chunk_stat),
+                  common::E_OK);
+        ASSERT_NE(chunk_stat, nullptr);
+        EXPECT_EQ(chunk_stat->get_type(), dt);
+        chunk_stat->destroy();
         Statistic* arena_stat = nullptr;
         ASSERT_EQ(
             StatisticFactory::alloc_statistic_with_pa(dt, &pa, arena_stat),

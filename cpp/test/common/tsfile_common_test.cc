@@ -36,7 +36,9 @@ TEST(PageHeaderTest, Reset) {
     PageHeader header;
     header.uncompressed_size_ = 100;
     header.compressed_size_ = 50;
-    header.statistic_ = StatisticFactory::alloc_statistic(common::BOOLEAN);
+    ASSERT_EQ(
+        StatisticFactory::alloc_statistic(common::BOOLEAN, header.statistic_),
+        common::E_OK);
 
     header.reset();
     EXPECT_EQ(header.uncompressed_size_, 0);
@@ -267,7 +269,8 @@ class TSMIteratorTest : public ::testing::Test {
         auto chunk_meta = new (buf) ChunkMeta();
         char measure_name[] = "measurement_1";
         common::String measurement_name(measure_name, sizeof(measure_name));
-        stat_ = StatisticFactory::alloc_statistic(common::TSDataType::INT32);
+        ASSERT_EQ(StatisticFactory::alloc_statistic(common::INT32, stat_),
+                  common::E_OK);
         chunk_meta->init(measurement_name, common::TSDataType::INT32, 100,
                          stat_, 1, common::PLAIN, common::UNCOMPRESSED, arena);
 
@@ -804,13 +807,14 @@ TEST_F(TsFileMetaTest, RejectsPropertyValueLengthBeyondRemainingInput) {
 }
 
 // Regression: the default-compression configuration must name a compressor
-// that the build actually provides; otherwise CompressorFactory returns
-// nullptr at write time. init_config_value() previously gated SNAPPY on
-// ENABLE_LZ4, which broke --disable-snappy --enable-lz4 builds.
+// that the build actually provides. init_config_value() previously gated SNAPPY
+// on ENABLE_LZ4, which broke --disable-snappy --enable-lz4 builds.
 TEST(DefaultCompressorTest, DefaultIsAllocatable) {
     common::init_config_value();
-    Compressor* c = CompressorFactory::alloc_compressor(
-        common::g_config_value_.default_compression_type_);
+    Compressor* c = nullptr;
+    ASSERT_EQ(common::E_OK,
+              CompressorFactory::alloc_compressor(
+                  common::g_config_value_.default_compression_type_, c));
     ASSERT_NE(c, nullptr);
     // Priority mirrors init_config_value(): LZ4 first (matches the Java
     // reference default and the previous C++ default), then SNAPPY, then

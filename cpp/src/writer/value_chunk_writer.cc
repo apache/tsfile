@@ -39,23 +39,21 @@ int ValueChunkWriter::init(const std::string& measurement_name,
 }
 
 int ValueChunkWriter::init(const MeasurementSchema& schema) {
-    Statistic* statistic = nullptr;
-    int ret = StatisticFactory::alloc_statistic(schema.data_type_, statistic);
-    if (ret != E_OK) {
+    int ret =
+        StatisticFactory::alloc_statistic(schema.data_type_, chunk_statistic_);
+    if (ret != E_OK) return ret;
+    if (RET_FAIL(value_page_writer_.init(schema)) ||
+        RET_FAIL(StatisticFactory::alloc_statistic(schema.data_type_,
+                                                   first_page_statistic_))) {
+        destroy();
         return ret;
     }
-    chunk_statistic_ = statistic;
-    if (RET_FAIL(value_page_writer_.init(schema))) {
-    } else if (RET_FAIL(StatisticFactory::alloc_statistic(
-                   schema.data_type_, first_page_statistic_))) {
-    } else {
-        data_type_ = schema.data_type_;
-        chunk_header_.measurement_name_ = schema.measurement_name_;
-        chunk_header_.data_type_ = schema.data_type_;
-        chunk_header_.compression_type_ = schema.compression_type_;
-        chunk_header_.encoding_type_ = schema.encoding_;
-    }
-    return ret;
+    data_type_ = schema.data_type_;
+    chunk_header_.measurement_name_ = schema.measurement_name_;
+    chunk_header_.data_type_ = schema.data_type_;
+    chunk_header_.compression_type_ = schema.compression_type_;
+    chunk_header_.encoding_type_ = schema.encoding_;
+    return E_OK;
 }
 
 void ValueChunkWriter::reset() {
@@ -64,8 +62,6 @@ void ValueChunkWriter::reset() {
     }
     if (first_page_statistic_ != nullptr) {
         first_page_statistic_->reset();
-    } else {
-        first_page_statistic_ = StatisticFactory::alloc_statistic(data_type_);
     }
     value_page_writer_.reset();
     chunk_header_.reset();
@@ -93,6 +89,14 @@ void ValueChunkWriter::destroy() {
 
 int ValueChunkWriter::seal_cur_page(bool end_chunk) {
     int ret = E_OK;
+    // A previous chunk may have freed the deferred first-page statistic.
+    // Allocate before merging so a failed seal can be retried without double
+    // counting.
+    if (num_of_pages_ == 0 && !end_chunk && first_page_statistic_ == nullptr &&
+        RET_FAIL(StatisticFactory::alloc_statistic(data_type_,
+                                                   first_page_statistic_))) {
+        return ret;
+    }
     if (RET_FAIL(
             chunk_statistic_->merge_with(value_page_writer_.get_statistic()))) {
         return ret;

@@ -53,7 +53,18 @@ and `LZMA2`.
 Use `EncoderFactory::alloc_time_encoder`,
 `EncoderFactory::alloc_value_encoder`, `DecoderFactory::alloc_time_decoder`,
 `DecoderFactory::alloc_value_decoder`, and each factory's `free` function.
+Pass the output pointer as the last argument and check the returned error
+code before using the object. For example, call
+`EncoderFactory::alloc_value_encoder(encoding, type, encoder)` with
+`storage::Encoder* encoder = nullptr`. With measurement properties, pass
+`schema.props_` before `encoder`. The output is null on failure.
 Current time factories accept `PLAIN` or `TS_2DIFF`.
+
+An incompatible combination such as `INT64` with `ALP` returns
+`E_INVALID_ARG` (Python `InvalidArgumentError`). Correct the schema before
+retrying. An unsupported data type returns `E_TYPE_NOT_SUPPORTED`, and an
+unavailable codec returns `E_NOT_SUPPORT`. Treat `E_OOM` as an allocation
+failure.
 
 | value encoding | current accepted data types |
 |---|---|
@@ -89,8 +100,9 @@ with the precision they store.
 definitions. LZMA2 is opt-in (`ENABLE_LZMA2=ON`); check the target build rather
 than assuming every enum is enabled.
 `SDT`, `PAA`, and `PLA` are enum values but the current compressor factory
-returns no implementation for them. Check for `nullptr` and release successful
-allocations with `CompressorFactory::free`.
+returns `E_NOT_SUPPORT` for them. Check the status of
+`CompressorFactory::alloc_compressor(compression, compressor)` and release
+successful allocations with `CompressorFactory::free`.
 
 Python exposes schema encoding/compression enums through the native binding but
 does not expose these Java/C++ low-level factories as an equivalent Python API.

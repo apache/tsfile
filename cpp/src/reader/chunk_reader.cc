@@ -32,15 +32,11 @@ int ChunkReader::init(RandomAccessReadFile* read_file, String m_name,
                       TSDataType data_type, Filter* time_filter) {
     read_file_ = read_file;
     measurement_name_.shallow_copy_from(m_name);
-    time_decoder_ = DecoderFactory::alloc_time_decoder();
     value_decoder_ = nullptr;
     compressor_ = nullptr;
     time_filter_ = time_filter;
     uncompressed_buf_ = nullptr;
-    if (IS_NULL(time_decoder_)) {
-        return E_OOM;
-    }
-    return E_OK;
+    return DecoderFactory::alloc_time_decoder(time_decoder_);
 }
 
 void ChunkReader::reset() {
@@ -138,32 +134,22 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
 
 int ChunkReader::alloc_compressor_and_value_decoder(
     TSEncoding encoding, TSDataType data_type, CompressionType compression) {
-    // The on-wire enum is a byte, so an arbitrary damaged value can otherwise
-    // fall through DecoderFactory and be reported as an allocation failure.
-    // Distinguish malformed file metadata from a genuine OOM before creating
-    // any decoder object.
-    if (encoding < common::PLAIN || encoding > common::ALP) {
+    // Invalid on-disk enum bytes indicate corrupted chunk metadata.
+    if (encoding > common::ALP || compression > common::LZMA2) {
         return E_TSFILE_CORRUPTED;
     }
     if (value_decoder_ != nullptr) {
         value_decoder_->reset();
     } else {
-        value_decoder_ =
-            DecoderFactory::alloc_value_decoder(encoding, data_type);
-        if (IS_NULL(value_decoder_)) {
-            return E_OOM;
-        }
+        int ret = DecoderFactory::alloc_value_decoder(encoding, data_type,
+                                                      value_decoder_);
+        if (ret != E_OK) return ret;
     }
 
     if (compressor_ != nullptr) {
-        compressor_->reset(/*for_compress*/ false);
-    } else {
-        compressor_ = CompressorFactory::alloc_compressor(compression);
-        if (compressor_ == nullptr) {
-            return E_OOM;
-        }
+        return compressor_->reset(/*for_compress*/ false);
     }
-    return E_OK;
+    return CompressorFactory::alloc_compressor(compression, compressor_);
 }
 
 int ChunkReader::get_next_page(TsBlock* ret_tsblock, Filter* oneshoot_filter,

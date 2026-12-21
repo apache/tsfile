@@ -168,6 +168,34 @@ TEST_F(RestorableTsFileIOWriterTest, ScanRetainsLongMeasurementName) {
     EXPECT_EQ(chunks.front()->measurement_name_.to_std_string(), name);
 }
 
+TEST_F(RestorableTsFileIOWriterTest, FailedDecoderInitDoesNotTruncateFile) {
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        ASSERT_EQ(
+            writer.register_timeseries(
+                "d1", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+            E_OK);
+        TsRecord row(1, "d1");
+        ASSERT_EQ(row.add_point("s1", int64_t{11}), E_OK);
+        ASSERT_EQ(writer.write_record(row), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+    const auto data_end = GetCurrentFileSize();
+    const auto saved = g_config_value_.time_encoding_type_;
+    g_config_value_.time_encoding_type_ = ALP;
+    RestorableTsFileIOWriter failed;
+    const int ret = failed.open(file_name_, true);
+    g_config_value_.time_encoding_type_ = saved;
+    EXPECT_EQ(ret, E_INVALID_ARG);
+    EXPECT_EQ(GetCurrentFileSize(), data_end);
+
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    EXPECT_EQ(retry.get_recovered_chunk_group_metas().size(), 1u);
+    EXPECT_EQ(retry.get_truncated_size(), data_end);
+}
+
 TEST_F(RestorableTsFileIOWriterTest, OpenEmptyFile) {
     RestorableTsFileIOWriter writer;
     ASSERT_EQ(writer.open(file_name_, true), E_OK);

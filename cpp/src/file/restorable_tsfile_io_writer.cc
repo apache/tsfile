@@ -264,10 +264,11 @@ static int recover_chunk_statistic(
         chunk_data + (data_size - static_cast<int32_t>(bs.remaining_size()));
     char* uncompressed_buf = nullptr;
     uint32_t uncompressed_size = 0;
-    Compressor* compressor =
-        CompressorFactory::alloc_compressor(chdr.compression_type_);
-    if (compressor == nullptr) {
-        return common::E_OOM;
+    Compressor* compressor = nullptr;
+    ret =
+        CompressorFactory::alloc_compressor(chdr.compression_type_, compressor);
+    if (ret != common::E_OK) {
+        return ret;
     }
     ret = compressor->reset(false);
     if (ret != common::E_OK) {
@@ -287,11 +288,12 @@ static int recover_chunk_statistic(
     }
     if (is_time_column) {
         /* Time chunk: uncompressed = raw time stream only (no var_uint). */
-        Decoder* time_decoder = DecoderFactory::alloc_time_decoder();
-        if (time_decoder == nullptr) {
+        Decoder* time_decoder = nullptr;
+        ret = DecoderFactory::alloc_time_decoder(time_decoder);
+        if (ret != common::E_OK) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
-            return common::E_OOM;
+            return ret;
         }
         common::ByteStream time_in;
         time_in.wrap_from(uncompressed_buf, uncompressed_size);
@@ -380,11 +382,12 @@ static int recover_chunk_statistic(
         value_buf = time_buf + time_buf_size;
         value_buf_size =
             uncompressed_size - static_cast<uint32_t>(var_size) - time_buf_size;
-        Decoder* time_decoder = DecoderFactory::alloc_time_decoder();
-        if (time_decoder == nullptr) {
+        Decoder* time_decoder = nullptr;
+        ret = DecoderFactory::alloc_time_decoder(time_decoder);
+        if (ret != common::E_OK) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
-            return common::E_OOM;
+            return ret;
         }
         common::ByteStream time_in;
         time_in.wrap_from(const_cast<char*>(time_buf), time_buf_size);
@@ -401,12 +404,13 @@ static int recover_chunk_statistic(
         times = &time_decode_buf;
     }
 
-    Decoder* value_decoder = DecoderFactory::alloc_value_decoder(
-        chdr.encoding_type_, chdr.data_type_);
-    if (value_decoder == nullptr) {
+    Decoder* value_decoder = nullptr;
+    ret = DecoderFactory::alloc_value_decoder(chdr.encoding_type_,
+                                              chdr.data_type_, value_decoder);
+    if (ret != common::E_OK) {
         compressor->after_uncompress(uncompressed_buf);
         CompressorFactory::free(compressor);
-        return common::E_OOM;
+        return ret;
     }
     common::ByteStream value_in;
     value_in.wrap_from(const_cast<char*>(value_buf), value_buf_size);
@@ -751,11 +755,10 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
                 auto* cm = new (cm_buf) ChunkMeta();
                 common::String mname;
                 mname.dup_from(chdr.measurement_name_, self_check_arena_);
-                Statistic* stat = StatisticFactory::alloc_statistic_with_pa(
-                    static_cast<common::TSDataType>(chdr.data_type_),
-                    &self_check_arena_);
-                if (IS_NULL(stat)) {
-                    ret = common::E_OOM;
+                Statistic* stat = nullptr;
+                ret = StatisticFactory::alloc_statistic_with_pa(
+                    chdr.data_type_, &self_check_arena_, stat);
+                if (ret != E_OK) {
                     break;
                 }
                 stat->reset();
@@ -805,9 +808,11 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
         return E_TSFILE_CORRUPTED;
     }
 
-    // Allocation, I/O and representational limits do not identify a corrupt
-    // tail. Preserve the file so recovery can be retried.
-    if (ret == common::E_OOM || ret == E_FILE_READ_ERR || ret == E_OVERFLOW) {
+    // An unavailable codec or incompatible configuration does not prove
+    // the tail is corrupt. Keep the file intact so recovery can be retried.
+    if (ret == E_OOM || ret == E_FILE_READ_ERR || ret == E_OVERFLOW ||
+        ret == E_NOT_SUPPORT || ret == E_TYPE_NOT_SUPPORTED ||
+        ret == E_INVALID_ARG) {
         // The arena does not run the unfinished group's destructor.
         if (cur_cgm != nullptr) {
             cur_cgm->device_id_.reset();

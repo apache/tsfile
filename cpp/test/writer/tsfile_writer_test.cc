@@ -191,6 +191,104 @@ TEST_F(TsFileWriterTest, UnsupportedTypeIsNotAnAllocationFailure) {
     }
 }
 
+TEST_F(TsFileWriterTest, InvalidEncodingIsNotAnAllocationFailure) {
+    MeasurementSchema invalid("s1", INT64, ALP, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_timeseries("device", invalid), E_OK);
+    TsRecord record(1, "device");
+    ASSERT_EQ(record.add_point("s1", int64_t{42}), E_OK);
+    const std::vector<std::string> names{"s1"};
+    const std::vector<TSDataType> types{INT64};
+    Tablet tablet("device", &names, &types, 1);
+    ASSERT_EQ(tablet.add_timestamp(0, 1), E_OK);
+    ASSERT_EQ(tablet.add_value(0, "s1", int64_t{42}), E_OK);
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        EXPECT_EQ(tsfile_writer_->write_record(record), E_INVALID_ARG);
+        EXPECT_EQ(tsfile_writer_->write_tablet(tablet), E_INVALID_ARG);
+        EXPECT_EQ(
+            tsfile_writer_->register_aligned_timeseries("aligned", invalid),
+            E_INVALID_ARG);
+    }
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
+TEST_F(TsFileWriterTest, UnavailableCompressionAndFailedTimeInitCanBeRetried) {
+    MeasurementSchema schema("s1", INT64, PLAIN, SDT);
+    PageWriter page;
+    ValuePageWriter value_page;
+    EXPECT_EQ(page.init(schema), E_NOT_SUPPORT);
+    EXPECT_EQ(value_page.init(schema), E_NOT_SUPPORT);
+    schema.compression_type_ = UNCOMPRESSED;
+    ASSERT_EQ(page.init(schema), E_OK);
+    ASSERT_EQ(value_page.init(schema), E_OK);
+
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    TsRecord record(1, "device");
+    ASSERT_EQ(record.add_point("s1", int64_t{42}), E_OK);
+    const auto saved = g_config_value_.time_encoding_type_;
+    g_config_value_.time_encoding_type_ = ALP;
+    const int ret = tsfile_writer_->write_record_aligned(record);
+    g_config_value_.time_encoding_type_ = saved;
+    EXPECT_EQ(ret, E_INVALID_ARG);
+    EXPECT_EQ(tsfile_writer_->get_schema_group_map()
+                  ->begin()
+                  ->second->time_chunk_writer_,
+              nullptr);
+    ASSERT_EQ(tsfile_writer_->write_record_aligned(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
+// The installed SDK does not expose the fault-injection hooks.
+#ifdef ENABLE_TEST
+TEST_F(TsFileWriterTest, CodecAllocationFailurePreservesOomOnRetry) {
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_timeseries("device", schema), E_OK);
+    TsRecord record(1, "device");
+    ASSERT_EQ(record.add_point("s1", int64_t{42}), E_OK);
+    for (auto mod : {MOD_STATISTIC_OBJ, MOD_ENCODER_OBJ, MOD_COMPRESSOR_OBJ}) {
+        SCOPED_TRACE(mod);
+        common::TEST_fail_next_mem_alloc(mod);
+        EXPECT_EQ(tsfile_writer_->write_record(record), E_OOM);
+        EXPECT_EQ(tsfile_writer_->get_schema_group_map()
+                      ->begin()
+                      ->second->measurement_schema_map_.at("s1")
+                      ->chunk_writer_,
+                  nullptr);
+    }
+    ASSERT_EQ(tsfile_writer_->write_record(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    EXPECT_EQ(ReadRows(file_name_, {Path("device.s1")}).size(), 1u);
+}
+
+TEST_F(TsFileWriterTest, DeferredPageStatisticFailureCanBeRetriedAfterReset) {
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
+    time.set_enable_page_seal_if_full(false);
+    value.set_enable_page_seal_if_full(false);
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(time.write(i), E_OK);
+        ASSERT_EQ(value.write(i, int64_t{42}, false), E_OK);
+        if (i > 0) {
+            common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
+            EXPECT_EQ(time.seal_current_page(), E_OOM);
+            common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
+            EXPECT_EQ(value.seal_current_page(), E_OOM);
+        }
+        ASSERT_EQ(time.seal_current_page(), E_OK);
+        ASSERT_EQ(value.seal_current_page(), E_OK);
+        ASSERT_EQ(time.end_encode_chunk(), E_OK);
+        ASSERT_EQ(value.end_encode_chunk(), E_OK);
+        EXPECT_EQ(time.get_chunk_statistic()->count_, 1);
+        EXPECT_EQ(value.get_chunk_statistic()->count_, 1);
+        time.reset();
+        value.reset();
+    }
+}
+#endif  // ENABLE_TEST
+
 TEST_F(TsFileWriterTest, FailedInitializationCannotSucceedOnRetry) {
     ASSERT_EQ(
         tsfile_writer_->register_timeseries(
@@ -226,7 +324,7 @@ TEST_F(TsFileWriterTest, TableFailedInitializationCannotSucceedOnRetry) {
     ValueChunkWriter value_chunk;
     const int init_error =
         value_chunk.init(*table_schema->get_measurement_schemas()[0]);
-    ASSERT_NE(init_error, E_OK);
+    ASSERT_EQ(init_error, E_INVALID_ARG);
 
     // Leave the value NULL: a stale writer can otherwise accept the retry
     // without ever using the encoder that failed to initialize.
@@ -368,6 +466,7 @@ TEST_F(TsFileWriterTest, EmptyDeviceMeasurementIsIncludedInBloomFilter) {
     EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
 }
 
+#ifdef ENABLE_TEST
 TEST_F(TsFileWriterTest, RetryCloseAfterBloomFilterInsertionFailure) {
     MemoryRandomAccessWriteFile reference_sink;
     TsFileWriter reference;
@@ -442,6 +541,7 @@ TEST_F(TsFileWriterTest, FailedIndexBuildsKeepMetadataMemoryStable) {
     }
     ASSERT_EQ(tsfile_writer_->close(), E_OK);
 }
+#endif  // ENABLE_TEST
 
 TEST_F(TsFileWriterTest, WriteDiffDataType) {
     std::string device_name = "test_table";

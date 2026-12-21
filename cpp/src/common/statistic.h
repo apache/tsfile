@@ -1468,50 +1468,6 @@ FORCE_INLINE uint32_t get_typed_statistic_sizeof(common::TSDataType type) {
     return ret_size;
 }
 
-FORCE_INLINE Statistic* placement_new_statistic(common::TSDataType type,
-                                                void* buf) {
-    Statistic* s = nullptr;
-    switch (type) {
-        case common::BOOLEAN:
-            s = new (buf) BooleanStatistic;
-            break;
-        case common::DATE:
-            s = new (buf) DateStatistic;
-            break;
-        case common::INT32:
-            s = new (buf) Int32Statistic;
-            break;
-        case common::INT64:
-            s = new (buf) Int64Statistic;
-            break;
-        case common::FLOAT:
-            s = new (buf) FloatStatistic;
-            break;
-        case common::DOUBLE:
-            s = new (buf) DoubleStatistic;
-            break;
-        case common::STRING:
-            s = new (buf) StringStatistic;
-            break;
-        case common::TEXT:
-            s = new (buf) TextStatistic;
-            break;
-        case common::BLOB:
-            s = new (buf) BlobStatistic;
-            break;
-        case common::TIMESTAMP:
-            s = new (buf) TimestampStatistics;
-            break;
-        case common::VECTOR:
-            s = new (buf) TimeStatistic;
-            break;
-        default:
-            ASSERT(false);
-            break;
-    }
-    return s;
-}
-
 #define TYPED_CLONE_STATISTIC(StatType) \
     (static_cast<StatType*>(to))        \
         ->clone_from(*(static_cast<const StatType*>(from)))
@@ -1564,14 +1520,6 @@ FORCE_INLINE void clone_statistic(Statistic* from, Statistic* to,
     }
 }
 
-#define ALLOC_STATISTIC(StatType)                                             \
-    do {                                                                      \
-        buf = common::mem_alloc(sizeof(StatType), common::MOD_STATISTIC_OBJ); \
-        if (buf != nullptr) {                                                 \
-            stat = new (buf) StatType;                                        \
-        }                                                                     \
-    } while (false)
-
 #define ALLOC_STATISTIC_WITH_PA(StatType)  \
     do {                                   \
         buf = pa->alloc(sizeof(StatType)); \
@@ -1589,59 +1537,74 @@ FORCE_INLINE void clone_statistic(Statistic* from, Statistic* to,
     } while (false);
 
 class StatisticFactory {
-   public:
-    static int alloc_statistic(common::TSDataType data_type, Statistic*& stat) {
-        void* buf = nullptr;
+    // Heap statistics and chunk metadata own their variable-length values.
+    // Chunk metadata stores just the statistic object in the writer's arena.
+    template <typename T>
+    static int create(common::PageArena* storage, Statistic*& stat) {
+        if (storage == nullptr) {
+            return common::alloc_object<T>(common::MOD_STATISTIC_OBJ, stat);
+        }
+        void* buf = storage->alloc(sizeof(T));
+        if (buf == nullptr) return common::E_OOM;
+        try {
+            stat = new (buf) T;
+        } catch (const std::bad_alloc&) {
+            return common::E_OOM;
+        }
+        return common::E_OK;
+    }
+
+    static int alloc_owned_statistic(common::TSDataType data_type,
+                                     common::PageArena* storage,
+                                     Statistic*& stat) {
         stat = nullptr;
         switch (data_type) {
             case common::BOOLEAN:
-                ALLOC_STATISTIC(BooleanStatistic);
-                break;
+                return create<BooleanStatistic>(storage, stat);
             case common::DATE:
-                ALLOC_STATISTIC(DateStatistic);
-                break;
+                return create<DateStatistic>(storage, stat);
             case common::INT32:
-                ALLOC_STATISTIC(Int32Statistic);
-                break;
+                return create<Int32Statistic>(storage, stat);
             case common::INT64:
-                ALLOC_STATISTIC(Int64Statistic);
-                break;
+                return create<Int64Statistic>(storage, stat);
             case common::FLOAT:
-                ALLOC_STATISTIC(FloatStatistic);
-                break;
+                return create<FloatStatistic>(storage, stat);
             case common::DOUBLE:
-                ALLOC_STATISTIC(DoubleStatistic);
-                break;
+                return create<DoubleStatistic>(storage, stat);
             case common::STRING:
-                ALLOC_STATISTIC(StringStatistic);
-                break;
+                return create<StringStatistic>(storage, stat);
             case common::TEXT:
-                ALLOC_STATISTIC(TextStatistic);
-                break;
+                return create<TextStatistic>(storage, stat);
             case common::BLOB:
-                ALLOC_STATISTIC(BlobStatistic);
-                break;
+                return create<BlobStatistic>(storage, stat);
             case common::TIMESTAMP:
-                ALLOC_STATISTIC(TimestampStatistics);
-                break;
+                return create<TimestampStatistics>(storage, stat);
             case common::VECTOR:
-                ALLOC_STATISTIC(TimeStatistic);
-                break;
+                return create<TimeStatistic>(storage, stat);
             default:
                 return common::E_TYPE_NOT_SUPPORTED;
         }
-        return stat != nullptr ? common::E_OK : common::E_OOM;
     }
-    static Statistic* alloc_statistic(common::TSDataType data_type) {
-        Statistic* stat = nullptr;
-        alloc_statistic(data_type, stat);
-        return stat;
+
+   public:
+    static int alloc_statistic(common::TSDataType data_type, Statistic*& stat) {
+        return alloc_owned_statistic(data_type, nullptr, stat);
     }
+
+    // The writer calls destroy() before releasing the metadata arena.
+    static int alloc_chunk_statistic(common::TSDataType data_type,
+                                     common::PageArena& storage,
+                                     Statistic*& stat) {
+        return alloc_owned_statistic(data_type, &storage, stat);
+    }
+
+    // Both the object and its variable-length values live in the given arena.
     static int alloc_statistic_with_pa(common::TSDataType data_type,
                                        common::PageArena* pa,
                                        Statistic*& stat) {
         void* buf = nullptr;
         stat = nullptr;
+        if (pa == nullptr) return common::E_INVALID_ARG;
         switch (data_type) {
             case common::BOOLEAN:
                 ALLOC_STATISTIC_WITH_PA(BooleanStatistic);
@@ -1681,12 +1644,7 @@ class StatisticFactory {
         }
         return stat != nullptr ? common::E_OK : common::E_OOM;
     }
-    static Statistic* alloc_statistic_with_pa(common::TSDataType data_type,
-                                              common::PageArena* pa) {
-        Statistic* stat = nullptr;
-        alloc_statistic_with_pa(data_type, pa, stat);
-        return stat;
-    }
+
     static void free(Statistic* stat) {
         if (stat == nullptr) {
             return;

@@ -144,6 +144,25 @@ TEST_F(WriteFileTest, TruncateFile) {
 
 #include "file/tsfile_io_writer.h"
 
+TEST(TsFileIOWriterLifecycle, FailedChunkStatisticCanBeRetried) {
+    TsFileIOWriter writer;
+    ASSERT_EQ(writer.init(nullptr), E_OK);
+    ByteStream data(MOD_DEFAULT);
+    std::string name = "s";
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, UNKNOWN, PLAIN, UNCOMPRESSED, 1),
+        E_TYPE_NOT_SUPPORTED);
+    EXPECT_EQ(writer.get_meta_size(), 0);
+    TEST_fail_next_mem_alloc(MOD_TSFILE_WRITER_META);
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OOM);
+    EXPECT_EQ(writer.get_meta_size(), 0);
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OK);
+}
+
 // Regression: TsFileIOWriter::init() used to leave destroyed_=true after a
 // previous destroy(), so the second destroy() (during ~TsFileIOWriter())
 // short-circuited and skipped meta_allocator_.destroy() /

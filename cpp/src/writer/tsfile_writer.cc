@@ -625,6 +625,16 @@ int TsFileWriter::ensure_aligned_value_chunk_writer(
     return E_OK;
 }
 
+static int ensure_time_chunk_writer(MeasurementSchemaGroup* group) {
+    if (group->time_chunk_writer_ != nullptr) return E_OK;
+    std::unique_ptr<TimeChunkWriter> writer(new (std::nothrow) TimeChunkWriter);
+    if (!writer) return E_OOM;
+    int ret = writer->init("", g_config_value_.time_encoding_type_,
+                           g_config_value_.time_compress_type_);
+    if (ret == E_OK) group->time_chunk_writer_ = writer.release();
+    return ret;
+}
+
 template <typename MeasurementNamesGetter>
 int TsFileWriter::do_check_schema_aligned(
     const std::shared_ptr<IDeviceID>& device_id,
@@ -639,11 +649,8 @@ int TsFileWriter::do_check_schema_aligned(
         IS_NULL(device_schema = dev_it->second)) {
         return E_DEVICE_NOT_EXIST;
     }
-    if (IS_NULL(device_schema->time_chunk_writer_)) {
-        device_schema->time_chunk_writer_ = new TimeChunkWriter();
-        device_schema->time_chunk_writer_->init(
-            "", g_config_value_.time_encoding_type_,
-            g_config_value_.time_compress_type_);
+    if (RET_FAIL(ensure_time_chunk_writer(device_schema))) {
+        return ret;
     }
     time_chunk_writer = device_schema->time_chunk_writer_;
     MeasurementSchemaMap& msm = device_schema->measurement_schema_map_;
@@ -688,10 +695,6 @@ int TsFileWriter::do_check_schema_table(
         IS_NULL(device_schema = dev_it->second)) {
         device_schema = new MeasurementSchemaGroup;
         device_schema->is_aligned_ = true;
-        device_schema->time_chunk_writer_ = new TimeChunkWriter();
-        device_schema->time_chunk_writer_->init(
-            "", g_config_value_.time_encoding_type_,
-            g_config_value_.time_compress_type_);
 
         for (uint32_t i = 0; i < table_schema->get_measurement_schemas().size();
              ++i) {
@@ -717,11 +720,8 @@ int TsFileWriter::do_check_schema_table(
 
     // After recovery, device_schema may exist but time_chunk_writer_ not yet
     // created
-    if (IS_NULL(device_schema->time_chunk_writer_)) {
-        device_schema->time_chunk_writer_ = new TimeChunkWriter();
-        device_schema->time_chunk_writer_->init(
-            "", g_config_value_.time_encoding_type_,
-            g_config_value_.time_compress_type_);
+    if (RET_FAIL(ensure_time_chunk_writer(device_schema))) {
+        return ret;
     }
 
     uint32_t column_cnt = tablet.get_column_count();
