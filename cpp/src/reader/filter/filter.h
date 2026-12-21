@@ -87,6 +87,10 @@ class Filter {
         return pass;
     }
 
+    // Each series must own its own copy after global time filter pushdown.
+    // Return nullptr if this predicate cannot be copied independently.
+    virtual Filter* clone() const { return nullptr; }
+
    protected:
     struct TimeRangesDeleter {
         void operator()(std::vector<TimeRange*>* ranges) const {

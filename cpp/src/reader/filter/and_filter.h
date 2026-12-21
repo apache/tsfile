@@ -28,9 +28,9 @@ namespace storage {
 
 class AndFilter : public BinaryFilter {
    public:
-    AndFilter() : BinaryFilter() {}
-    ~AndFilter() {}
-    AndFilter(Filter* left, Filter* right) : BinaryFilter(left, right) {}
+    using BinaryFilter::BinaryFilter;
+
+    Filter* clone() const override { return clone_as<AndFilter>(); }
 
     bool satisfy(Statistic* statistic) override {
         return left_->satisfy(statistic) && right_->satisfy(statistic);

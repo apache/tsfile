@@ -28,9 +28,9 @@ namespace storage {
 
 class OrFilter : public BinaryFilter {
    public:
-    OrFilter() {}
-    OrFilter(Filter* left, Filter* right) : BinaryFilter(left, right) {}
-    ~OrFilter() {}
+    using BinaryFilter::BinaryFilter;
+
+    Filter* clone() const override { return clone_as<OrFilter>(); }
 
     bool satisfy(Statistic* statistic) override {
         return left_->satisfy(statistic) || right_->satisfy(statistic);

@@ -65,15 +65,17 @@ int TsFileExecutor::init(const std::string& file_path) {
 int TsFileExecutor::execute(QueryExpression* query_expr, ResultSet*& ret_qds) {
     ASSERT(is_inited_);
     query_exprs_ = query_expr;
-    std::vector<Path> paths = query_exprs_->selected_series_;
-    Expression* origin_expr = query_exprs_->expression_;
     Expression* regular_expr = nullptr;
     if (query_exprs_->has_filter_) {
-        regular_expr = query_exprs_->optimize(origin_expr, paths);
+        regular_expr = query_exprs_->optimize(query_exprs_->expression_,
+                                              query_exprs_->selected_series_);
         if (regular_expr == nullptr) {
+            // No result set was created to take ownership of the query.
+            delete query_exprs_;
+            query_exprs_ = nullptr;
+            ret_qds = nullptr;
             return E_INVALID_ARG;
         }
-        query_exprs_->set_expression(regular_expr);
     }
 
     if (regular_expr == nullptr || regular_expr->type_ == GLOBALTIME_EXPR) {

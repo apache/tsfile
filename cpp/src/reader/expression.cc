@@ -144,144 +144,134 @@ std::vector<std::string> Expression::referenced_columns() const {
     return columns;
 }
 
-void QueryExpression::add_time_filter_to_series_filter(
-    Filter* time_filter, Expression* single_series_expr) {
-    Filter* filter = new AndFilter(single_series_expr->filter_, time_filter);
-    single_series_expr->filter_ = filter;
-    my_filters_.push_back(filter);
+namespace {
+
+template <typename T>
+std::unique_ptr<T> take(T*& pointer) {
+    std::unique_ptr<T> owner(pointer);
+    pointer = nullptr;
+    return owner;
 }
 
-void QueryExpression::add_time_filter_to_query_filter(Filter* time_filter,
-                                                      Expression* expression) {
-    if (expression->type_ == SERIES_EXPR) {
-        add_time_filter_to_series_filter(time_filter, expression);
-    } else if ((expression->type_ == AND_EXPR) ||
-               (expression->type_ == OR_EXPR)) {
-        add_time_filter_to_query_filter(time_filter, expression->left_);
-        add_time_filter_to_query_filter(time_filter, expression->right_);
-    } else {
-        std::cout << "Expression should contains only SingleSeriesExpression "
-                     "but other type is found"
-                  << '\n';
+bool push_time_and(Expression& node, const Filter& time_filter) {
+    if (node.type_ != SERIES_EXPR) {
+        return push_time_and(*node.left_, time_filter) &&
+               push_time_and(*node.right_, time_filter);
     }
-}
-
-bool QueryExpression::update_filter_with_or(Expression* expression,
-                                            Filter* filter, Path& path) {
-    if (expression->type_ == SERIES_EXPR && expression->series_path_ == path) {
-        Filter* node_filter = expression->filter_;
-        node_filter = new OrFilter(node_filter, filter);
-        my_filters_.push_back(node_filter);
-        expression->filter_ = node_filter;
-        return true;
-    } else if (expression->type_ == OR_EXPR) {
-        Expression* left = expression->left_;
-        Expression* right = expression->right_;
-        return update_filter_with_or(left, filter, path) ||
-               update_filter_with_or(right, filter, path);
-    } else {
+    std::unique_ptr<Filter> copy(time_filter.clone());
+    if (!copy) {
         return false;
     }
-}
-
-Expression* QueryExpression::merge_second_tree_to_first_tree(
-    Expression* left_expression, Expression* right_expression) {
-    if (right_expression->type_ == SERIES_EXPR) {
-        Expression* leaf = right_expression;
-        update_filter_with_or(left_expression, leaf->filter_,
-                              leaf->series_path_);
-        return left_expression;
-    } else if (right_expression->type_ == OR_EXPR) {
-        Expression* left_child = right_expression->left_;
-        Expression* right_child = right_expression->right_;
-        left_expression =
-            merge_second_tree_to_first_tree(left_expression, left_child);
-        left_expression =
-            merge_second_tree_to_first_tree(left_expression, right_child);
-        return left_expression;
+    if (node.filter_) {
+        node.filter_ = new AndFilter(take(node.filter_), std::move(copy));
     } else {
-        Expression* expr =
-            new Expression(OR_EXPR, left_expression, right_expression);
-        my_exprs_.push_back(expr);
-        return expr;
+        node.filter_ = copy.release();
     }
+    return true;
 }
 
-Expression* QueryExpression::push_global_time_filter_to_all_series(
-    Expression* time_filter, std::vector<Path>& selected_series) {
-    if (selected_series.empty()) {
-        std::cout << "size of selectSeries could not be 0" << '\n';
+// A global OR can be folded into a matching disjunct, but never into just
+// one side of a conjunction. Keep predicates on unselected paths intact.
+Expression* find_disjunct(Expression& node, const Path& path) {
+    if (node.type_ == SERIES_EXPR && node.series_path_ == path) {
+        return &node;
+    }
+    if (node.type_ != OR_EXPR) {
+        return nullptr;
+    }
+    Expression* left = find_disjunct(*node.left_, path);
+    return left ? left : find_disjunct(*node.right_, path);
+}
+
+Expression::Ptr push_time_or(Expression::Ptr series, const Filter& time_filter,
+                             const std::vector<Path>& paths) {
+    if (paths.empty()) {
+        return nullptr;
+    }
+    Expression::Ptr extra;
+    for (const auto& path : paths) {
+        auto* leaf = find_disjunct(*series, path);
+        if (leaf && !leaf->filter_) {
+            // An unfiltered leaf already matches every timestamp on this path.
+            continue;
+        }
+        std::unique_ptr<Filter> copy(time_filter.clone());
+        if (!copy) {
+            return nullptr;
+        }
+        if (leaf) {
+            leaf->filter_ = new OrFilter(take(leaf->filter_), std::move(copy));
+        } else {
+            Expression::Ptr added(new Expression(SERIES_EXPR, path, nullptr));
+            added->filter_ = copy.release();
+            extra = extra ? Expression::or_filter(std::move(extra),
+                                                  std::move(added))
+                          : std::move(added);
+        }
+    }
+    if (extra) {
+        return Expression::or_filter(std::move(series), std::move(extra));
+    }
+    return series;
+}
+
+Expression::Ptr optimize_tree(Expression::Ptr node,
+                              const std::vector<Path>& paths) {
+    if (!node || node->type_ == GLOBALTIME_EXPR || node->type_ == SERIES_EXPR) {
+        return node;
+    }
+    if (node->type_ != AND_EXPR && node->type_ != OR_EXPR) {
         return nullptr;
     }
 
-    Expression* expression = new Expression(SERIES_EXPR, selected_series.at(0),
-                                            time_filter->filter_);
-    my_exprs_.push_back(expression);
-    for (uint32_t i = 1; i < selected_series.size(); i++) {
-        Expression* r = new Expression(SERIES_EXPR, selected_series.at(i),
-                                       time_filter->filter_);
-        expression = new Expression(OR_EXPR, expression, r);
-        my_exprs_.push_back(r);
-        my_exprs_.push_back(expression);
-    }
-    return expression;
-}
-
-Expression* QueryExpression::handle_one_global_time_filter(
-    Expression* time_expression, Expression* series_expression,
-    std::vector<Path>& selected_series, ExpressionType type) {
-    if (type == AND_EXPR) {
-        add_time_filter_to_query_filter(time_expression->filter_,
-                                        series_expression);
-        return series_expression;
-    }
-    Expression* expanded =
-        push_global_time_filter_to_all_series(time_expression, selected_series);
-    if (expanded == nullptr) {
+    node->left_ = optimize_tree(take(node->left_), paths).release();
+    node->right_ = optimize_tree(take(node->right_), paths).release();
+    auto* left = node->left_;
+    auto* right = node->right_;
+    if (!left || !right) {
         return nullptr;
     }
-    return merge_second_tree_to_first_tree(expanded, series_expression);
+    const bool left_global = left->type_ == GLOBALTIME_EXPR;
+    const bool right_global = right->type_ == GLOBALTIME_EXPR;
+    if (!left_global && !right_global) {
+        return node;
+    }
+    if ((left_global && !left->filter_) || (right_global && !right->filter_)) {
+        return nullptr;
+    }
+    if (left_global && right_global) {
+        // The original children still own both operands, including any
+        // nested global predicates borrowed by this combined filter.
+        if (node->type_ == AND_EXPR) {
+            node->filter_ = new AndFilter(left->filter_, right->filter_);
+        } else {
+            node->filter_ = new OrFilter(left->filter_, right->filter_);
+        }
+        node->type_ = GLOBALTIME_EXPR;
+        return node;
+    }
+
+    const Filter& time_filter = *(left_global ? left : right)->filter_;
+    auto series = take(left_global ? node->right_ : node->left_);
+    if (node->type_ == OR_EXPR) {
+        return push_time_or(std::move(series), time_filter, paths);
+    }
+    if (!push_time_and(*series, time_filter)) {
+        return nullptr;
+    }
+    return series;
 }
+
+}  // namespace
 
 Expression* QueryExpression::optimize(Expression* expression,
                                       std::vector<Path>& series_paths) {
-    if (expression == nullptr) {
-        return nullptr;
+    if (expression == expression_) {
+        expression_ = optimize_tree(take(expression_), series_paths).release();
+        has_filter_ = expression_ != nullptr;
+        return expression_;
     }
-    const ExpressionType type = expression->type_;
-    if (type == GLOBALTIME_EXPR || type == SERIES_EXPR) {
-        return expression;
-    }
-    if (type != AND_EXPR && type != OR_EXPR) {
-        std::cout << "unknown Expression type:" << type << '\n';
-        return nullptr;
-    }
-
-    Expression* left = optimize(expression->left_, series_paths);
-    Expression* right = optimize(expression->right_, series_paths);
-    if (left == nullptr || right == nullptr) {
-        return nullptr;
-    }
-    if (left->type_ == GLOBALTIME_EXPR && right->type_ == GLOBALTIME_EXPR) {
-        // Fold the original node in place. Its children still own the filters
-        // borrowed by the new binary filter, including nested time predicates.
-        if (type == AND_EXPR) {
-            expression->filter_ = new AndFilter(left->filter_, right->filter_);
-        } else {
-            expression->filter_ = new OrFilter(left->filter_, right->filter_);
-        }
-        expression->type_ = GLOBALTIME_EXPR;
-        return expression;
-    }
-    if (left->type_ == GLOBALTIME_EXPR) {
-        return handle_one_global_time_filter(left, right, series_paths, type);
-    }
-    if (right->type_ == GLOBALTIME_EXPR) {
-        return handle_one_global_time_filter(right, left, series_paths, type);
-    }
-    expression->left_ = left;
-    expression->right_ = right;
-    return expression;
+    return optimize_tree(Expression::Ptr(expression), series_paths).release();
 }
 
 void QueryExpression::destory() {
