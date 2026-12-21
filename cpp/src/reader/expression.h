@@ -197,11 +197,11 @@ class QueryExpression {
             has_filter_ = true;
         }
     }
-    // Takes ownership of the input tree even on failure (nullptr result).
-    // For expression_, the query owns the optimized tree and clears the root
-    // on failure. For a separate tree, the caller owns the returned root.
-    Expression* optimize(Expression* expression,
-                         const std::vector<Path>& series_paths);
+    // Optimize the query in place. On failure the query clears its root.
+    bool optimize();
+    // Consume a standalone tree and return its new owner, or null on failure.
+    static Expression::Ptr optimize(Expression::Ptr expression,
+                                    const std::vector<Path>& series_paths);
     void destory();
 
     bool has_filter_;

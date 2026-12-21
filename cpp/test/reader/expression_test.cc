@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "reader/filter/and_filter.h"
@@ -52,23 +53,21 @@ class CountedTimeEq : public TimeEq {
 }  // namespace
 
 TEST(QueryExpressionTest, OptimizeFailsWhenAndCannotCloneTimeFilter) {
-    QueryExpression query_expression;
     std::vector<Path> paths{Path("root.sg.d1.s1")};
-    Expression* expression = new Expression(
+    Expression::Ptr expression(new Expression(
         AND_EXPR, new Expression(GLOBALTIME_EXPR, new StatelessFilter()),
-        new Expression(SERIES_EXPR, paths.at(0), new TimeGtEq(0)));
+        new Expression(SERIES_EXPR, paths.at(0), new TimeGtEq(0))));
 
-    EXPECT_EQ(query_expression.optimize(expression, paths), nullptr);
+    EXPECT_EQ(QueryExpression::optimize(std::move(expression), paths), nullptr);
 }
 
 TEST(QueryExpressionTest, OptimizeFailsWhenOrCannotCloneTimeFilter) {
-    QueryExpression query_expression;
     std::vector<Path> paths{Path("root.sg.d1.s1")};
-    Expression* expression = new Expression(
+    Expression::Ptr expression(new Expression(
         OR_EXPR, new Expression(GLOBALTIME_EXPR, new StatelessFilter()),
-        new Expression(SERIES_EXPR, paths.at(0), new TimeGtEq(0)));
+        new Expression(SERIES_EXPR, paths.at(0), new TimeGtEq(0))));
 
-    EXPECT_EQ(query_expression.optimize(expression, paths), nullptr);
+    EXPECT_EQ(QueryExpression::optimize(std::move(expression), paths), nullptr);
 }
 
 TEST(QueryExpressionTest, FailedNestedCloneClearsOwnedRoot) {
@@ -83,20 +82,36 @@ TEST(QueryExpressionTest, FailedNestedCloneClearsOwnedRoot) {
                        new TimeGtEq(0)),
         global));
 
-    EXPECT_EQ(query.optimize(query.expression_, query.selected_series_),
-              nullptr);
+    EXPECT_FALSE(query.optimize());
     EXPECT_EQ(query.expression_, nullptr);
     EXPECT_FALSE(query.has_filter_);
 }
 
 TEST(QueryExpressionTest, EmptySelectedSeriesReturnsNull) {
-    QueryExpression query_expression;
-    std::vector<Path> selected_series;
-    Expression* expression = new Expression(
-        OR_EXPR, new Expression(GLOBALTIME_EXPR, new TimeEq(1)),
-        new Expression(SERIES_EXPR, Path(), static_cast<Filter*>(nullptr)));
+    int destroyed = 0;
+    Expression::Ptr expression(new Expression(
+        OR_EXPR,
+        new Expression(GLOBALTIME_EXPR, new CountedTimeEq(1, destroyed)),
+        new Expression(SERIES_EXPR, Path(), nullptr)));
 
-    EXPECT_EQ(query_expression.optimize(expression, selected_series), nullptr);
+    EXPECT_EQ(QueryExpression::optimize(std::move(expression), {}), nullptr);
+    EXPECT_EQ(expression, nullptr);
+    EXPECT_EQ(destroyed, 1);
+}
+
+TEST(QueryExpressionTest, StandaloneOptimizationReturnsOwnedRoot) {
+    int destroyed = 0;
+    Expression::Ptr expression(
+        new Expression(AND_EXPR, new Expression(GLOBALTIME_EXPR, new TimeEq(1)),
+                       new Expression(SERIES_EXPR, Path("root.sg.d1.s1"),
+                                      new CountedTimeEq(1, destroyed))));
+    auto result = QueryExpression::optimize(std::move(expression), {});
+    EXPECT_EQ(expression, nullptr);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(result->type_, SERIES_EXPR);
+    EXPECT_EQ(destroyed, 0);
+    result.reset();
+    EXPECT_EQ(destroyed, 1);
 }
 
 TEST(QueryExpressionTest, PartialOrCloneFailureReleasesExternalTreeAndCopy) {
@@ -116,28 +131,26 @@ TEST(QueryExpressionTest, PartialOrCloneFailureReleasesExternalTreeAndCopy) {
     };
     int calls = 0;
     int destroyed = 0;
-    QueryExpression query;
     const std::vector<Path> paths{Path("root.sg.d1.s1"), Path("root.sg.d1.s2")};
     auto* global =
         new Expression(GLOBALTIME_EXPR, new FailSecondClone(calls, destroyed));
     auto* first = new Expression(SERIES_EXPR, paths.front(),
                                  new CountedTimeEq(1, destroyed));
-    auto* tree = new Expression(OR_EXPR, global, first);
-    EXPECT_EQ(query.optimize(tree, paths), nullptr);
+    Expression::Ptr tree(new Expression(OR_EXPR, global, first));
+    EXPECT_EQ(QueryExpression::optimize(std::move(tree), paths), nullptr);
     EXPECT_EQ(calls, 2);
     // The first leaf already owned the first copy when the second failed.
     EXPECT_EQ(destroyed, 3);
 }
 
 TEST(QueryExpressionTest, RejectsInvalidSeriesBranchBeforePushdown) {
-    QueryExpression query;
     const std::vector<Path> paths{Path("root.sg.d1.s1")};
     for (auto op : {AND_EXPR, OR_EXPR}) {
         auto* series = new Expression(SERIES_EXPR, paths.front(), nullptr);
         auto* invalid = new Expression(OR_EXPR, series, new Expression(NOT));
         auto* global = new Expression(GLOBALTIME_EXPR, new TimeEq(1));
-        EXPECT_EQ(query.optimize(new Expression(op, global, invalid), paths),
-                  nullptr);
+        Expression::Ptr tree(new Expression(op, global, invalid));
+        EXPECT_EQ(QueryExpression::optimize(std::move(tree), paths), nullptr);
     }
 }
 
@@ -154,8 +167,8 @@ TEST(QueryExpressionTest, FoldedFilterCopyOutlivesNestedExpression) {
             query.set_expression(new Expression(
                 AND_EXPR, new Expression(OR_EXPR, point(1), point(2)),
                 new Expression(OR_EXPR, point(2), point(3))));
-            Expression* optimized =
-                query.optimize(query.expression_, query.selected_series_);
+            ASSERT_TRUE(query.optimize());
+            Expression* optimized = query.expression_;
             ASSERT_NE(optimized, nullptr);
             ASSERT_EQ(optimized->type_, GLOBALTIME_EXPR);
             EXPECT_EQ(optimized->left_, nullptr);

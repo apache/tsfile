@@ -182,8 +182,14 @@ Expression* find_disjunct(Expression& node, const Path& path) {
         return nullptr;
     }
     ASSERT(node.left_ && node.right_);
-    Expression* left = find_disjunct(*node.left_, path);
-    return left ? left : find_disjunct(*node.right_, path);
+    // An unfiltered disjunct covers the whole path, even if a filtered
+    // occurrence came first. In that case no time filter copy is needed.
+    auto* left = find_disjunct(*node.left_, path);
+    if (left && !left->filter_) {
+        return left;
+    }
+    auto* right = find_disjunct(*node.right_, path);
+    return !left || (right && !right->filter_) ? right : left;
 }
 
 Expression::Ptr push_time_or(Expression::Ptr series, const Filter& time_filter,
@@ -218,8 +224,10 @@ Expression::Ptr push_time_or(Expression::Ptr series, const Filter& time_filter,
     return series;
 }
 
-Expression::Ptr optimize_tree(Expression::Ptr node,
-                              const std::vector<Path>& paths) {
+}  // namespace
+
+Expression::Ptr QueryExpression::optimize(Expression::Ptr node,
+                                          const std::vector<Path>& paths) {
     if (!node || node->type_ == GLOBALTIME_EXPR || node->type_ == SERIES_EXPR) {
         return node;
     }
@@ -227,8 +235,8 @@ Expression::Ptr optimize_tree(Expression::Ptr node,
         return nullptr;
     }
 
-    auto left = optimize_tree(take(node->left_), paths);
-    auto right = optimize_tree(take(node->right_), paths);
+    auto left = optimize(take(node->left_), paths);
+    auto right = optimize(take(node->right_), paths);
     if (!left || !right) {
         return nullptr;
     }
@@ -267,16 +275,13 @@ Expression::Ptr optimize_tree(Expression::Ptr node,
     return right;
 }
 
-}  // namespace
-
-Expression* QueryExpression::optimize(Expression* expression,
-                                      const std::vector<Path>& series_paths) {
-    if (expression == expression_) {
-        expression_ = optimize_tree(take(expression_), series_paths).release();
-        has_filter_ = expression_ != nullptr;
-        return expression_;
+bool QueryExpression::optimize() {
+    if (!has_filter_) {
+        return true;
     }
-    return optimize_tree(Expression::Ptr(expression), series_paths).release();
+    expression_ = optimize(take(expression_), selected_series_).release();
+    has_filter_ = expression_ != nullptr;
+    return has_filter_;
 }
 
 void QueryExpression::destory() {

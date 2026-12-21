@@ -169,14 +169,18 @@ TEST_F(GlobalTimeFilterTest, OrGlobalTimeWithUnfilteredSeries) {
 }
 
 TEST_F(GlobalTimeFilterTest, OrKeepsRepeatedUnfilteredPathInEitherOrder) {
+    // Any attempt to clone this subclass would fail the query.
+    struct NonCloneableTimeEq : TimeEq {
+        using TimeEq::TimeEq;
+    };
     for (bool unfiltered_first : {true, false}) {
         auto* all = series_expr(device_, "s1", nullptr);
         auto* point = series_expr(device_, "s1", new TimeEq(7));
         auto* series = new Expression(OR_EXPR, unfiltered_first ? all : point,
                                       unfiltered_first ? point : all);
+        auto* time = global_expr(new NonCloneableTimeEq(3));
         ResultSet* result =
-            query(new Expression(OR_EXPR, series, global_expr(new TimeEq(3))),
-                  {"s1"});
+            query(new Expression(OR_EXPR, series, time), {"s1"});
         ASSERT_NE(result, nullptr);
         EXPECT_EQ(collect_timestamps(result),
                   (std::vector<int64_t>{1, 2, 3, 4, 5, 6, 7, 8}));

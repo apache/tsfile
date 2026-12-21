@@ -80,19 +80,12 @@ int TsFileExecutor::execute(QueryExpression* query_expr, ResultSet*& ret_qds) {
     ASSERT(is_inited_);
     std::unique_ptr<QueryExpression> query(query_expr);
     ret_qds = nullptr;
-    if (!query) {
+    if (!query || !query->optimize()) {
         return E_INVALID_ARG;
     }
-    if (query->has_filter_) {
-        auto* root =
-            query->optimize(query->expression_, query->selected_series_);
-        if (!root) {
-            return E_INVALID_ARG;
-        }
-        if (root->type_ != GLOBALTIME_EXPR) {
-            return init_query_result<QDSWithTimeGenerator>(
-                &io_reader_, std::move(query), ret_qds);
-        }
+    if (query->has_filter_ && query->expression_->type_ != GLOBALTIME_EXPR) {
+        return init_query_result<QDSWithTimeGenerator>(
+            &io_reader_, std::move(query), ret_qds);
     }
     return init_query_result<QDSWithoutTimeGenerator>(
         &io_reader_, std::move(query), ret_qds);
