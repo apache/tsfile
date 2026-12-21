@@ -176,6 +176,27 @@ TEST(ChunkMetaTest, Init) {
     EXPECT_EQ(meta.mask_, 1);
 }
 
+TEST(ChunkMetaTest, CanRetryCloneAfterStatisticAllocationFails) {
+    common::PageArena arena;
+    // Both names fit in one page, but the statistic needs a separate page.
+    arena.init(sizeof(Int32Statistic) - 1, common::MOD_STATISTIC_OBJ);
+    char name[] = "s";
+    common::String measurement(name, 1);
+    ChunkMeta source, copy;
+    Int32Statistic stat;
+    stat.update(1, int32_t{42});
+    ASSERT_EQ(source.init(measurement, common::INT32, 0, &stat, 0,
+                          common::PLAIN, common::UNCOMPRESSED, arena),
+              common::E_OK);
+    common::TEST_fail_next_mem_alloc(common::MOD_STATISTIC_OBJ);
+    EXPECT_EQ(copy.clone_from(source, &arena), common::E_OOM);
+    EXPECT_EQ(copy.statistic_, nullptr);
+    ASSERT_EQ(copy.clone_from(source, &arena), common::E_OK);
+    ASSERT_NE(copy.statistic_, nullptr);
+    EXPECT_NE(copy.statistic_, &stat);
+    EXPECT_EQ(copy.statistic_->count_, 1);
+}
+
 TEST(ChunkGroupMetaTest, Constructor) {
     common::PageArena pa;
     ChunkGroupMeta group_meta(&pa);
@@ -214,6 +235,20 @@ TEST_F(TimeseriesIndexTest, ResetFunction) {
     EXPECT_EQ(tsIndex.get_data_type(), common::VECTOR);
     EXPECT_EQ(tsIndex.get_statistic(), nullptr);
     EXPECT_EQ(tsIndex.get_chunk_meta_list(), nullptr);
+}
+
+TEST_F(TimeseriesIndexTest, CanRetryCloneAfterStatisticAllocationFails) {
+    common::PageArena arena;
+    arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    TimeseriesIndex source, copy;
+    source.set_data_type(common::INT32);
+    ASSERT_EQ(source.init_statistic(common::INT32), common::E_OK);
+    common::TEST_fail_next_mem_alloc(common::MOD_TIMESERIES_INDEX_OBJ);
+    EXPECT_EQ(copy.clone_from(source, &arena), common::E_OOM);
+    EXPECT_EQ(copy.get_statistic(), nullptr);
+    ASSERT_EQ(copy.clone_from(source, &arena), common::E_OK);
+    ASSERT_NE(copy.get_statistic(), nullptr);
+    EXPECT_EQ(copy.get_statistic()->get_type(), common::INT32);
 }
 
 TEST_F(TimeseriesIndexTest, CanReuseIndexAfterStatisticReadFails) {

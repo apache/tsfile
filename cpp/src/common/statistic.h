@@ -1537,6 +1537,10 @@ FORCE_INLINE void clone_statistic(Statistic* from, Statistic* to,
     } while (false);
 
 class StatisticFactory {
+#ifdef ENABLE_TEST
+    friend class StatisticConstructionTest;
+#endif
+
     // Heap statistics and chunk metadata own their variable-length values.
     // Chunk metadata stores just the statistic object in the writer's arena.
     template <typename T>

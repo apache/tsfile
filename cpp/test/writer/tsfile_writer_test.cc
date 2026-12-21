@@ -241,6 +241,27 @@ TEST_F(TsFileWriterTest, UnavailableCompressionAndFailedTimeInitCanBeRetried) {
 
 // The installed SDK does not expose the fault-injection hooks.
 #ifdef ENABLE_TEST
+TEST_F(TsFileWriterTest, TableTimeEncoderAllocationCanBeRetried) {
+    auto table = std::make_shared<TableSchema>(
+        "retry",
+        std::vector<MeasurementSchema*>{
+            new MeasurementSchema("value", INT64, PLAIN, UNCOMPRESSED)},
+        std::vector<ColumnCategory>{ColumnCategory::FIELD});
+    ASSERT_EQ(tsfile_writer_->register_table(table), E_OK);
+    Tablet tablet(table->get_measurement_names(), table->get_data_types(), 1);
+    tablet.set_table_name("retry");
+    ASSERT_EQ(tablet.add_timestamp(0, 17), E_OK);
+    ASSERT_EQ(tablet.add_value(0, "value", int64_t{42}), E_OK);
+
+    common::TEST_fail_next_mem_alloc(MOD_ENCODER_OBJ);
+    EXPECT_EQ(tsfile_writer_->write_table(tablet), E_OOM);
+    const auto* groups = tsfile_writer_->get_schema_group_map();
+    ASSERT_EQ(groups->size(), 1u);
+    EXPECT_EQ(groups->begin()->second->time_chunk_writer_, nullptr);
+    ASSERT_EQ(tsfile_writer_->write_table(tablet), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
 TEST_F(TsFileWriterTest, CodecAllocationFailurePreservesOomOnRetry) {
     MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
     ASSERT_EQ(tsfile_writer_->register_timeseries("device", schema), E_OK);

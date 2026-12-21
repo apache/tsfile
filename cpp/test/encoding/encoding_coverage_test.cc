@@ -72,6 +72,21 @@ TEST(EncodingCoverage, FactoryErrorsClearOutput) {
     EXPECT_EQ(nullptr, decoder);
 }
 
+TEST(EncodingCoverage, InvalidValueEncodingClearsBothOutputs) {
+    PlainEncoder sentinel_encoder;
+    PlainDecoder sentinel_decoder;
+    Encoder* encoder = &sentinel_encoder;
+    Decoder* decoder = &sentinel_decoder;
+    EXPECT_EQ(common::E_INVALID_ARG,
+              EncoderFactory::alloc_value_encoder(common::INVALID_ENCODING,
+                                                  common::INT64, encoder));
+    EXPECT_EQ(common::E_INVALID_ARG,
+              DecoderFactory::alloc_value_decoder(common::INVALID_ENCODING,
+                                                  common::INT64, decoder));
+    EXPECT_EQ(nullptr, encoder);
+    EXPECT_EQ(nullptr, decoder);
+}
+
 TEST(EncodingCoverage, FactoryDistinguishesInvalidPairFromAllocationFailure) {
     Encoder* encoder = nullptr;
     Decoder* decoder = nullptr;
