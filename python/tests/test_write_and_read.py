@@ -559,8 +559,9 @@ def test_table_writer_and_reader():
             ) as result:
                 line_num = 0
                 print("dataframe")
-                while result.next():
-                    data_frame = result.read_data_frame(max_row_num=30)
+                while (
+                    data_frame := result.read_data_frame(max_row_num=30)
+                ) is not None:
                     if 100 - line_num >= 30:
                         assert data_frame.shape == (30, 3)
                     else:
@@ -634,11 +635,14 @@ def test_lower_case_name():
 
         with TsFileReader("lower_case_name.tsfile") as reader:
             result = reader.query_table("test_Table", ["DEvice", "value"], 0, 100)
-            while result.next():
-                print(result.get_value_by_name("DEVICE"))
-                data_frame = result.read_data_frame(max_row_num=130)
-                assert data_frame.shape == (100, 3)
-                assert data_frame["value"].sum() == 5445.0
+            data_frame = result.read_data_frame(max_row_num=130)
+            assert data_frame.shape == (100, 3)
+            assert data_frame["value"].sum() == 5445.0
+            assert result.read_data_frame(max_row_num=130) is None
+            result.close()
+            with reader.query_table("test_Table", ["DEvice", "value"], 0, 100) as rows:
+                assert rows.next()
+                assert rows.get_value_by_name("DEVICE") == "device0"
     finally:
         if os.path.exists("lower_case_name.tsfile"):
             os.remove("lower_case_name.tsfile")

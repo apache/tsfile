@@ -20,7 +20,7 @@ Benchmark: query_table_batch + read_arrow_batch vs query_table + read_data_frame
 
 Compares throughput and elapsed time when reading the same table data via
   - Arrow path: query_table_batch(batch_size=N) then read_arrow_batch() in a loop
-  - DataFrame path: query_table() then result.next() + read_data_frame(N) in a loop
+  - DataFrame path: query_table(batch_size=N) then read_data_frame() in a loop
 
 Run from project root or python/tests, e.g.:
   python -m pytest tests/bench_batch_arrow_vs_dataframe.py -v -s
@@ -107,20 +107,18 @@ def _read_via_arrow(file_path: str, batch_size: int, end_time: int) -> int:
 
 
 def _read_via_dataframe(file_path: str, batch_size: int, end_time: int) -> int:
-    """Read all rows using query_table + next + read_data_frame. Returns total rows."""
+    """Read all rows using query_table + read_data_frame. Returns total rows."""
     reader = TsFileReader(file_path)
     result_set = reader.query_table(
         TABLE_NAME,
         COLUMNS,
         start_time=0,
         end_time=end_time,
+        batch_size=batch_size,
     )
     total_rows = 0
     try:
-        while result_set.next():
-            df = result_set.read_data_frame(max_row_num=batch_size)
-            if df is None or len(df) == 0:
-                break
+        while (df := result_set.read_data_frame()) is not None:
             total_rows += len(df)
     finally:
         result_set.close()
