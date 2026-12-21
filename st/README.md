@@ -536,8 +536,11 @@ Its vectors, blocks and the writer with 16 columns need work memory of their own
 load it in a project without `TSF_TestMain` if both do not fit. To use fewer columns, lower the
 16 (and the segment count 34 = 2 x 16 + 2) in `TSF_Types.udt` (`TSF_AlignedDefinition`,
 `TSF_AlignedWriter`), in `TSF_Aligned.scl` (`TSF_AlignedInit`, `TSF_AClearWriter`,
-`TSF_AResetData`) and in `TSF_AlignedTest.scl` (`TSF_AClearDefinition`, phase 1); the step case
-`al_sixteen_columns` then fails with 16#8109.
+`TSF_AResetData`) and in `TSF_AlignedTest.scl` (`TSF_AClearDefinition`), and set the constant
+`MAX_COLUMNS` in `TSF_AlignedTest.scl` to the same number: the test skips the cases with more
+columns by that constant, so a value left at 16 lets them through to arrays that are too small
+(with four columns, a five-column case). The skipped cases, `al_sixteen_columns` among them,
+count in `Summary.Skipped`, not as passed or failed.
 
 TIA compiles the tests with warnings "The parameter ... may not be initialized" (`Finished` in
 `TSF_TestPlatform`, `Summary`, `Results`, `RecResults` and `Timing` in `TSF_TestMain`). They are
