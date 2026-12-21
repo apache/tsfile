@@ -47,50 +47,56 @@ std::atomic<FileReadBackend> g_file_read_backend(FileReadBackend::PREAD);
 }  // namespace
 
 ColumnSchema g_time_column_schema;
-ConfigValue g_config_value_;
+
+// Choose these once in the library. Consumers of config.h may have been
+// compiled without the library's compression feature flags.
+#ifdef ENABLE_LZ4
+const CompressionType kTimeCompressionDefault = LZ4;
+const CompressionType kValueCompressionDefault = LZ4;
+#else
+const CompressionType kTimeCompressionDefault = UNCOMPRESSED;
+#ifdef ENABLE_SNAPPY
+const CompressionType kValueCompressionDefault = SNAPPY;
+#else
+const CompressionType kValueCompressionDefault = UNCOMPRESSED;
+#endif
+#endif
+
+namespace {
+constexpr ConfigValue kDefaults{};
+}  // namespace
+ConfigValue g_config_value_ = kDefaults;
 #ifdef ENABLE_THREADS
 ThreadPool* g_thread_pool_ = nullptr;
 #endif
 
 void init_config_value() {
-    g_config_value_.tsblock_mem_inc_step_size_ = 8000;      // 8k
-    g_config_value_.tsblock_max_memory_ = 2 * 1024 * 1024;  // 2 MB
-    g_config_value_.page_writer_max_point_num_ = 10000;
-    g_config_value_.page_writer_max_memory_bytes_ = 128 * 1024;  // 128 k
-    g_config_value_.max_degree_of_index_node_ = 256;
-    g_config_value_.tsfile_index_bloom_filter_error_percent_ = 0.05;
-    g_config_value_.record_count_for_next_mem_check_ = 100;
-    g_config_value_.chunk_group_size_threshold_ = 128 * 1024 * 1024;
-    g_config_value_.time_encoding_type_ = TS_2DIFF;
-    g_config_value_.time_data_type_ = INT64;
-#ifdef ENABLE_LZ4
-    g_config_value_.time_compress_type_ = LZ4;
-#else
-    g_config_value_.time_compress_type_ = UNCOMPRESSED;
-#endif
-    // Not support RLE yet.
-    g_config_value_.boolean_encoding_type_ = PLAIN;
-    g_config_value_.int32_encoding_type_ = TS_2DIFF;
-    g_config_value_.int64_encoding_type_ = TS_2DIFF;
-    g_config_value_.float_encoding_type_ = GORILLA;
-    g_config_value_.double_encoding_type_ = GORILLA;
-    g_config_value_.string_encoding_type_ = PLAIN;
-    // Default compression is LZ4, matching the Java reference implementation
-    // (TSFileConfig.compressor) and the previous C++ default; LZ4 generally
-    // matches or beats Snappy on both ratio and decompression speed.  Fall
-    // back to whatever was actually compiled in so the factory can always
-    // produce the chosen compressor (an earlier revision gated on ENABLE_LZ4
-    // but set SNAPPY, returning nullptr at write time when Snappy was off).
-#ifdef ENABLE_LZ4
-    g_config_value_.default_compression_type_ = LZ4;
-#elif defined(ENABLE_SNAPPY)
-    g_config_value_.default_compression_type_ = SNAPPY;
-#else
-    g_config_value_.default_compression_type_ = UNCOMPRESSED;
-#endif
-    // parallel_read_enabled_ / parallel_write_enabled_ / thread_count_ keep
-    // their in-class defaults (see config.h) so setters called before
-    // libtsfile_init() are not reset here.
+    g_config_value_.tsblock_mem_inc_step_size_ =
+        kDefaults.tsblock_mem_inc_step_size_;
+    g_config_value_.tsblock_max_memory_ = kDefaults.tsblock_max_memory_;
+    g_config_value_.page_writer_max_point_num_ =
+        kDefaults.page_writer_max_point_num_;
+    g_config_value_.page_writer_max_memory_bytes_ =
+        kDefaults.page_writer_max_memory_bytes_;
+    g_config_value_.max_degree_of_index_node_ =
+        kDefaults.max_degree_of_index_node_;
+    g_config_value_.tsfile_index_bloom_filter_error_percent_ =
+        kDefaults.tsfile_index_bloom_filter_error_percent_;
+    g_config_value_.record_count_for_next_mem_check_ =
+        kDefaults.record_count_for_next_mem_check_;
+    g_config_value_.chunk_group_size_threshold_ =
+        kDefaults.chunk_group_size_threshold_;
+    g_config_value_.time_encoding_type_ = kDefaults.time_encoding_type_;
+    g_config_value_.time_data_type_ = kDefaults.time_data_type_;
+    g_config_value_.time_compress_type_ = kDefaults.time_compress_type_;
+    g_config_value_.boolean_encoding_type_ = kDefaults.boolean_encoding_type_;
+    g_config_value_.int32_encoding_type_ = kDefaults.int32_encoding_type_;
+    g_config_value_.int64_encoding_type_ = kDefaults.int64_encoding_type_;
+    g_config_value_.float_encoding_type_ = kDefaults.float_encoding_type_;
+    g_config_value_.double_encoding_type_ = kDefaults.double_encoding_type_;
+    g_config_value_.string_encoding_type_ = kDefaults.string_encoding_type_;
+    g_config_value_.default_compression_type_ =
+        kDefaults.default_compression_type_;
 }
 
 extern TSEncoding get_value_encoder(TSDataType data_type) {
@@ -160,7 +166,6 @@ const char* s_compression_names[10] = {
 
 int init_common() {
     int ret = E_OK;
-    common::init_config_value();
     g_time_column_schema.data_type_ = INT64;
     g_time_column_schema.encoding_ = PLAIN;
     g_time_column_schema.compression_ = UNCOMPRESSED;
