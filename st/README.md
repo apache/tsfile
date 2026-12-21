@@ -113,6 +113,12 @@ Its tests, after the writer:
 15. `siemens/test/TSF_TestMain.scl`, then call an instance of `TSF_TestMain` from OB1 (see
     "Running the tests").
 
+The aligned writer (one writer per device, up to 16 measurements) is optional: after the writer
+(11), `siemens/src/TSF_AlignedLayout.scl`, then `siemens/src/TSF_Aligned.scl`; its data types are
+in `TSF_Types.udt`. Its tests, after the writer's tests (12-15):
+`siemens/test/TSF_AlignedTestVectors.db` (generated), then `siemens/test/TSF_AlignedTest.scl`,
+and call an instance of `TSF_AlignedTest` from OB1.
+
 All blocks use optimised access. TIA external sources cannot declare global constants, so the
 library writes its numbers out (data types 0-4, states 0-3, results in "Error numbers" below).
 
@@ -197,10 +203,17 @@ Rules:
   or `timestamp` in any letter case. `d1`, `_1`, `1d`, `10ms` and `1e5d` are fine. A refused path
   gives `16#8103`, a refused measurement or column name `16#8104`.
 - The program reads the writer's fields (`State`, `Busy`, `Done`, `Error`, `ErrorID`, `FillLevel`,
-  `Full`, `SampleCount`, `RejectedCount`, `SegStart`, `SegLength`, `MsgLength`) but never writes
-  them or the block.
+  `Full`, `SampleCount`, `RejectedCount`, `TimeOrderCount`, `SegStart`, `SegLength`, `MsgLength`)
+  but never writes them or the block.
 - Timestamps are milliseconds since 1970 (UTC); `TSF_NowMs()` reads the PLC clock. Samples with a
-  timestamp not after the previous one are rejected (`TSF_E_REJECTED_TIME_ORDER`).
+  timestamp not after the previous one are rejected (`TSF_E_REJECTED_TIME_ORDER`) and counted in
+  `TimeOrderCount` as well as `RejectedCount`, so a clock that was set back (for example by a time
+  synchronisation) can be told apart from samples lost to a full or busy writer. The check covers
+  the current message only: after a release the next message accepts any time. A program that
+  wants to drop the samples until time passes the last recorded one again keeps that time itself
+  and compares before the append; to keep recording at once instead, it can prepare the message
+  and append the refused sample first to the next one, as it does for a sample rejected as full.
+  Both counts start at 0 with init.
 - Every call does all its work at once and never waits; several calls per cycle are fine, but one
   writer belongs to one task.
 - `TSF_Definition`: `TimeBlockSize` (automatic), `TimeAreaShare` (share of the block for the
@@ -239,6 +252,112 @@ END_IF;
 Data type codes: 0 BOOLEAN, 1 INT32, 2 INT64, 3 FLOAT, 4 DOUBLE. States: 0 uninitialised,
 1 recording, 2 prepared, 3 locked.
 
+## Several measurements of one device: the aligned writer
+
+`TSF_AlignedWriter` records rows of one device: a timestamp and up to 16 measurements, each of
+its own data type. The message is one TsFile with one aligned device (one time column, one value
+column per measurement); a measurement not set in a row is missing (null) at that timestamp. Use
+it instead of several single-series writers when the values are sampled together:
+
+- **One timestamp per row** instead of one per series. With irregular timestamps (jitter, on
+  change) this is where the room goes: 4 DOUBLE values in one 16 KB aligned block held 175 % of the
+  rows of four 4 KB single-series blocks with ±3 ms jitter; with regular timestamps, which cost
+  little anyway, 115 %.
+- **One writer, one message, one transport** per device, and the rows stay together at the
+  receiver (an aligned device in IoTDB).
+- Missing values cost one bit (the column's bitmap); a measurement that is never set in a message
+  is written as an empty column.
+
+Use single-series writers for values sampled at different rates or by different tasks.
+
+```
+PROGRAM RecordLine
+VAR
+    Writer : TSF_AlignedWriter;
+    Block : ARRAY[0..16383] OF BYTE;
+    Definition : TSF_AlignedDefinition;
+    Temperature : LREAL;
+    SensorOk : BOOL;
+    Count : DINT;
+    ValveOpen : BOOL;
+    Result : WORD;
+END_VAR
+
+IF Writer.State = TSF_UNINITIALISED THEN
+    Definition.DevicePath := 'root.plant.line1';
+    Definition.ColumnCount := 3;
+    Definition.Name[1] := 'temp';   Definition.DataType[1] := TSF_DOUBLE;
+    Definition.Name[2] := 'count';  Definition.DataType[2] := TSF_INT32;
+    Definition.Name[3] := 'valve';  Definition.DataType[3] := TSF_BOOLEAN;
+    Result := TSF_AlignedInit(Writer, Block, Definition);
+END_IF
+(* one row: set the values present in it, then append *)
+IF SensorOk THEN
+    Result := TSF_AlignedSetLReal(Writer, Block, 1, Temperature);
+END_IF
+Result := TSF_AlignedSetDInt(Writer, Block, 2, Count);
+Result := TSF_AlignedSetBool(Writer, Block, 3, ValveOpen);
+Result := TSF_AlignedAppendRow(Writer, Block, TSF_NowMs());
+(* the lifecycle as with TSF_Writer: TSF_AlignedPrepare, TSF_AlignedLock, TSF_AlignedUnlock,
+   TSF_AlignedRelease; the message is Writer.SegCount segments (SegStart/SegLength), or one
+   piece with TSF_AlignedCopyMessage *)
+```
+
+- **Set**: `TSF_AlignedSetBool`, `...SetDInt`, `...SetLInt` (SCL: `TSF_AlignedSetInt64` with a
+  `TSF_Int64`), `...SetReal`, `...SetLReal`, by column number 1..`ColumnCount`; the function must
+  match the column's data type. Setting a column twice keeps the last value. A refused set
+  (busy, bad column, wrong type) changes nothing.
+- **Append**: `TSF_AlignedAppendRow` records the staged values at the timestamp, or rejects the
+  whole row (busy, no value set, timestamp not after the last one, full: the row limit, the time
+  area or the area of any value in the row); the staged values are cleared either way. As with
+  `TSF_Writer`, `Full` is set by the first row that does not fit; keep that row and append it
+  first after `TSF_AlignedRelease`, if it matters.
+- **Status**: as `TSF_Writer` (`SampleCount` = rows); `FillLevel` is the largest share of the
+  time area, a value area or the row limit.
+- **Order**: columns are written in name order in the file end, whatever their numbers.
+
+**Sizing.** The block holds the file start, the time area, per column its head, its bitmap and its
+value area, and the reserved file end. The space after the fixed parts is shared:
+
+- **Row limit** `MaxRows` (0 = automatic: 8 × space / (2 + 5 × columns)) sets the bitmap size.
+  The automatic limit was evaluated on mixes of 2, 4 and 8 columns of all types, blocks of 2 to
+  64 KiB, values that change once a minute and random values: there it reaches at least 68 % of
+  the best limit. Highly compressible data needs fewer bytes per row than the rule assumes, and the
+  automatic limit fills the block well under half (46 % for eight BOOLEAN columns changing once a
+  minute in 16 KiB, 46 % to 95 % for constant integers and rarely changing FLOAT values). Set it
+  when the data is known: from a recording (the rows a block accepted with a high limit, less a
+  margin), up to twice the automatic value for slowly changing values, about half for noisy ones.
+- **Weights**: the rest is split between the time area (`TimeWeight`, default 12) and the value
+  areas (`Weight[i]`, default BOOLEAN 4, INT32 12, INT64 18, FLOAT 8, DOUBLE 8) in proportion.
+  Give a noisy column more weight than a slowly changing one.
+- **Block size** `TimeBlockSize` (0 = automatic) applies to the time stream and every INT32/INT64
+  column: automatically per stream, the largest of 128, 64, 32, 16, 8 whose open block takes at
+  most half of that stream's area.
+
+Measured with the Java reference writer (8 columns: 2 each of BOOLEAN, INT32, INT64, DOUBLE; rows
+with the automatic / the best row limit):
+
+| Block | Typical values | Noisy values |
+|---|---|---|
+| 4 KB | 151 / 186 | 25 / 31 |
+| 16 KB | 2,923 / 2,923 | 125 / 153 |
+| 64 KB | 12,329 / 15,768 | 527 / 645 |
+
+**Cycle time.** A row costs about one append per value set plus one for the timestamp. The
+longest row is the one that closes blocks: without missing values the INT32/INT64 columns close
+their blocks in the same row as the time column, so it packs up to (1 + number of INT32/INT64
+columns) blocks. Not measured on the PLCs yet; budget the single-series figures below per packed
+block.
+
+**IoTDB.** A message is an aligned device; loaded into IoTDB, it creates the device as aligned
+(`SHOW DEVICES` reports `IsAligned` true, and `SELECT` returns null where a row had no value). Load
+it into a device that does not exist yet or is aligned already. For a device that already exists
+as non-aligned, IoTDB does not refuse the message: the direct load fails (status 609, logged as a
+warning) and IoTDB falls back to converting the file into inserts, so the rows arrive, but the
+device stays non-aligned, new measurements are created non-aligned, and the load takes the slower
+path. Nothing goes to the failed directory. Create the device as aligned, or let the first message
+create it.
+
 ## Codesys, TwinCAT and Siemens: intended differences
 
 The Codesys library (also used by TwinCAT) and the Siemens library write the same bytes (the same
@@ -265,8 +384,9 @@ and writer fields. They differ where the platforms differ:
   in Codesys.
 - **NaN**: the Siemens statistics decide NaN on the bits and never compare or convert a NaN, so
   the bytes do not depend on the CPU's floating-point unit.
-- **Names**: TIA reserves `Name`, and FC `String` parameters take no length other than 254
-  (`TSF_CheckMeasurement` takes `Text : String`).
+- **Names**: TIA reserves `Name`, so the column names of `TSF_AlignedDefinition` are
+  `Measurement[1..16]` on Siemens (`Name[1..16]` in Codesys). FC `String` parameters take no
+  length other than 254 (`TSF_CheckMeasurement` takes `Text : String`).
 - **Tests**: Siemens runs the 4 KB cases only (no 16 KB block), one step per cycle, the timing case
   on the 4 KB block with `RUNTIME` over the first and last 100 samples, a CRC-32 with a 4-bit table;
   the results stay in the instance DB of `TSF_TestMain` (no dump to a file).
@@ -354,7 +474,10 @@ Measured with the Java reference writer (the same bytes as the PLC), 10 KB block
 path, `16#8104` bad measurement, `16#8105` bad data type, `16#8106` bad time block size, `16#8107`
 bad time-area share, `16#8108` bad maximum message size, `16#810C` writer locked (release or
 unlock it first). Append: `16#8201` busy, `16#8202` full,
-`16#8203` time order, `16#8204` wrong type. Prepare: `16#8301` nothing recorded, `16#8302` not
+`16#8203` time order (also counted in `TimeOrderCount`), `16#8204` wrong type. Aligned writer: init `16#8109` bad column count (0 or
+more than 16), `16#810A` two columns with the same name, `16#810B` bad `MaxRows` (negative, or
+more rows than the block holds); set `16#8206` bad column number; append `16#8205` no value set in
+the row. Prepare: `16#8301` nothing recorded, `16#8302` not
 recording. Lock, unlock and release: `16#8401` not prepared, `16#8402` not locked (`16#8403` is no
 longer used). Copy
 (`TSF_CopyMessage`): `16#8501` buffer too small, `16#8502` a block move failed (Siemens only;
@@ -363,7 +486,7 @@ the Codesys and TwinCAT copy cannot fail once the buffer is large enough). Any c
 
 ## Running the tests
 
-`codesys/test` holds two test programs; add both to a task (for example priority 15, 50 ms):
+`codesys/test` holds three test programs; add them to a task (for example priority 15, 50 ms):
 
 1. `TSF_TestPlatform` checks the platform assumptions (byte order, 64-bit arithmetic, float bits,
    clock) on its own; `Passed` must be TRUE before anything else counts.
@@ -371,10 +494,26 @@ the Codesys and TwinCAT copy cannot fail once the buffer is large enough). Any c
    byte with the Java reference, lifecycle and refusals), the recording cases (compared by CRC-32
    with the Java reference) and the timing case, a limited amount of work per cycle. `Summary`
    shows passed and failed cases; `Results`, `RecResults` and `Timing` the details.
-3. `export_results.py` writes everything to a file, failed cases first.
+3. `TSF_AlignedTest` (aligned writer): set `Start` to TRUE. It runs the step cases of
+   `TSF_AlignedTestVectors` (lifecycle, whole-row rejections, refusals, 16 columns; one case per
+   cycle), then records its recording cases (golden messages compared byte for byte, the others by
+   CRC-32 per 256-byte window over the segments, then once more after `TSF_AlignedCopyMessage`),
+   `MaxRowsPerCycle` rows and `MaxCrcBytesPerCycle` bytes per cycle. `a_golden_all_types_typed`
+   records the rows of `a_golden_all_types` through the typed setters (`TSF_AlignedSetBool` ...
+   `TSF_AlignedSetLReal`) instead of `TSF_AlignedSetBits` and must give the same message. Cases with
+   more columns than `TSF_MAX_COLUMNS` (if it was lowered) are skipped: they count in
+   `Summary.Skipped`, not as passed or failed. `Summary`, `StepResults` and
+   `Results` as for `TSF_TestMain`; `Results` of `a_fill_16k` also holds the row times of the
+   first and the last tenth of its rows, measured as in `TSF_TestMain`'s timing case: only the
+   sets and `TSF_AlignedAppendRow` are timed (the values are computed before), the case runs 5 times
+   with the same rows and every row keeps its shortest time (longest and average of these; the raw
+   peaks in `PeakAppendUs...`; `TimingMeasured` FALSE if it accepted fewer than 10 rows);
+   `WriterSize` the memory of one `TSF_AlignedWriter`.
+4. `export_results.py` writes everything to a file, failed cases first.
 
-On TwinCAT, call both programs from `MAIN` (`TSF_TestPlatform(); TSF_TestMain();`, in the
-PlcTask, 10 ms or slower) and set `TSF_TestMain.Start` online. It runs the same cases as Codesys,
+On TwinCAT, call the programs from `MAIN` (`TSF_TestPlatform(); TSF_TestMain(); TSF_AlignedTest();`,
+in the PlcTask, 10 ms or slower), set `TSF_TestMain.Start` and `TSF_AlignedTest.Start` online and
+read `TSF_TestMain.Summary` and `TSF_AlignedTest.Summary`. It runs the same cases as Codesys,
 including the 16 KB ones; `TSF_TestNowNs` uses the CPU counter (`GETCPUCOUNTER`, 100 ns steps).
 
 On Siemens, call instances of `TSF_TestPlatform` and `TSF_TestMain` from OB1 and set `Start` of
@@ -385,6 +524,23 @@ the 4 KB block (time block size 64) and the `RUNTIME` instruction. Read `Summary
 `RecResults` and `Timing` in the instance DB. The vectors, the 4 KB block and the results need
 about 30 KB of work memory besides the code: on an S7-1200, run the tests in a project of their
 own rather than next to a production program.
+
+`TSF_AlignedTest` (aligned writer) works the same way: set `Start`; it runs the aligned step
+cases (one step per cycle), then the recording cases without the 16 KB one (`MaxRowsPerCycle`
+rows and `MaxCrcBytesPerCycle` bytes per cycle) and times the rows of case `TimingCase`
+(default 4, `a_regular_4d`) with `RUNTIME`, as on Codesys: only the sets and
+`TSF_AlignedAppendRow`, the case 5 times with the same rows, every row of the first and the last
+tenth its shortest time (raw peaks in `PeakAppendUs...`). Read `Summary`, `StepResults`, `Results`
+and `Timing`.
+Its vectors, blocks and the writer with 16 columns need work memory of their own: on an S7-1200
+load it in a project without `TSF_TestMain` if both do not fit. To use fewer columns, lower the
+16 (and the segment count 34 = 2 x 16 + 2) in `TSF_Types.udt` (`TSF_AlignedDefinition`,
+`TSF_AlignedWriter`), in `TSF_Aligned.scl` (`TSF_AlignedInit`, `TSF_AClearWriter`,
+`TSF_AResetData`) and in `TSF_AlignedTest.scl` (`TSF_AClearDefinition`), and set the constant
+`MAX_COLUMNS` in `TSF_AlignedTest.scl` to the same number: the test skips the cases with more
+columns by that constant, so a value left at 16 lets them through to arrays that are too small
+(with four columns, a five-column case). The skipped cases, `al_sixteen_columns` among them,
+count in `Summary.Skipped`, not as passed or failed.
 
 TIA compiles the tests with warnings "The parameter ... may not be initialized" (`Finished` in
 `TSF_TestPlatform`, `Summary`, `Results`, `RecResults` and `Timing` in `TSF_TestMain`). They are
@@ -402,7 +558,9 @@ On TwinCAT the file goes to the TwinCAT boot directory of the controller (on Win
 on TwinCAT/BSD `/usr/local/etc/TwinCAT/3.1/Boot/`); to write elsewhere, set
 `TSF_TestMain.Dump.Directory` online to an absolute directory ending in a separator.
 `Dump.ErrorId` holds the error number of a failed file function (Beckhoff ADS return codes, for
-example 1804 = path not found).
+example 1804 = path not found), or `16#FFFFFFFF` when a write wrote fewer bytes than asked
+without reporting an error (for example on a full disk); in both cases the dump stops and closes
+the file, and `DumpDone` stays FALSE.
 
 On Siemens there is no dump to a file: `FirstBadByte` and `FirstBadWindow` locate the difference,
 and the message bytes can be read online in the instance DB of `TSF_TestMain` (`Block4k`,

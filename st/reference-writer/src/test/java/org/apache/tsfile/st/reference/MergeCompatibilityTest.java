@@ -19,8 +19,13 @@
 
 package org.apache.tsfile.st.reference;
 
+import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.common.constant.TsFileConstant;
+import org.apache.tsfile.file.MetaMarker;
+import org.apache.tsfile.file.header.ChunkHeader;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.IDeviceID;
+import org.apache.tsfile.file.metadata.TimeseriesMetadata;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
@@ -37,6 +42,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -66,6 +72,27 @@ public class MergeCompatibilityTest {
     }
   }
 
+  @Test
+  public void alignedColumns() throws Exception {
+    List<AlignedDefinition.Column> columns = new ArrayList<>();
+    for (DataType t : DataType.values()) {
+      columns.add(new AlignedDefinition.Column("v_" + StPatterns.lower(t), t));
+    }
+    Rows first = rows(columns, 0, 30);
+    Rows second = rows(columns, 30, 30);
+    File a = alignedFile("merge-aligned-a", first);
+    File b = alignedFile("merge-aligned-b", second);
+    File merged = new File(TestFiles.DIR, "merge-aligned-merged.tsfile");
+    List<String> names = new ArrayList<>();
+    names.add("");
+    for (AlignedDefinition.Column c : columns) {
+      names.add(c.name());
+    }
+    merge(a, b, merged, names);
+    checkMerged(merged, names);
+    checkAligned(merged, rows(columns, 0, 60));
+  }
+
   /** The merge procedure itself is sound: files of the standard writer pass it. */
   @Test
   public void standardWriterFilesPassTheSameMerge() throws Exception {
@@ -76,6 +103,19 @@ public class MergeCompatibilityTest {
       merge(a, b, merged, List.of("temp"));
       checkMerged(merged, List.of("temp"));
     }
+    List<AlignedDefinition.Column> columns = new ArrayList<>();
+    List<String> names = new ArrayList<>();
+    names.add("");
+    for (DataType t : DataType.values()) {
+      columns.add(new AlignedDefinition.Column("v_" + StPatterns.lower(t), t));
+      names.add("v_" + StPatterns.lower(t));
+    }
+    File a = AlignedCheck.writeStandard("merge-aligned-a", rows(columns, 0, 30));
+    File b = AlignedCheck.writeStandard("merge-aligned-b", rows(columns, 30, 30));
+    File merged = new File(TestFiles.DIR, "merge-aligned-merged-standard.tsfile");
+    merge(a, b, merged, names);
+    checkMerged(merged, names);
+    checkAligned(merged, rows(columns, 0, 60));
   }
 
   private static File standardFile(String name, DataType type, Samples samples) throws Exception {
@@ -120,6 +160,22 @@ public class MergeCompatibilityTest {
     return s;
   }
 
+  private static Rows rows(List<AlignedDefinition.Column> columns, int from, int n) {
+    Rows rows = new Rows(DEVICE, columns);
+    for (int i = from; i < from + n; i++) {
+      Object[] v = new Object[columns.size()];
+      for (int c = 0; c < v.length; c++) {
+        // every third value of every other column missing
+        v[c] =
+            (c % 2 == 1 && i % 3 == 0)
+                ? null
+                : Samples.value(columns.get(c).dataType(), Math.cos(i * 0.2 + c) * 40);
+      }
+      rows.add(1000L + 100L * i, v);
+    }
+    return rows;
+  }
+
   private static File singleFile(String name, DataType type, Samples samples) throws IOException {
     byte[] block = new byte[16384];
     SeriesBlock series = new SeriesBlock(block, new SeriesDefinition(DEVICE, "temp", type));
@@ -129,6 +185,14 @@ public class MergeCompatibilityTest {
     }
     assertEquals(PrepareResult.READY, series.prepare());
     return TestFiles.write(name, block, series);
+  }
+
+  private static File alignedFile(String name, Rows rows) throws IOException {
+    byte[] block = new byte[32768];
+    AlignedBlock aligned = new AlignedBlock(block, rows.definition());
+    rows.appendTo(aligned);
+    assertEquals(PrepareResult.READY, aligned.prepare());
+    return TestFiles.write(name, TestFiles.message(block, aligned));
   }
 
   /** Merges the chunks of {@code b} after those of {@code a}, measurement by measurement. */
@@ -145,7 +209,10 @@ public class MergeCompatibilityTest {
         ChunkMetadata mb = rb.getChunkMetadataList(device, m, false).get(0);
         Chunk ca = ra.readMemChunk(ma);
         Chunk cb = rb.readMemChunk(mb);
+        // the merge rewrites the header type to CHUNK_HEADER and drops the aligned marks
+        byte mask = (byte) (ca.getHeader().getChunkType() & 0xC0);
         ca.mergeChunkByAppendPage(cb);
+        ca.getHeader().setChunkType((byte) (MetaMarker.CHUNK_HEADER | mask));
         Statistics stats = Statistics.getStatsByType(ma.getDataType());
         stats.mergeStatistics(ma.getStatistics());
         stats.mergeStatistics(mb.getStatistics());
@@ -157,12 +224,63 @@ public class MergeCompatibilityTest {
                 ca.getHeader().getCompressionType(),
                 0,
                 stats);
-        meta.setMask(ma.getMask());
+        meta.setMask(mask);
         writer.writeChunk(ca, meta);
       }
       writer.endChunkGroup();
       writer.endFile();
     }
+  }
+
+  /**
+   * A merged aligned file: every chunk keeps its aligned mark (time {@code 0x80}, values {@code
+   * 0x40}) in its header, walked marker by marker as the {@code TsFileSequenceRead} example does,
+   * and in the timeseries metadata after reopening; all rows, including the missing values, are
+   * read back by the sequential and the query reader.
+   */
+  private static void checkAligned(File merged, Rows expected) throws IOException {
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(merged.getPath())) {
+      reader.position((long) TSFileConfig.MAGIC_STRING.getBytes().length + 1);
+      int chunks = 0;
+      byte marker;
+      while ((marker = reader.readMarker()) != MetaMarker.SEPARATOR) {
+        if (marker == MetaMarker.CHUNK_GROUP_HEADER) {
+          reader.readChunkGroupHeader();
+          continue;
+        }
+        ChunkHeader header = reader.readChunkHeader(marker);
+        int expectedMask =
+            header.getMeasurementID().isEmpty()
+                ? (TsFileConstant.TIME_COLUMN_MASK & 0xFF)
+                : (TsFileConstant.VALUE_COLUMN_MASK & 0xFF);
+        assertEquals(
+            "aligned mark of chunk '" + header.getMeasurementID() + "' in " + merged.getName(),
+            expectedMask,
+            header.getChunkType() & 0xC0);
+        reader.position(reader.position() + header.getDataSize());
+        chunks++;
+      }
+      assertEquals("chunks in " + merged.getName(), expected.columns.size() + 1, chunks);
+      IDeviceID device = reader.getAllDevices().get(0);
+      int seen = 0;
+      for (TimeseriesMetadata tm : reader.getDeviceTimeseriesMetadata(device)) {
+        String m = tm.getMeasurementId();
+        assertEquals(
+            "metadata mark of '" + m + "' in " + merged.getName(),
+            m.isEmpty()
+                ? (TsFileConstant.TIME_COLUMN_MASK & 0xFF)
+                : (TsFileConstant.VALUE_COLUMN_MASK & 0xFF),
+            tm.getTimeSeriesMetadataType() & 0xC0);
+        seen++;
+      }
+      assertEquals("timeseries metadata in " + merged.getName(), expected.columns.size() + 1, seen);
+    }
+    // rows only: the statistics of a merged chunk are the sums of both inputs' statistics, which
+    // can differ in the last bit from a sum over all rows; checkMerged checks them against the
+    // pages
+    AlignedCheck.assertSameRows(
+        "sequential reader", expected, AlignedCheck.readSequential(merged, expected));
+    AlignedCheck.assertSameRows("query reader", expected, AlignedCheck.readQuery(merged, expected));
   }
 
   private static void checkMerged(File merged, List<String> measurements) throws IOException {

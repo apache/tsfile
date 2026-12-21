@@ -41,12 +41,20 @@ VAR_GLOBAL CONSTANT
     TSF_E_BAD_TIME_BLOCK_SIZE : WORD := 16#8106;
     TSF_E_BAD_TIME_AREA_SHARE : WORD := 16#8107;
     TSF_E_BAD_MAX_MESSAGE_SIZE : WORD := 16#8108;
+    (* aligned writer: ColumnCount 0 or above TSF_MAX_COLUMNS; two columns with the same name;
+       MaxRows negative or too large for the block *)
+    TSF_E_BAD_COLUMN_COUNT : WORD := 16#8109;
+    TSF_E_DUPLICATE_MEASUREMENT : WORD := 16#810A;
+    TSF_E_BAD_MAX_ROWS : WORD := 16#810B;
     (* init of a locked writer: release or unlock it first *)
     TSF_E_LOCKED : WORD := 16#810C;
     TSF_E_REJECTED_BUSY : WORD := 16#8201;
     TSF_E_REJECTED_FULL : WORD := 16#8202;
     TSF_E_REJECTED_TIME_ORDER : WORD := 16#8203;
     TSF_E_REJECTED_TYPE : WORD := 16#8204;
+    (* aligned writer: AppendRow with no value set; Set... with a column outside 1..ColumnCount *)
+    TSF_E_REJECTED_EMPTY_ROW : WORD := 16#8205;
+    TSF_E_BAD_COLUMN : WORD := 16#8206;
     TSF_E_NOTHING_RECORDED : WORD := 16#8301;
     TSF_E_NOT_RECORDING : WORD := 16#8302;
     TSF_E_NOT_PREPARED : WORD := 16#8401;
@@ -67,4 +75,15 @@ VAR_GLOBAL CONSTANT
        128 from 8 KB *)
     TSF_AUTO_64_FROM : DINT := 3072;
     TSF_AUTO_128_FROM : DINT := 8192;
+
+    (* aligned writer: most columns of one device (changeable; fixes the size of TSF_AlignedWriter) *)
+    TSF_MAX_COLUMNS : USINT := 16;
+    (* default weights of the time area and of the value areas by type (BOOLEAN, INT32, INT64,
+       FLOAT, DOUBLE) *)
+    TSF_DEFAULT_TIME_WEIGHT : USINT := 12;
+    TSF_WEIGHT_BOOLEAN : USINT := 4;
+    TSF_WEIGHT_INT32 : USINT := 12;
+    TSF_WEIGHT_INT64 : USINT := 18;
+    TSF_WEIGHT_FLOAT : USINT := 8;
+    TSF_WEIGHT_DOUBLE : USINT := 8;
 END_VAR
