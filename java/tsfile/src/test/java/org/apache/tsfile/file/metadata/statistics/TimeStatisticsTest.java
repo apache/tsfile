@@ -113,9 +113,10 @@ public class TimeStatisticsTest {
     assertEquals(Long.valueOf(3), accumulated.getLastValue());
   }
 
-  // Equal time bounds and counts do not make sequences with different write-order endpoints equal.
+  // Statistics checks compare timestamp bounds because write-order endpoints can change when
+  // chunks are merged by time.
   @Test
-  public void testEqualityIncludesFirstAndLastValues() {
+  public void testEqualityIgnoresWriteOrderEndpoints() {
     TimeStatistics firstSequence = new TimeStatistics();
     firstSequence.update(10);
     firstSequence.update(20);
@@ -129,7 +130,7 @@ public class TimeStatisticsTest {
     assertEquals(firstSequence.getCount(), secondSequence.getCount());
     assertEquals(firstSequence.getStartTime(), secondSequence.getStartTime());
     assertEquals(firstSequence.getEndTime(), secondSequence.getEndTime());
-    assertFalse(firstSequence.equals(secondSequence));
-    assertFalse(secondSequence.equals(firstSequence));
+    assertEquals(firstSequence, secondSequence);
+    assertEquals(firstSequence.hashCode(), secondSequence.hashCode());
   }
 }

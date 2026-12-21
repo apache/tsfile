@@ -216,15 +216,15 @@ public class TimeStatistics extends Statistics<Long> {
       return false;
     }
     TimeStatistics that = (TimeStatistics) o;
+    // First and last values preserve write order and may differ after metadata is merged by time.
+    // Keep equality aligned with the timestamp bounds used by reader statistics checks.
     return getCount() == that.getCount()
         && getStartTime() == that.getStartTime()
-        && getEndTime() == that.getEndTime()
-        && firstValue == that.firstValue
-        && lastValue == that.lastValue;
+        && getEndTime() == that.getEndTime();
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(getCount(), getStartTime(), getEndTime(), firstValue, lastValue);
+    return Objects.hash(getCount(), getStartTime(), getEndTime());
   }
 }
