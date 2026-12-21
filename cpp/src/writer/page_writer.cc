@@ -81,15 +81,17 @@ int PageWriter::init(TSDataType data_type, TSEncoding encoding,
 }
 
 int PageWriter::init(const MeasurementSchema& schema) {
-    int ret = E_OK;
+    Statistic* statistic = nullptr;
+    int ret = StatisticFactory::alloc_statistic(schema.data_type_, statistic);
+    if (ret != E_OK) {
+        return ret;
+    }
+    statistic_ = statistic;
     data_type_ = schema.data_type_;
     if (nullptr == (time_encoder_ = EncoderFactory::alloc_time_encoder())) {
         ret = E_OOM;
     } else if (nullptr == (value_encoder_ = EncoderFactory::alloc_value_encoder(
                                schema.encoding_, data_type_, schema.props_))) {
-        ret = E_OOM;
-    } else if (nullptr ==
-               (statistic_ = StatisticFactory::alloc_statistic(data_type_))) {
         ret = E_OOM;
     } else if (nullptr == (compressor_ = CompressorFactory::alloc_compressor(
                                schema.compression_type_))) {
@@ -105,7 +107,6 @@ int PageWriter::init(const MeasurementSchema& schema) {
             value_encoder_ = nullptr;
         }
         if (statistic_ != nullptr) {
-            statistic_->destroy();
             StatisticFactory::free(statistic_);
             statistic_ = nullptr;
         }

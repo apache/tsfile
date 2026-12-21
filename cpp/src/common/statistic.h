@@ -1590,9 +1590,9 @@ FORCE_INLINE void clone_statistic(Statistic* from, Statistic* to,
 
 class StatisticFactory {
    public:
-    static Statistic* alloc_statistic(common::TSDataType data_type) {
+    static int alloc_statistic(common::TSDataType data_type, Statistic*& stat) {
         void* buf = nullptr;
-        Statistic* stat = nullptr;
+        stat = nullptr;
         switch (data_type) {
             case common::BOOLEAN:
                 ALLOC_STATISTIC(BooleanStatistic);
@@ -1628,15 +1628,20 @@ class StatisticFactory {
                 ALLOC_STATISTIC(TimeStatistic);
                 break;
             default:
-                abort();
-                ASSERT(false);
+                return common::E_TYPE_NOT_SUPPORTED;
         }
+        return stat != nullptr ? common::E_OK : common::E_OOM;
+    }
+    static Statistic* alloc_statistic(common::TSDataType data_type) {
+        Statistic* stat = nullptr;
+        alloc_statistic(data_type, stat);
         return stat;
     }
-    static Statistic* alloc_statistic_with_pa(common::TSDataType data_type,
-                                              common::PageArena* pa) {
+    static int alloc_statistic_with_pa(common::TSDataType data_type,
+                                       common::PageArena* pa,
+                                       Statistic*& stat) {
         void* buf = nullptr;
-        Statistic* stat = nullptr;
+        stat = nullptr;
         switch (data_type) {
             case common::BOOLEAN:
                 ALLOC_STATISTIC_WITH_PA(BooleanStatistic);
@@ -1672,11 +1677,20 @@ class StatisticFactory {
                 ALLOC_STATISTIC_WITH_PA(DateStatistic);
                 break;
             default:
-                ASSERT(false);
+                return common::E_TYPE_NOT_SUPPORTED;
         }
+        return stat != nullptr ? common::E_OK : common::E_OOM;
+    }
+    static Statistic* alloc_statistic_with_pa(common::TSDataType data_type,
+                                              common::PageArena* pa) {
+        Statistic* stat = nullptr;
+        alloc_statistic_with_pa(data_type, pa, stat);
         return stat;
     }
     static void free(Statistic* stat) {
+        if (stat == nullptr) {
+            return;
+        }
         stat->destroy();
         common::mem_free(stat);
     }
