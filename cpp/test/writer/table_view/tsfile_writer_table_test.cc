@@ -737,6 +737,27 @@ TEST_F(TsFileWriterTableTest, ReorderedTagsKeepMissingTagPosition) {
     ASSERT_EQ(E_OK, reader.close());
 }
 
+TEST_F(TsFileWriterTableTest, MissingAndNullTrailingTagsRejectOlderTime) {
+    TableSchema schema("t", {{"site", STRING, ColumnCategory::TAG},
+                             {"line", STRING, ColumnCategory::TAG},
+                             {"unit", STRING, ColumnCategory::TAG},
+                             {"v", INT64, ColumnCategory::FIELD}});
+    TsFileTableWriter writer(&write_file_, &schema);
+
+    Tablet first({"site", "line", "v"}, {STRING, STRING, INT64}, 1);
+    ASSERT_EQ(E_OK, first.add_timestamp(0, 10));
+    ASSERT_EQ(E_OK, first.add_value(0, "site", "A"));
+    ASSERT_EQ(E_OK, first.add_value(0, "v", int64_t(101)));
+    ASSERT_EQ(E_OK, writer.write_table(first));
+
+    Tablet next({"site", "unit", "v"}, {STRING, STRING, INT64}, 1);
+    ASSERT_EQ(E_OK, next.add_timestamp(0, 9));
+    ASSERT_EQ(E_OK, next.add_value(0, "site", "A"));
+    ASSERT_EQ(E_OK, next.add_value(0, "v", int64_t(102)));
+    EXPECT_EQ(E_OUT_OF_ORDER, writer.write_table(next));
+    EXPECT_EQ(E_OK, writer.close());
+}
+
 TEST_F(TsFileWriterTableTest, EmptyTagWrite) {
     std::vector<MeasurementSchema*> measurement_schemas;
     std::vector<ColumnCategory> column_categories;

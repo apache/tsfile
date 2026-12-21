@@ -1031,7 +1031,7 @@ TEST_F(RestorableTsFileIOWriterTest,
             continue;
         }
         const std::string device_name = device_id->get_device_name();
-        if (device_name.find("null.null.null") == std::string::npos) {
+        if (device_name != table_name) {
             continue;
         }
         bool checked_f4 = false;

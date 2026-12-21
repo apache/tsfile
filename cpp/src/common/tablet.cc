@@ -697,6 +697,9 @@ std::shared_ptr<IDeviceID> Tablet::get_device_id(int i) const {
                 break;
         }
     }
+    while (id_array.size() > 1 && id_array.back() == nullptr) {
+        id_array.pop_back();
+    }
     auto res = std::make_shared<StringArrayDeviceID>(id_array);
     for (auto& id : id_array) {
         if (id != nullptr) {
