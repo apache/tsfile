@@ -403,6 +403,66 @@ TEST(TimeOperatorTest, BatchHandlesVectorWidthAndTail) {
               (std::vector<bool>{false, true, true, false, false}));
 }
 
+struct CloneCase {
+    const char* name;
+    std::shared_ptr<Filter> filter;
+};
+
+class TimeFilterCloneTest : public ::testing::TestWithParam<CloneCase> {};
+
+TEST_P(TimeFilterCloneTest, PreservesRangesAndPredicates) {
+    Filter& original = *GetParam().filter;
+    auto copy = original.clone();
+    ASSERT_NE(copy, nullptr);
+    ASSERT_NE(copy.get(), &original);
+    EXPECT_EQ(collect_time_ranges(original), collect_time_ranges(*copy));
+    EXPECT_EQ(original.is_contiguous_time_filter(),
+              copy->is_contiguous_time_filter());
+    EXPECT_EQ(original.is_unbounded_time_filter(),
+              copy->is_unbounded_time_filter());
+    const std::vector<int64_t> times = {
+        std::numeric_limits<int64_t>::min(), 1, 2, 3, 4, 5, 6,
+        std::numeric_limits<int64_t>::max()};
+    EXPECT_EQ(run_batch(original, times), run_batch(*copy, times));
+    for (int64_t t : times) {
+        SCOPED_TRACE(t);
+        EXPECT_EQ(original.satisfy(t, 0), copy->satisfy(t, 0));
+        EXPECT_EQ(original.satisfy(t, common::String("v")),
+                  copy->satisfy(t, common::String("v")));
+        for (int64_t end : times) {
+            if (end < t) continue;
+            SCOPED_TRACE(end);
+            EXPECT_EQ(satisfy_stat(original, t, end),
+                      satisfy_stat(*copy, t, end));
+            EXPECT_EQ(original.satisfy_start_end_time(t, end),
+                      copy->satisfy_start_end_time(t, end));
+            EXPECT_EQ(original.contain_start_end_time(t, end),
+                      copy->contain_start_end_time(t, end));
+        }
+    }
+}
+
+const CloneCase kCloneCases[] = {
+    {"In", std::make_shared<TimeIn>(std::vector<int64_t>{5, 2, 5}, false)},
+    {"NotIn", std::make_shared<TimeIn>(std::vector<int64_t>{5, 2, 5}, true)},
+    {"Eq", std::make_shared<TimeEq>(3)},
+    {"NotEq", std::make_shared<TimeNotEq>(3)},
+    {"Lt", std::make_shared<TimeLt>(3)},
+    {"LtEq", std::make_shared<TimeLtEq>(3)},
+    {"Gt", std::make_shared<TimeGt>(3)},
+    {"GtEq", std::make_shared<TimeGtEq>(3)},
+    {"Between", std::make_shared<TimeBetween>(2, 5, false)},
+    {"NotBetween", std::make_shared<TimeBetween>(2, 5, true)},
+    {"InvertedBetween", std::make_shared<TimeBetween>(5, 2, false)},
+    {"InvertedNotBetween", std::make_shared<TimeBetween>(5, 2, true)},
+};
+
+INSTANTIATE_TEST_SUITE_P(Operators, TimeFilterCloneTest,
+                         ::testing::ValuesIn(kCloneCases),
+                         [](const ::testing::TestParamInfo<CloneCase>& info) {
+                             return info.param.name;
+                         });
+
 TEST(TimeOperatorTest, AndOrPointAndPagePredicates) {
     TimeBetween left(1, 4, false);
     TimeBetween right(3, 6, false);

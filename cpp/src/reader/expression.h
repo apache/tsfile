@@ -167,6 +167,8 @@ struct Expression {
 class QueryExpression {
    public:
     QueryExpression() : has_filter_(false), expression_(nullptr) {}
+    QueryExpression(const QueryExpression&) = delete;
+    QueryExpression& operator=(const QueryExpression&) = delete;
     ~QueryExpression() { destory(); }
 
     static QueryExpression* create(const std::vector<Path>& selected_series,
@@ -195,18 +197,17 @@ class QueryExpression {
             has_filter_ = true;
         }
     }
-    // Consumes the input tree, including on failure. When optimizing this
-    // query's root, the query retains the result. Otherwise the caller owns it.
+    // Takes ownership of the input tree even on failure (nullptr result).
+    // For expression_, the query owns the optimized tree and clears the root
+    // on failure. For a separate tree, the caller owns the returned root.
     Expression* optimize(Expression* expression,
-                         std::vector<Path>& series_paths);
+                         const std::vector<Path>& series_paths);
     void destory();
 
     bool has_filter_;
     std::vector<Path> selected_series_;
     std::vector<common::TSDataType> data_types_;
     Expression* expression_;
-    std::vector<Expression*> my_exprs_;
-    std::vector<Filter*> my_filters_;
 };
 
 }  // namespace storage

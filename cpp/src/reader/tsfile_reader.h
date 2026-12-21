@@ -76,11 +76,13 @@ class TsFileReader {
     int close();
     unsigned char get_file_version() const;
     /**
-     * @brief query the tsfile by the query expression,Users can construct
-     * their own query expressions to query tsfile
+     * @brief Query tree-model series using a query expression.
      *
-     * @param [in] qe the query expression
-     * @param [out] ret_qds the result set
+     * @param [in] qe Heap-allocated query expression. This call takes ownership
+     * of it and its tree even on failure, including when the reader is closed.
+     * Do not reuse or delete it after calling query().
+     * @param [out] ret_qds Release the result with destroy_query_data_set().
+     * On failure this is set to nullptr.
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int query(storage::QueryExpression* qe, ResultSet*& ret_qds);

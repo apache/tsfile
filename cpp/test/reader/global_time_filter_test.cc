@@ -98,17 +98,22 @@ class GlobalTimeFilterTest : public ::testing::Test {
         libtsfile_destroy();
     }
 
-    // s1: [1, 8] -> 10 * t; s2: {2, 4, 6} -> 100 * t.
+    // s1: [1, 8] -> 10 * t; s2: {2, 4, 6} -> 100 * t; s3: {3}.
     void write_file() {
         TsFileWriter writer;
         ASSERT_EQ(writer.open(file_), E_OK);
         MeasurementSchema s1_schema("s1", INT64);
         MeasurementSchema s2_schema("s2", INT64);
+        MeasurementSchema s3_schema("s3", INT64);
         ASSERT_EQ(writer.register_timeseries(device_, s1_schema), E_OK);
         ASSERT_EQ(writer.register_timeseries(device_, s2_schema), E_OK);
+        ASSERT_EQ(writer.register_timeseries(device_, s3_schema), E_OK);
         for (int64_t t = 1; t <= 8; ++t) {
             TsRecord record(t, device_);
             record.add_point("s1", static_cast<int64_t>(10 * t));
+            if (t == 3) {
+                record.add_point("s3", static_cast<int64_t>(3000));
+            }
             ASSERT_EQ(writer.write_record(record), E_OK);
         }
         for (int64_t t : {2, 4, 6}) {
@@ -189,6 +194,20 @@ TEST_F(GlobalTimeFilterTest, OrKeepsPredicateOnlySeries) {
     reader_.destroy_query_data_set(result);
 }
 
+TEST_F(GlobalTimeFilterTest, OrCombinesMatchedExtraAndPredicateOnlySeries) {
+    auto* predicates =
+        new Expression(OR_EXPR, series_expr(device_, "s2", new TimeEq(6)),
+                       series_expr(device_, "s1", new TimeEq(7)));
+    auto* expression = new Expression(
+        OR_EXPR, global_expr(new TimeBetween(2, 3, false)), predicates);
+    ResultSet* result = query(expression, {"s2", "s3"});
+    ASSERT_NE(result, nullptr);
+    // The global range adds 2 on s2 and 3 on s3. Only the predicate on
+    // unselected s1 can produce 7, where both selected series are null.
+    EXPECT_EQ(collect_timestamps(result), (std::vector<int64_t>{2, 3, 6, 7}));
+    reader_.destroy_query_data_set(result);
+}
+
 TEST_F(GlobalTimeFilterTest, OrDoesNotDistributeIntoOneSideOfAnd) {
     auto* both =
         new Expression(AND_EXPR, series_expr(device_, "s1", new TimeGt(3)),
@@ -213,15 +232,51 @@ TEST_F(GlobalTimeFilterTest, NestedGlobalTimeOnRightOfAnd) {
     reader_.destroy_query_data_set(result);
 }
 
-TEST_F(GlobalTimeFilterTest, CloneFailureReturnsNoResultSet) {
-    auto* expression =
-        new Expression(AND_EXPR, global_expr(new Filter()),
-                       series_expr(device_, "s1", new TimeEq(6)));
-    auto* query_expression =
-        QueryExpression::create({series_path(device_, "s1")}, expression);
-    ResultSet* result = nullptr;
-    EXPECT_EQ(reader_.query(query_expression, result), E_INVALID_ARG);
+TEST_F(GlobalTimeFilterTest, QueryOwnsExpressionOnSuccessAndFailure) {
+    struct CountedFilter : TimeEq {
+        explicit CountedFilter(int& destroyed)
+            : TimeEq(3), destroyed_(destroyed) {}
+        ~CountedFilter() override { ++destroyed_; }
+        int& destroyed_;
+    };
+    int destroyed = 0;
+    const std::vector<Path> paths{series_path(device_, "s1")};
+    auto* live = query(global_expr(new CountedFilter(destroyed)), {"s1"});
+    ASSERT_NE(live, nullptr);
+    EXPECT_EQ(destroyed, 0);
+
+    TsFileReader unopened;
+    ResultSet* result = live;
+    auto* closed_query = QueryExpression::create(
+        paths, global_expr(new CountedFilter(destroyed)));
+    EXPECT_EQ(unopened.query(closed_query, result), E_INVALID_ARG);
     EXPECT_EQ(result, nullptr);
+    EXPECT_EQ(destroyed, 1);
+
+    // The subclass has no clone override, so pushdown must fail.
+    result = live;
+    auto* mixed =
+        new Expression(AND_EXPR, global_expr(new CountedFilter(destroyed)),
+                       series_expr(device_, "s1", new TimeEq(6)));
+    EXPECT_EQ(reader_.query(QueryExpression::create(paths, mixed), result),
+              E_INVALID_ARG);
+    EXPECT_EQ(result, nullptr);
+    EXPECT_EQ(destroyed, 2);
+
+    result = live;
+    auto* missing = QueryExpression::create(
+        {series_path(device_, "missing")},
+        series_expr(device_, "s1", new CountedFilter(destroyed)));
+    EXPECT_NE(reader_.query(missing, result), E_OK);
+    EXPECT_EQ(result, nullptr);
+    EXPECT_EQ(destroyed, 3);
+
+    result = live;
+    EXPECT_EQ(reader_.query(nullptr, result), E_INVALID_ARG);
+    EXPECT_EQ(result, nullptr);
+    EXPECT_EQ(collect_timestamps(live), (std::vector<int64_t>{3}));
+    reader_.destroy_query_data_set(live);
+    EXPECT_EQ(destroyed, 4);
 }
 
 TEST_F(GlobalTimeFilterTest, AndGlobalTimeWithSeriesFilter) {

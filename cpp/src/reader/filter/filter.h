@@ -20,6 +20,7 @@
 #define READER_FILTER_BASIC_FILTER_H
 
 #include <memory>
+#include <typeinfo>
 #include <vector>
 
 #include "common/allocator/my_string.h"
@@ -87,11 +88,21 @@ class Filter {
         return pass;
     }
 
-    // Each series must own its own copy after global time filter pushdown.
-    // Return nullptr if this predicate cannot be copied independently.
-    virtual Filter* clone() const { return nullptr; }
+    // Global time pushdown needs an independent copy for each series.
+    // Custom predicates must override clone() to participate. A null result
+    // makes pushdown fail with E_INVALID_ARG.
+    virtual std::unique_ptr<Filter> clone() const { return nullptr; }
 
    protected:
+    template <typename T>
+    static std::unique_ptr<Filter> clone_leaf(const T& leaf) {
+        // An inherited clone must never discard a subclass's predicate.
+        if (typeid(leaf) != typeid(T)) {
+            return nullptr;
+        }
+        return std::unique_ptr<Filter>(new T(leaf));
+    }
+
     struct TimeRangesDeleter {
         void operator()(std::vector<TimeRange*>* ranges) const {
             for (auto* range : *ranges) {

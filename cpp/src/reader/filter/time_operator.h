@@ -60,9 +60,7 @@ class TimeBetween : public Filter {
 
     bool is_contiguous_time_filter() const override { return !not_; }
 
-    Filter* clone() const override {
-        return new TimeBetween(value1_, value2_, not_);
-    }
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value1_;
@@ -91,7 +89,7 @@ class TimeIn : public Filter {
 
     FilterType get_filter_type() { return type_; }
 
-    Filter* clone() const override { return new TimeIn(values_, not_); }
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     std::vector<int64_t> values_;
@@ -121,7 +119,7 @@ class TimeEq : public Filter {
 
     FilterType get_filter_type() { return type_; }
 
-    Filter* clone() const override { return new TimeEq(value_); }
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -150,7 +148,7 @@ class TimeNotEq : public Filter {
 
     FilterType get_filter_type() { return type_; }
 
-    Filter* clone() const override { return new TimeNotEq(value_); }
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -179,7 +177,7 @@ class TimeGt : public Filter {
 
     FilterType get_filter_type() { return type_; }
 
-    Filter* clone() const override { return new TimeGt(value_); }
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -209,7 +207,7 @@ class TimeGtEq : public Filter {
     void reset_value(int64_t val) { value_ = val; }
     FilterType get_filter_type() { return type_; }
 
-    Filter* clone() const override { return new TimeGtEq(value_); }
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -238,7 +236,7 @@ class TimeLt : public Filter {
 
     FilterType get_filter_type() { return type_; }
 
-    Filter* clone() const override { return new TimeLt(value_); }
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -267,7 +265,7 @@ class TimeLtEq : public Filter {
 
     FilterType get_filter_type() { return type_; }
 
-    Filter* clone() const override { return new TimeLtEq(value_); }
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;

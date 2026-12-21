@@ -21,8 +21,10 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <vector>
 
+#include "reader/filter/and_filter.h"
 #include "reader/filter/time_operator.h"
 
 namespace storage {
@@ -35,6 +37,16 @@ class StatelessFilter : public Filter {
    public:
     bool satisfy(Statistic*) override { return true; }
     bool satisfy(int64_t, int64_t) override { return true; }
+};
+
+class CountedTimeEq : public TimeEq {
+   public:
+    CountedTimeEq(int64_t value, int& destroyed)
+        : TimeEq(value), destroyed_(destroyed) {}
+    ~CountedTimeEq() override { ++destroyed_; }
+
+   private:
+    int& destroyed_;
 };
 
 }  // namespace
@@ -87,35 +99,75 @@ TEST(QueryExpressionTest, EmptySelectedSeriesReturnsNull) {
     EXPECT_EQ(query_expression.optimize(expression, selected_series), nullptr);
 }
 
-TEST(QueryExpressionTest, NestedGlobalFiltersOwnTheirOperandsUntilDestruction) {
-    class CountedTimeEq : public TimeEq {
+TEST(QueryExpressionTest, PartialOrCloneFailureReleasesExternalTreeAndCopy) {
+    class FailSecondClone : public TimeEq {
        public:
-        CountedTimeEq(int64_t value, int& destroyed)
-            : TimeEq(value), destroyed_(destroyed) {}
-        ~CountedTimeEq() override { ++destroyed_; }
+        FailSecondClone(int& calls, int& destroyed)
+            : TimeEq(2), calls_(calls), destroyed_(destroyed) {}
+        ~FailSecondClone() override { ++destroyed_; }
+        std::unique_ptr<Filter> clone() const override {
+            if (++calls_ == 2) return nullptr;
+            return std::unique_ptr<Filter>(new CountedTimeEq(2, destroyed_));
+        }
 
        private:
+        int& calls_;
         int& destroyed_;
     };
+    int calls = 0;
+    int destroyed = 0;
+    QueryExpression query;
+    const std::vector<Path> paths{Path("root.sg.d1.s1"), Path("root.sg.d1.s2")};
+    auto* global =
+        new Expression(GLOBALTIME_EXPR, new FailSecondClone(calls, destroyed));
+    auto* first = new Expression(SERIES_EXPR, paths.front(),
+                                 new CountedTimeEq(1, destroyed));
+    auto* tree = new Expression(OR_EXPR, global, first);
+    EXPECT_EQ(query.optimize(tree, paths), nullptr);
+    EXPECT_EQ(calls, 2);
+    // The first leaf already owned the first copy when the second failed.
+    EXPECT_EQ(destroyed, 3);
+}
+
+TEST(QueryExpressionTest, RejectsInvalidSeriesBranchBeforePushdown) {
+    QueryExpression query;
+    const std::vector<Path> paths{Path("root.sg.d1.s1")};
+    for (auto op : {AND_EXPR, OR_EXPR}) {
+        auto* series = new Expression(SERIES_EXPR, paths.front(), nullptr);
+        auto* invalid = new Expression(OR_EXPR, series, new Expression(NOT));
+        auto* global = new Expression(GLOBALTIME_EXPR, new TimeEq(1));
+        EXPECT_EQ(query.optimize(new Expression(op, global, invalid), paths),
+                  nullptr);
+    }
+}
+
+TEST(QueryExpressionTest, FoldedFilterCopyOutlivesNestedExpression) {
     int destroyed = 0;
     auto point = [&destroyed](int64_t value) {
         return new Expression(GLOBALTIME_EXPR,
                               new CountedTimeEq(value, destroyed));
     };
     {
-        QueryExpression query;
-        query.set_expression(new Expression(
-            AND_EXPR, new Expression(OR_EXPR, point(1), point(2)),
-            new Expression(OR_EXPR, point(2), point(3))));
-        Expression* optimized =
-            query.optimize(query.expression_, query.selected_series_);
-        ASSERT_NE(optimized, nullptr);
-        query.set_expression(optimized);
-        ASSERT_EQ(optimized->type_, GLOBALTIME_EXPR);
-        EXPECT_FALSE(optimized->filter_->satisfy(1, 0));
-        EXPECT_TRUE(optimized->filter_->satisfy(2, 0));
-        EXPECT_FALSE(optimized->filter_->satisfy(3, 0));
-        EXPECT_EQ(destroyed, 0);
+        AndFilter copy;
+        {
+            QueryExpression query;
+            query.set_expression(new Expression(
+                AND_EXPR, new Expression(OR_EXPR, point(1), point(2)),
+                new Expression(OR_EXPR, point(2), point(3))));
+            Expression* optimized =
+                query.optimize(query.expression_, query.selected_series_);
+            ASSERT_NE(optimized, nullptr);
+            ASSERT_EQ(optimized->type_, GLOBALTIME_EXPR);
+            EXPECT_EQ(optimized->left_, nullptr);
+            EXPECT_EQ(optimized->right_, nullptr);
+            auto* folded = dynamic_cast<AndFilter*>(optimized->filter_);
+            ASSERT_NE(folded, nullptr);
+            copy = *folded;
+        }
+        ASSERT_EQ(destroyed, 0);
+        EXPECT_FALSE(copy.satisfy(1, 0));
+        EXPECT_TRUE(copy.satisfy(2, 0));
+        EXPECT_FALSE(copy.satisfy(3, 0));
     }
     EXPECT_EQ(destroyed, 4);
 }

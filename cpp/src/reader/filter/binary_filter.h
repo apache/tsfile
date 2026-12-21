@@ -39,21 +39,23 @@ class BinaryFilter : public Filter {
 
     void set_left(Filter* left) { left_ = borrow(left); }
     void set_right(Filter* right) { right_ = borrow(right); }
-    Filter get_left() { return *left_; }
-    Filter get_right() { return *right_; }
 
    protected:
     template <typename LogicalFilter>
-    Filter* clone_as() const {
-        if (!left_ || !right_) {
+    std::unique_ptr<Filter> clone_as() const {
+        if (typeid(*this) != typeid(LogicalFilter) || !left_ || !right_) {
             return nullptr;
         }
-        std::unique_ptr<Filter> left(left_->clone());
-        std::unique_ptr<Filter> right(right_->clone());
-        if (!left || !right) {
+        auto left = left_->clone();
+        if (!left) {
             return nullptr;
         }
-        return new LogicalFilter(std::move(left), std::move(right));
+        auto right = right_->clone();
+        if (!right) {
+            return nullptr;
+        }
+        return std::unique_ptr<Filter>(
+            new LogicalFilter(std::move(left), std::move(right)));
     }
 
     std::shared_ptr<Filter> left_;

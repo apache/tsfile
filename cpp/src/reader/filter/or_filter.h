@@ -30,7 +30,9 @@ class OrFilter : public BinaryFilter {
    public:
     using BinaryFilter::BinaryFilter;
 
-    Filter* clone() const override { return clone_as<OrFilter>(); }
+    std::unique_ptr<Filter> clone() const override {
+        return clone_as<OrFilter>();
+    }
 
     bool satisfy(Statistic* statistic) override {
         return left_->satisfy(statistic) || right_->satisfy(statistic);

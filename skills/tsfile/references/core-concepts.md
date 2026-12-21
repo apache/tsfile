@@ -89,8 +89,12 @@ For C++ `TsFileReader::query(QueryExpression*, ResultSet*&)` with a series
 predicate, selecting a missing measurement makes the query fail. A missing
 measurement used only in the predicate contributes no matching timestamps.
 Global time predicates combined with `AND` or `OR` select rows by timestamp
-for both numeric and string measurements. Keep the result set open while
-reading rows and release it with `reader.destroy_query_data_set(result)`.
+for both numeric and string measurements. Pass a heap-allocated query from
+`QueryExpression::create` once. The reader takes ownership even on failure.
+If a global time predicate must be copied to a series, its `clone()` must
+return an independent copy. Otherwise the query returns `E_INVALID_ARG` and
+sets the result to `nullptr`. Keep a successful result open while reading
+rows and release it with `reader.destroy_query_data_set(result)`.
 
 C++ time filters enumerate closed intervals in ascending order with
 `get_time_ranges()`. `IN` returns one point per distinct timestamp. `NOT IN`

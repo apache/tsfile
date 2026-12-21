@@ -155,10 +155,12 @@ std::unique_ptr<T> take(T*& pointer) {
 
 bool push_time_and(Expression& node, const Filter& time_filter) {
     if (node.type_ != SERIES_EXPR) {
+        ASSERT((node.type_ == AND_EXPR || node.type_ == OR_EXPR) &&
+               node.left_ && node.right_);
         return push_time_and(*node.left_, time_filter) &&
                push_time_and(*node.right_, time_filter);
     }
-    std::unique_ptr<Filter> copy(time_filter.clone());
+    auto copy = time_filter.clone();
     if (!copy) {
         return false;
     }
@@ -179,6 +181,7 @@ Expression* find_disjunct(Expression& node, const Path& path) {
     if (node.type_ != OR_EXPR) {
         return nullptr;
     }
+    ASSERT(node.left_ && node.right_);
     Expression* left = find_disjunct(*node.left_, path);
     return left ? left : find_disjunct(*node.right_, path);
 }
@@ -195,7 +198,7 @@ Expression::Ptr push_time_or(Expression::Ptr series, const Filter& time_filter,
             // An unfiltered leaf already matches every timestamp on this path.
             continue;
         }
-        std::unique_ptr<Filter> copy(time_filter.clone());
+        auto copy = time_filter.clone();
         if (!copy) {
             return nullptr;
         }
@@ -224,48 +227,50 @@ Expression::Ptr optimize_tree(Expression::Ptr node,
         return nullptr;
     }
 
-    node->left_ = optimize_tree(take(node->left_), paths).release();
-    node->right_ = optimize_tree(take(node->right_), paths).release();
-    auto* left = node->left_;
-    auto* right = node->right_;
+    auto left = optimize_tree(take(node->left_), paths);
+    auto right = optimize_tree(take(node->right_), paths);
     if (!left || !right) {
         return nullptr;
     }
     const bool left_global = left->type_ == GLOBALTIME_EXPR;
     const bool right_global = right->type_ == GLOBALTIME_EXPR;
     if (!left_global && !right_global) {
+        node->left_ = left.release();
+        node->right_ = right.release();
         return node;
     }
     if ((left_global && !left->filter_) || (right_global && !right->filter_)) {
         return nullptr;
     }
     if (left_global && right_global) {
-        // The original children still own both operands, including any
-        // nested global predicates borrowed by this combined filter.
         if (node->type_ == AND_EXPR) {
-            node->filter_ = new AndFilter(left->filter_, right->filter_);
+            node->filter_ =
+                new AndFilter(take(left->filter_), take(right->filter_));
         } else {
-            node->filter_ = new OrFilter(left->filter_, right->filter_);
+            node->filter_ =
+                new OrFilter(take(left->filter_), take(right->filter_));
         }
         node->type_ = GLOBALTIME_EXPR;
         return node;
     }
 
-    const Filter& time_filter = *(left_global ? left : right)->filter_;
-    auto series = take(left_global ? node->right_ : node->left_);
-    if (node->type_ == OR_EXPR) {
-        return push_time_or(std::move(series), time_filter, paths);
+    if (right_global) {
+        std::swap(left, right);
     }
-    if (!push_time_and(*series, time_filter)) {
+    const Filter& time_filter = *left->filter_;
+    if (node->type_ == OR_EXPR) {
+        return push_time_or(std::move(right), time_filter, paths);
+    }
+    if (!push_time_and(*right, time_filter)) {
         return nullptr;
     }
-    return series;
+    return right;
 }
 
 }  // namespace
 
 Expression* QueryExpression::optimize(Expression* expression,
-                                      std::vector<Path>& series_paths) {
+                                      const std::vector<Path>& series_paths) {
     if (expression == expression_) {
         expression_ = optimize_tree(take(expression_), series_paths).release();
         has_filter_ = expression_ != nullptr;
@@ -275,20 +280,9 @@ Expression* QueryExpression::optimize(Expression* expression,
 }
 
 void QueryExpression::destory() {
-    for (size_t i = 0; i < my_exprs_.size(); i++) {
-        delete my_exprs_[i];
-        my_exprs_[i] = nullptr;
-    }
-    my_exprs_.clear();
-    for (size_t i = 0; i < my_filters_.size(); i++) {
-        delete my_filters_[i];
-        my_filters_[i] = nullptr;
-    }
-    if (expression_ != nullptr) {
-        delete expression_;
-        expression_ = nullptr;
-    }
-    my_filters_.clear();
+    delete expression_;
+    expression_ = nullptr;
+    has_filter_ = false;
 }
 
 }  // namespace storage
