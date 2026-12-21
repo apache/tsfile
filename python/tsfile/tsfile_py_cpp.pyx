@@ -1027,7 +1027,7 @@ cpdef void set_tsfile_config(dict new_config):
         set_thread_count(new_config["thread_count_"])
     if "tsblock_mem_inc_step_size_" in new_config:
         _check_uint32(new_config["tsblock_mem_inc_step_size_"])
-        g_config_value_.tsblock_max_memory_ = new_config["tsblock_mem_inc_step_size_"]
+        g_config_value_.tsblock_mem_inc_step_size_ = new_config["tsblock_mem_inc_step_size_"]
     if "tsblock_max_memory_" in new_config:
         _check_uint32(new_config["tsblock_max_memory_"])
         g_config_value_.tsblock_max_memory_ = new_config["tsblock_max_memory_"]

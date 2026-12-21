@@ -644,6 +644,21 @@ def test_lower_case_name():
             os.remove("lower_case_name.tsfile")
 
 
+def test_tsblock_increment_preserves_memory_limit():
+    from tsfile import get_tsfile_config, set_tsfile_config
+
+    step = "tsblock_mem_inc_step_size_"
+    limit = "tsblock_max_memory_"
+    before = get_tsfile_config()
+    try:
+        set_tsfile_config({step: 16384})
+        after = get_tsfile_config()
+        assert after[limit] == before[limit]
+        assert after[step] == 16384
+    finally:
+        set_tsfile_config({step: before[step], limit: before[limit]})
+
+
 def test_tsfile_config():
     from tsfile import get_tsfile_config, set_tsfile_config
 
