@@ -610,6 +610,10 @@ std::vector<uint32_t> Tablet::find_all_device_boundaries() const {
     const uint32_t max_boundaries = row_count - 1;
     for (auto it = id_column_indexes_.rbegin(); it != id_column_indexes_.rend();
          ++it) {
+        if (*it == -1) {
+            // A TAG omitted from the tablet is null for every row.
+            continue;
+        }
         const StringColumn& sc = *value_matrix_[*it].string_col;
         const int32_t* off = sc.offsets;
         const char* buf = sc.buffer;
@@ -672,7 +676,9 @@ std::shared_ptr<IDeviceID> Tablet::get_device_id(int i) const {
     id_array.push_back(new std::string(insert_target_name_));
     for (auto id_column_idx : id_column_indexes_) {
         common::TSDataType data_type = INVALID_DATATYPE;
-        void* value_ptr = get_value(i, id_column_idx, data_type);
+        void* value_ptr = id_column_idx == -1
+                              ? nullptr
+                              : get_value(i, id_column_idx, data_type);
         if (value_ptr == nullptr) {
             id_array.push_back(nullptr);
             continue;

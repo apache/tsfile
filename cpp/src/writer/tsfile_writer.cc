@@ -520,30 +520,44 @@ struct MeasurementNamesFromTablet {
 };
 
 int TsFileWriter::do_check_and_prepare_tablet(Tablet& tablet) {
-    if (tablet.column_categories_.empty()) {
-        auto& schema_map = io_writer_->get_schema()->table_schema_map_;
-        auto table_schema_it = schema_map.find(tablet.get_table_name());
-        auto table_schema = table_schema_it->second;
-        uint32_t column_cnt = tablet.get_column_count();
-        for (uint32_t i = 0; i < column_cnt; i++) {
-            auto& col_name = tablet.get_column_name(i);
-            int col_index = table_schema->find_column_index(col_name);
-            if (col_index == -1) {
-                return E_COLUMN_NOT_EXIST;
-            }
-            if (table_schema->get_data_types()[col_index] !=
-                tablet.schema_vec_->at(i).data_type_) {
-                return E_TYPE_NOT_MATCH;
-            }
-            const common::ColumnCategory column_category =
-                table_schema->get_column_categories()[col_index];
-            tablet.column_categories_.emplace_back(column_category);
-            if (column_category == ColumnCategory::TAG) {
-                tablet.id_column_indexes_.push_back(i);
-            }
+    const auto& schema_map = io_writer_->get_schema()->table_schema_map_;
+    const auto it = schema_map.find(tablet.get_table_name());
+    if (it == schema_map.end()) {
+        return E_TABLE_NOT_EXIST;
+    }
+    const auto& schema = it->second;
+    const auto types = schema->get_data_types();
+    const auto categories = schema->get_column_categories();
+    std::vector<int> tablet_indexes(categories.size(), -1);
+    std::vector<ColumnCategory> tablet_categories;
+    tablet_categories.reserve(tablet.get_column_count());
+    for (uint32_t i = 0; i < tablet.get_column_count(); ++i) {
+        const int index = schema->find_column_index(tablet.get_column_name(i));
+        if (index == -1) {
+            return E_COLUMN_NOT_EXIST;
+        }
+        if (types[index] != tablet.schema_vec_->at(i).data_type_) {
+            return E_TYPE_NOT_MATCH;
+        }
+        tablet_categories.push_back(categories[index]);
+        tablet_indexes[index] = i;
+    }
+
+    // Fields use tablet order, but device ID segments follow schema TAG order
+    // even when the caller supplied categories or reused a tablet.
+    tablet.column_categories_ = std::move(tablet_categories);
+    auto& tag_indexes = tablet.id_column_indexes_;
+    tag_indexes.clear();
+    for (size_t i = 0; i < categories.size(); ++i) {
+        if (categories[i] == ColumnCategory::TAG) {
+            tag_indexes.push_back(tablet_indexes[i]);
         }
     }
-    return common::E_OK;
+    // Keep gaps for omitted TAGs only when another TAG follows them.
+    while (!tag_indexes.empty() && tag_indexes.back() == -1) {
+        tag_indexes.pop_back();
+    }
+    return E_OK;
 }
 
 std::shared_ptr<TableSchema> TsFileWriter::get_table_schema(
@@ -1327,12 +1341,6 @@ int TsFileWriter::write_table(Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = E_OK;
-    if (io_writer_->get_schema()->table_schema_map_.find(
-            tablet.insert_target_name_) ==
-        io_writer_->get_schema()->table_schema_map_.end()) {
-        ret = E_TABLE_NOT_EXIST;
-        return ret;
-    }
     if (RET_FAIL(do_check_and_prepare_tablet(tablet))) {
         return ret;
     }

@@ -651,6 +651,92 @@ TEST_F(TsFileWriterTableTest, WriterWithMemoryThreshold) {
     delete table_schema;
 }
 
+TEST_F(TsFileWriterTableTest, ReorderedTagsPreserveDeviceAndValues) {
+    std::unique_ptr<TableSchema> schema(gen_table_schema(0, 2, 1));
+    TsFileTableWriter writer(&write_file_, schema.get());
+    const std::vector<std::string> names = {"id1", "s0", "id0"};
+    const std::vector<TSDataType> types = {STRING, INT64, STRING};
+    Tablet reordered(names, types, 1);
+    Tablet categorized(
+        schema->get_table_name(), names, types,
+        {ColumnCategory::TAG, ColumnCategory::FIELD, ColumnCategory::TAG}, 1);
+    Tablet ordered(schema->get_measurement_names(), schema->get_data_types(),
+                   1);
+    int64_t time = 1;
+    for (Tablet* tablet : {&reordered, &categorized, &ordered}) {
+        ASSERT_EQ(tablet->add_timestamp(0, time), E_OK);
+        ASSERT_EQ(tablet->add_value(0, "id0", "north"), E_OK);
+        ASSERT_EQ(tablet->add_value(0, "id1", "pump"), E_OK);
+        ASSERT_EQ(tablet->add_value(0, "s0", 100 + time), E_OK);
+        ASSERT_EQ(writer.write_table(*tablet), E_OK);
+        ++time;
+    }
+    ASSERT_EQ(writer.close(), E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    std::vector<std::shared_ptr<IDeviceID>> devices;
+    ASSERT_EQ(reader.get_all_devices(schema->get_table_name(), devices), E_OK);
+    EXPECT_EQ(devices.size(), 1u);
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(schema->get_table_name(), {"id0", "id1", "s0"}, 0,
+                           INT64_MAX, result),
+              E_OK);
+    bool has_next = false;
+    for (int64_t expected_time = 1; expected_time <= 3; ++expected_time) {
+        ASSERT_EQ(result->next(has_next), E_OK);
+        ASSERT_TRUE(has_next);
+        EXPECT_EQ(result->get_value<int64_t>("time"), expected_time);
+        EXPECT_EQ(result->get_value<common::String*>("id0")->to_std_string(),
+                  "north");
+        EXPECT_EQ(result->get_value<common::String*>("id1")->to_std_string(),
+                  "pump");
+        EXPECT_EQ(result->get_value<int64_t>("s0"), 100 + expected_time);
+    }
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.close(), E_OK);
+}
+
+TEST_F(TsFileWriterTableTest, ReorderedTagsKeepMissingTagPosition) {
+    TableSchema schema("t", {{"site", STRING, ColumnCategory::TAG},
+                             {"v", INT64, ColumnCategory::FIELD},
+                             {"line", STRING, ColumnCategory::TAG},
+                             {"unit", STRING, ColumnCategory::TAG}});
+    TsFileTableWriter writer(&write_file_, &schema);
+    Tablet tablet({"unit", "site", "v"}, {STRING, STRING, INT64}, 2);
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(E_OK, tablet.add_timestamp(i, i + 1));
+        ASSERT_EQ(E_OK, tablet.add_value(i, "site", i == 0 ? "A" : "B"));
+        ASSERT_EQ(E_OK, tablet.add_value(i, "unit", "pump"));
+        ASSERT_EQ(E_OK, tablet.add_value(i, "v", int64_t(10 + i)));
+    }
+    ASSERT_EQ(E_OK, writer.write_table(tablet));
+    ASSERT_EQ(E_OK, writer.close());
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK,
+              reader.query("t", {"site", "line", "unit", "v"}, 0, 10, rows));
+    bool more = false;
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(E_OK, rows->next(more));
+        ASSERT_TRUE(more);
+        EXPECT_EQ(i == 0 ? "A" : "B",
+                  rows->get_value<String*>("site")->to_std_string());
+        EXPECT_TRUE(rows->is_null("line"));
+        ASSERT_FALSE(rows->is_null("unit"));
+        EXPECT_EQ("pump", rows->get_value<String*>("unit")->to_std_string());
+        EXPECT_EQ(10 + i, rows->get_value<int64_t>("v"));
+    }
+    ASSERT_EQ(E_OK, rows->next(more));
+    EXPECT_FALSE(more);
+    reader.destroy_query_data_set(rows);
+    ASSERT_EQ(E_OK, reader.close());
+}
+
 TEST_F(TsFileWriterTableTest, EmptyTagWrite) {
     std::vector<MeasurementSchema*> measurement_schemas;
     std::vector<ColumnCategory> column_categories;
