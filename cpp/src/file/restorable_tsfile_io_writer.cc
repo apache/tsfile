@@ -1053,23 +1053,20 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
     get_schema()->finalize_table_schemas();
     reader.close();
 
-    if (trim_tail) {
-        // This region came from a file that was closed normally, so the scan
-        // had to consume it exactly. Stopping anywhere short of the footer
-        // means a chunk in it could not be read back, and cutting where the
-        // scan gave up would discard data that is still valid — the opposite of
-        // what an append is for. Refuse, and leave the file byte-identical.
-        if (ret != E_OK) {
-            return ret;
-        }
-        if (truncated != metadata_start) {
-            truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
-            return E_TSFILE_CORRUPTED;
-        }
+    if (trim_tail && ret == E_OK && truncated == metadata_start) {
+        // The scan consumed everything up to the footer this class can append
+        // behind. Drop only the metadata tail; the chunks are known-good.
         truncated_size_ = static_cast<int64_t>(file_size) - metadata_start;
         append_on_complete_ = true;
         return adopt_recovered_file(metadata_start, false, recovered_cgm_list);
     }
+    // The file looked complete, but its chunk region was damaged (truncated or
+    // corrupted data). That is the same salvage situation as any other damaged
+    // tail: keep the readable prefix, cut where the scan stopped, and report
+    // has_crashed() so callers know data was lost. The scan ran with
+    // trim_tail=true, so statistics were validated strictly; a chunk it could
+    // not decode never reached recovered_cgm_list.
+    // Fall through to salvage below.
 
     truncated_size_ = truncated;
 
