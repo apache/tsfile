@@ -118,6 +118,27 @@ class RestorableTsFileIOWriterTest : public ::testing::Test {
         CorruptFileTail(file_name_, num_bytes);
     }
 
+    // Flush one page without a footer so recovery has to decode its statistics.
+    void WriteUnfinishedInt64Chunk(bool aligned,
+                                   TSEncoding header_encoding = PLAIN) {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        std::vector<MeasurementSchema*> schemas{
+            new MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)};
+        TsRecord row(1, "d1");
+        ASSERT_EQ(row.add_point("s1", int64_t{11}), E_OK);
+        if (aligned) {
+            ASSERT_EQ(writer.register_aligned_timeseries("d1", schemas), E_OK);
+            ASSERT_EQ(writer.write_record_aligned(row), E_OK);
+        } else {
+            ASSERT_EQ(writer.register_timeseries("d1", schemas), E_OK);
+            ASSERT_EQ(writer.write_record(row), E_OK);
+        }
+        // Override only the header to test invalid codec pairs on read.
+        schemas.front()->encoding_ = header_encoding;
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+
     std::string file_name_;
 
     static std::string generate_random_string(int length) {
@@ -166,6 +187,47 @@ TEST_F(RestorableTsFileIOWriterTest, ScanRetainsLongMeasurementName) {
     auto& chunks = groups.front()->chunk_meta_list_;
     ASSERT_EQ(chunks.size(), 1u);
     EXPECT_EQ(chunks.front()->measurement_name_.to_std_string(), name);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, FailedDecoderInitDoesNotTruncateFile) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(false));
+    const auto data_end = GetCurrentFileSize();
+    const auto saved = g_config_value_.time_encoding_type_;
+    g_config_value_.time_encoding_type_ = ALP;
+    RestorableTsFileIOWriter failed;
+    const int ret = failed.open(file_name_, true);
+    g_config_value_.time_encoding_type_ = saved;
+    EXPECT_EQ(ret, E_INVALID_ARG);
+    EXPECT_EQ(GetCurrentFileSize(), data_end);
+
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    EXPECT_EQ(retry.get_recovered_chunk_group_metas().size(), 1u);
+    EXPECT_EQ(retry.get_truncated_size(), data_end);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, AlignedCodecAllocationFailureAllowsRetry) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(true));
+    const auto data_end = GetCurrentFileSize();
+    for (auto mod : {MOD_COMPRESSOR_OBJ, MOD_DECODER_OBJ}) {
+        SCOPED_TRACE(mod);
+        RestorableTsFileIOWriter failed;
+        TEST_fail_next_mem_alloc(mod);
+        EXPECT_EQ(failed.open(file_name_, true), E_OOM);
+        EXPECT_EQ(GetCurrentFileSize(), data_end);
+    }
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    EXPECT_EQ(retry.get_recovered_chunk_group_metas().size(), 1u);
+    EXPECT_EQ(retry.get_truncated_size(), data_end);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, InvalidValueEncodingDoesNotTruncateFile) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(false, DICTIONARY));
+    const auto data_end = GetCurrentFileSize();
+    RestorableTsFileIOWriter failed;
+    EXPECT_EQ(failed.open(file_name_, true), E_INVALID_ARG);
+    EXPECT_EQ(GetCurrentFileSize(), data_end);
 }
 
 TEST_F(RestorableTsFileIOWriterTest, OpenEmptyFile) {

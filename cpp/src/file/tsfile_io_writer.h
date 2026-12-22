@@ -256,6 +256,9 @@ class TsFileIOWriter {
     int64_t file_base_offset_ = 0;
 
     friend class RestorableTsFileIOWriter;  // uses push_chunk_group_meta
+#ifdef ENABLE_TEST
+    friend class ChunkMetaAllocationTest;
+#endif
 };
 
 }  // end namespace storage

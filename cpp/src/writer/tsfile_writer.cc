@@ -625,6 +625,16 @@ int TsFileWriter::ensure_aligned_value_chunk_writer(
     return E_OK;
 }
 
+static int ensure_time_chunk_writer(MeasurementSchemaGroup* group) {
+    if (group->time_chunk_writer_ != nullptr) return E_OK;
+    std::unique_ptr<TimeChunkWriter> writer(new (std::nothrow) TimeChunkWriter);
+    if (!writer) return E_OOM;
+    int ret = writer->init("", g_config_value_.time_encoding_type_,
+                           g_config_value_.time_compress_type_);
+    if (ret == E_OK) group->time_chunk_writer_ = writer.release();
+    return ret;
+}
+
 template <typename MeasurementNamesGetter>
 int TsFileWriter::do_check_schema_aligned(
     const std::shared_ptr<IDeviceID>& device_id,
@@ -639,11 +649,8 @@ int TsFileWriter::do_check_schema_aligned(
         IS_NULL(device_schema = dev_it->second)) {
         return E_DEVICE_NOT_EXIST;
     }
-    if (IS_NULL(device_schema->time_chunk_writer_)) {
-        device_schema->time_chunk_writer_ = new TimeChunkWriter();
-        device_schema->time_chunk_writer_->init(
-            "", g_config_value_.time_encoding_type_,
-            g_config_value_.time_compress_type_);
+    if (RET_FAIL(ensure_time_chunk_writer(device_schema))) {
+        return ret;
     }
     time_chunk_writer = device_schema->time_chunk_writer_;
     MeasurementSchemaMap& msm = device_schema->measurement_schema_map_;
@@ -688,10 +695,6 @@ int TsFileWriter::do_check_schema_table(
         IS_NULL(device_schema = dev_it->second)) {
         device_schema = new MeasurementSchemaGroup;
         device_schema->is_aligned_ = true;
-        device_schema->time_chunk_writer_ = new TimeChunkWriter();
-        device_schema->time_chunk_writer_->init(
-            "", g_config_value_.time_encoding_type_,
-            g_config_value_.time_compress_type_);
 
         for (uint32_t i = 0; i < table_schema->get_measurement_schemas().size();
              ++i) {
@@ -717,11 +720,8 @@ int TsFileWriter::do_check_schema_table(
 
     // After recovery, device_schema may exist but time_chunk_writer_ not yet
     // created
-    if (IS_NULL(device_schema->time_chunk_writer_)) {
-        device_schema->time_chunk_writer_ = new TimeChunkWriter();
-        device_schema->time_chunk_writer_->init(
-            "", g_config_value_.time_encoding_type_,
-            g_config_value_.time_compress_type_);
+    if (RET_FAIL(ensure_time_chunk_writer(device_schema))) {
+        return ret;
     }
 
     uint32_t column_cnt = tablet.get_column_count();
@@ -945,6 +945,9 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
     // not silently advance the value writers — that would leave the time
     // chunk one row behind every value chunk for the rest of the file.
     if (RET_FAIL(time_chunk_writer->write(record.timestamp_))) {
+        // A rejected timestamp is retryable. A failed seal can invalidate
+        // earlier rows that the value columns still contain.
+        if (time_chunk_writer->seal_status_ != E_OK) unrecoverable_ = true;
         return ret;
     }
     for (uint32_t c = 0; c < value_chunk_writers.size(); c++) {
@@ -1186,6 +1189,7 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
     if (RET_FAIL(time_write_column_batch(time_chunk_writer, tablet, 0,
                                          total_rows))) {
         restore_seal();
+        if (time_chunk_writer->seal_status_ != E_OK) unrecoverable_ = true;
         return ret;
     }
     ASSERT(value_chunk_writers.size() == tablet.get_column_count());
@@ -2013,10 +2017,10 @@ int TsFileWriter::flush() {
         bool is_aligned = device_iter->second->is_aligned_;
 
         if (RET_FAIL(io_writer_->start_flush_chunk_group(device_iter->first,
-                                                         is_aligned))) {
-        } else if (RET_FAIL(
-                       flush_chunk_group(device_iter->second, is_aligned))) {
-        } else if (RET_FAIL(io_writer_->end_flush_chunk_group(is_aligned))) {
+                                                         is_aligned)) ||
+            RET_FAIL(flush_chunk_group(device_iter->second, is_aligned)) ||
+            RET_FAIL(io_writer_->end_flush_chunk_group(is_aligned))) {
+            return ret;
         }
     }
 
@@ -2055,6 +2059,8 @@ bool TsFileWriter::check_chunk_group_empty(MeasurementSchemaGroup* chunk_group,
 #define FLUSH_CHUNK(writer, io_writer, name, data_type, encoding, compression, \
                     num_pages)                                                 \
     if (RET_FAIL(writer->end_encode_chunk())) {                                \
+        if (is_aligned) unrecoverable_ = true;                                 \
+        return ret;                                                            \
     } else if (RET_FAIL(io_writer->start_flush_chunk(                          \
                    writer->get_chunk_data(), name, data_type, encoding,        \
                    compression, num_pages))) {                                 \

@@ -220,21 +220,23 @@ int TsFileIOWriter::start_flush_chunk(common::ByteStream& chunk_data,
     // Step 1. record chunk meta
     const int mask = 0;  // for common chunk
     ASSERT(cur_chunk_meta_ == nullptr);
-    void* buf1 = meta_allocator_.alloc(sizeof(*cur_chunk_meta_));
-    void* buf2 = meta_allocator_.alloc(get_typed_statistic_sizeof(data_type));
-    if (IS_NULL(buf1) || IS_NULL(buf2)) {
-        ret = E_OOM;
-    } else {
-        cur_chunk_meta_ = new (buf1) ChunkMeta();
-        Statistic* chunk_statistic_copy =
-            placement_new_statistic(data_type, buf2);
-        String mname((char*)measurement_name.c_str(),
-                     strlen(measurement_name.c_str()));
-        ret = cur_chunk_meta_->init(mname, data_type, cur_file_position(),
-                                    chunk_statistic_copy, mask, encoding,
-                                    compression, meta_allocator_);
-        appended_chunk_metas_.push_back(cur_chunk_meta_);
+    Statistic* chunk_statistic_copy = nullptr;
+    if (RET_FAIL(StatisticFactory::alloc_chunk_statistic(
+            data_type, meta_allocator_, chunk_statistic_copy))) {
+        return ret;
     }
+    void* buf = meta_allocator_.alloc(sizeof(*cur_chunk_meta_));
+    if (IS_NULL(buf)) {
+        chunk_statistic_copy->destroy();
+        return E_OOM;
+    }
+    cur_chunk_meta_ = new (buf) ChunkMeta();
+    String mname((char*)measurement_name.c_str(),
+                 strlen(measurement_name.c_str()));
+    ret = cur_chunk_meta_->init(mname, data_type, cur_file_position(),
+                                chunk_statistic_copy, mask, encoding,
+                                compression, meta_allocator_);
+    appended_chunk_metas_.push_back(cur_chunk_meta_);
 
     // Step 2. serialize chunk header to write_stream_
     if (IS_SUCC(ret)) {

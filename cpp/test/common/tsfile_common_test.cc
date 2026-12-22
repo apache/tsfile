@@ -36,7 +36,9 @@ TEST(PageHeaderTest, Reset) {
     PageHeader header;
     header.uncompressed_size_ = 100;
     header.compressed_size_ = 50;
-    header.statistic_ = StatisticFactory::alloc_statistic(common::BOOLEAN);
+    ASSERT_EQ(
+        StatisticFactory::alloc_statistic(common::BOOLEAN, header.statistic_),
+        common::E_OK);
 
     header.reset();
     EXPECT_EQ(header.uncompressed_size_, 0);
@@ -174,6 +176,27 @@ TEST(ChunkMetaTest, Init) {
     EXPECT_EQ(meta.mask_, 1);
 }
 
+TEST(ChunkMetaTest, CanRetryCloneAfterStatisticAllocationFails) {
+    common::PageArena arena;
+    // Both names fit in one page, but the statistic needs a separate page.
+    arena.init(sizeof(Int32Statistic) - 1, common::MOD_STATISTIC_OBJ);
+    char name[] = "s";
+    common::String measurement(name, 1);
+    ChunkMeta source, copy;
+    Int32Statistic stat;
+    stat.update(1, int32_t{42});
+    ASSERT_EQ(source.init(measurement, common::INT32, 0, &stat, 0,
+                          common::PLAIN, common::UNCOMPRESSED, arena),
+              common::E_OK);
+    common::TEST_fail_next_mem_alloc(common::MOD_STATISTIC_OBJ);
+    EXPECT_EQ(copy.clone_from(source, &arena), common::E_OOM);
+    EXPECT_EQ(copy.statistic_, nullptr);
+    ASSERT_EQ(copy.clone_from(source, &arena), common::E_OK);
+    ASSERT_NE(copy.statistic_, nullptr);
+    EXPECT_NE(copy.statistic_, &stat);
+    EXPECT_EQ(copy.statistic_->count_, 1);
+}
+
 TEST(ChunkGroupMetaTest, Constructor) {
     common::PageArena pa;
     ChunkGroupMeta group_meta(&pa);
@@ -212,6 +235,20 @@ TEST_F(TimeseriesIndexTest, ResetFunction) {
     EXPECT_EQ(tsIndex.get_data_type(), common::VECTOR);
     EXPECT_EQ(tsIndex.get_statistic(), nullptr);
     EXPECT_EQ(tsIndex.get_chunk_meta_list(), nullptr);
+}
+
+TEST_F(TimeseriesIndexTest, CanRetryCloneAfterStatisticAllocationFails) {
+    common::PageArena arena;
+    arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    TimeseriesIndex source, copy;
+    source.set_data_type(common::INT32);
+    ASSERT_EQ(source.init_statistic(common::INT32), common::E_OK);
+    common::TEST_fail_next_mem_alloc(common::MOD_TIMESERIES_INDEX_OBJ);
+    EXPECT_EQ(copy.clone_from(source, &arena), common::E_OOM);
+    EXPECT_EQ(copy.get_statistic(), nullptr);
+    ASSERT_EQ(copy.clone_from(source, &arena), common::E_OK);
+    ASSERT_NE(copy.get_statistic(), nullptr);
+    EXPECT_EQ(copy.get_statistic()->get_type(), common::INT32);
 }
 
 TEST_F(TimeseriesIndexTest, CanReuseIndexAfterStatisticReadFails) {
@@ -267,7 +304,8 @@ class TSMIteratorTest : public ::testing::Test {
         auto chunk_meta = new (buf) ChunkMeta();
         char measure_name[] = "measurement_1";
         common::String measurement_name(measure_name, sizeof(measure_name));
-        stat_ = StatisticFactory::alloc_statistic(common::TSDataType::INT32);
+        ASSERT_EQ(StatisticFactory::alloc_statistic(common::INT32, stat_),
+                  common::E_OK);
         chunk_meta->init(measurement_name, common::TSDataType::INT32, 100,
                          stat_, 1, common::PLAIN, common::UNCOMPRESSED, arena);
 
@@ -804,13 +842,14 @@ TEST_F(TsFileMetaTest, RejectsPropertyValueLengthBeyondRemainingInput) {
 }
 
 // Regression: the default-compression configuration must name a compressor
-// that the build actually provides; otherwise CompressorFactory returns
-// nullptr at write time. init_config_value() previously gated SNAPPY on
-// ENABLE_LZ4, which broke --disable-snappy --enable-lz4 builds.
+// that the build actually provides. init_config_value() previously gated SNAPPY
+// on ENABLE_LZ4, which broke --disable-snappy --enable-lz4 builds.
 TEST(DefaultCompressorTest, DefaultIsAllocatable) {
     common::init_config_value();
-    Compressor* c = CompressorFactory::alloc_compressor(
-        common::g_config_value_.default_compression_type_);
+    Compressor* c = nullptr;
+    ASSERT_EQ(common::E_OK,
+              CompressorFactory::alloc_compressor(
+                  common::g_config_value_.default_compression_type_, c));
     ASSERT_NE(c, nullptr);
     // Priority mirrors init_config_value(): LZ4 first (matches the Java
     // reference default and the previous C++ default), then SNAPPY, then

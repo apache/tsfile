@@ -36,6 +36,7 @@ from tsfile import TsFileTableWriter
 from tsfile import TsFileWriter, TsFileReader, ColumnCategory
 from tsfile import to_dataframe
 from tsfile.exceptions import (
+    InvalidArgumentError,
     TableNotExistError,
     ColumnNotExistError,
     NotSupportedError,
@@ -137,6 +138,23 @@ def test_row_record_write_and_read():
     finally:
         if os.path.exists("record_write_and_read.tsfile"):
             os.remove("record_write_and_read.tsfile")
+
+
+@pytest.mark.parametrize("encoding", [TSEncoding.ALP, TSEncoding.DICTIONARY])
+def test_incompatible_int64_encoding_is_invalid_argument(tmp_path, encoding):
+    writer = TsFileWriter(str(tmp_path / "invalid-encoding.tsfile"))
+    try:
+        writer.register_timeseries(
+            "root.device",
+            TimeseriesSchema("s", TSDataType.INT64, encoding, Compressor.UNCOMPRESSED),
+        )
+        row = RowRecord("root.device", 1, [Field("s", 42, TSDataType.INT64)])
+        for _ in range(2):
+            with pytest.raises(InvalidArgumentError) as error:
+                writer.write_row_record(row)
+            assert error.value.code == 4
+    finally:
+        writer.close()
 
 
 def test_alp_encoding_round_trip():

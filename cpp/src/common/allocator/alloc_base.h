@@ -23,7 +23,10 @@
 #include <stddef.h>
 
 #include <cstring>
+#include <memory>
+#include <new>
 
+#include "utils/errno_define.h"
 #include "utils/util_define.h"
 
 namespace common {
@@ -66,8 +69,26 @@ void* mem_alloc(uint32_t size, AllocModID mid);
 void mem_free(void* ptr);
 void* mem_realloc(void* ptr, uint32_t size);
 #ifdef ENABLE_TEST
+TSFILE_API void TEST_fail_next_mem_alloc(AllocModID mid);
 TSFILE_API void TEST_fail_next_mem_realloc();
 #endif
+
+// The factory owns the raw storage until placement construction succeeds.
+// Some codecs allocate additional buffers in their constructors.
+template <typename T, typename Base>
+int alloc_object(AllocModID mid, Base*& out) {
+    out = nullptr;
+    std::unique_ptr<void, decltype(&mem_free)> buf(mem_alloc(sizeof(T), mid),
+                                                   mem_free);
+    if (!buf) return E_OOM;
+    try {
+        out = new (buf.get()) T;
+    } catch (const std::bad_alloc&) {
+        return E_OOM;
+    }
+    (void)buf.release();
+    return E_OK;
+}
 
 class ModStat {
    public:

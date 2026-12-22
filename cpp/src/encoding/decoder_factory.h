@@ -23,6 +23,7 @@
 #include "alp/alp_decoder.h"
 #include "camel_decoder.h"
 #include "chimp_decoder.h"
+#include "common/allocator/alloc_base.h"
 #include "common/global.h"
 #include "decoder.h"
 #include "dictionary_decoder.h"
@@ -41,46 +42,51 @@
 #include "zigzag_decoder.h"
 
 namespace storage {
-#define ALLOC_AND_RETURN_DECODER(DecoderType)                                \
-    do {                                                                     \
-        void* buf =                                                          \
-            common::mem_alloc(sizeof(DecoderType), common::MOD_DECODER_OBJ); \
-        DecoderType* decoder = nullptr;                                      \
-        if (buf != nullptr) {                                                \
-            decoder = new (buf) DecoderType;                                 \
-        }                                                                    \
-        return decoder;                                                      \
-    } while (false);
-
 class DecoderFactory {
+    template <typename T>
+    static int create(Decoder*& decoder) {
+        return common::alloc_object<T>(common::MOD_DECODER_OBJ, decoder);
+    }
+
    public:
-    static Decoder* alloc_time_decoder() {
-        if (common::g_config_value_.time_encoding_type_ == common::PLAIN) {
-            ALLOC_AND_RETURN_DECODER(PlainDecoder);
-        } else if (common::g_config_value_.time_encoding_type_ ==
-                   common::TS_2DIFF) {
-            ALLOC_AND_RETURN_DECODER(LongTS2DIFFDecoder);
-        } else {
-            // not support now
-            return nullptr;
+    static int alloc_time_decoder(Decoder*& decoder) {
+        return alloc_time_decoder(common::g_config_value_.time_encoding_type_,
+                                  decoder);
+    }
+
+    static int alloc_time_decoder(common::TSEncoding encoding,
+                                  Decoder*& decoder) {
+        decoder = nullptr;
+        switch (encoding) {
+            case common::PLAIN:
+                return create<PlainDecoder>(decoder);
+            case common::TS_2DIFF:
+                return create<LongTS2DIFFDecoder>(decoder);
+            default:
+                return common::E_INVALID_ARG;
         }
     }
 
-    static Decoder* alloc_value_decoder(common::TSEncoding encoding,
-                                        common::TSDataType data_type) {
+    static int alloc_value_decoder(common::TSEncoding encoding,
+                                   common::TSDataType data_type,
+                                   Decoder*& decoder) {
         using namespace common;
+        decoder = nullptr;
+        if (data_type == UNKNOWN || data_type == VECTOR || data_type > STRING) {
+            return E_TYPE_NOT_SUPPORTED;
+        }
 
         switch (encoding) {
             case PLAIN:
-                ALLOC_AND_RETURN_DECODER(PlainDecoder);
+                return create<PlainDecoder>(decoder);
 
             case DICTIONARY:
                 switch (data_type) {
                     case STRING:
                     case TEXT:
-                        ALLOC_AND_RETURN_DECODER(DictionaryDecoder);
+                        return create<DictionaryDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case RLE:
@@ -88,143 +94,146 @@ class DecoderFactory {
                     case BOOLEAN:
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_DECODER(Int32RleDecoder);
+                        return create<Int32RleDecoder>(decoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_DECODER(Int64RleDecoder);
+                        return create<Int64RleDecoder>(decoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_DECODER(FloatRLEDecoder);
+                        return create<FloatRLEDecoder>(decoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(DoubleRLEDecoder);
+                        return create<DoubleRLEDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case GORILLA:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_DECODER(IntGorillaDecoder);
+                        return create<IntGorillaDecoder>(decoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_DECODER(LongGorillaDecoder);
+                        return create<LongGorillaDecoder>(decoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_DECODER(FloatGorillaDecoder);
+                        return create<FloatGorillaDecoder>(decoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(DoubleGorillaDecoder);
+                        return create<DoubleGorillaDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case CHIMP:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_DECODER(IntChimpDecoder);
+                        return create<IntChimpDecoder>(decoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_DECODER(LongChimpDecoder);
+                        return create<LongChimpDecoder>(decoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_DECODER(FloatChimpDecoder);
+                        return create<FloatChimpDecoder>(decoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(DoubleChimpDecoder);
+                        return create<DoubleChimpDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case TS_2DIFF:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_DECODER(IntTS2DIFFDecoder);
+                        return create<IntTS2DIFFDecoder>(decoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_DECODER(LongTS2DIFFDecoder);
+                        return create<LongTS2DIFFDecoder>(decoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_DECODER(FloatTS2DIFFDecoder);
+                        return create<FloatTS2DIFFDecoder>(decoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(DoubleTS2DIFFDecoder);
+                        return create<DoubleTS2DIFFDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case ZIGZAG:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_DECODER(IntZigzagDecoder);
+                        return create<IntZigzagDecoder>(decoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_DECODER(LongZigzagDecoder);
+                        return create<LongZigzagDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case SPRINTZ:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_DECODER(Int32SprintzDecoder);
+                        return create<Int32SprintzDecoder>(decoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_DECODER(Int64SprintzDecoder);
+                        return create<Int64SprintzDecoder>(decoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_DECODER(FloatSprintzDecoder);
+                        return create<FloatSprintzDecoder>(decoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(DoubleSprintzDecoder);
+                        return create<DoubleSprintzDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case RLBE:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_DECODER(IntRLBEDecoder);
+                        return create<IntRLBEDecoder>(decoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_DECODER(LongRLBEDecoder);
+                        return create<LongRLBEDecoder>(decoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_DECODER(FloatRLBEDecoder);
+                        return create<FloatRLBEDecoder>(decoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(DoubleRLBEDecoder);
+                        return create<DoubleRLBEDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case CAMEL:
                 switch (data_type) {
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(CamelDecoder);
+                        return create<CamelDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case GORILLA_V1:
                 switch (data_type) {
                     case FLOAT:
-                        ALLOC_AND_RETURN_DECODER(FloatGorillaV1Decoder);
+                        return create<FloatGorillaV1Decoder>(decoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(DoubleGorillaV1Decoder);
+                        return create<DoubleGorillaV1Decoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case ALP:
                 switch (data_type) {
                     case FLOAT:
-                        ALLOC_AND_RETURN_DECODER(FloatAlpDecoder);
+                        return create<FloatAlpDecoder>(decoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_DECODER(DoubleAlpDecoder);
+                        return create<DoubleAlpDecoder>(decoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
+            case DIFF:
+            case BITMAP:
+            case REGULAR:
+            case FREQ:
+                return E_NOT_SUPPORT;
             default:
-                // Not supported encoding
-                return nullptr;
+                return E_INVALID_ARG;
         }
-        return nullptr;
     }
 
     // Placement-new'ed decoders must have their destructor run before the

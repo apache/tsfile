@@ -2019,8 +2019,11 @@ void ValidateFixture(const std::string& directory,
 // ---------------------------------------------------------------------------
 
 bool EncoderSupported(TSEncoding encoding, TSDataType data_type) {
-    Encoder* encoder = EncoderFactory::alloc_value_encoder(encoding, data_type);
-    if (encoder == nullptr) {
+    Encoder* encoder = nullptr;
+    const int ret =
+        EncoderFactory::alloc_value_encoder(encoding, data_type, encoder);
+    EXPECT_NE(common::E_OOM, ret);
+    if (ret != common::E_OK) {
         return false;
     }
     EncoderFactory::free(encoder);
@@ -2028,8 +2031,11 @@ bool EncoderSupported(TSEncoding encoding, TSDataType data_type) {
 }
 
 bool DecoderSupported(TSEncoding encoding, TSDataType data_type) {
-    Decoder* decoder = DecoderFactory::alloc_value_decoder(encoding, data_type);
-    if (decoder == nullptr) {
+    Decoder* decoder = nullptr;
+    const int ret =
+        DecoderFactory::alloc_value_decoder(encoding, data_type, decoder);
+    EXPECT_NE(common::E_OOM, ret);
+    if (ret != common::E_OK) {
         return false;
     }
     DecoderFactory::free(decoder);
@@ -2037,8 +2043,11 @@ bool DecoderSupported(TSEncoding encoding, TSDataType data_type) {
 }
 
 bool CompressionSupported(CompressionType compression) {
-    Compressor* compressor = CompressorFactory::alloc_compressor(compression);
-    if (compressor == nullptr) {
+    Compressor* compressor = nullptr;
+    const int ret =
+        CompressorFactory::alloc_compressor(compression, compressor);
+    EXPECT_NE(common::E_OOM, ret);
+    if (ret != common::E_OK) {
         return false;
     }
     CompressorFactory::free(compressor);
@@ -2166,12 +2175,16 @@ TEST_F(EncodingCompressionCompatibilityTest, FloatingRleOverflowPages) {
             continue;
         }
         SCOPED_TRACE(fixture_case.Describe());
+        Encoder* raw_encoder = nullptr;
+        ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                    RLE, fixture_case.data_type, raw_encoder));
         std::unique_ptr<Encoder, decltype(&EncoderFactory::free)> encoder(
-            EncoderFactory::alloc_value_encoder(RLE, fixture_case.data_type),
-            EncoderFactory::free);
+            raw_encoder, EncoderFactory::free);
+        Decoder* raw_decoder = nullptr;
+        ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                    RLE, fixture_case.data_type, raw_decoder));
         std::unique_ptr<Decoder, decltype(&DecoderFactory::free)> decoder(
-            DecoderFactory::alloc_value_decoder(RLE, fixture_case.data_type),
-            DecoderFactory::free);
+            raw_decoder, DecoderFactory::free);
         ASSERT_NE(nullptr, encoder);
         ASSERT_NE(nullptr, decoder);
         ASSERT_EQ(64, fixture_case.page_rows);

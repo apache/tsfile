@@ -289,10 +289,9 @@ struct ChunkMeta {
         encoding_ = that.encoding_;
         compression_type_ = that.compression_type_;
         if (that.statistic_ != nullptr) {
-            statistic_ =
-                StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-            if (IS_NULL(statistic_)) {
-                return common::E_OOM;
+            if (RET_FAIL(StatisticFactory::alloc_statistic_with_pa(
+                    data_type_, pa, statistic_))) {
+                return ret;
             }
             clone_statistic_from(that.statistic_);
         }
@@ -562,10 +561,10 @@ class TimeseriesIndex : public ITimeseriesIndex {
         metadata_length_ = that.metadata_length_;
         data_type_ = that.data_type_;
 
-        Statistic* statistic =
-            StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-        if (IS_NULL(statistic)) {
-            return common::E_OOM;
+        Statistic* statistic = nullptr;
+        if (RET_FAIL(StatisticFactory::alloc_statistic_with_pa(data_type_, pa,
+                                                               statistic))) {
+            return ret;
         }
         clone_statistic(that.statistic_, statistic, data_type_);
         replace_statistic(statistic, true);
