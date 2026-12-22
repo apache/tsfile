@@ -33,10 +33,6 @@ struct MeasurementSchema;
 #define VCW_DO_WRITE_FOR_TYPE(ISNULL)                                       \
     {                                                                       \
         int ret = common::E_OK;                                             \
-        if (enable_page_seal_if_full_ &&                                    \
-            RET_FAIL(prepare_first_page_statistic())) {                     \
-            return ret;                                                     \
-        }                                                                   \
         if (RET_FAIL(value_page_writer_.write(timestamp, value, ISNULL))) { \
             return ret;                                                     \
         }                                                                   \
@@ -57,7 +53,7 @@ class ValueChunkWriter {
           chunk_statistic_(nullptr),
           chunk_data_(PAGES_DATA_PAGE_SIZE, common::MOD_CW_PAGES_DATA),
           first_page_data_(),
-          first_page_statistic_(nullptr),
+          first_page_pending_(false),
           chunk_header_(),
           num_of_pages_(0) {}
     ~ValueChunkWriter() { destroy(); }
@@ -121,10 +117,6 @@ class ValueChunkWriter {
                     const common::BitMap& col_notnull_bitmap,
                     uint32_t start_idx, uint32_t count) {
         int ret = common::E_OK;
-        // Batches can seal at a page boundary even with auto-seal disabled.
-        if (count != 0 && RET_FAIL(prepare_first_page_statistic())) {
-            return ret;
-        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -159,9 +151,6 @@ class ValueChunkWriter {
                            const common::BitMap& col_notnull_bitmap,
                            uint32_t start_idx, uint32_t count) {
         int ret = common::E_OK;
-        if (count != 0 && RET_FAIL(prepare_first_page_statistic())) {
-            return ret;
-        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -199,9 +188,6 @@ class ValueChunkWriter {
      */
     int write_null_batch(uint32_t count) {
         int ret = common::E_OK;
-        if (count != 0 && RET_FAIL(prepare_first_page_statistic())) {
-            return ret;
-        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -245,15 +231,6 @@ class ValueChunkWriter {
         return value_page_writer_.get_point_numer();
     }
 
-    // Prepare the value column before the aligned writer advances time.
-    int prepare_first_page_statistic() {
-        if (num_of_pages_ != 0 || first_page_statistic_ != nullptr) {
-            return common::E_OK;
-        }
-        return StatisticFactory::alloc_statistic(data_type_,
-                                                 first_page_statistic_);
-    }
-
     /** Force seal the current page. */
     int seal_current_page() { return seal_cur_page(false); }
 
@@ -280,17 +257,12 @@ class ValueChunkWriter {
         }
         return common::E_OK;
     }
-    FORCE_INLINE void free_first_writer_data() {
+    void clear_first_page() {
         first_page_data_.destroy();
-        if (first_page_statistic_ != nullptr) {
-            StatisticFactory::free(first_page_statistic_);
-            first_page_statistic_ = nullptr;
-        }
+        first_page_pending_ = false;
     }
     int seal_cur_page(bool end_chunk);
-    void save_first_page_data(ValuePageWriter& first_page_writer);
-    int write_first_page_data(common::ByteStream& pages_data,
-                              bool with_statistic = true);
+    int write_first_page_data(bool with_statistic);
 
    private:
     common::TSDataType data_type_;
@@ -298,9 +270,9 @@ class ValueChunkWriter {
     Statistic* chunk_statistic_;
     common::ByteStream chunk_data_{common::MOD_CW_PAGES_DATA};
 
-    // to save first page data
+    // A deferred first page can be all NULLs and have no payload.
     ValuePageData first_page_data_;
-    Statistic* first_page_statistic_;
+    bool first_page_pending_;
 
     ChunkHeader chunk_header_;
     int32_t num_of_pages_;

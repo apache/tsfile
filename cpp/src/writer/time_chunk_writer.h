@@ -40,7 +40,7 @@ class TimeChunkWriter {
           chunk_statistic_(nullptr),
           chunk_data_(PAGES_DATA_PAGE_SIZE, common::MOD_CW_PAGES_DATA),
           first_page_data_(),
-          first_page_statistic_(nullptr),
+          first_page_pending_(false),
           chunk_header_(),
           num_of_pages_(0) {}
     ~TimeChunkWriter() { destroy(); }
@@ -54,10 +54,6 @@ class TimeChunkWriter {
 
     FORCE_INLINE int write(int64_t timestamp) {
         int ret = common::E_OK;
-        if (enable_page_seal_if_full_ &&
-            RET_FAIL(prepare_first_page_statistic())) {
-            return ret;
-        }
         if (RET_FAIL(time_page_writer_.write(timestamp))) {
             return ret;
         }
@@ -69,10 +65,6 @@ class TimeChunkWriter {
 
     int write_batch(const int64_t* timestamps, uint32_t count) {
         int ret = common::E_OK;
-        // Batches can seal at a page boundary even with auto-seal disabled.
-        if (count != 0 && RET_FAIL(prepare_first_page_statistic())) {
-            return ret;
-        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -125,16 +117,6 @@ class TimeChunkWriter {
         return time_page_writer_.get_point_numer() > 0;
     }
 
-    // After a flush, prepare the deferred statistic before accepting a row.
-    // Once the first page has been written out, this chunk needs no copy.
-    int prepare_first_page_statistic() {
-        if (num_of_pages_ != 0 || first_page_statistic_ != nullptr) {
-            return common::E_OK;
-        }
-        return StatisticFactory::alloc_statistic(common::VECTOR,
-                                                 first_page_statistic_);
-    }
-
     /** Force seal the current page. */
     int seal_current_page() { return seal_cur_page(false); }
 
@@ -169,27 +151,21 @@ class TimeChunkWriter {
         }
         return common::E_OK;
     }
-    FORCE_INLINE void free_first_writer_data() {
-        // free memory
+    void clear_first_page() {
         first_page_data_.destroy();
-        if (first_page_statistic_ != nullptr) {
-            StatisticFactory::free(first_page_statistic_);
-            first_page_statistic_ = nullptr;
-        }
+        first_page_pending_ = false;
     }
     int seal_cur_page(bool end_chunk);
-    void save_first_page_data(TimePageWriter& first_time_page_writer);
-    int write_first_page_data(common::ByteStream& pages_data,
-                              bool with_statistic = true);
+    int write_first_page_data(bool with_statistic);
 
    private:
     TimePageWriter time_page_writer_;
     Statistic* chunk_statistic_;
     common::ByteStream chunk_data_{common::MOD_CW_PAGES_DATA};
 
-    // to save first page data
+    // The first page payload is deferred until the page count is known.
     TimePageData first_page_data_;
-    Statistic* first_page_statistic_;
+    bool first_page_pending_;
 
     ChunkHeader chunk_header_;
     int32_t num_of_pages_;

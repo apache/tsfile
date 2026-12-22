@@ -282,32 +282,6 @@ TEST_F(TsFileWriterTest, CodecAllocationFailurePreservesOomOnRetry) {
     EXPECT_EQ(ReadRows(file_name_, {Path("device.s1")}).size(), 1u);
 }
 
-TEST_F(TsFileWriterTest, DeferredPageStatisticFailureCanBeRetriedAfterReset) {
-    TimeChunkWriter time;
-    ValueChunkWriter value;
-    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
-    ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
-    time.set_enable_page_seal_if_full(false);
-    value.set_enable_page_seal_if_full(false);
-    for (int i = 0; i < 2; ++i) {
-        ASSERT_EQ(time.write(i), E_OK);
-        ASSERT_EQ(value.write(i, int64_t{42}, false), E_OK);
-        if (i > 0) {
-            common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
-            EXPECT_EQ(time.seal_current_page(), E_OOM);
-            common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
-            EXPECT_EQ(value.seal_current_page(), E_OOM);
-        }
-        ASSERT_EQ(time.seal_current_page(), E_OK);
-        ASSERT_EQ(value.seal_current_page(), E_OK);
-        ASSERT_EQ(time.end_encode_chunk(), E_OK);
-        ASSERT_EQ(value.end_encode_chunk(), E_OK);
-        EXPECT_EQ(time.get_chunk_statistic()->count_, 1);
-        EXPECT_EQ(value.get_chunk_statistic()->count_, 1);
-        time.reset();
-        value.reset();
-    }
-}
 #endif  // ENABLE_TEST
 
 TEST_F(TsFileWriterTest, FailedInitializationCannotSucceedOnRetry) {
@@ -2941,70 +2915,72 @@ class ScopedPageMaxPointCount {
 }  // namespace
 
 #ifdef ENABLE_TEST
-// At one row per page, the first write seals a page and end_encode_chunk()
-// releases its statistic. The same write after reset must be retryable.
-template <typename Writer, typename Append>
-static void CheckAutoSealRetry(Writer& writer, Append append, int32_t rows,
-                               uint32_t non_null) {
-    ASSERT_EQ(append(), E_OK);
-    ASSERT_EQ(writer.end_encode_chunk(), E_OK);
-    writer.reset();
+namespace {
+// Keep the failure armed across reset and seal. Clear it even if an
+// assertion aborts the test before the next allocation.
+struct FailNextStatisticAllocation {
+    FailNextStatisticAllocation() {
+        common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
+    }
+    ~FailNextStatisticAllocation() {
+        common::TEST_fail_next_mem_alloc(common::__LAST_MOD_ID);
+    }
+};
+}  // namespace
 
-    common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
-    ASSERT_EQ(append(), E_OOM);
-    EXPECT_FALSE(writer.hasData());
-    EXPECT_EQ(writer.get_point_numer(), 0u);
-    ASSERT_EQ(append(), E_OK);
-    ASSERT_EQ(writer.end_encode_chunk(), E_OK);
-    EXPECT_EQ(writer.num_of_pages(), rows);
-    EXPECT_EQ(writer.get_chunk_statistic()->count_, non_null);
-    writer.reset();
-}
-
-TEST_F(TsFileWriterTest, StandaloneAutoSealCanRetryAfterStatisticFailure) {
+TEST_F(TsFileWriterTest, AlignedWritersReuseStatisticsAcrossChunks) {
     ScopedPageMaxPointCount cap(1);
-    ScopedAllowNonDecreasingTimestamps strict(false);
     TimeChunkWriter time;
     ValueChunkWriter value;
     ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
     ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
-    CheckAutoSealRetry(
-        time, [&] { return time.write(1); }, 1, 1);
-    CheckAutoSealRetry(
-        value, [&] { return value.write(1, int64_t{10}, false); }, 1, 1);
-}
-
-TEST_F(TsFileWriterTest, StandaloneBatchCanRetryAfterStatisticFailure) {
-    ScopedPageMaxPointCount cap(1);
-    const int64_t times[] = {1, 2};
-    const int64_t values[] = {10, 20};
-    const uint32_t offsets[] = {0, 1, 2};
+    const int64_t times[] = {10, 11};
+    const int64_t values[] = {42, 43};
     common::BitMap nulls;
     ASSERT_EQ(nulls.init(2), E_OK);
-    TimeChunkWriter time;
-    ValueChunkWriter value;
-    ValueChunkWriter strings;
-    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
-    ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
-    ASSERT_EQ(strings.init("s2", STRING, PLAIN, UNCOMPRESSED), E_OK);
-    CheckAutoSealRetry(
-        time, [&] { return time.write_batch(times, 2); }, 2, 2);
-    CheckAutoSealRetry(
-        value, [&] { return value.write_batch(times, values, nulls, 0, 2); }, 2,
-        2);
-    CheckAutoSealRetry(
-        value, [&] { return value.write_null_batch(2); }, 2, 0);
-    CheckAutoSealRetry(
-        strings,
-        [&] {
-            return strings.write_string_batch(times, "ab", offsets, nulls, 0,
-                                              2);
-        },
-        2, 2);
+
+    FailNextStatisticAllocation fail;
+    for (bool automatic : {false, true}) {
+        SCOPED_TRACE(automatic);
+        time.set_enable_page_seal_if_full(automatic);
+        value.set_enable_page_seal_if_full(automatic);
+        ASSERT_EQ(time.write(1), E_OK);
+        ASSERT_EQ(value.write(1, int64_t{20}, false), E_OK);
+        if (!automatic) {
+            ASSERT_EQ(time.seal_current_page(), E_OK);
+            ASSERT_EQ(value.seal_current_page(), E_OK);
+        }
+        ASSERT_EQ(time.end_encode_chunk(), E_OK);
+        ASSERT_EQ(value.end_encode_chunk(), E_OK);
+        EXPECT_EQ(time.get_chunk_statistic()->count_, 1);
+        EXPECT_EQ(value.get_chunk_statistic()->count_, 1);
+        time.reset();
+        value.reset();
+
+        ASSERT_EQ(time.write_batch(times, 2), E_OK);
+        ASSERT_EQ(value.write_batch(times, values, nulls, 0, 2), E_OK);
+        ASSERT_EQ(time.end_encode_chunk(), E_OK);
+        ASSERT_EQ(value.end_encode_chunk(), E_OK);
+        EXPECT_EQ(time.num_of_pages(), 2);
+        EXPECT_EQ(value.num_of_pages(), 2);
+        EXPECT_EQ(time.get_chunk_statistic()->count_, 2);
+        EXPECT_EQ(value.get_chunk_statistic()->count_, 2);
+        time.reset();
+        value.reset();
+    }
+    ASSERT_EQ(value.write_null_batch(2), E_OK);
+    ASSERT_EQ(value.end_encode_chunk(), E_OK);
+    EXPECT_EQ(value.num_of_pages(), 2);
+    EXPECT_EQ(value.get_chunk_statistic()->count_, 0);
+    EXPECT_EQ(value.get_chunk_data().total_size(), 2u);
+    // The next allocation should still fail.
+    Statistic* probe = nullptr;
+    EXPECT_EQ(StatisticFactory::alloc_statistic(INT64, probe), E_OOM);
+    StatisticFactory::free(probe);
 }
 
-TEST_F(TsFileWriterTest, AlignedAutoSealCanRetryAfterStatisticFailure) {
-    ScopedPageMaxPointCount cap(1);
+TEST_F(TsFileWriterTest, AlignedAutoSealReusesStatisticsAfterFlush) {
+    ScopedPageMaxPointCount cap(2);
     ScopedAllowNonDecreasingTimestamps strict(false);
     MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
     ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
@@ -3015,40 +2991,81 @@ TEST_F(TsFileWriterTest, AlignedAutoSealCanRetryAfterStatisticFailure) {
         return tsfile_writer_->write_record_aligned(row);
     };
     ASSERT_EQ(append(1), E_OK);
-    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
-
-    // The first row after flush fills the page. Fail the time statistic.
-    ASSERT_EQ(tsfile_writer_->get_schema_group_map()->size(), 1u);
-    auto* group = tsfile_writer_->get_schema_group_map()->begin()->second;
-    auto* time = group->time_chunk_writer_;
-    auto* value = group->measurement_schema_map_.at("s1")->value_chunk_writer_;
-    ASSERT_NE(time, nullptr);
-    ASSERT_NE(value, nullptr);
-    common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
-    ASSERT_EQ(append(2), E_OOM);
-    EXPECT_FALSE(time->hasData());
-    EXPECT_FALSE(value->hasData());
-
-    // Both columns use MOD_STATISTIC_OBJ. Prepare time first so the next
-    // allocation failure hits the value column on retry.
-    ASSERT_EQ(time->prepare_first_page_statistic(), E_OK);
-    common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
-    ASSERT_EQ(append(2), E_OOM);
-    EXPECT_FALSE(time->hasData());
-    EXPECT_FALSE(value->hasData());
-
     ASSERT_EQ(append(2), E_OK);
-    ASSERT_EQ(append(3), E_OK);
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    {
+        FailNextStatisticAllocation fail;
+        ASSERT_EQ(append(3), E_OK);
+        ASSERT_EQ(append(4), E_OK);
+        ASSERT_EQ(append(5), E_OK);
+    }
     ASSERT_EQ(tsfile_writer_->close(), E_OK);
 
     const auto rows = ReadRows(file_name_, {Path("device.s1")});
-    ASSERT_EQ(rows.size(), 3u);
+    ASSERT_EQ(rows.size(), 5u);
     for (size_t i = 0; i < rows.size(); ++i) {
         EXPECT_EQ(rows[i].first, static_cast<int64_t>(i + 1));
         EXPECT_EQ(rows[i].second.at(0), std::to_string((i + 1) * 10));
     }
 }
 #endif
+
+TEST_F(TsFileWriterTest, ResetDiscardsDeferredAlignedPage) {
+    ScopedPageMaxPointCount cap(1);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(time.write(1), E_OK);
+    ASSERT_EQ(value.write(1, int64_t{20}, false), E_OK);
+    ASSERT_EQ(time.num_of_pages(), 1);
+    ASSERT_EQ(value.num_of_pages(), 1);
+
+    time.reset();
+    value.reset();
+    ASSERT_EQ(time.end_encode_chunk(), E_OK);
+    ASSERT_EQ(value.end_encode_chunk(), E_OK);
+    EXPECT_EQ(time.num_of_pages(), 0);
+    EXPECT_EQ(value.num_of_pages(), 0);
+    EXPECT_EQ(time.get_chunk_data().total_size(), 0u);
+    EXPECT_EQ(value.get_chunk_data().total_size(), 0u);
+}
+
+TEST_F(TsFileWriterTest, DeferredFirstPageContainsOnlyItsOwnStatistics) {
+    ScopedPageMaxPointCount cap(2);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(value.init("s1", STRING, PLAIN, UNCOMPRESSED), E_OK);
+    const int64_t times[] = {10, 11, 12};
+    const uint32_t offsets[] = {0, 1, 2, 3};
+    common::BitMap nulls;
+    ASSERT_EQ(nulls.init(3), E_OK);
+
+    for (const char* data : {"abz", "cdy"}) {
+        ASSERT_EQ(time.write_batch(times, 3), E_OK);
+        ASSERT_EQ(value.write_string_batch(times, data, offsets, nulls, 0, 3),
+                  E_OK);
+        ASSERT_EQ(time.end_encode_chunk(), E_OK);
+        ASSERT_EQ(value.end_encode_chunk(), E_OK);
+        EXPECT_EQ(time.get_chunk_statistic()->count_, 3);
+        EXPECT_EQ(value.get_chunk_statistic()->count_, 3);
+        PageHeader t, v;
+        ASSERT_EQ(t.deserialize_from(time.get_chunk_data(), true, VECTOR),
+                  E_OK);
+        ASSERT_EQ(v.deserialize_from(value.get_chunk_data(), true, STRING),
+                  E_OK);
+        ASSERT_NE(t.statistic_, nullptr);
+        ASSERT_NE(v.statistic_, nullptr);
+        EXPECT_EQ(t.statistic_->count_, 2);
+        EXPECT_EQ(t.statistic_->end_time_, 11);
+        EXPECT_EQ(v.statistic_->count_, 2);
+        auto* stat = static_cast<StringStatistic*>(v.statistic_);
+        EXPECT_EQ(stat->max_value_.to_std_string(), std::string(1, data[1]));
+        time.reset();
+        value.reset();
+    }
+}
 
 // With the flag on, equal timestamps must be accepted on the aligned batch
 // path (TimePageWriter::write_batch) and read back as separate rows.
