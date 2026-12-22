@@ -283,10 +283,10 @@ def test_selected_metadata_preserves_table_device_segments(tmp_path):
     )
     frame = pd.DataFrame(
         {
-            "time": [0, 1, 2, 3],
-            "region": ["north.east", "north.east", "north.east", ""],
-            "device": [None, "null", "a.b", "d"],
-            "value": [10, 11, 12, 13],
+            "time": [0, 1, 2, 3, 4, 5],
+            "region": ["north.east", "north.east", "north.east", "", None, "null"],
+            "device": [None, "null", "a.b", "d", "d", "d"],
+            "value": [10, 11, 12, 13, 14, 15],
         }
     )
     with TsFileTableWriter(str(path), schema) as writer:
@@ -295,11 +295,15 @@ def test_selected_metadata_preserves_table_device_segments(tmp_path):
     with TsFileReader(str(path)) as reader:
         devices = reader.get_all_devices()
         expected = reader.get_timeseries_metadata()
+        # Device IDs omit trailing nulls but preserve interior nulls, even
+        # when a literal "null" produces the same display path.
         assert set(expected) == {
-            ("weather", "north.east", None),
+            ("weather", "north.east"),
             ("weather", "north.east", "null"),
             ("weather", "north.east", "a.b"),
             ("weather", "", "d"),
+            ("weather", None, "d"),
+            ("weather", "null", "d"),
         }
         selected = reader.get_timeseries_metadata(devices)
         assert set(selected) == set(expected)
