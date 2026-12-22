@@ -101,7 +101,7 @@ class ResultSetIterator;
  */
 class ResultSet : public std::enable_shared_from_this<ResultSet> {
    public:
-    ResultSet() {}
+    ResultSet() : ResultSet(ColumnNameCase::Insensitive) {}
     virtual ~ResultSet() {}
     /**
      * @brief Get the next row of the result set
@@ -113,7 +113,8 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
     /**
      * @brief Check if the value of the column is null by column name
      *
-     * @param column_name the name of the column
+     * @param column_name the exact measurement name or full path for a tree
+     * query, or a case-insensitive table column name
      * @return true if the value is null, false otherwise
      */
     virtual bool is_null(const std::string& column_name) = 0;
@@ -133,16 +134,15 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
     /**
      * @brief Get the value of the column by column name
      *
-     * @param column_name the name of the column
-     * @return the value of the column
+     * @param column_name the exact tree path or measurement, or a
+     * case-insensitive table column name
+     * @return the value of the column, or T{} for an unknown name.
+     * Check is_null(column_name) before reading a possibly missing value.
      */
     template <typename T>
     T get_value(const std::string& column_name) {
-        RowRecord* row_record = get_row_record();
-        ASSERT(index_lookup_.count(column_name));
-        uint32_t index = index_lookup_[column_name];
-        ASSERT(index >= 0 && index < row_record->get_col_num());
-        return row_record->get_field(index)->get_value<T>();
+        auto* field = find_field(column_name);
+        return field ? field->get_value<T>() : T{};
     }
     /**
      * @brief Get the value of the column by column index
@@ -212,8 +212,18 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
     virtual void close() = 0;
 
    protected:
-    struct CaseInsensitiveHash {
+    enum class ColumnNameCase { Sensitive, Insensitive };
+
+    // Tree paths can differ only in case. Table columns ignore case.
+    explicit ResultSet(ColumnNameCase mode)
+        : index_lookup_(0, ColumnNameHash{mode}, ColumnNameEqual{mode}) {}
+
+    struct ColumnNameHash {
+        ColumnNameCase mode;
         std::size_t operator()(const std::string& str) const {
+            if (mode == ColumnNameCase::Sensitive) {
+                return std::hash<std::string>()(str);
+            }
             std::string lowerStr = str;
             std::transform(lowerStr.begin(), lowerStr.end(), lowerStr.begin(),
                            [](unsigned char c) { return std::tolower(c); });
@@ -221,13 +231,18 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
         }
     };
 
-    struct CaseInsensitiveEqual {
+    struct ColumnNameEqual {
+        ColumnNameCase mode;
         bool operator()(const std::string& lhs, const std::string& rhs) const {
+            if (mode == ColumnNameCase::Sensitive) {
+                return lhs == rhs;
+            }
             if (lhs.size() != rhs.size()) {
                 return false;
             }
             for (size_t i = 0; i < lhs.size(); ++i) {
-                if (std::tolower(lhs[i]) != std::tolower(rhs[i])) {
+                if (std::tolower(static_cast<unsigned char>(lhs[i])) !=
+                    std::tolower(static_cast<unsigned char>(rhs[i]))) {
                     return false;
                 }
             }
@@ -235,20 +250,28 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
         }
     };
 
-    std::unordered_map<std::string, uint32_t, CaseInsensitiveHash,
-                       CaseInsensitiveEqual>
+    std::unordered_map<std::string, uint32_t, ColumnNameHash, ColumnNameEqual>
         index_lookup_;
     RowRecord* row_record_ = nullptr;
     common::PageArena pa_;
+
+   private:
+    Field* find_field(const std::string& name) {
+        // A failed lookup must not insert a new alias for the time column.
+        auto it = index_lookup_.find(name);
+        if (it == index_lookup_.end()) {
+            return nullptr;
+        }
+        auto* row = get_row_record();
+        ASSERT(it->second < row->get_col_num());
+        return row->get_field(it->second);
+    }
 };
 
 template <>
 inline common::String* ResultSet::get_value(const std::string& full_name) {
-    RowRecord* row_record = get_row_record();
-    ASSERT(index_lookup_.count(full_name));
-    uint32_t index = index_lookup_[full_name];
-    ASSERT(index >= 0 && index < row_record->get_col_num());
-    return row_record->get_field(index)->get_string_value();
+    auto* field = find_field(full_name);
+    return field ? field->get_string_value() : nullptr;
 }
 template <>
 inline common::String* ResultSet::get_value(uint32_t column_index) {
@@ -260,11 +283,8 @@ inline common::String* ResultSet::get_value(uint32_t column_index) {
 
 template <>
 inline std::tm ResultSet::get_value(const std::string& full_name) {
-    RowRecord* row_record = get_row_record();
-    ASSERT(index_lookup_.count(full_name));
-    uint32_t index = index_lookup_[full_name];
-    ASSERT(index >= 0 && index < row_record->get_col_num());
-    return row_record->get_field(index)->get_date_value();
+    auto* field = find_field(full_name);
+    return field ? field->get_date_value() : std::tm{};
 }
 template <>
 inline std::tm ResultSet::get_value(uint32_t column_index) {
@@ -306,30 +326,29 @@ class ResultSetIterator {
         : result_set_(result_set) {}
 
     /**
-     * @brief Check if there is a next row available
+     * @brief Check if there is a next row available.
+     * When false, check getErrorCode() to distinguish EOF from a read error.
      */
     bool hasNext() {
         if (cached_record_ != nullptr) {
             return true;
         }
-        if (exhausted_) {
+        if (exhausted_ || !result_set_) {
             return false;
         }
 
         bool has_next = false;
-        if (result_set_) {
-            int ret = result_set_->next(has_next);
-            ASSERT(ret == 0);
-            // TODO:handle error in hasNext.
-            (void)ret;
-            if (has_next) {
-                cached_record_ = result_set_->get_row_record();
-            } else {
-                exhausted_ = true;
-            }
+        error_code_ = result_set_->next(has_next);
+        if (error_code_ != common::E_OK || !has_next) {
+            exhausted_ = true;
+            return false;
         }
-        return has_next;
+        cached_record_ = result_set_->get_row_record();
+        return true;
     }
+
+    /** Returns E_OK on normal completion or the first read error. */
+    int getErrorCode() const { return error_code_; }
 
     /**
      * @brief Get the next row record
@@ -351,6 +370,7 @@ class ResultSetIterator {
    private:
     ResultSet* result_set_ = nullptr;
     RowRecord* cached_record_ = nullptr;
+    int error_code_ = common::E_OK;
     bool exhausted_ = false;
 };
 

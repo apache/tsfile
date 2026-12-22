@@ -181,15 +181,19 @@ class SeriesRowTest : public QDSWithTimeGeneratorTest {
         TsFileWriter writer;
         ASSERT_EQ(writer.open(file_), E_OK);
         MeasurementSchema number("n", INT64, PLAIN, UNCOMPRESSED);
+        MeasurementSchema upper("N", INT64, PLAIN, UNCOMPRESSED);
         MeasurementSchema str("str", STRING, PLAIN, UNCOMPRESSED);
         MeasurementSchema text("txt", TEXT, PLAIN, UNCOMPRESSED);
         MeasurementSchema blob("bin", BLOB, PLAIN, UNCOMPRESSED);
-        for (auto* schema : {&number, &str, &text, &blob}) {
+        for (auto* schema : {&number, &upper, &str, &text, &blob}) {
             ASSERT_EQ(writer.register_timeseries(device_, *schema), E_OK);
         }
         for (int64_t t = -2; t <= 1; ++t) {
             TsRecord row(t, device_);
             row.add_point("n", static_cast<int64_t>(30 + t));
+            if (t == -2) {
+                row.add_point("N", static_cast<int64_t>(101));
+            }
             const std::string payload =
                 t == 0 ? "" : "value_" + std::to_string(t);
             if (t != -1) {
@@ -205,6 +209,38 @@ class SeriesRowTest : public QDSWithTimeGeneratorTest {
         ASSERT_EQ(writer.close(), E_OK);
     }
 };
+
+TEST_F(SeriesRowTest, TreeColumnNamesAreCaseSensitive) {
+    for (bool with_generator : {false, true}) {
+        SCOPED_TRACE(with_generator);
+        auto* expr =
+            with_generator ? series_expr(device_, "n", nullptr) : nullptr;
+        auto* result = query(expr, {"N", "n"});
+        ASSERT_NE(result, nullptr);
+        const auto metadata = result->get_metadata();
+        const auto upper = metadata->get_column_name(2);
+        const auto lower = metadata->get_column_name(3);
+        ASSERT_EQ(upper, device_ + ".N");
+        ASSERT_EQ(lower, device_ + ".n");
+
+        bool more = false;
+        ASSERT_EQ(result->next(more), E_OK);
+        ASSERT_TRUE(more);
+        EXPECT_EQ(result->get_value<int64_t>(upper), 101);
+        EXPECT_EQ(result->get_value<int64_t>(lower), 28);
+        EXPECT_EQ(result->get_value<int64_t>("n"), 28);
+        const std::string missing = "ROOT.qds_with_timegenerator.n";
+        EXPECT_TRUE(result->is_null(missing));
+        EXPECT_EQ(result->get_value<int64_t>(missing), 0);
+        EXPECT_TRUE(result->is_null(missing));
+        ASSERT_EQ(result->next(more), E_OK);
+        ASSERT_TRUE(more);
+        EXPECT_TRUE(result->is_null(upper));
+        ASSERT_FALSE(result->is_null(lower));
+        EXPECT_EQ(result->get_value<int64_t>(lower), 29);
+        reader_.destroy_query_data_set(result);
+    }
+}
 
 TEST_F(SeriesRowTest, BothReadersPreserveBytesNullsAndSignedTimestamps) {
     for (bool with_generator : {false, true}) {
@@ -373,6 +409,48 @@ TEST_F(SeriesRowTest, OrPropagatesReadErrorsFromEitherChild) {
         reader_.destroy_query_data_set(result);
         ASSERT_EQ(reader_.close(), E_OK);
     }
+}
+
+TEST_F(SeriesRowTest, IteratorRetainsReadErrorAfterReturningARow) {
+    reader_.close();
+    int64_t first, second;
+    ASSERT_NO_FATAL_FAILURE(
+        get_chunk_offsets(file_, series_path(device_, "n"), first, second));
+    auto* source = new FailingChunkFile();
+    std::unique_ptr<RandomAccessReadFile> file(source);
+    ASSERT_EQ(source->open(file_), E_OK);
+    ASSERT_EQ(reader_.open(std::move(file)), E_OK);
+    auto* result = query(series_expr(device_, "n", nullptr), {"n"});
+    ASSERT_NE(result, nullptr);
+    auto iter = result->iterator();
+    source->fail_at = second;
+    ASSERT_TRUE(iter.hasNext());
+    ASSERT_TRUE(iter.hasNext());
+    EXPECT_EQ(iter.getErrorCode(), E_OK);
+    auto* row = iter.next();
+    ASSERT_NE(row, nullptr);
+    EXPECT_EQ(row->get_timestamp(), -2);
+
+    EXPECT_FALSE(iter.hasNext());
+    EXPECT_TRUE(source->failed);
+    EXPECT_EQ(iter.getErrorCode(), E_FILE_READ_ERR);
+    EXPECT_EQ(iter.next(), nullptr);
+    EXPECT_FALSE(iter.hasNext());
+    EXPECT_EQ(iter.getErrorCode(), E_FILE_READ_ERR);
+    reader_.destroy_query_data_set(result);
+}
+
+TEST_F(QDSWithTimeGeneratorTest, IteratorReportsSuccessAtEndOfStream) {
+    auto* result = query(series_expr(device_, "s1", TimeFilter::eq(3)), {"s1"});
+    ASSERT_NE(result, nullptr);
+    auto iter = result->iterator();
+    auto* row = iter.next();
+    ASSERT_NE(row, nullptr);
+    EXPECT_EQ(row->get_timestamp(), 3);
+    EXPECT_EQ(iter.next(), nullptr);
+    EXPECT_FALSE(iter.hasNext());
+    EXPECT_EQ(iter.getErrorCode(), E_OK);
+    reader_.destroy_query_data_set(result);
 }
 
 TEST_F(QDSWithTimeGeneratorTest, PagedExecutionRejectsUnsupportedPredicates) {

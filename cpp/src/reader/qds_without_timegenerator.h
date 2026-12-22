@@ -34,7 +34,8 @@ namespace storage {
 class QDSWithoutTimeGenerator : public ResultSet {
    public:
     QDSWithoutTimeGenerator()
-        : result_set_metadata_(nullptr),
+        : ResultSet(ColumnNameCase::Sensitive),
+          result_set_metadata_(nullptr),
           io_reader_(nullptr),
           qe_(nullptr),
           ssi_vec_(),

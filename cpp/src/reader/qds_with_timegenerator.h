@@ -100,7 +100,8 @@ struct Node {
 class QDSWithTimeGenerator : public ResultSet {
    public:
     QDSWithTimeGenerator()
-        : result_set_metadata_(nullptr),
+        : ResultSet(ColumnNameCase::Sensitive),
+          result_set_metadata_(nullptr),
           io_reader_(nullptr),
           qe_(nullptr),
           tree_(nullptr),

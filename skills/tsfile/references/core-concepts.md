@@ -92,10 +92,13 @@ Global time predicates combined with `AND` or `OR` select rows by timestamp
 for both numeric and string measurements. Keep the result set open while
 reading rows and release it with `reader.destroy_query_data_set(result)`.
 
-For C++ tree queries, check the return code of `next(has_next)` before
-using `has_next`. On a read error, stop and release the result set. Only
-a successful call with `has_next == false` signals the end of the result.
+For C++ tree queries, use the exact case of the full path from the result
+metadata, especially when multiple devices share a measurement name.
 Use `is_null` to distinguish a missing value from an empty string or blob.
+Check the return code of `next(has_next)` before using `has_next`. If using
+`ResultSetIterator`, check `getErrorCode()` after `hasNext()` returns false
+or `next()` returns null. Only `E_OK` indicates normal completion. On a
+read error, stop and release the result set.
 
 C++ time filters enumerate closed intervals in ascending order with
 `get_time_ranges()`. `IN` returns one point per distinct timestamp. `NOT IN`
