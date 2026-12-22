@@ -135,9 +135,6 @@ returns its `YYYY-MM-DD` representation. All three return `None` for a null fiel
 - For local paths, `set_file_read_backend(FileReadBackend.MMAP)`
   affects subsequently opened files; PREAD is default. See `advanced-apis.md`
   for backend semantics. File objects do not use this setting.
-- For tree-model reads, omit both time bounds in `query_timeseries(device, sensors)`
-  to read all timestamps, including negative ones. Pass `start_time=0, end_time=0`
-  to read only timestamp zero.
 - Current bindings expose `query_table` and `query_table_by_row`; do not reuse
   older `get_table_names` or `read_table` examples without checking the target
   version.
