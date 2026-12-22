@@ -21,6 +21,7 @@
 
 #include <chrono>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <new>
 #include <set>
@@ -743,6 +744,7 @@ int TsFileWriter::do_check_schema_table(
     time_chunk_writer = device_schema->time_chunk_writer_;
     MeasurementSchemaMap& msm = device_schema->measurement_schema_map_;
 
+    std::set<const MeasurementSchema*> tablet_fields;
     for (uint32_t i = 0; i < column_cnt; i++) {
         if (tablet.column_categories_.at(i) != common::ColumnCategory::FIELD) {
             continue;
@@ -758,7 +760,20 @@ int TsFileWriter::do_check_schema_table(
                 return ret;
             }
             value_chunk_writers.push_back(ms->value_chunk_writer_);
+            tablet_fields.insert(ms);
         }
+    }
+    // FIELDs the tablet omits still take one NULL per row: readers pair the
+    // time and value columns by position, across pages and chunk groups.
+    for (const auto& entry : msm) {
+        MeasurementSchema* ms = entry.second;
+        if (tablet_fields.count(ms) != 0) {
+            continue;
+        }
+        if (RET_FAIL(ensure_aligned_value_chunk_writer(ms))) {
+            return ret;
+        }
+        value_chunk_writers.push_back(ms->value_chunk_writer_);
     }
     return ret;
 }
@@ -1364,6 +1379,9 @@ int TsFileWriter::write_table(Tablet& tablet) {
             ValueChunkWriter* vcw;
             uint32_t col_idx;
         };
+        // col_idx of a FIELD that the tablet omits.
+        static const uint32_t kOmittedColumn =
+            std::numeric_limits<uint32_t>::max();
         struct SegmentRange {
             uint32_t si;
             uint32_t ei;
@@ -1471,6 +1489,12 @@ int TsFileWriter::write_table(Tablet& tablet) {
                     field_col_count++;
                 }
             }
+            // The writers after the tablet's FIELDs belong to omitted ones.
+            for (uint32_t k = field_col_count; k < value_chunk_writers.size();
+                 k++) {
+                ctx.value_tasks.push_back(
+                    {value_chunk_writers[k], kOmittedColumn});
+            }
         }
 
         auto write_time_segments =
@@ -1527,9 +1551,12 @@ int TsFileWriter::write_table(Tablet& tablet) {
                 while (seg_pos < segment.ei) {
                     uint32_t batch =
                         std::min(page_remaining, segment.ei - seg_pos);
-                    if ((r = value_write_column_batch(
-                             vcw, tablet, col_idx, seg_pos, seg_pos + batch)) !=
-                        E_OK) {
+                    r = col_idx == kOmittedColumn
+                            ? vcw->write_null_batch(batch)
+                            : value_write_column_batch(vcw, tablet, col_idx,
+                                                       seg_pos,
+                                                       seg_pos + batch);
+                    if (r != E_OK) {
                         vcw->set_enable_page_seal_if_full(true);
                         return r;
                     }

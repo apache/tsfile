@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include <random>
+#include <sstream>
 #include <tuple>
 
 #include "common/global.h"
@@ -1626,3 +1627,288 @@ TEST_F(TsFileWriterTableTest, DISABLED_MemStatWriteAndVerify) {
     delete table_schema;
 }
 #endif
+
+namespace {
+
+// Reads (time, v, w) rows of table "t".
+std::vector<std::string> ReadTimeVW(const std::string& file_name) {
+    TsFileReader reader;
+    EXPECT_EQ(E_OK, reader.open(file_name));
+    ResultSet* rows = nullptr;
+    EXPECT_EQ(E_OK,
+              reader.query("t", {"site", "unit", "v", "w"}, 0, 100, rows));
+    std::vector<std::string> actual;
+    if (rows == nullptr) return actual;
+    bool more = false;
+    int rc = E_OK;
+    while ((rc = rows->next(more)) == E_OK && more) {
+        std::string row = std::to_string(rows->get_value<int64_t>("time"));
+        for (const char* name : {"v", "w"}) {
+            row += ",";
+            row += rows->is_null(name)
+                       ? "NULL"
+                       : std::to_string(rows->get_value<int64_t>(name));
+        }
+        actual.push_back(row);
+    }
+    reader.destroy_query_data_set(rows);
+    EXPECT_EQ(E_OK, reader.close());
+    EXPECT_EQ(E_OK, rc);
+    return actual;
+}
+
+void CheckAlternatingFieldSubsets(WriteFile* write_file,
+                                  const std::string& file_name, bool flush) {
+    TableSchema schema("t", {{"site", STRING, ColumnCategory::TAG},
+                             {"unit", STRING, ColumnCategory::TAG},
+                             {"v", INT64, ColumnCategory::FIELD},
+                             {"w", INT64, ColumnCategory::FIELD}});
+    TsFileTableWriter writer(write_file, &schema);
+    Tablet first({"site", "unit", "v"}, {STRING, STRING, INT64}, 1);
+    Tablet second({"site", "unit", "w"}, {STRING, STRING, INT64}, 1);
+    ASSERT_EQ(E_OK, first.add_timestamp(0, 1));
+    ASSERT_EQ(E_OK, first.add_value(0, "site", "A"));
+    ASSERT_EQ(E_OK, first.add_value(0, "unit", "B"));
+    ASSERT_EQ(E_OK, first.add_value(0, "v", int64_t(101)));
+    ASSERT_EQ(E_OK, writer.write_table(first));
+    if (flush) {
+        ASSERT_EQ(E_OK, writer.flush());
+    }
+    ASSERT_EQ(E_OK, second.add_timestamp(0, 2));
+    ASSERT_EQ(E_OK, second.add_value(0, "site", "A"));
+    ASSERT_EQ(E_OK, second.add_value(0, "unit", "B"));
+    ASSERT_EQ(E_OK, second.add_value(0, "w", int64_t(202)));
+    ASSERT_EQ(E_OK, writer.write_table(second));
+    ASSERT_EQ(E_OK, writer.close());
+
+    EXPECT_EQ((std::vector<std::string>{"1,101,NULL", "2,NULL,202"}),
+              ReadTimeVW(file_name));
+}
+
+// Checks that reading the FIELDs of table "t" in [start, end] returns exactly
+// the wanted "unit|time" -> "cell,cell," rows.
+void CheckCells(const std::string& file_name,
+                const std::vector<std::string>& fields, int64_t start,
+                int64_t end, const std::map<std::string, std::string>& wanted) {
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name));
+    std::vector<std::string> columns = {"site", "unit"};
+    columns.insert(columns.end(), fields.begin(), fields.end());
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK, reader.query("t", columns, start, end, rows));
+    std::map<std::string, std::string> actual;
+    size_t row_count = 0;
+    bool more = false;
+    int rc = E_OK;
+    while ((rc = rows->next(more)) == E_OK && more) {
+        const std::string unit =
+            rows->is_null("unit")
+                ? ""
+                : rows->get_value<String*>("unit")->to_std_string();
+        std::string cells;
+        for (const auto& field : fields) {
+            if (rows->is_null(field)) {
+                cells += "NULL";
+            } else if (field == "b") {
+                cells += rows->get_value<String*>(field)->to_std_string();
+            } else {
+                cells += std::to_string(rows->get_value<int64_t>(field));
+            }
+            cells += ",";
+        }
+        actual[unit + "|" + std::to_string(rows->get_value<int64_t>("time"))] =
+            cells;
+        row_count++;
+    }
+    reader.destroy_query_data_set(rows);
+    EXPECT_EQ(E_OK, reader.close());
+    EXPECT_EQ(E_OK, rc);
+    EXPECT_EQ(wanted.size(), row_count);
+    EXPECT_EQ(wanted, actual);
+}
+
+// One write_table() call: rows [begin, end) of time for every listed unit,
+// supplying only the listed FIELD columns. A nullptr unit means the trailing
+// TAG column is left out of the tablet; "" means it is present but NULL.
+struct SubsetWrite {
+    std::vector<const char*> units;
+    std::vector<std::string> fields;
+    int64_t begin;
+    int64_t end;
+    bool flush_after;
+};
+
+// Writes the batches to table "t" (TAGs site, unit; FIELDs a INT64, b STRING,
+// c INT64) and checks every cell that is read back.
+void CheckSubsetWrites(WriteFile* write_file, const std::string& file_name,
+                       const std::vector<SubsetWrite>& writes) {
+    TableSchema schema("t", {{"site", STRING, ColumnCategory::TAG},
+                             {"unit", STRING, ColumnCategory::TAG},
+                             {"a", INT64, ColumnCategory::FIELD},
+                             {"b", STRING, ColumnCategory::FIELD},
+                             {"c", INT64, ColumnCategory::FIELD}});
+    TsFileTableWriter writer(write_file, &schema);
+    // "unit|time" -> "a,b,c"
+    std::map<std::string, std::string> expected;
+    for (const auto& write : writes) {
+        const bool has_unit = write.units[0] != nullptr;
+        std::vector<std::string> names = {"site"};
+        std::vector<TSDataType> types = {STRING};
+        if (has_unit) {
+            names.push_back("unit");
+            types.push_back(STRING);
+        }
+        for (const auto& field : write.fields) {
+            names.push_back(field);
+            types.push_back(field == "b" ? STRING : INT64);
+        }
+        const uint32_t row_count = static_cast<uint32_t>(
+            (write.end - write.begin) * write.units.size());
+        Tablet tablet(names, types, row_count);
+        uint32_t row = 0;
+        for (size_t u = 0; u < write.units.size(); u++) {
+            const std::string unit =
+                has_unit && write.units[u] != nullptr ? write.units[u] : "";
+            for (int64_t time = write.begin; time < write.end; time++, row++) {
+                ASSERT_EQ(E_OK, tablet.add_timestamp(row, time));
+                ASSERT_EQ(E_OK, tablet.add_value(row, "site", "A"));
+                if (!unit.empty()) {
+                    ASSERT_EQ(E_OK,
+                              tablet.add_value(row, "unit", unit.c_str()));
+                }
+                std::map<std::string, std::string> cells = {
+                    {"a", "NULL"}, {"b", "NULL"}, {"c", "NULL"}};
+                for (const auto& field : write.fields) {
+                    const int64_t number = time * 10 + (field == "c" ? 3 : 1);
+                    if (field == "b") {
+                        const std::string text = "b" + std::to_string(time);
+                        ASSERT_EQ(E_OK,
+                                  tablet.add_value(row, "b", text.c_str()));
+                        cells[field] = text;
+                    } else {
+                        ASSERT_EQ(E_OK, tablet.add_value(row, field, number));
+                        cells[field] = std::to_string(number);
+                    }
+                }
+                ASSERT_TRUE(expected
+                                .emplace(unit + "|" + std::to_string(time),
+                                         cells["a"] + "," + cells["b"] + "," +
+                                             cells["c"])
+                                .second);
+            }
+        }
+        ASSERT_EQ(E_OK, writer.write_table(tablet));
+        if (write.flush_after) {
+            ASSERT_EQ(E_OK, writer.flush());
+        }
+    }
+    ASSERT_EQ(E_OK, writer.close());
+
+    // Read every column together and each one alone, over the whole file, each
+    // write's own time range and its boundary rows.
+    std::vector<std::pair<int64_t, int64_t>> ranges = {{0, 1000000}};
+    for (const auto& write : writes) {
+        ranges.emplace_back(write.begin, write.end - 1);
+        ranges.emplace_back(write.begin, write.begin);
+        ranges.emplace_back(write.end - 1, write.end);
+    }
+    const std::vector<std::vector<std::string>> projections = {
+        {"a", "b", "c"}, {"a"}, {"b"}, {"c"}};
+    for (const auto& range : ranges) {
+        for (const auto& fields : projections) {
+            SCOPED_TRACE(::testing::Message()
+                         << "time [" << range.first << ", " << range.second
+                         << "], first field " << fields[0] << ", field count "
+                         << fields.size());
+            std::map<std::string, std::string> wanted;
+            for (const auto& entry : expected) {
+                const std::string& key = entry.first;
+                const int64_t time = std::stoll(key.substr(key.find('|') + 1));
+                if (time < range.first || time > range.second) continue;
+                // "a,b,c" -> the projected cells.
+                std::map<std::string, std::string> cells;
+                std::stringstream stream(entry.second);
+                for (const char* field : {"a", "b", "c"}) {
+                    std::getline(stream, cells[field], ',');
+                }
+                std::string projected;
+                for (const auto& field : fields) {
+                    projected += cells[field] + ",";
+                }
+                wanted[key] = projected;
+            }
+            ASSERT_NO_FATAL_FAILURE(CheckCells(file_name, fields, range.first,
+                                               range.second, wanted));
+        }
+    }
+}
+
+class PagePointLimit {
+   public:
+    explicit PagePointLimit(uint32_t limit)
+        : previous_(g_config_value_.page_writer_max_point_num_) {
+        g_config_value_.page_writer_max_point_num_ = limit;
+    }
+    ~PagePointLimit() {
+        g_config_value_.page_writer_max_point_num_ = previous_;
+    }
+
+   private:
+    uint32_t previous_;
+};
+
+}  // namespace
+
+TEST_F(TsFileWriterTableTest, AlternatingFieldSubsetsStayAligned) {
+    CheckAlternatingFieldSubsets(&write_file_, file_name_, false);
+}
+
+TEST_F(TsFileWriterTableTest, AlternatingFieldSubsetsStayAlignedAcrossFlush) {
+    CheckAlternatingFieldSubsets(&write_file_, file_name_, true);
+}
+
+TEST_F(TsFileWriterTableTest, FieldFirstSuppliedAfterSealedPagesStaysAligned) {
+    PagePointLimit limit(8);
+    CheckSubsetWrites(&write_file_, file_name_,
+                      {{{"u1"}, {"a"}, 0, 29, false},
+                       {{"u1"}, {"a", "b", "c"}, 29, 40, false}});
+}
+
+TEST_F(TsFileWriterTableTest, OmittedFieldsStayAlignedAcrossPagesAndChunks) {
+    PagePointLimit limit(8);
+    CheckSubsetWrites(&write_file_, file_name_,
+                      {{{"u1"}, {"a", "b"}, 0, 5, false},
+                       {{"u1"}, {"c"}, 5, 35, false},
+                       {{"u1"}, {"b", "a"}, 35, 40, true},
+                       {{"u1"}, {"c"}, 40, 43, false},
+                       {{"u1"}, {}, 43, 64, false},
+                       {{"u1"}, {"b"}, 64, 70, true},
+                       {{"u1"}, {"a"}, 70, 90, false}});
+}
+
+TEST_F(TsFileWriterTableTest, OmittedFieldsStayAlignedForEveryDevice) {
+    PagePointLimit limit(8);
+    CheckSubsetWrites(&write_file_, file_name_,
+                      {{{"u1", "u2", "u3"}, {"a"}, 0, 11, false},
+                       {{"u2", "u3"}, {"b"}, 11, 16, false},
+                       {{"u1", "u3"}, {"c"}, 16, 30, true},
+                       {{"u1", "u2", "u4"}, {"b", "c"}, 30, 33, false},
+                       {{"u1", "u2", "u3", "u4"}, {"a"}, 33, 45, false}});
+}
+
+// An omitted trailing TAG and a NULL one name the same device, so both tablets
+// append to one set of columns.
+TEST_F(TsFileWriterTableTest, OmittedAndNullTrailingTagKeepFieldsAligned) {
+    CheckSubsetWrites(&write_file_, file_name_,
+                      {{{nullptr}, {"a"}, 0, 3, false},
+                       {{""}, {"b"}, 3, 6, false},
+                       {{nullptr}, {"c"}, 6, 9, true},
+                       {{""}, {"a"}, 9, 12, false}});
+}
+
+TEST_F(TsFileWriterTableTest, FieldNeverSuppliedReadsAsNull) {
+    PagePointLimit limit(8);
+    CheckSubsetWrites(&write_file_, file_name_,
+                      {{{"u1", "u2"}, {"a"}, 0, 11, true},
+                       {{"u1"}, {"a", "c"}, 11, 20, false}});
+}
