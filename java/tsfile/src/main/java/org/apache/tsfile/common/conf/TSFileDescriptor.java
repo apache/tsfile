@@ -20,6 +20,8 @@
 package org.apache.tsfile.common.conf;
 
 import org.apache.tsfile.common.constant.TsFileConstant;
+import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Loader;
 
 import org.slf4j.Logger;
@@ -66,10 +68,10 @@ public class TSFileDescriptor {
   public void overwriteConfigByCustomSettings(Properties properties) {
     PropertiesOverWriter writer = new PropertiesOverWriter(properties);
 
-    // The generic setter falls back to defaults on errors. Never downgrade encryption to plaintext.
+    // A shared configuration file may still contain this retired setting after an upgrade.
     String legacyType = properties.getProperty("encrypt_type");
-    if (legacyType != null) {
-      conf.setEncryptType(legacyType.trim());
+    if (legacyType != null && !EncryptParameter.isUnencryptedType(legacyType.trim())) {
+      logger.warn(Messages.get("log.conf.legacy_encrypt_type_ignored"));
     }
 
     writer.setInt(conf::setGroupSizeInByte, "group_size_in_byte");

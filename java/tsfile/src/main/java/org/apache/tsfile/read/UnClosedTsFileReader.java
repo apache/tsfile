@@ -48,6 +48,11 @@ public class UnClosedTsFileReader extends TsFileSequenceReader {
     }
   }
 
+  @Override
+  public boolean isComplete() {
+    return false;
+  }
+
   /** unclosed file has no tail magic data. */
   @Override
   public String readTailMagic() {

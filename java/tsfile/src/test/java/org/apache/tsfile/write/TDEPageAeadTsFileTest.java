@@ -274,6 +274,64 @@ public class TDEPageAeadTsFileTest {
   }
 
   @Test
+  public void testLazyReaderResolvesLegacyFooterWithCachedChunkMetadata() throws Exception {
+    Files.write(file.toPath(), Base64.getDecoder().decode(LEGACY_FILE));
+    ChunkMetadata metadata;
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+      metadata = reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0);
+    }
+
+    try (EncryptParameter first = legacyParameter();
+        TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath(), first, false)) {
+      assertEquals(0, reader.getTsFileMetadataSize());
+      try (Chunk chunk = reader.readMemChunk(metadata);
+          ChunkReader pages = new ChunkReader(chunk)) {
+        assertEquals(11L, pages.nextPageData().currentValue());
+        assertTrue(reader.getTsFileMetadataSize() > 0);
+      }
+    }
+
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath(), false)) {
+      assertThrows(EncryptException.class, () -> reader.readMemChunk(metadata));
+      assertThrows(
+          EncryptException.class, () -> reader.readMemChunk(metadata.getOffsetOfChunkHeader()));
+    }
+  }
+
+  @Test
+  public void testMergeRequiresPlaintextBeforeChangingEitherChunk() throws Exception {
+    Files.write(file.toPath(), Base64.getDecoder().decode(LEGACY_FILE));
+    try (EncryptParameter first = legacyParameter();
+        TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath(), first)) {
+      ChunkMetadata metadata = reader.getChunkMetadataList(new Path("d1", "s1", true)).get(0);
+      try (Chunk plain = reader.readMemChunk(metadata).decryptToPlaintext();
+          Chunk legacy = reader.readMemChunk(metadata)) {
+        ByteBuffer plainData = plain.getData().duplicate();
+        ByteBuffer legacyData = legacy.getData().duplicate();
+        byte plainType = plain.getHeader().getChunkType();
+        byte legacyType = legacy.getHeader().getChunkType();
+
+        assertThrows(IOException.class, () -> plain.mergeChunkByAppendPage(legacy));
+        assertThrows(IOException.class, () -> legacy.mergeChunkByAppendPage(plain));
+        assertEquals(plainData, plain.getData());
+        assertEquals(legacyData, legacy.getData());
+        assertEquals(plainType, plain.getHeader().getChunkType());
+        assertEquals(legacyType, legacy.getHeader().getChunkType());
+
+        try (Chunk decrypted = legacy.decryptToPlaintext()) {
+          plain.mergeChunkByAppendPage(decrypted);
+          plain.getData().flip();
+          try (ChunkReader pages = new ChunkReader(plain)) {
+            assertEquals(11L, pages.nextPageData().currentValue());
+            assertEquals(11L, pages.nextPageData().currentValue());
+            assertFalse(pages.hasNextSatisfiedPage());
+          }
+        }
+      }
+    }
+  }
+
+  @Test
   public void testLegacyCiphertextCannotBeCopiedIntoPlaintextFile() throws Exception {
     Files.write(file.toPath(), Base64.getDecoder().decode(LEGACY_FILE));
     File target = File.createTempFile("plaintext", ".tsfile", file.getParentFile());

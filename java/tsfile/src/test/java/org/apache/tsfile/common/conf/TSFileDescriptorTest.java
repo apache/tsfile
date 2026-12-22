@@ -61,7 +61,7 @@ public class TSFileDescriptorTest {
       writer.write("float_precision=4\n");
       writer.write("zstd_compression_level=5\n");
       writer.write("batch_size=100\n");
-      writer.write("encrypt_type=UNENCRYPTED\n");
+      writer.write("encrypt_type=example.LegacyCipher\n");
     }
     String configDirectory = tempFolder.getRoot().getAbsolutePath();
 
@@ -128,12 +128,17 @@ public class TSFileDescriptorTest {
   }
 
   @Test
-  public void testLegacyEncryptionRequestCannotFallBackToPlaintext() {
+  public void testRetiredEncryptTypeIsIgnoredOnReload() {
     TSFileDescriptor descriptor = new TSFileDescriptor();
     Properties properties = new Properties();
-    properties.setProperty("encrypt_type", "example.LegacyCipher");
-    Assert.assertThrows(
-        EncryptException.class, () -> descriptor.overwriteConfigByCustomSettings(properties));
+    properties.setProperty("batch_size", "123");
+    for (String value : new String[] {"", "UNENCRYPTED", "example.LegacyCipher"}) {
+      properties.setProperty("encrypt_type", value);
+      descriptor.overwriteConfigByCustomSettings(properties);
+      Assert.assertEquals("UNENCRYPTED", descriptor.getConfig().getEncryptType());
+      Assert.assertNull(descriptor.getConfig().getEncryptKey());
+      Assert.assertEquals(123, descriptor.getConfig().getBatchSize());
+    }
   }
 
   @Test

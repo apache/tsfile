@@ -25,8 +25,11 @@
 
 #include "common/constant/tsfile_constant.h"
 #include "common/global.h"
+#include "file/memory_random_access_write_file.h"
+#include "file/restorable_tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/tsfile_reader.h"
+#include "writer/tsfile_tree_writer.h"
 #include "writer/tsfile_writer.h"
 
 namespace storage {
@@ -47,6 +50,20 @@ class ScopedAllowNonDecreasingTimestamps {
     ~ScopedAllowNonDecreasingTimestamps() {
         common::set_allow_non_decreasing_timestamps(false);
     }
+};
+
+class ScopedEncryptionRequest {
+   public:
+    ScopedEncryptionRequest()
+        : previous_(common::g_config_value_.encrypt_flag_) {
+        common::g_config_value_.encrypt_flag_ = true;
+    }
+    ~ScopedEncryptionRequest() {
+        common::g_config_value_.encrypt_flag_ = previous_;
+    }
+
+   private:
+    const bool previous_;
 };
 
 class TsFilePropertiesTest : public ::testing::Test {
@@ -74,11 +91,14 @@ class TsFilePropertiesTest : public ::testing::Test {
 
 TEST_F(TsFilePropertiesTest, RejectsUnsupportedEncryptionBeforeCreatingFile) {
     TsFileWriter writer;
-    const bool original = common::g_config_value_.encrypt_flag_;
-    common::g_config_value_.encrypt_flag_ = true;
-    const int result = writer.open(file_name_);
-    common::g_config_value_.encrypt_flag_ = original;
-    ASSERT_EQ(common::E_NOT_SUPPORT, result);
+    {
+        ScopedEncryptionRequest request;
+        ASSERT_EQ(common::E_NOT_SUPPORT, writer.open(file_name_));
+        EXPECT_EQ(common::E_FILE_WRITE_ERR, writer.close());
+        EXPECT_EQ(common::E_FILE_WRITE_ERR, writer.flush());
+        EXPECT_EQ(common::E_FILE_WRITE_ERR,
+                  writer.write_record(TsRecord("root.sg.d1", 1)));
+    }
     // open uses O_EXCL, so this also checks the rejected open left no file.
     ASSERT_EQ(common::E_OK, writer.open(file_name_));
     EXPECT_EQ(common::E_OK, writer.close());
@@ -89,13 +109,61 @@ TEST_F(TsFilePropertiesTest, RejectsUnsupportedEncryptionWithExistingSink) {
     ASSERT_EQ(common::E_OK,
               sink.create(file_name_, O_RDWR | O_CREAT | O_EXCL, 0666));
     TsFileWriter writer;
-    const bool original = common::g_config_value_.encrypt_flag_;
-    common::g_config_value_.encrypt_flag_ = true;
-    const int result = writer.init(&sink);
-    common::g_config_value_.encrypt_flag_ = original;
-    ASSERT_EQ(common::E_NOT_SUPPORT, result);
-    EXPECT_NE(common::E_OK, writer.close());
+    {
+        ScopedEncryptionRequest request;
+        ASSERT_EQ(common::E_NOT_SUPPORT, writer.init(&sink));
+    }
+    EXPECT_EQ(common::E_FILE_WRITE_ERR, writer.close());
     ASSERT_EQ(common::E_OK, writer.init(&sink));
+    EXPECT_EQ(common::E_OK, writer.close());
+}
+
+TEST_F(TsFilePropertiesTest, OpenAfterRejectedSinkInitStartsFresh) {
+    MemoryRandomAccessWriteFile sink;
+    TsFileWriter writer;
+    {
+        ScopedEncryptionRequest request;
+        ASSERT_EQ(common::E_NOT_SUPPORT, writer.init(&sink));
+    }
+    ASSERT_EQ(common::E_OK, writer.open(file_name_));
+    EXPECT_EQ(common::E_OK, writer.flush());
+    EXPECT_EQ(common::E_OK, writer.close());
+    EXPECT_TRUE(sink.is_opened());
+    EXPECT_EQ(0, sink.size());
+}
+
+TEST_F(TsFilePropertiesTest, TreeWriterPreservesInitializationError) {
+    MemoryRandomAccessWriteFile sink;
+    auto writer = [&sink]() {
+        ScopedEncryptionRequest request;
+        return TsFileTreeWriter(&sink);
+    }();
+    // The global flag is off again. The constructor's error must survive.
+    std::string device = "root.sg.d1";
+    MeasurementSchema schema("s1", common::INT64);
+    EXPECT_EQ(common::E_NOT_SUPPORT,
+              writer.register_timeseries(device, &schema));
+    TsRecord record(device, 1);
+    record.add_point("s1", int64_t(42));
+    EXPECT_EQ(common::E_NOT_SUPPORT, writer.write(record));
+    EXPECT_EQ(common::E_NOT_SUPPORT, writer.flush());
+    EXPECT_EQ(common::E_NOT_SUPPORT, writer.close());
+    EXPECT_EQ(0, sink.size());
+}
+
+TEST_F(TsFilePropertiesTest, RecoveryChecksEncryptionAgainWhenBinding) {
+    RestorableTsFileIOWriter recovered;
+    ASSERT_EQ(common::E_OK, recovered.open(file_name_));
+    ASSERT_TRUE(recovered.can_write());
+    TsFileWriter writer;
+    {
+        ScopedEncryptionRequest request;
+        EXPECT_EQ(common::E_NOT_SUPPORT, writer.init(&recovered));
+        TsFileTreeWriter tree(&recovered);
+        EXPECT_EQ(common::E_NOT_SUPPORT, tree.close());
+    }
+    ASSERT_TRUE(recovered.can_write());
+    ASSERT_EQ(common::E_OK, writer.init(&recovered));
     EXPECT_EQ(common::E_OK, writer.close());
 }
 
