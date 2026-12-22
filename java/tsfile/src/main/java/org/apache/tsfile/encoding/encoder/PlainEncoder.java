@@ -181,6 +181,41 @@ public class PlainEncoder extends Encoder {
     }
   }
 
+  public void encodeBatch(
+      Binary[] values,
+      boolean[] isNull,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    int end = arrayOffset + batchSize;
+    BlockByteArrayOutputStream blockOut =
+        out instanceof BlockByteArrayOutputStream ? (BlockByteArrayOutputStream) out : null;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNull[i]) {
+        continue;
+      }
+      byte[] bytes = values[i].getValues();
+      int len = bytes.length;
+      int uLen = len << 1;
+      if (blockOut != null) {
+        if ((uLen & ~0x7F) == 0) {
+          if (blockOut.writePlainValue1(uLen, bytes)) {
+            continue;
+          }
+        }
+        blockOut.writePlainValue(uLen, bytes);
+        continue;
+      }
+      if ((uLen & ~0x7F) == 0) {
+        out.write(uLen);
+      } else {
+        int headerLen = EncodingBitUtils.writeUnsignedVarInt(uLen, scratch, 0);
+        out.write(scratch, 0, headerLen);
+      }
+      out.write(bytes, 0, len);
+    }
+  }
+
   public void encodeBatchWithStats(
       Binary[] values,
       BitMap bitMap,

@@ -99,16 +99,15 @@ public class SinglePrecisionEncoderV2 extends IntGorillaEncoder {
       long[] timestamps,
       Statistics<?> statistics,
       ByteArrayOutputStream out) {
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, isNullArray, batchSize, arrayOffset);
+    }
     int end = arrayOffset + batchSize;
     for (int i = arrayOffset; i < end; i++) {
       if (isNullArray[i]) {
         continue;
       }
-      float value = values[i];
-      if (statistics != null) {
-        statistics.update(timestamps[i], value);
-      }
-      encode(value, out);
+      encode(Float.floatToRawIntBits(values[i]), out);
     }
   }
 

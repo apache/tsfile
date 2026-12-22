@@ -273,6 +273,94 @@ public abstract class Statistics<T extends Serializable> {
     count++;
   }
 
+  /**
+   * Batch versions of {@link #update(long, java.io.Serializable)}. Subclasses that can update
+   * statistics without one virtual call per value override these methods.
+   */
+  protected final void updateTimeBatch(
+      long[] timestamps, boolean[] isNull, int batchSize, int arrayOffset) {
+    long localStart = startTime;
+    long localEnd = endTime;
+    int localCount = count;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNull[i]) {
+        continue;
+      }
+      long time = timestamps[i];
+      if (time < localStart) {
+        localStart = time;
+      }
+      if (time > localEnd) {
+        localEnd = time;
+      }
+      localCount++;
+    }
+    startTime = localStart;
+    endTime = localEnd;
+    count = localCount;
+  }
+
+  public void updateBatch(
+      long[] timestamps, int[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, long[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, float[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, double[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, boolean[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, Binary[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
   public void update(long[] time, boolean[] values, int batchSize) {
     update(time, batchSize);
     updateStats(values, batchSize);

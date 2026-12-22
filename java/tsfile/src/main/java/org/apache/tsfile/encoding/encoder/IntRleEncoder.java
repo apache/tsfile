@@ -167,6 +167,9 @@ public class IntRleEncoder extends RleEncoder<Integer> {
       long[] timestamps,
       Statistics<?> statistics,
       ByteArrayOutputStream out) {
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, isNullArray, batchSize, arrayOffset);
+    }
     int n = intValueCount;
     int[] arr = intValues;
     int end = arrayOffset + batchSize;
@@ -175,9 +178,6 @@ public class IntRleEncoder extends RleEncoder<Integer> {
         continue;
       }
       boolean value = values[i];
-      if (statistics != null) {
-        statistics.update(timestamps[i], value);
-      }
       if (n == arr.length) {
         arr = Arrays.copyOf(arr, arr.length << 1);
         intValues = arr;

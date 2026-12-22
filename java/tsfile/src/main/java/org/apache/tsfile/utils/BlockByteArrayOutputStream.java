@@ -18,7 +18,6 @@
  */
 package org.apache.tsfile.utils;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -26,11 +25,20 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Block-based byte sink for page-level value output. */
-public final class BlockByteArrayOutputStream extends ByteArrayOutputStream {
+public final class BlockByteArrayOutputStream extends PublicBAOS {
 
   private static final int BLOCK_SIZE = 4096;
 
   private final List<byte[]> blocks = new ArrayList<>();
+
+  public BlockByteArrayOutputStream() {
+    super();
+  }
+
+  public BlockByteArrayOutputStream(int initialCapacity) {
+    super(initialCapacity);
+  }
+
   private byte[] currentBlock;
   private int blockIndex;
   private int blockPos;

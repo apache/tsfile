@@ -114,6 +114,18 @@ public class IntegerStatistics extends Statistics<Integer> {
   }
 
   @Override
+  public void updateBatch(
+      long[] timestamps, int[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    updateTimeBatch(timestamps, isNull, batchSize, arrayOffset);
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        updateStats(values[i]);
+      }
+    }
+  }
+
+  @Override
   void updateStats(int[] values, int batchSize) {
     for (int i = 0; i < batchSize; i++) {
       updateStats(values[i]);

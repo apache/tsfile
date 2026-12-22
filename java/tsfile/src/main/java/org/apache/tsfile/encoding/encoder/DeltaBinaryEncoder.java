@@ -329,15 +329,15 @@ public abstract class DeltaBinaryEncoder extends Encoder {
       int prev = previousValue;
       int min = minDeltaBase;
       int first = firstValue;
+      if (statistics != null) {
+        statistics.updateBatch(timestamps, values, isNullArray, batchSize, arrayOffset);
+      }
       int end = arrayOffset + batchSize;
       for (int i = arrayOffset; i < end; i++) {
         if (isNullArray[i]) {
           continue;
         }
         int value = values[i];
-        if (statistics != null) {
-          statistics.update(timestamps[i], value);
-        }
         if (idx == -1) {
           idx = 0;
           first = value;
@@ -679,15 +679,15 @@ public abstract class DeltaBinaryEncoder extends Encoder {
       long prev = previousValue;
       long min = minDeltaBase;
       long first = firstValue;
+      if (statistics != null) {
+        statistics.updateBatch(timestamps, values, isNullArray, batchSize, arrayOffset);
+      }
       int end = arrayOffset + batchSize;
       for (int i = arrayOffset; i < end; i++) {
         if (isNullArray[i]) {
           continue;
         }
         long value = values[i];
-        if (statistics != null) {
-          statistics.update(timestamps[i], value);
-        }
         if (idx == -1) {
           idx = 0;
           first = value;

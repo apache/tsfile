@@ -57,16 +57,12 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
       }
     }
 
-    // copied from StringLatin1.compareT0
     int len1 = getLength();
     int len2 = other.getLength();
-    int lim = Math.min(len1, len2);
-    for (int k = 0; k < lim; k++) {
-      if (this.values[k] != other.values[k]) {
-        return getChar(values, k) - getChar(other.values, k);
-      }
+    if (this.values == null || other.values == null) {
+      return len1 - len2;
     }
-    return len1 - len2;
+    return Arrays.compareUnsigned(this.values, other.values);
   }
 
   // avoid overflow
