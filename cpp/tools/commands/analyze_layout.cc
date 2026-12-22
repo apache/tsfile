@@ -365,8 +365,10 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
                     data, len, &header, &header_size, &name_end);
                 // After the name: a 1-5 byte data size and three type bytes.
                 if (name_end > 0 && decoded != common::E_OK) {
-                    *needed = name_end + 4 > data_limit - pos ? name_end + 4
-                                                              : name_end + 8;
+                    const int64_t remaining = data_limit - pos;
+                    *needed = name_end + 4 > remaining
+                                  ? name_end + 4
+                                  : std::min<int64_t>(remaining, name_end + 8);
                 }
                 return decoded;
             });

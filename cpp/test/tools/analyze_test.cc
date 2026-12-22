@@ -1993,3 +1993,54 @@ TEST(AnalyzeCorruptInput, NullTableNameInGroupHeaderExitsTwo) {
     write_bytes(file.path, bytes);
     expect_rejected(file.path);
 }
+
+// The last chunk before metaOffset may be shorter than the slack a header probe
+// would like to have after a long measurement name.
+TEST(AnalyzeSizes, ShortLastChunkWithLongName) {
+    storage::libtsfile_init();
+    TempFile file(tsfile_cli_test::unique_temp_path("tsfile_cli_analyze_short",
+                                                    ".tsfile"));
+    const std::string name(300, 'n');
+    {
+        storage::WriteFile out;
+        ASSERT_EQ(out.create(file.path, open_flags(), 0666), common::E_OK);
+        storage::TableSchema schema(
+            "t1", {common::ColumnSchema("site", common::STRING,
+                                        common::ColumnCategory::TAG),
+                   common::ColumnSchema(name, common::INT64)});
+        storage::TsFileTableWriter writer(&out, &schema);
+        storage::Tablet tablet("t1", schema.get_measurement_names(),
+                               schema.get_data_types(),
+                               schema.get_column_categories(), 1);
+        ASSERT_EQ(tablet.add_timestamp(0, 1), common::E_OK);
+        ASSERT_EQ(tablet.add_value(0, "site", "a"), common::E_OK);
+        ASSERT_EQ(writer.write_table(tablet), common::E_OK);
+        ASSERT_EQ(writer.flush(), common::E_OK);
+        ASSERT_EQ(writer.close(), common::E_OK);
+    }
+    // C++ writers put a 17-byte operation index range before the separator.
+    // Java's default writer does not, so cut it out and move metaOffset. Only
+    // walk() is used below: the footer's index offsets are now stale.
+    std::string bytes = read_bytes(file.path);
+    int64_t separator = 0;
+    {
+        tsfile_cli::SketchLayout layout;
+        ASSERT_EQ(layout.load_file(file.path), common::E_OK);
+        ASSERT_EQ(layout.scan_data_area(), common::E_OK);
+        separator = layout.separator_offset_;
+        const tsfile_cli::ChunkSketch& last =
+            layout.groups_.back().chunks.back();
+        ASSERT_EQ(last.header.measurement_name_, name);
+        ASSERT_LT(last.header.data_size_, 4u);
+        ASSERT_EQ(last.offset + last.header_size + last.header.data_size_,
+                  separator - 17);
+    }
+    const size_t field = bytes.rfind(be64(separator));
+    ASSERT_NE(field, std::string::npos);
+    bytes.replace(field, 8, be64(separator - 17));
+    bytes.erase(static_cast<size_t>(separator - 17), 17);
+    write_bytes(file.path, bytes);
+
+    tsfile_cli::AnalyzeLayout walked;
+    EXPECT_EQ(walked.walk(file.path, true), common::E_OK) << walked.error();
+}
