@@ -30,7 +30,6 @@ import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Binary;
-import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.write.page.PageBodyEncoder;
 import org.apache.tsfile.write.page.PageWriter;
@@ -475,20 +474,8 @@ public class ChunkWriterImpl implements IChunkWriter {
 
   /** Inserts the first page statistics between the first page header and its data. */
   private void insertFirstPageStatistics() throws IOException {
-    byte[] firstPage = pageBuffer.getFirstPage();
-    PublicBAOS statisticsBuffer = new PublicBAOS();
-    firstPageStatistics.serialize(statisticsBuffer);
-    byte[] statisticsBytes = statisticsBuffer.toByteArray();
-    byte[] newPage = new byte[firstPage.length + statisticsBytes.length];
-    System.arraycopy(firstPage, 0, newPage, 0, sizeWithoutStatistic);
-    System.arraycopy(statisticsBytes, 0, newPage, sizeWithoutStatistic, statisticsBytes.length);
-    System.arraycopy(
-        firstPage,
-        sizeWithoutStatistic,
-        newPage,
-        sizeWithoutStatistic + statisticsBytes.length,
-        firstPage.length - sizeWithoutStatistic);
-    pageBuffer.replaceFirstPage(newPage);
+    ChunkWriterUtils.insertFirstPageStatistics(
+        pageBuffer, firstPageStatistics, sizeWithoutStatistic);
   }
 
   public long getRetainedMemSize() {
