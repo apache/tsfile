@@ -85,9 +85,9 @@ class RestorableTsFileIOWriter : public TsFileIOWriter {
     bool is_device_aligned(const std::shared_ptr<IDeviceID>& device) const;
 
     /**
-     * Recovered chunk group metas from self_check (actual device_id and chunk
-     * metas from file). TsFileWriter::init() uses this to rebuild schemas_
-     * with the real device keys (aligned with Java). Valid until close().
+     * Recovered chunk groups with trailing null TAGs removed from device IDs
+     * after schema inference. TsFileWriter::init() uses these device keys to
+     * rebuild schemas_. Valid until close().
      */
     const std::vector<ChunkGroupMeta*>& get_recovered_chunk_group_metas()
         const {

@@ -311,8 +311,7 @@ int TsFileIOWriter::end_flush_chunk_group(bool is_aligned) {
         cur_chunk_group_meta_ = nullptr;
         return common::E_OK;
     }
-    // First CGM per device wins (emplace, no overwrite); reached only when the
-    // device was not already present, so this records its first CGM.
+    // This is the first group for a newly written device.
     chunk_group_meta_index_.emplace(cur_device_name_, cur_chunk_group_meta_);
     int ret = chunk_group_meta_list_.push_back(cur_chunk_group_meta_);
     cur_chunk_group_meta_ = nullptr;
