@@ -26,15 +26,7 @@ import static org.apache.tsfile.common.conf.TSFileConfig.LEADING_ZERO_BITS_LENGT
 import static org.apache.tsfile.common.conf.TSFileConfig.MEANINGFUL_XOR_BITS_LENGTH_32BIT;
 import static org.apache.tsfile.common.conf.TSFileConfig.VALUE_BITS_LENGTH_32BIT;
 
-/**
- * This class includes code modified from Michael Burman's gorilla-tsc project.
- *
- * <p>Copyright: 2016-2018 Michael Burman and/or other contributors
- *
- * <p>Project page: https://github.com/burmanm/gorilla-tsc
- *
- * <p>License: http://www.apache.org/licenses/LICENSE-2.0
- */
+/** 32-bit Gorilla V2 encoder with single-call merged bit writes across all branches. */
 public class IntGorillaEncoder extends GorillaEncoderV2 {
 
   private static final int ONE_ITEM_MAX_SIZE =
@@ -44,8 +36,15 @@ public class IntGorillaEncoder extends GorillaEncoderV2 {
                   + VALUE_BITS_LENGTH_32BIT)
               / Byte.SIZE
           + 1;
+  private static final int NEW_WINDOW_CONTROL_SHIFT =
+      LEADING_ZERO_BITS_LENGTH_32BIT + MEANINGFUL_XOR_BITS_LENGTH_32BIT;
+  private static final int NEW_WINDOW_HEADER_BITS = 2 + NEW_WINDOW_CONTROL_SHIFT;
 
   private int storedValue = 0;
+
+  // Bit mask of the currently stored Gorilla window. A non-zero xor that is a subset of this
+  // mask reuses the window without computing leading/trailing zero counts.
+  private int storedMask;
 
   @Override
   public final int getOneItemMaxSize() {
@@ -57,21 +56,16 @@ public class IntGorillaEncoder extends GorillaEncoderV2 {
     if (firstValueWasWritten) {
       compressValue(value, out);
     } else {
-      writeFirst(value, out);
+      storedValue = value;
+      writeCleanBits(Integer.toUnsignedLong(value), VALUE_BITS_LENGTH_32BIT, out);
       firstValueWasWritten = true;
     }
   }
 
   @Override
   public void flush(ByteArrayOutputStream out) {
-    // ending stream
     encode(GORILLA_ENCODING_ENDING_INTEGER, out);
-
-    // flip the byte no matter it is empty or not
-    // the empty ending byte is necessary when decoding
     flushRemainingBits(out);
-
-    // the encoder may be reused, so let us reset it
     reset();
   }
 
@@ -79,11 +73,7 @@ public class IntGorillaEncoder extends GorillaEncoderV2 {
   protected void reset() {
     super.reset();
     storedValue = 0;
-  }
-
-  private void writeFirst(int value, ByteArrayOutputStream out) {
-    storedValue = value;
-    writeBits(value, VALUE_BITS_LENGTH_32BIT, out);
+    storedMask = 0;
   }
 
   private void compressValue(int value, ByteArrayOutputStream out) {
@@ -92,66 +82,26 @@ public class IntGorillaEncoder extends GorillaEncoderV2 {
 
     if (xor == 0) {
       skipBit(out);
-    } else {
-      writeBit(out);
+      return;
+    }
 
+    if ((xor & ~storedMask) == 0) {
+      int sigBits = VALUE_BITS_LENGTH_32BIT - storedLeadingZeros - storedTrailingZeros;
+      long payload = Integer.toUnsignedLong(xor) >>> storedTrailingZeros;
+      writeCleanBits((2L << sigBits) | payload, sigBits + 2, out);
+    } else {
       int leadingZeros = Integer.numberOfLeadingZeros(xor);
       int trailingZeros = Integer.numberOfTrailingZeros(xor);
-      if (leadingZeros >= storedLeadingZeros && trailingZeros >= storedTrailingZeros) {
-        writeExistingLeading(xor, out);
-      } else {
-        writeNewLeading(xor, leadingZeros, trailingZeros, out);
-      }
+      int sigBits = VALUE_BITS_LENGTH_32BIT - leadingZeros - trailingZeros;
+      long header =
+          (3L << NEW_WINDOW_CONTROL_SHIFT)
+              | ((long) leadingZeros << MEANINGFUL_XOR_BITS_LENGTH_32BIT)
+              | (sigBits - 1);
+      long payload = Integer.toUnsignedLong(xor) >>> trailingZeros;
+      writeCleanBits((header << sigBits) | payload, NEW_WINDOW_HEADER_BITS + sigBits, out);
+      storedLeadingZeros = leadingZeros;
+      storedTrailingZeros = trailingZeros;
+      storedMask = sigBits == VALUE_BITS_LENGTH_32BIT ? -1 : ((1 << sigBits) - 1) << trailingZeros;
     }
-  }
-
-  /**
-   * If there at least as many leading zeros and as many trailing zeros as previous value, control
-   * bit = 0 (type a).
-   *
-   * <p>store the meaningful XORed value
-   *
-   * @param xor XOR between previous value and current
-   */
-  private void writeExistingLeading(int xor, ByteArrayOutputStream out) {
-    skipBit(out);
-
-    int significantBits = VALUE_BITS_LENGTH_32BIT - storedLeadingZeros - storedTrailingZeros;
-    writeBits(xor >>> storedTrailingZeros, significantBits, out);
-  }
-
-  /**
-   * Stores the length of the number of leading zeros in the next 5 bits.
-   *
-   * <p>Stores the length of the meaningful XORed value in the next 5 bits
-   *
-   * <p>Stores the meaningful bits of the XORed value
-   *
-   * <p>(type b)
-   *
-   * @param xor XOR between previous value and current
-   * @param leadingZeros New leading zeros
-   * @param trailingZeros New trailing zeros
-   */
-  private void writeNewLeading(
-      int xor, int leadingZeros, int trailingZeros, ByteArrayOutputStream out) {
-    writeBit(out);
-
-    int significantBits = VALUE_BITS_LENGTH_32BIT - leadingZeros - trailingZeros;
-
-    // Number of leading zeros in the next 5 bits
-    // Maximum number of leadingZeros is stored with 5 bits to allow up to 31 leading zeros, which
-    // are necessary when storing int values
-    // Note that in this method the number of leading zeros won't be 32
-    writeBits(leadingZeros, LEADING_ZERO_BITS_LENGTH_32BIT, out);
-    // Length of meaningful bits in the next 5 bits
-    // Note that in this method the number of meaningful bits is always positive and could be 32,
-    // so we have to use (significantBits - 1) in storage
-    writeBits((long) significantBits - 1, MEANINGFUL_XOR_BITS_LENGTH_32BIT, out);
-    // Store the meaningful bits of XOR
-    writeBits(xor >>> trailingZeros, significantBits, out);
-
-    storedLeadingZeros = leadingZeros;
-    storedTrailingZeros = trailingZeros;
   }
 }

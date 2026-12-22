@@ -20,94 +20,72 @@
 package org.apache.tsfile.encoding.encoder;
 
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
-import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
 
-/**
- * Encoder for long value using Zigzag . For more information, see
- * https://gist.github.com/mfuerstenau/ba870a29e16536fdbaba
- */
+/** Zero-copy primitive long ZigZag + LEB128 encoder with single-write flush. */
 public class LongZigzagEncoder extends Encoder {
-  private static final Logger logger = LoggerFactory.getLogger(LongZigzagEncoder.class);
-  private List<Long> values;
-  byte[] buf = new byte[10];
+
+  private static final int HEADER_RESERVE = 10;
+  private static final int INITIAL_CAPACITY = 1024;
+  private static final int MAX_RETAINED_CAPACITY = 1 << 16;
+
+  private byte[] dataBuf = new byte[INITIAL_CAPACITY];
+  private final byte[] headerScratch = new byte[HEADER_RESERVE];
+  private int pos = HEADER_RESERVE;
+  private int valueCount;
 
   public LongZigzagEncoder() {
     super(TSEncoding.ZIGZAG);
-    this.values = new ArrayList<>();
-    logger.debug(Messages.get("log.encoding.long_zigzag_encoder_init"));
   }
 
-  /** encoding and bit packing. */
-  private byte[] encodeLong(long n) {
-    n = (n << 1) ^ (n >> 63);
-    int idx = 0;
-    if ((n & ~0x7F) != 0) {
-      buf[idx++] = (byte) ((n | 0x80) & 0xFF);
-      n >>>= 7;
-      while (n > 0x7F) {
-        buf[idx++] = (byte) ((n | 0x80) & 0xFF);
-        n >>>= 7;
-      }
+  @Override
+  public void encode(long value, ByteArrayOutputStream out) {
+    byte[] dst = dataBuf;
+    int p = pos;
+    if (p + 10 > dst.length) {
+      dst = EncodingBitUtils.grow(dst, p + 10);
+      dataBuf = dst;
     }
-    buf[idx++] = (byte) n;
-    return Arrays.copyOfRange(buf, 0, idx);
+    pos = EncodingBitUtils.writeSignedVarLong(value, dst, p);
+    valueCount++;
+  }
+
+  @Override
+  public void flush(ByteArrayOutputStream out) {
+    if (valueCount == 0) {
+      return;
+    }
+    int dataLen = pos - HEADER_RESERVE;
+    int hLen = EncodingBitUtils.writeUnsignedVarInt(dataLen, headerScratch, 0);
+    hLen = EncodingBitUtils.writeUnsignedVarInt(valueCount, headerScratch, hLen);
+
+    int start = HEADER_RESERVE - hLen;
+    System.arraycopy(headerScratch, 0, dataBuf, start, hLen);
+    out.write(dataBuf, start, hLen + dataLen);
+    reset();
+  }
+
+  private void reset() {
+    valueCount = 0;
+    pos = HEADER_RESERVE;
+    if (dataBuf.length > MAX_RETAINED_CAPACITY) {
+      dataBuf = new byte[INITIAL_CAPACITY];
+    }
+  }
+
+  @Override
+  public long getMaxByteSize() {
+    return 8L + (long) valueCount * 4L;
   }
 
   public static String print(byte[] bytes) {
-    StringBuilder sb = new StringBuilder();
+    StringBuilder sb = new StringBuilder(bytes.length * 5 + 4);
     sb.append("[ ");
     for (byte b : bytes) {
       sb.append(String.format("0x%02X ", b));
     }
     sb.append("]");
     return sb.toString();
-  }
-
-  @Override
-  public void encode(long value, ByteArrayOutputStream out) {
-    values.add(value);
-  }
-
-  @Override
-  public void flush(ByteArrayOutputStream out) throws IOException {
-    // byteCache stores all <encoded-data> and we know its size
-    ByteArrayOutputStream byteCache = new ByteArrayOutputStream();
-    final int len = values.size();
-    if (values.size() == 0) {
-      return;
-    }
-    for (long value : values) {
-      byte[] bytes = encodeLong(value);
-      byteCache.write(bytes, 0, bytes.length);
-    }
-    // store encoded bytes size
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(byteCache.size(), out);
-    // store initial list size
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(len, out);
-    out.write(byteCache.toByteArray());
-    reset();
-  }
-
-  private void reset() {
-    values.clear();
-  }
-
-  @Override
-  public long getMaxByteSize() {
-    if (values == null) {
-      return 0;
-    }
-    // try to calculate max value
-    return (long) 8 + (long) values.size() * 4;
   }
 }

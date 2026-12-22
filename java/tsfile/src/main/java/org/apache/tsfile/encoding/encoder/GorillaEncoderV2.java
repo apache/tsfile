@@ -24,15 +24,11 @@ import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import java.io.ByteArrayOutputStream;
 
 /**
- * This class includes code modified from Michael Burman's gorilla-tsc project.
- *
- * <p>Copyright: 2016-2018 Michael Burman and/or other contributors
- *
- * <p>Project page: https://github.com/burmanm/gorilla-tsc
- *
- * <p>License: http://www.apache.org/licenses/LICENSE-2.0
+ * Base Gorilla V2 / Chimp bit-stream encoder backed by a 64-bit accumulator and 1 KiB block buffer.
  */
 public abstract class GorillaEncoderV2 extends Encoder {
+
+  private static final int BLOCK_BUF_SIZE = 256;
 
   protected boolean firstValueWasWritten = false;
   protected int storedLeadingZeros = Integer.MAX_VALUE;
@@ -40,9 +36,9 @@ public abstract class GorillaEncoderV2 extends Encoder {
 
   private long bitBuffer;
   private int bitsUsed;
-
-  /** Reusable 8-byte buffer so a full 64-bit group is written with one call. */
-  private final byte[] writeBuffer = new byte[Long.BYTES];
+  // Extra 8-byte slack allows single-instruction tail flush without bounds checks.
+  private final byte[] blockBuf = new byte[BLOCK_BUF_SIZE + Long.BYTES];
+  private int blockPos;
 
   protected GorillaEncoderV2() {
     super(TSEncoding.GORILLA);
@@ -55,101 +51,85 @@ public abstract class GorillaEncoderV2 extends Encoder {
 
   @Override
   public int getPendingByteCount() {
-    return bitsUsed >>> 3;
+    return blockPos + (bitsUsed >>> 3);
   }
 
   protected void reset() {
     firstValueWasWritten = false;
     storedLeadingZeros = Integer.MAX_VALUE;
     storedTrailingZeros = 0;
-
-    bitBuffer = 0;
+    bitBuffer = 0L;
     bitsUsed = 0;
+    blockPos = 0;
   }
 
-  /** Stores a 0 and increases the count of bits by 1. */
-  protected void skipBit(ByteArrayOutputStream out) {
-    appendBit(0, out);
-  }
-
-  /** Stores a 1 and increases the count of bits by 1. */
-  protected void writeBit(ByteArrayOutputStream out) {
-    appendBit(1, out);
-  }
-
-  private void appendBit(int bit, ByteArrayOutputStream out) {
-    bitBuffer = (bitBuffer << 1) | bit;
+  /** Appends a 0 bit. */
+  protected final void skipBit(ByteArrayOutputStream out) {
+    bitBuffer <<= 1;
     if (++bitsUsed == Long.SIZE) {
-      writeFullLong(out);
+      emitWord(bitBuffer, out);
+      bitBuffer = 0L;
+      bitsUsed = 0;
+    }
+  }
+
+  /** Appends a 1 bit. */
+  protected final void writeBit(ByteArrayOutputStream out) {
+    bitBuffer = (bitBuffer << 1) | 1L;
+    if (++bitsUsed == Long.SIZE) {
+      emitWord(bitBuffer, out);
+      bitBuffer = 0L;
+      bitsUsed = 0;
     }
   }
 
   /**
-   * Writes the given long value using the defined amount of least significant bits.
-   *
-   * @param value The value to write
-   * @param bits How many bits are stored to the stream
+   * Appends the lowest {@code bits} (1..64) of {@code value}, MSB-first. Caller guarantees upper
+   * bits above {@code bits - 1} are zero.
    */
-  protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
-    while (bits > 0) {
-      int take = Math.min(bits, Long.SIZE - bitsUsed);
-      if (take == Long.SIZE) {
-        // bitsUsed is 0 here; taking 64 bits must not use a shift (Java shifts by 64 as 0),
-        // otherwise a stale bitBuffer would leak into the stream.
-        bitBuffer = value;
-      } else {
-        bitBuffer = (bitBuffer << take) | ((value >>> (bits - take)) & ((1L << take) - 1L));
-      }
-      bitsUsed += take;
-      bits -= take;
-      if (bitsUsed == Long.SIZE) {
-        writeFullLong(out);
-      }
-    }
-  }
-
-  private void writeFullLong(ByteArrayOutputStream out) {
-    byte[] buffer = writeBuffer;
-    buffer[0] = (byte) (bitBuffer >>> 56);
-    buffer[1] = (byte) (bitBuffer >>> 48);
-    buffer[2] = (byte) (bitBuffer >>> 40);
-    buffer[3] = (byte) (bitBuffer >>> 32);
-    buffer[4] = (byte) (bitBuffer >>> 24);
-    buffer[5] = (byte) (bitBuffer >>> 16);
-    buffer[6] = (byte) (bitBuffer >>> 8);
-    buffer[7] = (byte) bitBuffer;
-    out.write(buffer, 0, Long.BYTES);
-    bitBuffer = 0;
-    bitsUsed = 0;
-  }
-
-  /**
-   * Flushes the bits accumulated so far, padding the last byte with zeros. This reproduces the
-   * previous byte-at-a-time output exactly, including the extra zero byte written when the stream
-   * ends on a byte boundary (the decoder expects it).
-   */
-  protected void flushRemainingBits(ByteArrayOutputStream out) {
-    if (bitsUsed == 0) {
-      out.write(0);
-      bitBuffer = 0;
+  protected final void writeCleanBits(long value, int bits, ByteArrayOutputStream out) {
+    int free = Long.SIZE - bitsUsed;
+    if (bits < free) {
+      bitBuffer = (bitBuffer << bits) | value;
+      bitsUsed += bits;
       return;
     }
-    int fullBytes = bitsUsed >>> 3;
-    int remainder = bitsUsed & 7;
-    long aligned = bitBuffer << (Long.SIZE - bitsUsed);
-    byte[] buffer = writeBuffer;
-    for (int i = 0; i < fullBytes; i++) {
-      buffer[i] = (byte) (aligned >>> (56 - 8 * i));
+    int rem = bits - free;
+    long word = (bitBuffer << free) | (value >>> rem);
+    emitWord(word, out);
+    bitBuffer = value & ((1L << rem) - 1L);
+    bitsUsed = rem;
+  }
+
+  /** Appends the lowest {@code bits} of {@code value}, masking any dirty high bits. */
+  protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
+    if (bits <= 0) {
+      return;
     }
-    if (remainder == 0) {
-      out.write(buffer, 0, fullBytes);
-      // The empty ending byte is necessary when decoding.
-      out.write(0);
-    } else {
-      buffer[fullBytes] = (byte) (aligned >>> (56 - 8 * fullBytes));
-      out.write(buffer, 0, fullBytes + 1);
+    long clean = bits == Long.SIZE ? value : (value & ((1L << bits) - 1L));
+    writeCleanBits(clean, bits, out);
+  }
+
+  private void emitWord(long word, ByteArrayOutputStream out) {
+    EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, word);
+    blockPos += Long.BYTES;
+    if (blockPos == BLOCK_BUF_SIZE) {
+      out.write(blockBuf, 0, BLOCK_BUF_SIZE);
+      blockPos = 0;
     }
-    bitBuffer = 0;
+  }
+
+  /**
+   * Flushes staged bytes and remaining bits in a single stream write, always preserving the extra
+   * trailing zero byte on byte-aligned boundaries expected by Gorilla V2 / Chimp decoders.
+   */
+  protected void flushRemainingBits(ByteArrayOutputStream out) {
+    long aligned = bitsUsed == 0 ? 0L : (bitBuffer << (Long.SIZE - bitsUsed));
+    EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, aligned);
+    int totalBytes = blockPos + (bitsUsed >>> 3) + 1;
+    out.write(blockBuf, 0, totalBytes);
+    bitBuffer = 0L;
     bitsUsed = 0;
+    blockPos = 0;
   }
 }

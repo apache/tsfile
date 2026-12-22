@@ -23,33 +23,30 @@ import org.apache.tsfile.encoding.bitpacking.IntPacker;
 import org.apache.tsfile.encoding.fire.IntFire;
 import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.Vector;
 
+/** High-throughput 32-bit int Sprintz encoder with fused prediction, OR-width, and word packing. */
 public class IntSprintzEncoder extends SprintzEncoder {
 
-  // bit packer
   IntPacker packer;
-
-  // Fire predictor
   IntFire firePred;
+  protected int[] values;
 
-  // we save all value in a list and calculate its bitwidth.
-  protected Vector<Integer> values;
+  private int valueCount;
+  private final IntRleEncoder rleEncoder = new IntRleEncoder();
 
   public IntSprintzEncoder() {
     super();
-    values = new Vector<>();
+    values = new int[Block_size + 1];
     firePred = new IntFire(2);
   }
 
   @Override
   protected void reset() {
     super.reset();
-    values.clear();
+    valueCount = 0;
   }
 
   @Override
@@ -59,37 +56,17 @@ public class IntSprintzEncoder extends SprintzEncoder {
 
   @Override
   public long getMaxByteSize() {
-    return 1 + (long) (values.size() + 1) * Integer.BYTES;
+    return 1 + (long) (valueCount + 1) * Integer.BYTES;
   }
 
-  protected Integer predict(Integer value, Integer preVlaue) throws TsFileEncodingException {
-    Integer pred;
-    if (predictMethod.equals("delta")) {
-      pred = delta(value, preVlaue);
-    } else if (predictMethod.equals("fire")) {
-      pred = fire(value, preVlaue);
-    } else {
-      throw new TsFileEncodingException(
-          Messages.get("error.encoding.sprintz_encoder_unsupported_predict_method"));
-    }
-    return encodeResidual(pred);
+  protected Integer predict(Integer value, Integer preValue) throws TsFileEncodingException {
+    int scheme = resolvePredictScheme();
+    int err = scheme == PREDICT_DELTA ? (value - preValue) : fireInt(value, preValue);
+    return mapError(err);
   }
 
-  @Override
-  protected void bitPack() throws IOException {
-    final int preValue = values.get(0);
-    values.remove(0);
-    this.bitWidth = ReadWriteForEncodingUtils.getIntMaxBitWidth(values);
-    packer = new IntPacker(this.bitWidth);
-    byte[] bytes = new byte[bitWidth];
-    int[] tmpBuffer = new int[Block_size];
-    for (int i = 0; i < Block_size; i++) {
-      tmpBuffer[i] = values.get(i);
-    }
-    packer.pack8Values(tmpBuffer, 0, bytes);
-    ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(bitWidth, byteCache, 1);
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(preValue, byteCache);
-    byteCache.write(bytes, 0, bytes.length);
+  private static int mapError(int err) {
+    return err <= 0 ? (-err << 1) : ((err << 1) - 1);
   }
 
   protected Integer delta(Integer value, Integer preValue) {
@@ -97,6 +74,10 @@ public class IntSprintzEncoder extends SprintzEncoder {
   }
 
   protected Integer fire(Integer value, Integer preValue) {
+    return fireInt(value, preValue);
+  }
+
+  private int fireInt(int value, int preValue) {
     int pred = firePred.predict(preValue);
     int err = value - pred;
     firePred.train(preValue, value, err);
@@ -104,20 +85,38 @@ public class IntSprintzEncoder extends SprintzEncoder {
   }
 
   @Override
-  public void flush(ByteArrayOutputStream out) throws IOException {
-    if (byteCache.size() > 0) {
-      byteCache.writeTo(out);
+  protected void bitPack() throws IOException {
+    int orAll = 0;
+    int[] v = values;
+    for (int i = 1; i <= Block_size; i++) {
+      orAll |= v[i];
     }
-    if (!values.isEmpty()) {
-      int size = values.size();
-      size |= (1 << 7);
-      ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(size, out, 1);
-      // The remaining values are known at flush, so reserve their reference slots up front.
-      IntRleEncoder encoder = new IntRleEncoder(values.size());
-      for (int val : values) {
-        encoder.encode(val, out);
+    packPreparedBlock(v[0], orAll);
+  }
+
+  private void packPreparedBlock(int firstValue, int orAll) {
+    int width = orAll == 0 ? 1 : Integer.SIZE - Integer.numberOfLeadingZeros(orAll);
+    this.bitWidth = width;
+    ensureRawCapacity(46);
+    byte[] dst = rawBuf;
+    int pos = rawPos;
+    dst[pos++] = (byte) width;
+    pos = EncodingBitUtils.writeUnsignedVarInt(firstValue, dst, pos);
+    EncodingBitUtils.pack8Ints(values, 1, dst, pos, width);
+    rawPos = pos + width;
+  }
+
+  @Override
+  public void flush(ByteArrayOutputStream out) throws IOException {
+    if (rawPos > 0) {
+      out.write(rawBuf, 0, rawPos);
+    }
+    if (valueCount > 0) {
+      out.write(valueCount | (1 << 7));
+      for (int i = 0; i < valueCount; i++) {
+        rleEncoder.encode(values[i], out);
       }
-      encoder.flush(out);
+      rleEncoder.flush(out);
     }
     reset();
   }
@@ -125,30 +124,47 @@ public class IntSprintzEncoder extends SprintzEncoder {
   @Override
   public void encode(int value, ByteArrayOutputStream out) {
     if (!isFirstCached) {
-      values.add(value);
+      values[0] = value;
+      valueCount = 1;
       isFirstCached = true;
       return;
-    } else {
-      values.add(value);
     }
-    if (values.size() == Block_size + 1) {
-      try {
-        int pre = values.get(0);
-        firePred.reset();
+    int[] v = values;
+    v[valueCount++] = value;
+    if (valueCount == Block_size + 1) {
+      int scheme = resolvePredictScheme();
+      int pre = v[0];
+      int orAll = 0;
+      if (scheme == PREDICT_DELTA) {
         for (int i = 1; i <= Block_size; i++) {
-          int tmp = values.get(i);
-          values.set(i, predict(values.get(i), pre));
-          pre = tmp;
+          int cur = v[i];
+          int mapped = mapError(cur - pre);
+          v[i] = mapped;
+          orAll |= mapped;
+          pre = cur;
         }
-        bitPack();
-        isFirstCached = false;
-        values.clear();
-        groupNum++;
-        if (groupNum == groupMax) {
+      } else {
+        IntFire fire = firePred;
+        fire.reset();
+        for (int i = 1; i <= Block_size; i++) {
+          int cur = v[i];
+          int err = cur - fire.predict(pre);
+          fire.train(pre, cur, err);
+          int mapped = mapError(err);
+          v[i] = mapped;
+          orAll |= mapped;
+          pre = cur;
+        }
+      }
+      packPreparedBlock(v[0], orAll);
+      isFirstCached = false;
+      valueCount = 0;
+      if (++groupNum == groupMax) {
+        try {
           flush(out);
+        } catch (IOException e) {
+          logger.error(Messages.get("log.encoding.sprintz_int_encode_error"), e);
         }
-      } catch (IOException e) {
-        logger.error(Messages.get("log.encoding.sprintz_int_encode_error"), e);
       }
     }
   }

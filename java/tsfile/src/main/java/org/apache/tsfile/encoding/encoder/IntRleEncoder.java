@@ -20,56 +20,38 @@
 package org.apache.tsfile.encoding.encoder;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
-import org.apache.tsfile.encoding.bitpacking.IntPacker;
-import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.utils.BitMap;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 
-/** Encoder for int value using rle or bit-packing. */
+/** High-throughput primitive int RLE/bit-packing encoder with single-buffer zero-copy flush. */
 public class IntRleEncoder extends RleEncoder<Integer> {
 
-  private static final Logger logger = LoggerFactory.getLogger(IntRleEncoder.class);
+  private static final int GROUP_SIZE = TSFileConfig.RLE_MIN_REPEATED_NUM;
+  private static final int MAX_BIT_PACKED_GROUPS = TSFileConfig.RLE_MAX_BIT_PACKED_NUM;
 
-  /** Packer for packing int values. */
-  private IntPacker packer;
-
-  /** Scratch array for packing one group, reused so each group does not allocate it. */
-  private final int[] packBuffer = new int[TSFileConfig.RLE_MIN_REPEATED_NUM];
-
-  /**
-   * Values buffered until {@link #flush(ByteArrayOutputStream)}. A primitive array avoids boxing
-   * every dictionary index (the dictionary encoder feeds one index per value).
-   */
-  private int[] intValues = new int[TSFileConfig.RLE_MIN_REPEATED_NUM * 4];
-
+  private int[] intValues = new int[256];
   private int intValueCount;
 
-  /** Primitive mirror of {@code bufferedValues} so encoding an int never boxes it. */
-  private final int[] intBufferedValues = new int[TSFileConfig.RLE_MIN_REPEATED_NUM];
+  private final int[] tailGroup = new int[GROUP_SIZE];
+  private byte[] outBuf = new byte[512];
+  private final byte[] lengthHeader = new byte[5];
 
-  private int intPreValue;
+  // BOOLEAN pages always have bit width 1, so the full-page width scan can be skipped.
+  private boolean booleanOnly = true;
 
   public IntRleEncoder() {
-    this(0);
+    super();
+    values = new ArrayList<>();
   }
 
-  /**
-   * Creates an RLE encoder with storage reserved for the expected number of input values.
-   *
-   * @param initialValueCount expected number of values to encode
-   */
+  /** Compatibility constructor for callers that pre-size the batch buffer. */
   public IntRleEncoder(int initialValueCount) {
-    super();
-    bufferedValues = new Integer[TSFileConfig.RLE_MIN_REPEATED_NUM];
-    preValue = 0;
-    // Kept non-null for RleEncoder.reset(); the values themselves are buffered in intValues.
-    values = new ArrayList<>();
+    this();
     if (initialValueCount > intValues.length) {
       intValues = new int[initialValueCount];
     }
@@ -77,137 +59,341 @@ public class IntRleEncoder extends RleEncoder<Integer> {
 
   @Override
   public void encode(int value, ByteArrayOutputStream out) {
-    if (intValueCount == intValues.length) {
-      int[] grown = new int[intValues.length << 1];
-      System.arraycopy(intValues, 0, grown, 0, intValueCount);
-      intValues = grown;
-    }
-    intValues[intValueCount++] = value;
+    booleanOnly = false;
+    appendValue(value);
   }
 
   @Override
   public void encode(boolean value, ByteArrayOutputStream out) {
-    if (value) {
-      this.encode(1, out);
-    } else {
-      this.encode(0, out);
-    }
+    appendValue(value ? 1 : 0);
   }
 
-  /**
-   * write all values buffered in the cache to an OutputStream.
-   *
-   * @param out - byteArrayOutputStream
-   * @throws IOException cannot flush to OutputStream
-   */
+  private void appendValue(int value) {
+    if (intValueCount == intValues.length) {
+      intValues = Arrays.copyOf(intValues, intValues.length << 1);
+    }
+    intValues[intValueCount++] = value;
+  }
+
+  public void encodeBatch(boolean[] values, int offset, int count, ByteArrayOutputStream out) {
+    int n = intValueCount;
+    int[] arr = intValues;
+    int end = offset + count;
+    for (int i = offset; i < end; i++) {
+      if (n == arr.length) {
+        arr = Arrays.copyOf(arr, arr.length << 1);
+        intValues = arr;
+      }
+      arr[n++] = values[i] ? 1 : 0;
+    }
+    intValueCount = n;
+  }
+
+  public void encodeBatch(
+      boolean[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    int n = intValueCount;
+    int[] arr = intValues;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        continue;
+      }
+      if (n == arr.length) {
+        arr = Arrays.copyOf(arr, arr.length << 1);
+        intValues = arr;
+      }
+      arr[n++] = values[i] ? 1 : 0;
+    }
+    intValueCount = n;
+  }
+
+  public void encodeBatchWithStats(
+      boolean[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      long[] timestamps,
+      Statistics<?> statistics,
+      ByteArrayOutputStream out) {
+    int n = intValueCount;
+    int[] arr = intValues;
+    int end = arrayOffset + batchSize;
+    if (bitMap == null) {
+      for (int i = arrayOffset; i < end; i++) {
+        boolean value = values[i];
+        if (statistics != null) {
+          statistics.update(timestamps[i], value);
+        }
+        if (n == arr.length) {
+          arr = Arrays.copyOf(arr, arr.length << 1);
+          intValues = arr;
+        }
+        arr[n++] = value ? 1 : 0;
+      }
+    } else {
+      byte[] source = bitMap.getByteArray();
+      int sourcePos = bitMapOffset;
+      for (int i = arrayOffset; i < end; i++) {
+        boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
+        sourcePos++;
+        if (isNull) {
+          continue;
+        }
+        boolean value = values[i];
+        if (statistics != null) {
+          statistics.update(timestamps[i], value);
+        }
+        if (n == arr.length) {
+          arr = Arrays.copyOf(arr, arr.length << 1);
+          intValues = arr;
+        }
+        arr[n++] = value ? 1 : 0;
+      }
+    }
+    intValueCount = n;
+  }
+
+  public void encodeBatchWithStats(
+      boolean[] values,
+      boolean[] isNullArray,
+      int batchSize,
+      int arrayOffset,
+      long[] timestamps,
+      Statistics<?> statistics,
+      ByteArrayOutputStream out) {
+    int n = intValueCount;
+    int[] arr = intValues;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNullArray[i]) {
+        continue;
+      }
+      boolean value = values[i];
+      if (statistics != null) {
+        statistics.update(timestamps[i], value);
+      }
+      if (n == arr.length) {
+        arr = Arrays.copyOf(arr, arr.length << 1);
+        intValues = arr;
+      }
+      arr[n++] = value ? 1 : 0;
+    }
+    intValueCount = n;
+  }
+
+  public void encodeBatch(int[] values, int offset, int count, ByteArrayOutputStream out) {
+    booleanOnly = false;
+    int n = intValueCount;
+    int[] arr = intValues;
+    int end = offset + count;
+    for (int i = offset; i < end; i++) {
+      if (n == arr.length) {
+        arr = Arrays.copyOf(arr, arr.length << 1);
+        intValues = arr;
+      }
+      arr[n++] = values[i];
+    }
+    intValueCount = n;
+  }
+
+  public void encodeBatch(
+      int[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    booleanOnly = false;
+    int n = intValueCount;
+    int[] arr = intValues;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        continue;
+      }
+      if (n == arr.length) {
+        arr = Arrays.copyOf(arr, arr.length << 1);
+        intValues = arr;
+      }
+      arr[n++] = values[i];
+    }
+    intValueCount = n;
+  }
+
+  public void encodeBatchWithStats(
+      int[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      long[] timestamps,
+      Statistics<?> statistics,
+      ByteArrayOutputStream out) {
+    booleanOnly = false;
+    int n = intValueCount;
+    int[] arr = intValues;
+    int end = arrayOffset + batchSize;
+    byte[] source = bitMap.getByteArray();
+    int sourcePos = bitMapOffset;
+    for (int i = arrayOffset; i < end; i++) {
+      boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
+      sourcePos++;
+      if (isNull) {
+        continue;
+      }
+      int value = values[i];
+      if (statistics != null) {
+        statistics.update(timestamps[i], value);
+      }
+      if (n == arr.length) {
+        arr = Arrays.copyOf(arr, arr.length << 1);
+        intValues = arr;
+      }
+      arr[n++] = value;
+    }
+    intValueCount = n;
+  }
+
   @Override
   public void flush(ByteArrayOutputStream out) throws IOException {
-    // we get bit width after receiving all data
-    this.bitWidth = getIntMaxBitWidth(intValues, intValueCount);
-    packer = new IntPacker(bitWidth);
-    for (int i = 0; i < intValueCount; i++) {
-      encodeIntValue(intValues[i]);
+    int count = intValueCount;
+    if (count == 0) {
+      out.write(0);
+      reset();
+      return;
     }
-    super.flush(out);
+
+    int[] src = intValues;
+    int width = booleanOnly ? 1 : computeBitWidth(src, count);
+    this.bitWidth = width;
+
+    int maxGroups = (count + 7) >>> 3;
+    int maxBytes = 1 + maxGroups * (width + 2) + 16;
+    byte[] dst = outBuf;
+    if (dst.length < maxBytes) {
+      dst = new byte[Math.max(maxBytes, dst.length << 1)];
+      outBuf = dst;
+    }
+
+    int pos = 0;
+    dst[pos++] = (byte) width;
+
+    int runHeaderPos = -1;
+    int groupCount = 0;
+    int i = 0;
+
+    while (i < count) {
+      if (i + GROUP_SIZE <= count && all8Equal(src, i)) {
+        if (runHeaderPos >= 0) {
+          dst[runHeaderPos] = (byte) ((groupCount << 1) | 1);
+          dst[runHeaderPos + 1] = GROUP_SIZE;
+          runHeaderPos = -1;
+          groupCount = 0;
+        }
+        int val = src[i];
+        int runEnd = i + GROUP_SIZE;
+        int maxEnd = Math.min(count, i + TSFileConfig.RLE_MAX_REPEATED_NUM);
+        while (runEnd < maxEnd && src[runEnd] == val) {
+          runEnd++;
+        }
+        int runLen = runEnd - i;
+        pos = EncodingBitUtils.writeUnsignedVarInt(runLen << 1, dst, pos);
+        pos = EncodingBitUtils.writeIntLittleEndianPadded(val, width, dst, pos);
+        i = runEnd;
+      } else {
+        if (groupCount == MAX_BIT_PACKED_GROUPS) {
+          dst[runHeaderPos] = (byte) ((groupCount << 1) | 1);
+          dst[runHeaderPos + 1] = GROUP_SIZE;
+          runHeaderPos = -1;
+          groupCount = 0;
+        }
+        if (runHeaderPos < 0) {
+          runHeaderPos = pos;
+          pos += 2;
+        }
+        if (i + GROUP_SIZE <= count) {
+          EncodingBitUtils.pack8Ints(src, i, dst, pos, width);
+          pos += width;
+          groupCount++;
+          i += GROUP_SIZE;
+        } else {
+          int rem = count - i;
+          System.arraycopy(src, i, tailGroup, 0, rem);
+          Arrays.fill(tailGroup, rem, GROUP_SIZE, 0);
+          EncodingBitUtils.pack8Ints(tailGroup, 0, dst, pos, width);
+          pos += width;
+          groupCount++;
+          dst[runHeaderPos] = (byte) ((groupCount << 1) | 1);
+          dst[runHeaderPos + 1] = (byte) rem;
+          runHeaderPos = -1;
+          groupCount = 0;
+          i = count;
+        }
+      }
+    }
+
+    if (runHeaderPos >= 0) {
+      dst[runHeaderPos] = (byte) ((groupCount << 1) | 1);
+      dst[runHeaderPos + 1] = GROUP_SIZE;
+    }
+
+    int headerLen = EncodingBitUtils.writeUnsignedVarInt(pos, lengthHeader, 0);
+    out.write(lengthHeader, 0, headerLen);
+    out.write(dst, 0, pos);
+    reset();
   }
 
-  /** Primitive version of {@link RleEncoder#encodeValue(Comparable)} that avoids boxing. */
-  @SuppressWarnings("squid:S3776")
-  private void encodeIntValue(int value) {
-    if (!isBitWidthSaved) {
-      byteCache.write(bitWidth);
-      isBitWidthSaved = true;
-    }
-    if (value == intPreValue) {
-      repeatCount++;
-      if (repeatCount >= TSFileConfig.RLE_MIN_REPEATED_NUM
-          && repeatCount <= TSFileConfig.RLE_MAX_REPEATED_NUM) {
-        return;
-      } else if (repeatCount == TSFileConfig.RLE_MAX_REPEATED_NUM + 1) {
-        repeatCount = TSFileConfig.RLE_MAX_REPEATED_NUM;
-        try {
-          writeRleRun();
-        } catch (IOException e) {
-          logger.error(Messages.get("log.encoding.rle_full_rle_run_error"), repeatCount, e);
-        }
-        repeatCount = 1;
-        intPreValue = value;
-      }
-    } else {
-      if (repeatCount >= TSFileConfig.RLE_MIN_REPEATED_NUM) {
-        try {
-          writeRleRun();
-        } catch (IOException e) {
-          logger.error(Messages.get("log.encoding.rle_write_num_error"), repeatCount, e);
-        }
-      }
-      repeatCount = 1;
-      intPreValue = value;
-    }
-    intBufferedValues[numBufferedValues] = value;
-    numBufferedValues++;
-    if (numBufferedValues == TSFileConfig.RLE_MIN_REPEATED_NUM) {
-      writeOrAppendBitPackedRun();
-    }
-  }
-
-  private static int getIntMaxBitWidth(int[] values, int count) {
-    int max = 1;
+  private static int computeBitWidth(int[] values, int count) {
+    int orAll = 0;
     for (int i = 0; i < count; i++) {
-      max = Math.max(max, Integer.SIZE - Integer.numberOfLeadingZeros(values[i]));
+      orAll |= values[i];
     }
-    return max;
+    return orAll == 0 ? 1 : Integer.SIZE - Integer.numberOfLeadingZeros(orAll);
+  }
+
+  private static boolean all8Equal(int[] v, int i) {
+    int first = v[i];
+    return v[i + 1] == first
+        && v[i + 2] == first
+        && v[i + 3] == first
+        && v[i + 4] == first
+        && v[i + 5] == first
+        && v[i + 6] == first
+        && v[i + 7] == first;
   }
 
   @Override
   protected void reset() {
-    super.reset();
-    preValue = 0;
-    intPreValue = 0;
     intValueCount = 0;
+    bitWidth = 0;
+    booleanOnly = true;
   }
 
-  /** write bytes to an outputStream using rle format: [header][value]. */
   @Override
   protected void writeRleRun() throws IOException {
-    endPreviousBitPackedRun(TSFileConfig.RLE_MIN_REPEATED_NUM);
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(repeatCount << 1, byteCache);
-    ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(
-        intPreValue, byteCache, bitWidth);
-    repeatCount = 0;
-    numBufferedValues = 0;
+    // Handled inline in flush().
   }
 
   @Override
-  protected void clearBuffer() {
-    for (int i = numBufferedValues; i < TSFileConfig.RLE_MIN_REPEATED_NUM; i++) {
-      intBufferedValues[i] = 0;
-    }
-  }
+  protected void clearBuffer() {}
 
   @Override
-  protected void convertBuffer() {
-    byte[] bytes = packScratch(bitWidth);
-    for (int i = 0; i < TSFileConfig.RLE_MIN_REPEATED_NUM; i++) {
-      packBuffer[i] = intBufferedValues[i];
-    }
-    packer.pack8Values(packBuffer, 0, bytes);
-    // the packed group is appended to the reusable bit-packing buffer
-    appendBitPackedGroup(bytes, bitWidth);
-  }
+  protected void convertBuffer() {}
 
   @Override
   public int getOneItemMaxSize() {
-    // The meaning of 45 is:
-    // 4 + 4 + max(4+4,1 + 4 + 4 * 8)
-    // length + bitwidth + max(rle-header + num, bit-header + lastNum + 8packer)
     return 45;
   }
 
   @Override
   public long getMaxByteSize() {
-    // try to calculate max value
     int groupNum = (intValueCount / 8 + 1) / 63 + 1;
-    return (long) 8 + groupNum * 5L + (long) intValueCount * 4;
+    return 8L + groupNum * 5L + (long) intValueCount * 4L;
   }
 }

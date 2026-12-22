@@ -21,101 +21,87 @@ package org.apache.tsfile.encoding.encoder;
 
 import org.apache.tsfile.common.bitStream.BitOutputStream;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
-import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
+import org.apache.tsfile.utils.PublicBAOS;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
+/**
+ * High-throughput Camel double encoder with division-free digit counting, branchless decimal length
+ * detection, and merged bit-stream writes.
+ */
 public class CamelEncoder extends Encoder {
-  private final GorillaEncoder gorillaEncoder;
 
-  // === Constants for encoding ===
-  private static final int BITS_FOR_SIGN = 1;
-  private static final int BITS_FOR_TYPE = 1;
   private static final int BITS_FOR_FIRST_VALUE = 64;
   private static final int BITS_FOR_LEADING_ZEROS = 6;
   private static final int BITS_FOR_SIGNIFICANT_BITS = 6;
-  private static final int BITS_FOR_DECIMAL_COUNT = 4;
   private static final int DOUBLE_TOTAL_BITS = 64;
   private static final int DOUBLE_MANTISSA_BITS = 52;
   private static final int DECIMAL_MAX_COUNT = 10;
 
-  // === Camel state ===
-  private long storedVal = 0;
-  private boolean isFirst = true;
-  long previousValue = 0;
-  private boolean hasPending = false; // guard for empty or duplicate flush
+  private static final int GORILLA_NEW_HEADER_BITS =
+      2 + BITS_FOR_LEADING_ZEROS + BITS_FOR_SIGNIFICANT_BITS;
+  private static final int GORILLA_NEW_MAX_MERGED = Long.SIZE - GORILLA_NEW_HEADER_BITS;
 
-  // === Precomputed tables ===
   public static final long[] powers = new long[DECIMAL_MAX_COUNT];
   public static final long[] threshold = new long[DECIMAL_MAX_COUNT];
-
-  private final BitOutputStream out;
-  private final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+  private static final double[] POWERS_DOUBLE = new double[DECIMAL_MAX_COUNT + 1];
 
   static {
+    POWERS_DOUBLE[0] = 1.0;
+    long p = 1L;
     for (int l = 1; l <= DECIMAL_MAX_COUNT; l++) {
-      int idx = l - 1;
-      powers[idx] = (long) Math.pow(10, l);
-      long divisor = 1L << l;
-      threshold[idx] = powers[idx] / divisor;
+      p *= 10L;
+      powers[l - 1] = p;
+      POWERS_DOUBLE[l] = (double) p;
+      threshold[l - 1] = p >>> l;
     }
   }
 
+  private final GorillaEncoder gorillaEncoder;
+  private long storedVal = 0L;
+  private boolean isFirst = true;
+  long previousValue = 0L;
+  private boolean hasPending = false;
+
+  private final BitOutputStream out;
+  private final PublicBAOS baos = new PublicBAOS();
+  private final byte[] headerScratch = new byte[5];
+
   public CamelEncoder() {
     super(TSEncoding.CAMEL);
-    out = new BitOutputStream(baos);
-    gorillaEncoder = new GorillaEncoder();
+    this.out = new BitOutputStream(baos);
+    this.gorillaEncoder = new GorillaEncoder();
   }
 
-  /**
-   * Encode a double value and buffer bits for later flush. Marks that there is pending data to
-   * flush.
-   *
-   * @param value the double value to encode
-   * @param out unused here, uses internal buffer
-   */
   @Override
   public void encode(double value, ByteArrayOutputStream out) {
     try {
-      this.addValue(value);
+      addValue(value);
       hasPending = true;
     } catch (IOException ignored) {
     }
   }
 
-  /**
-   * Flush buffered encoded values to the provided stream. Writes a header indicating the number of
-   * bits written, followed by the buffered bit data. Resets internal buffers and state afterward.
-   * Consecutive calls without new data are no-ops.
-   *
-   * @param out the destination ByteArrayOutputStream to write flushed data
-   * @throws IOException if an I/O error occurs during flush
-   */
   @Override
   public void flush(ByteArrayOutputStream out) throws IOException {
     if (!hasPending) {
       return;
     }
     int writtenBits = close();
-    ReadWriteForEncodingUtils.writeVarInt(writtenBits, out);
-    this.baos.writeTo(out);
-    this.baos.reset();
-    this.out.reset(this.baos);
+    int hLen = EncodingBitUtils.writeSignedVarInt(writtenBits, headerScratch, 0);
+    out.write(headerScratch, 0, hLen);
+    out.write(baos.getBuf(), 0, baos.size());
+    baos.reset();
+    this.out.reset(baos);
     resetState();
-    hasPending = false;
   }
 
-  /**
-   * Reset encoder state to initial conditions for a new block. Clears Camel and nested Gorilla
-   * state, and resets pending flag.
-   */
   private void resetState() {
     this.isFirst = true;
     this.storedVal = 0L;
     this.previousValue = 0L;
     this.hasPending = false;
-    // reset Gorilla state
     this.gorillaEncoder.leadingZeros = Integer.MAX_VALUE;
     this.gorillaEncoder.trailingZeros = 0;
   }
@@ -127,8 +113,7 @@ public class CamelEncoder extends Encoder {
 
   @Override
   public long getMaxByteSize() {
-    // bitstream buffer | bytes buffer | storedVal | previousValue
-    return 1 + this.baos.size() + 8 + 8;
+    return 1L + baos.size() + 16L;
   }
 
   public class GorillaEncoder {
@@ -136,36 +121,49 @@ public class CamelEncoder extends Encoder {
     private int trailingZeros = 0;
 
     public void encode(double value, BitOutputStream out) throws IOException {
-      long curr = Double.doubleToLongBits(value);
+      encodeBits(Double.doubleToLongBits(value), out);
+    }
+
+    final void encodeBits(long curr, BitOutputStream out) throws IOException {
       if (isFirst) {
-        out.writeLong(curr, BITS_FOR_FIRST_VALUE);
+        out.writeCleanBits(curr, BITS_FOR_FIRST_VALUE);
         previousValue = curr;
         isFirst = false;
         return;
       }
 
       long xor = curr ^ previousValue;
-      if (xor == 0) {
-        out.writeBit(false); // Control bit: same as previous
+      if (xor == 0L) {
+        out.writeBit(false);
       } else {
-        out.writeBit(true); // Control bit: value changed
         int leading = Long.numberOfLeadingZeros(xor);
         int trailing = Long.numberOfTrailingZeros(xor);
         if (leading >= leadingZeros && trailing >= trailingZeros) {
-          out.writeBit(false); // Reuse previous block info
-          int significantBits = DOUBLE_TOTAL_BITS - leadingZeros - trailingZeros;
-          out.writeLong(xor >>> trailingZeros, significantBits);
+          int sigBits = DOUBLE_TOTAL_BITS - leadingZeros - trailingZeros;
+          long payload = xor >>> trailingZeros;
+          if (sigBits <= Long.SIZE - 2) {
+            out.writeCleanBits((2L << sigBits) | payload, 2 + sigBits);
+          } else {
+            out.writeCleanBits(2L, 2);
+            out.writeCleanBits(payload, sigBits);
+          }
         } else {
-          out.writeBit(true); // Write new block info
-          out.writeInt(leading, BITS_FOR_LEADING_ZEROS);
-          int significantBits = DOUBLE_TOTAL_BITS - leading - trailing;
-          out.writeInt(significantBits - 1, BITS_FOR_SIGNIFICANT_BITS);
-          out.writeLong(xor >>> trailing, significantBits);
+          int sigBits = DOUBLE_TOTAL_BITS - leading - trailing;
+          long header =
+              (3L << (BITS_FOR_LEADING_ZEROS + BITS_FOR_SIGNIFICANT_BITS))
+                  | ((long) leading << BITS_FOR_SIGNIFICANT_BITS)
+                  | (sigBits - 1);
+          long payload = xor >>> trailing;
+          if (sigBits <= GORILLA_NEW_MAX_MERGED) {
+            out.writeCleanBits((header << sigBits) | payload, GORILLA_NEW_HEADER_BITS + sigBits);
+          } else {
+            out.writeCleanBits(header, GORILLA_NEW_HEADER_BITS);
+            out.writeCleanBits(payload, sigBits);
+          }
           leadingZeros = leading;
           trailingZeros = trailing;
         }
       }
-
       previousValue = curr;
     }
 
@@ -176,17 +174,16 @@ public class CamelEncoder extends Encoder {
 
   public void addValue(double value) throws IOException {
     if (isFirst) {
-      writeFirst(Double.doubleToRawLongBits(value));
-    } else {
-      compressValue(value);
+      long rawBits = Double.doubleToRawLongBits(value);
+      isFirst = false;
+      storedVal = (long) value;
+      out.writeCleanBits(rawBits, BITS_FOR_FIRST_VALUE);
+      previousValue = Double.doubleToLongBits(value);
+      return;
     }
-    previousValue = Double.doubleToLongBits(value);
-  }
-
-  private void writeFirst(long value) throws IOException {
-    isFirst = false;
-    storedVal = (long) Double.longBitsToDouble(value);
-    out.writeLong(value, BITS_FOR_FIRST_VALUE);
+    long rawBits = Double.doubleToLongBits(value);
+    compressValue(rawBits);
+    previousValue = rawBits;
   }
 
   public int close() throws IOException {
@@ -194,79 +191,93 @@ public class CamelEncoder extends Encoder {
     return out.getBitsWritten();
   }
 
-  private void compressValue(double value) throws IOException {
-    int signBit = (int) ((Double.doubleToLongBits(value) >>> (DOUBLE_TOTAL_BITS - 1)) & 1);
-    out.writeInt(signBit, BITS_FOR_SIGN);
+  private void compressValue(long rawBits) throws IOException {
+    long signBit = rawBits >>> 63;
+    long absBits = rawBits & 0x7FFF_FFFF_FFFF_FFFFL;
+    double absVal = Double.longBitsToDouble(absBits);
 
-    value = Math.abs(value);
-    if (Double.isNaN(value)
-        || value > Long.MAX_VALUE
-        || value == 0
-        || Math.abs(Math.floor(Math.log10(value))) > DECIMAL_MAX_COUNT) {
-      out.writeInt(CamelInnerEncodingType.GORILLA.getCode(), BITS_FOR_TYPE);
-      gorillaEncoder.encode(value, out);
+    if (absVal == 0.0 || absVal >= 1e11 || absVal < 1e-10) {
+      out.writeCleanBits(signBit << 1, 2);
+      gorillaEncoder.encodeBits(absBits, out);
       return;
     }
 
-    long integerPart = (long) value;
-    int numDigits = 1;
-    long absInt = Math.abs(integerPart);
-    while (absInt >= 10) {
-      absInt /= 10;
-      numDigits++;
+    long integerPart = (long) absVal;
+    int numDigits = countDigits(integerPart);
+    if (numDigits >= DECIMAL_MAX_COUNT) {
+      out.writeCleanBits(signBit << 1, 2);
+      gorillaEncoder.encodeBits(absBits, out);
+      return;
     }
 
-    double factor = 1;
+    int maxDec = DECIMAL_MAX_COUNT - numDigits;
     int decimalCount = 0;
-    while (Math.abs(value * factor - Math.round(value * factor)) > 0) {
-      factor *= 10.0;
-      decimalCount++;
-      if (numDigits + decimalCount > DECIMAL_MAX_COUNT) {
-        break;
+    double scaled = absVal;
+    while (scaled > (long) scaled) {
+      if (++decimalCount > maxDec) {
+        out.writeCleanBits(signBit << 1, 2);
+        gorillaEncoder.encodeBits(absBits, out);
+        return;
       }
+      scaled = absVal * POWERS_DOUBLE[decimalCount];
     }
 
-    decimalCount = Math.max(1, decimalCount);
     long decimalValue;
-
-    if (decimalCount + numDigits <= DECIMAL_MAX_COUNT) {
-      long pow = powers[decimalCount - 1];
-      decimalValue = Math.round(value * pow) % pow;
-
-      out.writeInt(CamelInnerEncodingType.CAMEL.getCode(), BITS_FOR_TYPE);
-      compressIntegerValue(integerPart);
-      compressDecimalValue(decimalValue, decimalCount);
+    if (decimalCount == 0) {
+      decimalCount = 1;
+      decimalValue = 0L;
     } else {
-      out.writeInt(CamelInnerEncodingType.GORILLA.getCode(), BITS_FOR_TYPE);
-      gorillaEncoder.encode(value, out);
+      decimalValue = ((long) scaled) - integerPart * powers[decimalCount - 1];
     }
-  }
 
-  private void compressIntegerValue(long value) throws IOException {
-    long diff = value - storedVal;
-    storedVal = value;
+    out.writeCleanBits((signBit << 1) | 1L, 2);
+    long diff = integerPart - storedVal;
+    storedVal = integerPart;
     BitOutputStream.writeVarLong(diff, out);
+    compressDecimalValue(decimalValue, decimalCount);
   }
 
   private void compressDecimalValue(long decimalValue, int decimalCount) throws IOException {
-    out.writeInt(decimalCount - 1, BITS_FOR_DECIMAL_COUNT);
-    long thresh = threshold[decimalCount - 1];
-    int m = (int) decimalValue;
-
+    int idx = decimalCount - 1;
+    long thresh = threshold[idx];
+    int m;
     if (decimalValue >= thresh) {
-      out.writeBit(true);
       m = (int) (decimalValue % thresh);
-
+      double powDouble = POWERS_DOUBLE[decimalCount];
       long xor =
-          Double.doubleToLongBits((double) decimalValue / powers[decimalCount - 1] + 1)
-              ^ Double.doubleToLongBits((double) m / powers[decimalCount - 1] + 1);
-
-      out.writeLong(xor >>> (DOUBLE_MANTISSA_BITS - decimalCount), decimalCount);
+          Double.doubleToLongBits((double) decimalValue / powDouble + 1.0)
+              ^ Double.doubleToLongBits((double) m / powDouble + 1.0);
+      long xorBits = xor >>> (DOUBLE_MANTISSA_BITS - decimalCount);
+      long header = ((((long) idx << 1) | 1L) << decimalCount) | xorBits;
+      out.writeCleanBits(header, 5 + decimalCount);
     } else {
-      out.writeBit(false);
+      m = (int) decimalValue;
+      out.writeCleanBits((long) idx << 1, 5);
     }
+    BitOutputStream.writeVarInt(m, out);
+  }
 
-    BitOutputStream.writeVarLong(m, out);
+  /** Division-free digit count for {@code 0 <= v < 1e11}. */
+  private static int countDigits(long v) {
+    if (v < 100_000L) {
+      if (v < 100L) {
+        return v < 10L ? 1 : 2;
+      }
+      if (v < 10_000L) {
+        return v < 1_000L ? 3 : 4;
+      }
+      return 5;
+    }
+    if (v < 100_000_000L) {
+      if (v < 10_000_000L) {
+        return v < 1_000_000L ? 6 : 7;
+      }
+      return 8;
+    }
+    if (v < 10_000_000_000L) {
+      return v < 1_000_000_000L ? 9 : 10;
+    }
+    return 11;
   }
 
   public int getWrittenBits() {

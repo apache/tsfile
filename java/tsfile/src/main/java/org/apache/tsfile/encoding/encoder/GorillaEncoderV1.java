@@ -23,37 +23,87 @@ import org.apache.tsfile.file.metadata.enums.TSEncoding;
 
 import java.io.ByteArrayOutputStream;
 
-/**
- * Gorilla encoding. For more information about how it works, please see
- * http://www.vldb.org/pvldb/vol8/p1816-teller.pdf
- */
+/** Base Gorilla V1 encoder backed by a 64-bit bit accumulator and a 1 KiB staging buffer. */
 public abstract class GorillaEncoderV1 extends Encoder {
 
-  // flag to indicate whether the first value is saved
+  private static final int BLOCK_BUF_SIZE = 256;
+
   protected boolean flag;
   protected int leadingZeroNum;
   protected int tailingZeroNum;
-  // 8-bit buffer of bits to write out
-  protected byte buffer;
-  // number of bits remaining in buffer
-  protected int numberLeftInBuffer;
+
+  private long bitBuffer;
+  private int bitsUsed;
+  // Extra 8-byte slack enables branchless word stores during tail flush.
+  private final byte[] blockBuf = new byte[BLOCK_BUF_SIZE + Long.BYTES];
+  private int blockPos;
 
   protected GorillaEncoderV1() {
     super(TSEncoding.GORILLA_V1);
     this.flag = false;
   }
 
-  protected void writeBit(boolean b, ByteArrayOutputStream out) {
-    // add bit to buffer
-    buffer <<= 1;
-    if (b) {
-      buffer |= 1;
-    }
+  @Override
+  public int getPendingByteCount() {
+    return blockPos + (bitsUsed >>> 3);
+  }
 
-    // if buffer is full (8 bits), write out as a single byte
-    numberLeftInBuffer++;
-    if (numberLeftInBuffer == 8) {
-      clearBuffer(out);
+  protected final void writeFirstIntLE(int value) {
+    EncodingBitUtils.INT_LE.set(blockBuf, blockPos, value);
+    blockPos += Integer.BYTES;
+  }
+
+  protected final void writeFirstLongLE(long value) {
+    EncodingBitUtils.LONG_LE.set(blockBuf, blockPos, value);
+    blockPos += Long.BYTES;
+  }
+
+  protected final void writeBit(boolean b, ByteArrayOutputStream out) {
+    bitBuffer = (bitBuffer << 1) | (b ? 1L : 0L);
+    if (++bitsUsed == Long.SIZE) {
+      emitWord(bitBuffer, out);
+      bitBuffer = 0L;
+      bitsUsed = 0;
+    }
+  }
+
+  /**
+   * Appends the lowest {@code bits} (1..64) of {@code value}, MSB-first. Caller guarantees all bits
+   * above {@code bits - 1} are zero.
+   */
+  protected final void writeCleanBits(long value, int bits, ByteArrayOutputStream out) {
+    int free = Long.SIZE - bitsUsed;
+    if (bits < free) {
+      bitBuffer = (bitBuffer << bits) | value;
+      bitsUsed += bits;
+      return;
+    }
+    int rem = bits - free;
+    long word = (bitBuffer << free) | (value >>> rem);
+    emitWord(word, out);
+    bitBuffer = value & ((1L << rem) - 1L);
+    bitsUsed = rem;
+  }
+
+  protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
+    if (bits <= 0) {
+      return;
+    }
+    long clean = bits == Long.SIZE ? value : (value & ((1L << bits) - 1L));
+    writeCleanBits(clean, bits, out);
+  }
+
+  protected void writeBits(
+      long value, int fromInclusive, int toInclusive, ByteArrayOutputStream out) {
+    writeBits(value >>> toInclusive, fromInclusive - toInclusive + 1, out);
+  }
+
+  private void emitWord(long word, ByteArrayOutputStream out) {
+    EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, word);
+    blockPos += Long.BYTES;
+    if (blockPos >= BLOCK_BUF_SIZE) {
+      out.write(blockBuf, 0, blockPos);
+      blockPos = 0;
     }
   }
 
@@ -66,20 +116,24 @@ public abstract class GorillaEncoderV1 extends Encoder {
   }
 
   protected void clearBuffer(ByteArrayOutputStream out) {
-    if (numberLeftInBuffer == 0) {
-      return;
+    int extraBytes = (bitsUsed + 7) >>> 3;
+    if (extraBytes > 0) {
+      long aligned = bitBuffer << (Long.SIZE - bitsUsed);
+      EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, aligned);
+      blockPos += extraBytes;
+      bitBuffer = 0L;
+      bitsUsed = 0;
     }
-    if (numberLeftInBuffer > 0) {
-      buffer <<= (8 - numberLeftInBuffer);
+    if (blockPos > 0) {
+      out.write(blockBuf, 0, blockPos);
+      blockPos = 0;
     }
-    out.write(buffer);
-    numberLeftInBuffer = 0;
-    buffer = 0;
   }
 
   protected void reset() {
     this.flag = false;
-    this.numberLeftInBuffer = 0;
-    this.buffer = 0;
+    this.bitBuffer = 0L;
+    this.bitsUsed = 0;
+    this.blockPos = 0;
   }
 }

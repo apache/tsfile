@@ -19,6 +19,9 @@
 
 package org.apache.tsfile.encoding.encoder;
 
+import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.utils.BitMap;
+
 import java.io.ByteArrayOutputStream;
 
 import static org.apache.tsfile.common.conf.TSFileConfig.GORILLA_ENCODING_ENDING_FLOAT;
@@ -37,6 +40,76 @@ public class SinglePrecisionEncoderV2 extends IntGorillaEncoder {
   @Override
   public final void encode(float value, ByteArrayOutputStream out) {
     encode(Float.floatToRawIntBits(value), out);
+  }
+
+  public void encodeBatch(float[] values, int offset, int count, ByteArrayOutputStream out) {
+    int end = offset + count;
+    for (int i = offset; i < end; i++) {
+      encode(values[i], out);
+    }
+  }
+
+  public void encodeBatch(
+      float[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        continue;
+      }
+      encode(values[i], out);
+    }
+  }
+
+  public void encodeBatchWithStats(
+      float[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      long[] timestamps,
+      Statistics<?> statistics,
+      ByteArrayOutputStream out) {
+    int end = arrayOffset + batchSize;
+    byte[] source = bitMap.getByteArray();
+    int sourcePos = bitMapOffset;
+    for (int i = arrayOffset; i < end; i++) {
+      boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
+      sourcePos++;
+      if (isNull) {
+        continue;
+      }
+      float value = values[i];
+      if (statistics != null) {
+        statistics.update(timestamps[i], value);
+      }
+      encode(value, out);
+    }
+  }
+
+  public void encodeBatchWithStats(
+      float[] values,
+      boolean[] isNullArray,
+      int batchSize,
+      int arrayOffset,
+      long[] timestamps,
+      Statistics<?> statistics,
+      ByteArrayOutputStream out) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNullArray[i]) {
+        continue;
+      }
+      float value = values[i];
+      if (statistics != null) {
+        statistics.update(timestamps[i], value);
+      }
+      encode(value, out);
+    }
   }
 
   @Override

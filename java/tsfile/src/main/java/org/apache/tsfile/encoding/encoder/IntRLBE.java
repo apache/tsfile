@@ -19,25 +19,44 @@
 
 package org.apache.tsfile.encoding.encoder;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.ByteArrayOutputStream;
 
+/**
+ * High-throughput 32-bit int RLBE encoder with 64-bit bit staging, Fibonacci LUT, and single-pass
+ * segment emission.
+ */
 public class IntRLBE extends RLBE {
-  // delta values
+
+  private static final int BLOCK_BUF_SIZE = 256;
+  private static final int FIB_LUT_MAX = 4096;
+
+  private static final int[] FIB = new int[47];
+  private static final long[] FIB_CODE_LUT = new long[FIB_LUT_MAX + 1];
+  private static final byte[] FIB_BITS_LUT = new byte[FIB_LUT_MAX + 1];
+
+  static {
+    FIB[0] = 1;
+    FIB[1] = 1;
+    for (int i = 2; i < FIB.length; i++) {
+      FIB[i] = FIB[i - 1] + FIB[i - 2];
+    }
+    for (int r = 1; r <= FIB_LUT_MAX; r++) {
+      int fib = calcFibonacciStatic(r);
+      int fibLen = Integer.SIZE - Integer.numberOfLeadingZeros(fib);
+      long rev = Long.reverse(Integer.toUnsignedLong(fib)) >>> (Long.SIZE - fibLen);
+      FIB_CODE_LUT[r] = (rev << 1) | 1L;
+      FIB_BITS_LUT[r] = (byte) (fibLen + 1);
+    }
+  }
+
   private final int[] diffValue = new int[blockSize + 1];
-
-  // repeat times on length code
-  private final int[] lengRLE = new int[blockSize + 1];
-
-  // previous value of original value
   private int previousValue;
 
-  // logger
-  private static final Logger logger = LoggerFactory.getLogger(IntRLBE.class);
+  private long bitBuffer;
+  private int bitsUsed;
+  private final byte[] blockBuf = new byte[BLOCK_BUF_SIZE + Long.BYTES];
+  private int blockPos;
 
-  // constructor of IntRLBE
   public IntRLBE() {
     super();
     reset();
@@ -45,55 +64,54 @@ public class IntRLBE extends RLBE {
 
   protected void reset() {
     writeIndex = -1;
-    LengthCode = new int[blockSize + 1];
-    for (int i = 0; i < blockSize; i++) {
-      diffValue[i] = 0;
-      LengthCode[i] = 0;
-      byteBuffer = 0;
-      numberLeftInBuffer = 0;
-      lengRLE[i] = 0;
+    if (LengthCode == null || LengthCode.length != blockSize + 1) {
+      LengthCode = new int[blockSize + 1];
     }
+    bitBuffer = 0L;
+    bitsUsed = 0;
+    blockPos = 0;
+    byteBuffer = 0;
+    numberLeftInBuffer = 0;
   }
 
-  /**
-   * calculate the binary code length of given integer.
-   *
-   * @param val the integer to calculate length
-   * @return the length of val's binary code
-   */
-  private int calBinarylength(int val) {
-    if (val == 0) {
-      return 1;
-    }
-    int i = 32;
-    while (((1 << (i - 1)) & val) == 0 && i > 0) {
-      i--;
-    }
-    return i;
+  private static int binaryLength(int val) {
+    return val == 0 ? 1 : Integer.SIZE - Integer.numberOfLeadingZeros(val);
   }
 
-  /**
-   * encode one input integer value.
-   *
-   * @param value the integer to be encoded
-   * @param out the output stream to flush in when buffer is full
-   */
+  private static int calcFibonacciStatic(int val) {
+    int i = 1;
+    while (i + 1 < FIB.length && FIB[i] <= val) {
+      i++;
+    }
+    int valfib = 0;
+    while (val > 0) {
+      while (FIB[i] > val && i >= 1) {
+        i--;
+      }
+      valfib |= (1 << (i - 1));
+      val -= FIB[i];
+    }
+    return valfib;
+  }
+
+  protected int calcFibonacci(int val) {
+    return calcFibonacciStatic(val);
+  }
+
   public void encodeValue(int value, ByteArrayOutputStream out) {
-    if (writeIndex == -1) {
-      // when the first value hasn't encoded yet
-      diffValue[++writeIndex] = value;
-      LengthCode[writeIndex] = calBinarylength(value);
+    int idx = ++writeIndex;
+    if (idx == 0) {
+      diffValue[0] = value;
+      LengthCode[0] = binaryLength(value);
       previousValue = value;
       return;
     }
-    // calculate delta value
-    diffValue[++writeIndex] = value - previousValue;
-    // caldulate the length of delta value
-    LengthCode[writeIndex] = calBinarylength(diffValue[writeIndex]);
+    int delta = value - previousValue;
+    diffValue[idx] = delta;
+    LengthCode[idx] = binaryLength(delta);
     previousValue = value;
-    if (writeIndex == blockSize - 1) {
-      // when encoded number reach to blocksize
-      flush(out);
+    if (idx == blockSize - 1) {
+      flushBlock(out);
     }
   }
 
@@ -107,174 +125,114 @@ public class IntRLBE extends RLBE {
     flushBlock(out);
   }
 
-  /**
-   * calculate fibonacci code of input integer.
-   *
-   * @param val the integer to be fibonacci-encoded
-   * @return the reverse fibonacci code of val in binary code
-   */
-  protected int calcFibonacci(int val) {
-    // fibonacci values are stored in Fib
-    int[] fib = new int[blockSize * 2 + 1];
-    fib[0] = 1;
-    fib[1] = 1;
-    int i;
-    // generate fibonacci values from 1 to the first one larger than val
-    for (i = 2; fib[i - 1] <= val; i++) {
-      fib[i] = fib[i - 1] + fib[i - 2];
-    }
-
-    i--;
-    int valfib = 0;
-    // calculate fibonacci code
-    while (val > 0) {
-      while (fib[i] > val && i >= 1) {
-        i--;
-      }
-      valfib |= (1 << (i - 1));
-      val -= fib[i];
-    }
-    return valfib;
-  }
-
-  /** run length on DiffValue then store length at the first index in Lengrle. */
-  private void rleonlengthcode() {
-    int i = 0;
-    while (i <= writeIndex) {
-      int j = i;
-      int temprlecal = 0;
-      while (LengthCode[j] == LengthCode[i] && j <= writeIndex) {
-        j++;
-        temprlecal++;
-      }
-      // store repeat time at the first repeating value's position
-      lengRLE[i] = temprlecal;
-      i = j;
-    }
-  }
-
-  /**
-   * flush all encoded values in a block to output stream.
-   *
-   * @param out the output stream to be flushed to
-   */
   protected void flushBlock(ByteArrayOutputStream out) {
-    if (writeIndex == -1) {
+    int lastIdx = writeIndex;
+    if (lastIdx == -1) {
       return;
     }
-    // store the number of values
-    writewriteIndex(out);
-    // calculate length code of delta binary length
-    rleonlengthcode();
-    for (int i = 0; i <= writeIndex; i++) {
-      if (lengRLE[i] > 0) { // flush the adjacent same length delta values
-        flushSegment(i, out);
+    writeCleanBits(Integer.toUnsignedLong(lastIdx + 1), 32, out);
+
+    int[] lengths = LengthCode;
+    int[] diffs = diffValue;
+    int i = 0;
+    while (i <= lastIdx) {
+      int len = lengths[i];
+      int end = i + 1;
+      while (end <= lastIdx && lengths[end] == len) {
+        end++;
       }
+      int runLen = end - i;
+      long fibCode;
+      int fibBits;
+      if (runLen <= FIB_LUT_MAX) {
+        fibCode = FIB_CODE_LUT[runLen];
+        fibBits = FIB_BITS_LUT[runLen];
+      } else {
+        int fib = calcFibonacciStatic(runLen);
+        int fibLen = Integer.SIZE - Integer.numberOfLeadingZeros(fib);
+        fibCode = ((Long.reverse(Integer.toUnsignedLong(fib)) >>> (Long.SIZE - fibLen)) << 1) | 1L;
+        fibBits = fibLen + 1;
+      }
+      writeCleanBits(((long) len << fibBits) | fibCode, 6 + fibBits, out);
+
+      if (len == Integer.SIZE) {
+        for (int j = i; j < end; j++) {
+          writeCleanBits(diffs[j] & Integer.MAX_VALUE, Integer.SIZE, out);
+        }
+      } else {
+        for (int j = i; j < end; j++) {
+          writeCleanBits(diffs[j], len, out);
+        }
+      }
+      i = end;
     }
+
     clearBuffer(out);
     reset();
   }
 
-  /**
-   * flush the adjacent same-length delta values.
-   *
-   * @param i the position of the first delta value
-   * @param out output stream
-   */
-  private void flushSegment(int i, ByteArrayOutputStream out) {
-    // write the first 6 bits: length code in binary words.
-    for (int j = 5; j >= 0; j--) {
-      if ((LengthCode[i] & (1 << j)) > 0) {
-        writeBit(true, out);
-      } else {
-        writeBit(false, out);
-      }
-    }
-    // write the fibonacci code in normal direction
-    int fib = calcFibonacci(lengRLE[i]);
-    int fiblen = calBinarylength(fib);
-    for (int j = 0; j < fiblen; j++) {
-      if ((fib & (1 << j)) > 0) {
-        writeBit(true, out);
-      } else {
-        writeBit(false, out);
-      }
-    }
-    // write '1' to note the end of fibonacci code
-    writeBit(true, out);
-
-    // write Binary code words
-    int j = i;
-    do {
-      int tempDifflen = calBinarylength(diffValue[j]);
-      for (int k = tempDifflen - 1; k >= 0; k--) {
-        if ((diffValue[j] & (1 << k)) > 0) {
-          writeBit(true, out);
-        } else {
-          writeBit(false, out);
-        }
-      }
-      j++;
-    } while (lengRLE[j] == 0 && j <= writeIndex);
-  }
-
   @Override
   public int getOneItemMaxSize() {
-    return 4 * 4;
+    return 16;
   }
 
   @Override
   public long getMaxByteSize() {
-    return 5L * 4 * blockSize;
+    return 20L * blockSize;
   }
 
-  /**
-   * write one bit to byteBuffer, when byteBuffer is full, flush byteBuffer to output stream.
-   *
-   * @param b the bit to be written
-   * @param out output stream
-   */
   protected void writeBit(boolean b, ByteArrayOutputStream out) {
-    byteBuffer <<= 1;
-    if (b) {
-      byteBuffer |= 1;
-    }
-
-    numberLeftInBuffer++;
-    if (numberLeftInBuffer == 8) {
-      clearBuffer(out);
+    bitBuffer = (bitBuffer << 1) | (b ? 1L : 0L);
+    if (++bitsUsed == Long.SIZE) {
+      emitWord(bitBuffer, out);
+      bitBuffer = 0L;
+      bitsUsed = 0;
     }
   }
 
-  /**
-   * flush bits left in byteBuffer to output stream.
-   *
-   * @param out output stream
-   */
-  protected void clearBuffer(ByteArrayOutputStream out) {
-    if (numberLeftInBuffer == 0) {
+  protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
+    if (bits <= 0) {
       return;
     }
-    if (numberLeftInBuffer > 0) {
-      byteBuffer <<= (8 - numberLeftInBuffer);
-    }
-    out.write(byteBuffer);
-    numberLeftInBuffer = 0;
-    byteBuffer = 0;
+    long clean = bits == Long.SIZE ? value : (value & ((1L << bits) - 1L));
+    writeCleanBits(clean, bits, out);
   }
 
-  /**
-   * write the number of encoded values to output stream.
-   *
-   * @param out output stream
-   */
-  private void writewriteIndex(ByteArrayOutputStream out) {
-    for (int i = 31; i >= 0; i--) {
-      if ((writeIndex + 1 & (1 << i)) > 0) {
-        writeBit(true, out);
-      } else {
-        writeBit(false, out);
-      }
+  private void writeCleanBits(long value, int bits, ByteArrayOutputStream out) {
+    int free = Long.SIZE - bitsUsed;
+    if (bits < free) {
+      bitBuffer = (bitBuffer << bits) | value;
+      bitsUsed += bits;
+      return;
+    }
+    int rem = bits - free;
+    long word = (bitBuffer << free) | (value >>> rem);
+    emitWord(word, out);
+    bitBuffer = value & ((1L << rem) - 1L);
+    bitsUsed = rem;
+  }
+
+  private void emitWord(long word, ByteArrayOutputStream out) {
+    EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, word);
+    blockPos += Long.BYTES;
+    if (blockPos == BLOCK_BUF_SIZE) {
+      out.write(blockBuf, 0, BLOCK_BUF_SIZE);
+      blockPos = 0;
+    }
+  }
+
+  protected void clearBuffer(ByteArrayOutputStream out) {
+    int extraBytes = (bitsUsed + 7) >>> 3;
+    if (extraBytes > 0) {
+      long aligned = bitBuffer << (Long.SIZE - bitsUsed);
+      EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, aligned);
+      blockPos += extraBytes;
+      bitBuffer = 0L;
+      bitsUsed = 0;
+    }
+    if (blockPos > 0) {
+      out.write(blockBuf, 0, blockPos);
+      blockPos = 0;
     }
   }
 }

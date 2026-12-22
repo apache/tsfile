@@ -98,7 +98,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
   protected boolean isBitWidthSaved;
 
   /** output stream to buffer {@code <bitwidth> <encoded-data>}. */
-  protected ByteArrayOutputStream byteCache;
+  protected PublicBAOS byteCache;
 
   protected TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
 
@@ -108,7 +108,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
     bitPackedBuffer = new PublicBAOS();
     isBitPackRun = false;
     isBitWidthSaved = false;
-    byteCache = new ByteArrayOutputStream();
+    byteCache = new PublicBAOS();
   }
 
   protected void reset() {

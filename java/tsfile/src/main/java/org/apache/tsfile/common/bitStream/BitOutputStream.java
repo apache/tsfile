@@ -21,175 +21,175 @@ package org.apache.tsfile.common.bitStream;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 
 /**
- * A bit-level output stream that writes bits to an underlying byte-oriented OutputStream. Bits are
- * written in MSB-first (most significant bit first) order within each byte.
+ * High-throughput MSB-first bit output stream backed by a 64-bit accumulator, 1 KiB block buffer,
+ * and big-endian VarHandle word stores.
  */
 public class BitOutputStream extends BitStream {
 
+  private static final VarHandle LONG_BE =
+      MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
+  private static final int BLOCK_BUF_SIZE = 256;
+
   protected OutputStream out;
-  protected int buffer; // Bit buffer (8-bit)
-  protected int bufferBitCount; // Number of bits currently in the buffer
+  private long bitBuffer;
+  protected int bufferBitCount;
+  protected int bitsWritten;
 
-  protected int bitsWritten; // Total number of bits written
+  private final byte[] blockBuf = new byte[BLOCK_BUF_SIZE + Long.BYTES];
+  private int blockPos;
 
-  /**
-   * Constructs a BitOutputStream from the given OutputStream.
-   *
-   * @param out the underlying OutputStream
-   */
   public BitOutputStream(OutputStream out) {
     this.out = out;
-    this.buffer = 0;
-    this.bufferBitCount = 0;
-    this.bitsWritten = 0;
   }
 
   public void reset(OutputStream out) {
     this.out = out;
-    this.buffer = 0;
+    this.bitBuffer = 0L;
     this.bufferBitCount = 0;
     this.bitsWritten = 0;
+    this.blockPos = 0;
   }
 
-  /**
-   * Writes the specified number of bits from the given integer. Bits are taken from the lower bits
-   * of the data and written MSB-first.
-   *
-   * @param data the data to write (bits from the LSB end)
-   * @param numBits number of bits to write (0–32)
-   * @throws IOException if an I/O error occurs
-   */
-  public void writeInt(int data, int numBits) throws IOException {
-    bitsWritten += numBits;
-    while (numBits > 0) {
-      int rest = 8 - bufferBitCount;
-
-      if (rest > numBits) {
-        buffer |= ((data & MASKS[numBits]) << (rest - numBits));
-        bufferBitCount += numBits;
-        numBits = 0;
-      } else {
-        buffer |= ((data >> (numBits - rest)) & MASKS[rest]);
-        out.write(buffer);
-        buffer = 0;
-        bufferBitCount = 0;
-        numBits -= rest;
-      }
+  private void emitWord(long word) throws IOException {
+    LONG_BE.set(blockBuf, blockPos, word);
+    blockPos += Long.BYTES;
+    if (blockPos == BLOCK_BUF_SIZE) {
+      out.write(blockBuf, 0, BLOCK_BUF_SIZE);
+      blockPos = 0;
     }
   }
 
   /**
-   * Writes the specified number of bits from the given long value. Bits are taken from the lower
-   * bits of the data and written MSB-first.
-   *
-   * @param data the data to write (bits from the LSB end)
-   * @param numBits number of bits to write (0–64)
-   * @throws IOException if an I/O error occurs
+   * Writes the lowest {@code numBits} (1..64) of {@code value}, MSB-first. Caller guarantees upper
+   * bits above {@code numBits - 1} are zero.
    */
+  public final void writeCleanBits(long value, int numBits) throws IOException {
+    bitsWritten += numBits;
+    int free = Long.SIZE - bufferBitCount;
+    if (numBits < free) {
+      bitBuffer = (bitBuffer << numBits) | value;
+      bufferBitCount += numBits;
+      return;
+    }
+    int rem = numBits - free;
+    long word = (bitBuffer << free) | (value >>> rem);
+    emitWord(word);
+    bitBuffer = value & ((1L << rem) - 1L);
+    bufferBitCount = rem;
+  }
+
+  public void writeInt(int data, int numBits) throws IOException {
+    if (numBits <= 0) {
+      return;
+    }
+    long clean =
+        numBits == Integer.SIZE
+            ? Integer.toUnsignedLong(data)
+            : (Integer.toUnsignedLong(data) & ((1L << numBits) - 1L));
+    writeCleanBits(clean, numBits);
+  }
+
   public void writeLong(long data, int numBits) throws IOException {
     if (numBits > 64 || numBits < 0) {
       throw new IllegalArgumentException("numBits must be between 0 and 64");
     }
-
-    bitsWritten += numBits;
-    while (numBits > 0) {
-      int rest = 8 - bufferBitCount;
-
-      if (rest > numBits) {
-        int shift = rest - numBits;
-        int toWrite = (int) ((data & MASKS[numBits]) << shift);
-        buffer |= toWrite;
-        bufferBitCount += numBits;
-        numBits = 0;
-      } else {
-        int shift = numBits - rest;
-        int toWrite = (int) ((data >> shift) & MASKS[rest]);
-        buffer |= toWrite;
-        out.write(buffer);
-        buffer = 0;
-        bufferBitCount = 0;
-        numBits -= rest;
-      }
+    if (numBits == 0) {
+      return;
     }
+    long clean = numBits == Long.SIZE ? data : (data & ((1L << numBits) - 1L));
+    writeCleanBits(clean, numBits);
   }
 
-  public static int writeVarInt(int value, BitOutputStream out) throws IOException {
-    int uValue =
-        (value << 1) ^ (value >> 31); // ZigZag encoding: even for positive, odd for negative
-    int bits = 0;
-
-    while ((uValue & ~0x7F) != 0) {
-      out.writeInt(uValue & 0x7F, 7); // Write lower 7 bits
-      out.writeBit(true); // Continuation flag 1
-      uValue >>>= 7;
-      bits += 8;
-    }
-
-    out.writeInt(uValue, 7); // Last 7 bits
-    out.writeBit(false); // Termination flag 0
-    bits += 8;
-
-    return bits;
-  }
-
-  public static int writeVarLong(long value, BitOutputStream out) throws IOException {
-    long uValue =
-        (value << 1) ^ (value >> 63); // ZigZag encoding: even for positive, odd for negative
-    int bitsWritten = 0;
-
-    while ((uValue & ~0x7FL) != 0) {
-      int chunk = (int) (uValue & 0x7F); // Lower 7 bits
-      out.writeInt(chunk, 7); // Write data bits
-      out.writeBit(true); // Has more data
-      uValue >>>= 7;
-      bitsWritten += 8;
-    }
-
-    out.writeInt((int) (uValue & 0x7F), 7); // Last byte
-    out.writeBit(false); // End flag
-    bitsWritten += 8;
-    return bitsWritten;
-  }
-
-  /**
-   * Writes a single bit. The bit is stored in the buffer until a full byte is collected.
-   *
-   * @param bit true to write 1, false to write 0
-   * @throws IOException if an I/O error occurs
-   */
   public void writeBit(boolean bit) throws IOException {
-    bitsWritten += 1;
-
-    buffer |= (bit ? 1 : 0) << (7 - bufferBitCount);
-    bufferBitCount++;
-
-    if (bufferBitCount == 8) {
-      out.write(buffer);
-      buffer = 0;
+    bitsWritten++;
+    bitBuffer = (bitBuffer << 1) | (bit ? 1L : 0L);
+    if (++bufferBitCount == Long.SIZE) {
+      emitWord(bitBuffer);
+      bitBuffer = 0L;
       bufferBitCount = 0;
     }
   }
 
   /**
-   * Flushes the remaining bits in the buffer to the stream (if any), padding the remaining bits
-   * with zeros in the lower positions.
-   *
-   * @throws IOException if an I/O error occurs
+   * Writes a ZigZag-encoded 32-bit varint using Camel's 8-bit group layout: {@code (7 data bits <<
+   * 1) | continuationBit}, packed into a single 8..40 bit write.
    */
+  public static int writeVarInt(int value, BitOutputStream out) throws IOException {
+    int u = (value << 1) ^ (value >> 31);
+    if ((u & ~0x7F) == 0) {
+      out.writeCleanBits((long) u << 1, 8);
+      return 8;
+    }
+    long packed = 0L;
+    int bits = 0;
+    while ((u & ~0x7F) != 0) {
+      packed = (packed << 8) | (((u & 0x7FL) << 1) | 1L);
+      u >>>= 7;
+      bits += 8;
+    }
+    packed = (packed << 8) | ((u & 0x7FL) << 1);
+    bits += 8;
+    out.writeCleanBits(packed, bits);
+    return bits;
+  }
+
+  /**
+   * Writes a ZigZag-encoded 64-bit varint using Camel's 8-bit group layout, packing up to 8 groups
+   * (64 bits) per {@link #writeCleanBits(long, int)} call.
+   */
+  public static int writeVarLong(long value, BitOutputStream out) throws IOException {
+    long u = (value << 1) ^ (value >> 63);
+    if ((u & ~0x7FL) == 0) {
+      out.writeCleanBits(u << 1, 8);
+      return 8;
+    }
+    if ((u & ~0x3FFFL) == 0) {
+      long g0 = ((u & 0x7FL) << 1) | 1L;
+      long g1 = (u >>> 7) << 1;
+      out.writeCleanBits((g0 << 8) | g1, 16);
+      return 16;
+    }
+    long packed = 0L;
+    int groupBits = 0;
+    int totalBits = 0;
+    while ((u & ~0x7FL) != 0) {
+      packed = (packed << 8) | (((u & 0x7FL) << 1) | 1L);
+      u >>>= 7;
+      groupBits += 8;
+      if (groupBits == Long.SIZE) {
+        out.writeCleanBits(packed, Long.SIZE);
+        totalBits += Long.SIZE;
+        packed = 0L;
+        groupBits = 0;
+      }
+    }
+    packed = (packed << 8) | ((u & 0x7FL) << 1);
+    groupBits += 8;
+    out.writeCleanBits(packed, groupBits);
+    return totalBits + groupBits;
+  }
+
   public void close() throws IOException {
-    if (bufferBitCount > 0) {
-      out.write(buffer);
+    int extraBytes = (bufferBitCount + 7) >>> 3;
+    if (extraBytes > 0) {
+      long aligned = bitBuffer << (Long.SIZE - bufferBitCount);
+      LONG_BE.set(blockBuf, blockPos, aligned);
+      blockPos += extraBytes;
+      bitBuffer = 0L;
+      bufferBitCount = 0;
+    }
+    if (blockPos > 0) {
+      out.write(blockBuf, 0, blockPos);
+      blockPos = 0;
     }
     out.close();
   }
 
-  /**
-   * Returns the total number of bits written so far.
-   *
-   * @return the number of bits written
-   */
   public int getBitsWritten() {
     return bitsWritten;
   }
