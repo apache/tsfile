@@ -1980,3 +1980,16 @@ TEST(AnalyzeTable, TagOnlyTableCountsSinglePageTimestamps) {
     EXPECT_EQ(grid.cell(0, "points"), "7");
     EXPECT_EQ(metrics_of(file.path)["field_points"], "0");
 }
+
+TEST(AnalyzeCorruptInput, NullTableNameInGroupHeaderExitsTwo) {
+    TempFile source(write_table_file(500).path);
+    ASSERT_FALSE(source.path.empty());
+    std::string bytes = read_bytes(source.path);
+    // Header, group marker, segment count, then the table name.
+    ASSERT_EQ(bytes.substr(10, 2), "t1");
+    bytes[9] = '\x01';  // the length of a null string
+    TempFile file(tsfile_cli_test::unique_temp_path("tsfile_cli_analyze_null",
+                                                    ".tsfile"));
+    write_bytes(file.path, bytes);
+    expect_rejected(file.path);
+}

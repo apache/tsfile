@@ -319,7 +319,11 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
                     ret = common::E_TSFILE_CORRUPTED;
                 }
             }
-            if (ret != common::E_OK || id_size == 0) {
+            // A damaged header can leave the table name null, which
+            // get_table_name() cannot read.
+            if (ret != common::E_OK || id_size == 0 ||
+                (table_model && !device_id->get_segments().empty() &&
+                 device_id->get_segments()[0] == nullptr)) {
                 return fail(common::E_TSFILE_CORRUPTED,
                             "invalid chunk group header" + at_offset(pos));
             }
