@@ -157,6 +157,29 @@ def test_incompatible_int64_encoding_is_invalid_argument(tmp_path, encoding):
         writer.close()
 
 
+def test_query_timeseries_default_time_range(tmp_path):
+    path = str(tmp_path / "time_range.tsfile")
+    with TsFileWriter(path) as writer:
+        writer.register_timeseries("root.d", TimeseriesSchema("s", TSDataType.INT32))
+        for ts in (-5, 0, 5):
+            writer.write_row_record(
+                RowRecord("root.d", ts, [Field("s", ts, TSDataType.INT32)])
+            )
+
+    with TsFileReader(path) as reader:
+        for bounds, expected in [
+            ({}, [-5, 0, 5]),
+            ({"start_time": 0}, [0, 5]),
+            ({"end_time": 0}, [-5, 0]),
+            ({"start_time": 0, "end_time": 0}, [0]),
+        ]:
+            with reader.query_timeseries("root.d", ["s"], **bounds) as result:
+                timestamps = []
+                while result.next():
+                    timestamps.append(result.get_value_by_index(1))
+                assert timestamps == expected
+
+
 def test_alp_encoding_round_trip():
     assert TSEncoding.ALP == 15
 
