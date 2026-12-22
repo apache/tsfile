@@ -63,6 +63,7 @@ void ValueChunkWriter::reset() {
     chunk_header_.reset();
     chunk_data_.reset();
     num_of_pages_ = 0;
+    seal_status_ = E_OK;
 }
 
 void ValueChunkWriter::destroy() {
@@ -75,9 +76,24 @@ void ValueChunkWriter::destroy() {
     chunk_data_.destroy();
     chunk_header_.reset();
     num_of_pages_ = 0;
+    seal_status_ = E_OK;
 }
 
 int ValueChunkWriter::seal_cur_page(bool end_chunk) {
+    if (seal_status_ != E_OK) return seal_status_;
+    int ret = E_OK;
+    if (end_chunk && !has_current_page_data()) {
+        if (first_page_pending_) ret = write_first_page_data(false);
+    } else {
+        ret = write_page(end_chunk);
+    }
+    // A failed seal may have consumed the encoder or written part of a page.
+    // Return the original error once and refuse to publish this chunk.
+    if (ret != E_OK) seal_status_ = E_DATA_INCONSISTENCY;
+    return ret;
+}
+
+int ValueChunkWriter::write_page(bool end_chunk) {
     int ret = E_OK;
     // Until page two is merged, the chunk statistic is exactly page one's
     // statistic. Write it now so we never need a separate snapshot.
@@ -129,12 +145,7 @@ int ValueChunkWriter::write_first_page_data(bool with_statistic) {
 }
 
 int ValueChunkWriter::end_encode_chunk() {
-    int ret = E_OK;
-    if (has_current_page_data()) {
-        ret = seal_cur_page(/*end_chunk*/ true);
-    } else if (first_page_pending_) {
-        ret = write_first_page_data(false);
-    }
+    const int ret = seal_cur_page(/*end_chunk*/ true);
     if (IS_SUCC(ret)) {
         chunk_header_.data_size_ = chunk_data_.total_size();
         chunk_header_.num_of_pages_ = num_of_pages_;

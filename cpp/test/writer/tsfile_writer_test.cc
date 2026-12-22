@@ -3010,6 +3010,107 @@ TEST_F(TsFileWriterTest, AlignedAutoSealReusesStatisticsAfterFlush) {
 }
 #endif
 
+#if defined(ENABLE_TEST) && defined(ENABLE_LZ4)
+namespace {
+int append_aligned_for_seal_test(TsFileWriter* writer, int64_t timestamp) {
+    TsRecord row(timestamp, "device");
+    row.points_.emplace_back("s1", timestamp * 10);
+    return writer->write_record_aligned(row);
+}
+}  // namespace
+
+TEST_F(TsFileWriterTest, FirstTimePageOomMustNotShiftValuesOnRetry) {
+    ScopedPageMaxPointCount cap(2);
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    ASSERT_EQ(append_aligned_for_seal_test(tsfile_writer_, 1), E_OK);
+
+    // Fail the LZ4 output resize while sealing the first time page.
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(append_aligned_for_seal_test(tsfile_writer_, 2), E_OOM);
+    EXPECT_EQ(append_aligned_for_seal_test(tsfile_writer_, 2),
+              E_DATA_INCONSISTENCY);
+    EXPECT_EQ(tsfile_writer_->flush(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(tsfile_writer_->close(), E_DATA_INCONSISTENCY);
+}
+
+TEST_F(TsFileWriterTest, SecondTimePageOomMustNotPublishUnreadableChunk) {
+    ScopedPageMaxPointCount cap(1);
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    ASSERT_EQ(append_aligned_for_seal_test(tsfile_writer_, 1), E_OK);
+
+    // Page one already has statistics when compression of page two fails.
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(append_aligned_for_seal_test(tsfile_writer_, 2), E_OOM);
+    EXPECT_EQ(tsfile_writer_->close(), E_DATA_INCONSISTENCY);
+}
+
+TEST_F(TsFileWriterTest, AlignedTabletSealFailurePreventsFlush) {
+    ScopedPageMaxPointCount cap(1);
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    auto schemas = std::make_shared<std::vector<MeasurementSchema>>();
+    schemas->push_back(schema);
+    Tablet tablet("device", schemas, 2);
+    for (uint32_t i = 0; i < 2; ++i) {
+        ASSERT_EQ(tablet.add_timestamp(i, i + 1), E_OK);
+        ASSERT_EQ(tablet.add_value(i, 0u, int64_t{42}), E_OK);
+    }
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(tsfile_writer_->write_tablet_aligned(tablet), E_OOM);
+    EXPECT_EQ(tsfile_writer_->write_tablet_aligned(tablet),
+              E_DATA_INCONSISTENCY);
+    EXPECT_EQ(tsfile_writer_->flush(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(tsfile_writer_->close(), E_DATA_INCONSISTENCY);
+}
+
+TEST_F(TsFileWriterTest, AlignedFlushPreservesTimeSealFailure) {
+    ScopedPageMaxPointCount cap(2);
+    // Neither a value column nor the next device may hide the first error.
+    for (const char* device : {"device1", "device2"}) {
+        MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+        ASSERT_EQ(tsfile_writer_->register_aligned_timeseries(device, schema),
+                  E_OK);
+        TsRecord row(1, device);
+        row.points_.emplace_back("s1", int64_t{10});
+        ASSERT_EQ(tsfile_writer_->write_record_aligned(row), E_OK);
+    }
+    common::TEST_fail_next_mem_realloc();
+    EXPECT_EQ(tsfile_writer_->flush(), E_OOM);
+    EXPECT_EQ(tsfile_writer_->close(), E_DATA_INCONSISTENCY);
+}
+
+TEST_F(TsFileWriterTest, FailedAlignedSealRequiresChunkReset) {
+    ScopedPageMaxPointCount cap(1);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, LZ4), E_OK);
+    ASSERT_EQ(value.init("s1", INT64, PLAIN, LZ4), E_OK);
+    ASSERT_EQ(time.write(1), E_OK);
+    ASSERT_EQ(value.write(1, int64_t{10}, false), E_OK);
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(time.write(2), E_OOM);
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(value.write(2, int64_t{20}, false), E_OOM);
+    EXPECT_EQ(time.seal_current_page(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(value.seal_current_page(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(time.end_encode_chunk(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(value.end_encode_chunk(), E_DATA_INCONSISTENCY);
+    time.reset();
+    value.reset();
+    ASSERT_EQ(time.write(3), E_OK);
+    ASSERT_EQ(value.write(3, int64_t{30}, false), E_OK);
+    ASSERT_EQ(time.end_encode_chunk(), E_OK);
+    ASSERT_EQ(value.end_encode_chunk(), E_OK);
+    EXPECT_EQ(time.get_chunk_statistic()->count_, 1);
+    EXPECT_EQ(value.get_chunk_statistic()->count_, 1);
+}
+#endif
+
 TEST_F(TsFileWriterTest, ResetDiscardsDeferredAlignedPage) {
     ScopedPageMaxPointCount cap(1);
     TimeChunkWriter time;

@@ -143,19 +143,17 @@ class TimeChunkWriter {
                 common::g_config_value_.page_writer_max_memory_bytes_);
     }
     FORCE_INLINE int seal_cur_page_if_full() {
-        if (UNLIKELY(!enable_page_seal_if_full_)) {
-            return common::E_OK;
-        }
-        if (UNLIKELY(is_cur_page_full())) {
+        if (UNLIKELY(enable_page_seal_if_full_ && is_cur_page_full())) {
             return seal_cur_page(false);
         }
-        return common::E_OK;
+        return seal_status_;
     }
     void clear_first_page() {
         first_page_data_.destroy();
         first_page_pending_ = false;
     }
     int seal_cur_page(bool end_chunk);
+    int write_page(bool end_chunk);
     int write_first_page_data(bool with_statistic);
 
    private:
@@ -166,6 +164,7 @@ class TimeChunkWriter {
     // The first page payload is deferred until the page count is known.
     TimePageData first_page_data_;
     bool first_page_pending_;
+    int seal_status_ = common::E_OK;
 
     ChunkHeader chunk_header_;
     int32_t num_of_pages_;

@@ -945,6 +945,9 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
     // not silently advance the value writers — that would leave the time
     // chunk one row behind every value chunk for the rest of the file.
     if (RET_FAIL(time_chunk_writer->write(record.timestamp_))) {
+        // A rejected timestamp is retryable. A failed seal can invalidate
+        // earlier rows that the value columns still contain.
+        if (time_chunk_writer->seal_status_ != E_OK) unrecoverable_ = true;
         return ret;
     }
     for (uint32_t c = 0; c < value_chunk_writers.size(); c++) {
@@ -1186,6 +1189,7 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
     if (RET_FAIL(time_write_column_batch(time_chunk_writer, tablet, 0,
                                          total_rows))) {
         restore_seal();
+        if (time_chunk_writer->seal_status_ != E_OK) unrecoverable_ = true;
         return ret;
     }
     ASSERT(value_chunk_writers.size() == tablet.get_column_count());
@@ -2013,10 +2017,10 @@ int TsFileWriter::flush() {
         bool is_aligned = device_iter->second->is_aligned_;
 
         if (RET_FAIL(io_writer_->start_flush_chunk_group(device_iter->first,
-                                                         is_aligned))) {
-        } else if (RET_FAIL(
-                       flush_chunk_group(device_iter->second, is_aligned))) {
-        } else if (RET_FAIL(io_writer_->end_flush_chunk_group(is_aligned))) {
+                                                         is_aligned)) ||
+            RET_FAIL(flush_chunk_group(device_iter->second, is_aligned)) ||
+            RET_FAIL(io_writer_->end_flush_chunk_group(is_aligned))) {
+            return ret;
         }
     }
 
@@ -2055,6 +2059,8 @@ bool TsFileWriter::check_chunk_group_empty(MeasurementSchemaGroup* chunk_group,
 #define FLUSH_CHUNK(writer, io_writer, name, data_type, encoding, compression, \
                     num_pages)                                                 \
     if (RET_FAIL(writer->end_encode_chunk())) {                                \
+        if (is_aligned) unrecoverable_ = true;                                 \
+        return ret;                                                            \
     } else if (RET_FAIL(io_writer->start_flush_chunk(                          \
                    writer->get_chunk_data(), name, data_type, encoding,        \
                    compression, num_pages))) {                                 \
