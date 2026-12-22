@@ -23,15 +23,18 @@
 
 #include <atomic>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "common/global.h"
 #include "common/record.h"
 #include "common/schema.h"
+#include "file/local_random_access_read_file.h"
 #include "reader/expression.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
+#include "reader/tsfile_executor.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_writer.h"
 
@@ -133,7 +136,7 @@ class QDSWithTimeGeneratorTest : public ::testing::Test {
 
     // s1: [1, 8] -> 10 * t
     // s2: {2, 4, 6} -> 100 * t
-    void write_file() {
+    virtual void write_file() {
         TsFileWriter writer;
         ASSERT_EQ(writer.open(file_), E_OK);
         MeasurementSchema s1_schema("s1", INT64);
@@ -171,6 +174,184 @@ class QDSWithTimeGeneratorTest : public ::testing::Test {
     std::string file_;
     TsFileReader reader_;
 };
+
+class SeriesRowTest : public QDSWithTimeGeneratorTest {
+   protected:
+    void write_file() override {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file_), E_OK);
+        MeasurementSchema number("n", INT64, PLAIN, UNCOMPRESSED);
+        MeasurementSchema str("str", STRING, PLAIN, UNCOMPRESSED);
+        MeasurementSchema text("txt", TEXT, PLAIN, UNCOMPRESSED);
+        MeasurementSchema blob("bin", BLOB, PLAIN, UNCOMPRESSED);
+        for (auto* schema : {&number, &str, &text, &blob}) {
+            ASSERT_EQ(writer.register_timeseries(device_, *schema), E_OK);
+        }
+        for (int64_t t = -2; t <= 1; ++t) {
+            TsRecord row(t, device_);
+            row.add_point("n", static_cast<int64_t>(30 + t));
+            const std::string payload =
+                t == 0 ? "" : "value_" + std::to_string(t);
+            if (t != -1) {
+                row.add_point("str", common::String(payload));
+                row.add_point("txt", common::String(payload));
+                row.add_point("bin", common::String("a\0b", 3));
+            }
+            ASSERT_EQ(writer.write_record(row), E_OK);
+            if (t == -1) {
+                ASSERT_EQ(writer.flush(), E_OK);
+            }
+        }
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+};
+
+TEST_F(SeriesRowTest, BothReadersPreserveBytesNullsAndSignedTimestamps) {
+    for (bool with_generator : {false, true}) {
+        SCOPED_TRACE(with_generator);
+        auto* range = new TimeBetween(-2, 1, false);
+        auto* expr = with_generator ? series_expr(device_, "n", range)
+                                    : new Expression(GLOBALTIME_EXPR, range);
+        auto* result = query(expr, {"n", "str", "txt", "bin"});
+        ASSERT_NE(result, nullptr);
+        bool more = false;
+        for (int64_t t = -2; t <= 1; ++t) {
+            SCOPED_TRACE(t);
+            ASSERT_EQ(result->next(more), E_OK);
+            ASSERT_TRUE(more);
+            auto* row = result->get_row_record();
+            EXPECT_EQ(row->get_timestamp(), t);
+            ASSERT_EQ(row->get_field(1)->type_, INT64);
+            EXPECT_EQ(row->get_field(1)->value_.lval_, 30 + t);
+            EXPECT_EQ(result->is_null(device_ + ".str"), t == -1);
+            for (uint32_t i = 2; i <= 4; ++i) {
+                ASSERT_EQ(result->is_null(i + 1), t == -1);
+                if (t == -1) continue;
+                const auto type = i == 2 ? STRING : (i == 3 ? TEXT : BLOB);
+                ASSERT_EQ(row->get_field(i)->type_, type);
+                const std::string expected =
+                    i == 4 ? std::string("a\0b", 3)
+                           : (t == 0 ? "" : "value_" + std::to_string(t));
+                EXPECT_EQ(
+                    row->get_field(i)->get_string_value()->to_std_string(),
+                    expected);
+            }
+        }
+        ASSERT_EQ(result->next(more), E_OK);
+        EXPECT_FALSE(more);
+        reader_.destroy_query_data_set(result);
+    }
+}
+
+TEST_F(SeriesRowTest, MinusOneIsAValidIntersectionAndUnion) {
+    for (auto op : {AND_EXPR, OR_EXPR}) {
+        auto* before = series_expr(device_, "n", new TimeLtEq(-1));
+        auto* after = series_expr(device_, "n", new TimeGtEq(-1));
+        auto* result = query(new Expression(op, before, after), {"n"});
+        ASSERT_NE(result, nullptr);
+        std::vector<RowSnapshot> rows;
+        collect_rows(result, rows);
+        reader_.destroy_query_data_set(result);
+        const std::vector<int64_t> expected =
+            op == AND_EXPR ? std::vector<int64_t>{-1}
+                           : std::vector<int64_t>{-2, -1, 0, 1};
+        EXPECT_EQ(timestamps(rows), expected);
+    }
+}
+
+class FailingChunkFile : public LocalRandomAccessReadFile {
+   public:
+    int64_t fail_at = -1;
+    bool failed = false;
+
+    int read(int64_t offset, char* data, int32_t size, int32_t& len) override {
+        if (offset == fail_at && !failed) {
+            failed = true;
+            len = 0;
+            return E_FILE_READ_ERR;
+        }
+        return LocalRandomAccessReadFile::read(offset, data, size, len);
+    }
+};
+
+TEST_F(SeriesRowTest, ReadErrorsAreNotEndOfStreamOrNullValues) {
+    reader_.close();
+    const auto path = series_path(device_, "n");
+    TsFileIOReader io;
+    ASSERT_EQ(io.init(file_), E_OK);
+    TsFileMeta* metadata = nullptr;
+    ASSERT_EQ(io.get_tsfile_meta(metadata), E_OK);
+    PageArena arena;
+    arena.init(512, MOD_TSFILE_READER);
+    std::vector<ITimeseriesIndex*> indexes(1);
+    ASSERT_EQ(io.get_timeseries_indexes(path.device_id_, {"n"}, indexes, arena),
+              E_OK);
+    ASSERT_NE(indexes.front(), nullptr);
+    auto* chunks = indexes.front()->get_chunk_meta_list();
+    ASSERT_NE(chunks, nullptr);
+    ASSERT_EQ(chunks->size(), 2U);
+    const auto first = chunks->begin().get()->offset_of_chunk_header_;
+    const auto second = chunks->back()->offset_of_chunk_header_;
+
+    for (int phase = 0; phase < 3; ++phase) {
+        SCOPED_TRACE(phase);
+        auto* source = new FailingChunkFile();
+        std::unique_ptr<RandomAccessReadFile> file(source);
+        ASSERT_EQ(source->open(file_), E_OK);
+        ASSERT_EQ(reader_.open(std::move(file)), E_OK);
+        if (phase == 0) {
+            // Initial timestamp read fails during query setup.
+            source->fail_at = first;
+        }
+        auto* expression = series_expr(device_, "n", nullptr);
+        ResultSet* result = nullptr;
+        int rc =
+            reader_.query(QueryExpression::create({path}, expression), result);
+        if (phase == 0) {
+            EXPECT_EQ(rc, E_FILE_READ_ERR);
+            EXPECT_EQ(result, nullptr);
+        } else {
+            ASSERT_EQ(rc, E_OK);
+            ASSERT_NE(result, nullptr);
+            // Fail the value lookup or the next timestamp block.
+            source->fail_at = phase == 1 ? first : second;
+            bool more = true;
+            do {
+                rc = result->next(more);
+            } while (rc == E_OK && more);
+            EXPECT_EQ(rc, E_FILE_READ_ERR);
+            EXPECT_FALSE(more);
+            more = true;
+            EXPECT_EQ(result->next(more), E_FILE_READ_ERR);
+            EXPECT_FALSE(more);
+            reader_.destroy_query_data_set(result);
+        }
+        EXPECT_TRUE(source->failed);
+        ASSERT_EQ(reader_.close(), E_OK);
+    }
+}
+
+TEST_F(QDSWithTimeGeneratorTest, PagedExecutionRejectsUnsupportedPredicates) {
+    TsFileExecutor executor;
+    ASSERT_EQ(executor.init(file_), E_OK);
+    const auto path = series_path(device_, "s1");
+    auto* mixed =
+        new Expression(AND_EXPR, new Expression(GLOBALTIME_EXPR, new TimeGt(3)),
+                       series_expr(device_, "s1", new TimeLt(7)));
+    ResultSet* result = nullptr;
+    EXPECT_EQ(
+        executor.execute(QueryExpression::create({path}, mixed), result, 0, 2),
+        E_INVALID_ARG);
+    EXPECT_EQ(result, nullptr);
+    auto* range = new Expression(GLOBALTIME_EXPR, new TimeBetween(4, 6, false));
+    ASSERT_EQ(
+        executor.execute(QueryExpression::create({path}, range), result, 0, 2),
+        E_OK);
+    std::vector<RowSnapshot> rows;
+    collect_rows(result, rows);
+    executor.destroy_query_data_set(result);
+    EXPECT_EQ(timestamps(rows), (std::vector<int64_t>{4, 5}));
+}
 
 TEST_F(QDSWithTimeGeneratorTest, SingleSeriesWithTimeFilter) {
     ResultSet* result =

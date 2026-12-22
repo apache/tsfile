@@ -98,6 +98,11 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
     pa_.init(512, common::MOD_TSFILE_READER);
     io_reader_ = io_reader;
     qe_ = qe;
+    // The paged executor also enters here directly. A series expression
+    // needs a time generator and cannot be applied as a global time filter.
+    if (qe_->expression_ && qe_->expression_->type_ != GLOBALTIME_EXPR) {
+        return E_INVALID_ARG;
+    }
 
     std::vector<Path> paths = qe_->selected_series_;
     size_t origin_path_count = paths.size();
@@ -261,7 +266,7 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
     // For single path, apply offset/limit at row level.
     if (is_single_path_) {
         while (true) {
-            row_record_->reset();
+            row_buffer_.reset(*row_record_);
             if (heap_time_.size() == 0) {
                 has_next = false;
                 return E_OK;
@@ -282,14 +287,9 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
 
             uint32_t len = 0;
             uint32_t idx = heap_time_.begin()->second;
-            bool is_null_val = false;
-            auto val_datatype = value_iters_[idx]->get_data_type();
-            void* val_ptr = value_iters_[idx]->read(&len, &is_null_val);
             if (!skip_row) {
-                if (!is_null_val) {
-                    row_record_->get_field(idx + 1)->set_value(
-                        val_datatype, val_ptr, len, pa_);
-                }
+                row_buffer_.read(*value_iters_[idx],
+                                 *row_record_->get_field(idx + 1));
             }
             value_iters_[idx]->next();
 
@@ -321,7 +321,7 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
 
     // Multi-path: apply offset/limit at merge layer.
     while (true) {
-        row_record_->reset();
+        row_buffer_.reset(*row_record_);
         if (heap_time_.size() == 0) {
             has_next = false;
             return E_OK;
@@ -341,14 +341,8 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
         const auto count = heap_time_.count(time);
         for (size_t i = 0; i < count; ++i) {
             uint32_t len = 0;
-            bool is_null_val = false;
-            auto val_datatype = value_iters_[iter->second]->get_data_type();
-            void* val_ptr =
-                value_iters_[iter->second]->read(&len, &is_null_val);
-            if (!is_null_val) {
-                row_record_->get_field(iter->second + 1)
-                    ->set_value(val_datatype, val_ptr, len, pa_);
-            }
+            row_buffer_.read(*value_iters_[iter->second],
+                             *row_record_->get_field(iter->second + 1));
             value_iters_[iter->second]->next();
             if (!time_iters_[iter->second]->end()) {
                 int64_t timev =

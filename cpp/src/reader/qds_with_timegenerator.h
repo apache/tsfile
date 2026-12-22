@@ -21,6 +21,7 @@
 
 #include "common/db_common.h"
 #include "expression.h"
+#include "reader/series_row_buffer.h"
 #include "reader/tsfile_series_scan_iterator.h"
 #include "result_set.h"
 
@@ -29,8 +30,6 @@ namespace storage {
 class TimeGtEq;
 
 enum NodeType { LEAF_NODE = 0, AND_NODE, OR_NODE };
-
-static const int64_t INVALID_NEXT_TIMESTAMP = -1;
 
 struct SeriesScanStream {
     TsFileIOReader* io_reader_;
@@ -46,8 +45,8 @@ struct SeriesScanStream {
     ~SeriesScanStream() { destroy(); }
     int init();
     void destroy();
-    int64_t front();
-    void pop_front(int64_t beyond_this_time);
+    int front(int64_t& timestamp);
+    int pop_front(int64_t beyond_this_time);
 
    private:
     int64_t read_timestamp();
@@ -58,9 +57,8 @@ struct ValueAt {
     common::TsBlock* tsblock_;
     common::ColIterator* time_col_iter_;
     common::ColIterator* value_col_iter_;
-    int64_t cur_time_;
+    bool exhausted_;
     TimeGtEq* tf_;
-    common::TSDataType data_type_;
     TsFileIOReader* io_reader_;
 
     ValueAt()
@@ -68,23 +66,15 @@ struct ValueAt {
           tsblock_(nullptr),
           time_col_iter_(nullptr),
           value_col_iter_(nullptr),
-          cur_time_(-1),
+          exhausted_(false),
           tf_(nullptr),
-          data_type_(common::INVALID_DATATYPE),
           io_reader_(nullptr) {}
-    // get value object pointer at time @target_timestamp
-    // if no such TV exists, return nullptr
-    void* at(int64_t target_timestamp);
+    // A missing timestamp leaves the reset field null. Read errors propagate.
+    int read_at(int64_t timestamp, SeriesRowBuffer& buffer, Field& field);
     void destroy();
 };
 
-enum NextDirection {
-    __INVALID_NEXT,
-    LEFT_NEXT,
-    RIGHT_NEXT,
-    BOTH_NEXT,
-    STOP_NEXT
-};
+enum NextDirection { __INVALID_NEXT, LEFT_NEXT, RIGHT_NEXT, BOTH_NEXT };
 
 struct Node {
     Node* left_;
@@ -102,9 +92,9 @@ struct Node {
     ~Node() { destroy(); }
     void destroy() { sss_.destroy(); }
 
-    // if not exist, return INVALID_NEXT_TIMESTAMP
-    int64_t get_cur_timestamp();
-    void next_timestamp(int64_t beyond_this_time);
+    // Every int64_t is valid. Only E_NO_MORE_DATA signals exhaustion.
+    int get_cur_timestamp(int64_t& timestamp);
+    int next_timestamp(int64_t beyond_this_time);
 };
 
 class QDSWithTimeGenerator : public ResultSet {
@@ -134,6 +124,8 @@ class QDSWithTimeGenerator : public ResultSet {
     QueryExpression* qe_;
     Node* tree_;
     std::vector<ValueAt> value_at_vec_;
+    SeriesRowBuffer row_buffer_;
+    int read_error_ = common::E_OK;
 };
 
 }  // namespace storage
