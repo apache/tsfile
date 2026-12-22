@@ -40,6 +40,20 @@
 
 ---
 
+## pandas 中的浮点 NaN 与空值
+
+使用 `dataframe_to_tsfile()` 或 `TsFileTableWriter.write_dataframe()` 写入
+pandas 的 `float32` 或 `float64` 数据时，NaN 会被存储为 null。读取时，
+`to_dataframe()` 和 `ResultSet.read_data_frame()` 会将文件中存储的 NaN 和
+null 都转换为可空 `Float32` 或 `Float64` 列中的 `pd.NA`。因此无法通过这些
+pandas 转换区分值为 NaN 的测量结果与缺失的测量值。
+
+如果业务需要保留两者的区别，请通过 `TsFileTableWriter.write_table()` 写入
+`Tablet`，用 `float("nan")` 表示测量结果 NaN，缺失值对应的单元格保持未设置。
+使用 `TsFileReader.query_table()` 读取时，先调用 `ResultSet.is_null_by_name()`
+判断是否为空，再对非空值调用 `get_value_by_name()`。这样可以识别非空的浮点
+NaN，未设置的单元格则返回 null。
+
 ## 如何贡献
 
 建议使用 pylint 对 Python 代码进行检查。
