@@ -197,7 +197,8 @@ class QueryExpression {
             has_filter_ = true;
         }
     }
-    // Optimize the query in place. On failure the query clears its root.
+    // On failure the root is consumed. Install a new predicate with
+    // set_expression() before retrying this filtered query.
     bool optimize();
     // Consume a standalone tree and return its new owner, or null on failure.
     static Expression::Ptr optimize(Expression::Ptr expression,

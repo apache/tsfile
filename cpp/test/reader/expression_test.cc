@@ -84,7 +84,11 @@ TEST(QueryExpressionTest, FailedNestedCloneClearsOwnedRoot) {
 
     EXPECT_FALSE(query.optimize());
     EXPECT_EQ(query.expression_, nullptr);
-    EXPECT_FALSE(query.has_filter_);
+    EXPECT_TRUE(query.has_filter_);
+    EXPECT_FALSE(query.optimize());
+    query.set_expression(new Expression(GLOBALTIME_EXPR, new TimeEq(3)));
+    ASSERT_TRUE(query.optimize());
+    EXPECT_TRUE(query.expression_->filter_->satisfy(3, 0));
 }
 
 TEST(QueryExpressionTest, EmptySelectedSeriesReturnsNull) {

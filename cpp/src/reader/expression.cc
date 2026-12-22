@@ -224,6 +224,56 @@ Expression::Ptr push_time_or(Expression::Ptr series, const Filter& time_filter,
     return series;
 }
 
+struct Disjunction {
+    Expression::Ptr global;
+    Expression::Ptr series;
+};
+
+// Delay pushdown until all alternatives in this OR have been seen. An
+// unfiltered path can make a copy unnecessary even in a sibling subtree.
+bool collect_disjuncts(Expression::Ptr node, const std::vector<Path>& paths,
+                       Disjunction& out) {
+    if (!node) {
+        return false;
+    }
+    if (node->type_ != OR_EXPR) {
+        // An AND subtree has its own scope for time predicates.
+        auto term = QueryExpression::optimize(std::move(node), paths);
+        if (!term) {
+            return false;
+        }
+        if (term->type_ == GLOBALTIME_EXPR) {
+            if (!term->filter_) {
+                return false;
+            }
+            out.global = std::move(term);
+        } else {
+            out.series = std::move(term);
+        }
+        return true;
+    }
+
+    Disjunction left, right;
+    if (!collect_disjuncts(take(node->left_), paths, left) ||
+        !collect_disjuncts(take(node->right_), paths, right)) {
+        return false;
+    }
+    if (left.global && right.global) {
+        left.global->filter_ = new OrFilter(take(left.global->filter_),
+                                            take(right.global->filter_));
+    }
+    out.global = left.global ? std::move(left.global) : std::move(right.global);
+    if (left.series && right.series) {
+        node->left_ = left.series.release();
+        node->right_ = right.series.release();
+        out.series = std::move(node);
+    } else {
+        out.series =
+            left.series ? std::move(left.series) : std::move(right.series);
+    }
+    return true;
+}
+
 }  // namespace
 
 Expression::Ptr QueryExpression::optimize(Expression::Ptr node,
@@ -231,7 +281,21 @@ Expression::Ptr QueryExpression::optimize(Expression::Ptr node,
     if (!node || node->type_ == GLOBALTIME_EXPR || node->type_ == SERIES_EXPR) {
         return node;
     }
-    if (node->type_ != AND_EXPR && node->type_ != OR_EXPR) {
+    if (node->type_ == OR_EXPR) {
+        Disjunction terms;
+        if (!collect_disjuncts(std::move(node), paths, terms)) {
+            return nullptr;
+        }
+        if (!terms.global) {
+            return std::move(terms.series);
+        }
+        if (!terms.series) {
+            return std::move(terms.global);
+        }
+        return push_time_or(std::move(terms.series), *terms.global->filter_,
+                            paths);
+    }
+    if (node->type_ != AND_EXPR) {
         return nullptr;
     }
 
@@ -251,13 +315,8 @@ Expression::Ptr QueryExpression::optimize(Expression::Ptr node,
         return nullptr;
     }
     if (left_global && right_global) {
-        if (node->type_ == AND_EXPR) {
-            node->filter_ =
-                new AndFilter(take(left->filter_), take(right->filter_));
-        } else {
-            node->filter_ =
-                new OrFilter(take(left->filter_), take(right->filter_));
-        }
+        node->filter_ =
+            new AndFilter(take(left->filter_), take(right->filter_));
         node->type_ = GLOBALTIME_EXPR;
         return node;
     }
@@ -265,11 +324,7 @@ Expression::Ptr QueryExpression::optimize(Expression::Ptr node,
     if (right_global) {
         std::swap(left, right);
     }
-    const Filter& time_filter = *left->filter_;
-    if (node->type_ == OR_EXPR) {
-        return push_time_or(std::move(right), time_filter, paths);
-    }
-    if (!push_time_and(*right, time_filter)) {
+    if (!push_time_and(*right, *left->filter_)) {
         return nullptr;
     }
     return right;
@@ -280,8 +335,9 @@ bool QueryExpression::optimize() {
         return true;
     }
     expression_ = optimize(take(expression_), selected_series_).release();
-    has_filter_ = expression_ != nullptr;
-    return has_filter_;
+    // A failed optimization consumes the root, but the query still requires
+    // a predicate. A retry must fail until set_expression supplies one.
+    return expression_ != nullptr;
 }
 
 void QueryExpression::destory() {

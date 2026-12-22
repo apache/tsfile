@@ -25,6 +25,7 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <string>
@@ -36,6 +37,7 @@
 #include "reader/expression.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
+#include "reader/tsfile_executor.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_writer.h"
 
@@ -168,24 +170,62 @@ TEST_F(GlobalTimeFilterTest, OrGlobalTimeWithUnfilteredSeries) {
     reader_.destroy_query_data_set(result);
 }
 
-TEST_F(GlobalTimeFilterTest, OrKeepsRepeatedUnfilteredPathInEitherOrder) {
+TEST_F(GlobalTimeFilterTest, OrKeepsUnfilteredPathAcrossGroupings) {
     // Any attempt to clone this subclass would fail the query.
     struct NonCloneableTimeEq : TimeEq {
         using TimeEq::TimeEq;
     };
-    for (bool unfiltered_first : {true, false}) {
-        auto* all = series_expr(device_, "s1", nullptr);
-        auto* point = series_expr(device_, "s1", new TimeEq(7));
-        auto* series = new Expression(OR_EXPR, unfiltered_first ? all : point,
-                                      unfiltered_first ? point : all);
-        auto* time = global_expr(new NonCloneableTimeEq(3));
-        ResultSet* result =
-            query(new Expression(OR_EXPR, series, time), {"s1"});
-        ASSERT_NE(result, nullptr);
-        EXPECT_EQ(collect_timestamps(result),
-                  (std::vector<int64_t>{1, 2, 3, 4, 5, 6, 7, 8}));
-        reader_.destroy_query_data_set(result);
-    }
+    int order[] = {0, 1, 2};
+    do {
+        for (bool pair_first : {false, true}) {
+            Expression* terms[] = {global_expr(new NonCloneableTimeEq(3)),
+                                   series_expr(device_, "s1", new TimeEq(7)),
+                                   series_expr(device_, "s1", nullptr)};
+            auto* pair =
+                new Expression(OR_EXPR, terms[order[0]], terms[order[1]]);
+            auto* last = terms[order[2]];
+            auto* root = pair_first ? new Expression(OR_EXPR, pair, last)
+                                    : new Expression(OR_EXPR, last, pair);
+            ResultSet* result = query(root, {"s1"});
+            ASSERT_NE(result, nullptr);
+            EXPECT_EQ(collect_timestamps(result),
+                      (std::vector<int64_t>{1, 2, 3, 4, 5, 6, 7, 8}));
+            reader_.destroy_query_data_set(result);
+        }
+    } while (std::next_permutation(order, order + 3));
+}
+
+TEST_F(GlobalTimeFilterTest, OrCombinesGlobalTermsOnBothSidesOfSeries) {
+    auto* left = new Expression(OR_EXPR, global_expr(new TimeEq(1)),
+                                series_expr(device_, "s1", new TimeEq(7)));
+    auto* right =
+        new Expression(OR_EXPR, series_expr(device_, "s2", new TimeEq(6)),
+                       global_expr(new TimeEq(4)));
+    auto* result = query(new Expression(OR_EXPR, left, right), {"s1", "s2"});
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(collect_timestamps(result), (std::vector<int64_t>{1, 4, 6, 7}));
+    reader_.destroy_query_data_set(result);
+}
+
+TEST_F(GlobalTimeFilterTest, FailedOptimizationCannotBecomeUnfiltered) {
+    auto failed_query = [this]() {
+        auto* tree = new Expression(OR_EXPR, global_expr(new TimeEq(3)),
+                                    series_expr(device_, "s1", new TimeEq(7)));
+        auto* qe = QueryExpression::create({}, tree);
+        EXPECT_FALSE(qe->optimize());
+        qe->add_select_series(series_path(device_, "s1"));
+        return qe;
+    };
+    ResultSet* result = nullptr;
+    EXPECT_EQ(reader_.query(failed_query(), result), E_INVALID_ARG);
+    EXPECT_EQ(result, nullptr);
+
+    TsFileExecutor executor;
+    ASSERT_EQ(executor.init(file_), E_OK);
+    EXPECT_EQ(executor.execute(failed_query(), result, 0, 2), E_INVALID_ARG);
+    EXPECT_EQ(result, nullptr);
+    EXPECT_EQ(executor.execute(nullptr, result, 0, 2), E_INVALID_ARG);
+    EXPECT_EQ(result, nullptr);
 }
 
 TEST_F(GlobalTimeFilterTest, OrKeepsPredicateOnlySeries) {

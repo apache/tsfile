@@ -94,7 +94,8 @@ int TsFileExecutor::execute(QueryExpression* query_expr, ResultSet*& ret_qds) {
 int TsFileExecutor::execute(QueryExpression* query_expr, ResultSet*& ret_qds,
                             int offset, int limit) {
     ASSERT(is_inited_);
-    if (!query_expr) {
+    if (!query_expr || (query_expr->has_filter_ && !query_expr->expression_)) {
+        delete query_expr;
         ret_qds = nullptr;
         return E_INVALID_ARG;
     }
