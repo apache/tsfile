@@ -39,15 +39,24 @@ bool is_chunk_marker(unsigned char marker);
 bool is_one_page_chunk(char chunk_type);
 
 // Decodes a chunk header from buf[0, len). On success returns E_OK and sets
-// the header and its serialized length in bytes.
+// the header and its serialized length in bytes. `name_end`, when given, is set
+// to the end of the measurement name as soon as its length is known, even if
+// buf[0, len) stops before the end of the header.
 int decode_chunk_header(const char* buf, int32_t len,
-                        storage::ChunkHeader* header, uint32_t* header_size);
+                        storage::ChunkHeader* header, uint32_t* header_size,
+                        int64_t* name_end = nullptr);
 
 // Decodes the device ID that follows a chunk group marker from buf[0, len).
 // `id_size` excludes the marker byte.
 int decode_chunk_group_id(const char* buf, int32_t len,
                           std::shared_ptr<storage::IDeviceID>* device_id,
                           uint32_t* id_size);
+
+// True for the data types a chunk can be written with, including VECTOR for
+// time chunks. Their statistics can be decoded; asking the statistics factory
+// for any other type aborts the process, which a damaged chunk header must not
+// be able to trigger.
+bool is_column_data_type(common::TSDataType type);
 
 // Facts from one page header, using the real unsigned var-int lengths found on
 // disk.

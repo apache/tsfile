@@ -35,11 +35,13 @@
 #include "commands/analyze_layout.h"
 #include "commands/sketch_layout.h"
 #include "common/global.h"
+#include "common/record.h"
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "file/write_file.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_table_writer.h"
+#include "writer/tsfile_tree_writer.h"
 #include "writer/tsfile_writer.h"
 
 namespace {
@@ -1134,7 +1136,9 @@ TEST(AnalyzeArgs, RejectsUnsupportedFlagsAndDocumentsFormulasInHelp) {
         {"analyze", "-n", "3", file.path},
         {"analyze", "--start", "1", file.path},
         {"analyze", "-o", "x.out", file.path},
-        {"analyze", "--no-header", file.path}};
+        {"analyze", "--no-header", file.path},
+        {"analyze", "--encoding", "INT64", "PLAIN", file.path},
+        {"analyze", "--compression", "INT64", "LZ4", file.path}};
     for (size_t i = 0; i < bad.size(); ++i) {
         RunResult result = run(bad[i]);
         EXPECT_EQ(result.code, 1) << i << ": " << result.err;
@@ -1758,4 +1762,221 @@ TEST(AnalyzeEmptyChunk, HeaderOnlyChunkIsOneChunkAndZeroPages) {
         }
     }
     EXPECT_TRUE(found);
+}
+
+namespace {
+
+std::string complex_tree_bytes() {
+    return read_bytes(std::string(TSFILE_CPP_SOURCE_DIR) +
+                      "/test/tools/fixtures/complex_tree.tsfile");
+}
+
+void expect_rejected(const std::string& path) {
+    for (int by = 0; by < 2; ++by) {
+        std::vector<std::string> args = {"analyze"};
+        if (by == 1) {
+            args.push_back("--by");
+            args.push_back("column");
+        }
+        args.push_back(path);
+        RunResult result = run(args);
+        EXPECT_EQ(result.code, 2) << result.out;
+        EXPECT_TRUE(result.out.empty()) << result.out;
+        EXPECT_FALSE(result.err.empty());
+    }
+}
+
+// Big-endian int64, as the footer stores metaOffset.
+std::string be64(uint64_t value) {
+    std::string out(8, '\0');
+    for (int i = 0; i < 8; ++i) {
+        out[i] = static_cast<char>(value >> (56 - 8 * i));
+    }
+    return out;
+}
+
+uint32_t var_uint_at(const std::string& bytes, size_t* pos) {
+    uint32_t value = 0;
+    for (int shift = 0;; shift += 7) {
+        const unsigned char b = static_cast<unsigned char>(bytes[(*pos)++]);
+        value |= static_cast<uint32_t>(b & 0x7F) << shift;
+        if ((b & 0x80) == 0) {
+            return value;
+        }
+    }
+}
+
+// The file with its metadata cut at `meta_end` and `suffix` appended to it.
+std::string with_metadata_tail(const std::string& bytes, size_t meta_end,
+                               const std::string& suffix) {
+    const size_t tail = bytes.size() - 10;  // int32 size + magic
+    uint32_t size = 0;
+    for (int i = 0; i < 4; ++i) {
+        size = (size << 8) | static_cast<unsigned char>(bytes[tail + i]);
+    }
+    const size_t meta_begin = tail - size;
+    const std::string meta =
+        bytes.substr(meta_begin, meta_end - meta_begin) + suffix;
+    std::string out = bytes.substr(0, meta_begin) + meta;
+    for (int i = 0; i < 4; ++i) {
+        out += static_cast<char>(meta.size() >> (24 - 8 * i));
+    }
+    return out + bytes.substr(tail + 4);
+}
+
+}  // namespace
+
+TEST(AnalyzeCorruptInput, SeparatorBeforeFooterMetaOffsetExitsTwo) {
+    std::string bytes = complex_tree_bytes();
+    ASSERT_GT(bytes.size(), 800u);
+    ASSERT_EQ(bytes[228], '\0');  // the second chunk group marker
+    ASSERT_EQ(bytes[796], '\x02');
+    bytes[228] = '\x02';
+    TempFile file(
+        tsfile_cli_test::unique_temp_path("tsfile_cli_analyze_sep", ".tsfile"));
+    write_bytes(file.path, bytes);
+    expect_rejected(file.path);
+}
+
+TEST(AnalyzeCorruptInput, FooterMetaOffsetNotAtTheSeparatorExitsTwo) {
+    const std::string bytes = complex_tree_bytes();
+    const size_t field = bytes.rfind(be64(796));
+    ASSERT_NE(field, std::string::npos);
+    TempFile file(tsfile_cli_test::unique_temp_path("tsfile_cli_analyze_meta",
+                                                    ".tsfile"));
+    for (uint64_t wrong : {795u, 797u, 228u, 0u, 100000u}) {
+        std::string damaged = bytes;
+        damaged.replace(field, 8, be64(wrong));
+        write_bytes(file.path, damaged);
+        expect_rejected(file.path);
+    }
+}
+
+TEST(AnalyzeCorruptInput, InvalidDataTypeOfSinglePageChunkExitsTwo) {
+    std::string bytes = complex_tree_bytes();
+    ASSERT_GT(bytes.size(), 800u);
+    // Chunk at 17: marker, name "xx", data size, then the data type.
+    ASSERT_EQ(bytes[17], '\x05');
+    ASSERT_EQ(bytes.substr(19, 2), "xx");
+    ASSERT_EQ(bytes[22], '\0');
+    bytes[22] = static_cast<char>(0xFF);
+    TempFile file(tsfile_cli_test::unique_temp_path("tsfile_cli_analyze_type",
+                                                    ".tsfile"));
+    write_bytes(file.path, bytes);
+    expect_rejected(file.path);
+}
+
+TEST(AnalyzeFooter, AcceptsMetadataWithoutTrailingOptionalFields) {
+    const std::string bytes = complex_tree_bytes();
+    const size_t field = bytes.rfind(be64(796));
+    ASSERT_NE(field, std::string::npos);
+    const size_t after_meta_offset = field + 8;
+    size_t after_bloom = after_meta_offset;
+    const uint32_t bloom_bytes = var_uint_at(bytes, &after_bloom);
+    ASSERT_GT(bloom_bytes, 0u);
+    after_bloom += bloom_bytes;
+    var_uint_at(bytes, &after_bloom);  // bit count
+    var_uint_at(bytes, &after_bloom);  // hash function count
+
+    const std::string variants[] = {
+        with_metadata_tail(bytes, after_meta_offset, ""),
+        with_metadata_tail(bytes, after_bloom, ""),
+        // The empty Bloom filter of older C++ writers: three zero varints.
+        with_metadata_tail(bytes, after_meta_offset, std::string(3, '\0')),
+        with_metadata_tail(bytes, after_meta_offset, std::string(4, '\0'))};
+    for (size_t i = 0; i < 4; ++i) {
+        TempFile file(tsfile_cli_test::unique_temp_path(
+            "tsfile_cli_analyze_footer", ".tsfile"));
+        write_bytes(file.path, variants[i]);
+        EXPECT_EQ(run({"count", file.path}).code, 0) << "variant " << i;
+        RunResult result = run({"analyze", "-f", "csv", file.path});
+        EXPECT_EQ(result.code, 0) << "variant " << i << ": " << result.err;
+        EXPECT_NE(result.out.find("field_points,220"), std::string::npos)
+            << "variant " << i << ": " << result.out;
+        EXPECT_EQ(run({"sketch", file.path}).code, 0) << "variant " << i;
+    }
+}
+
+TEST(AnalyzeSizes, LongStringTagInGroupHeader) {
+    storage::libtsfile_init();
+    TempFile file(
+        tsfile_cli_test::unique_temp_path("tsfile_cli_analyze_tag", ".tsfile"));
+    {
+        storage::WriteFile out;
+        ASSERT_EQ(out.create(file.path, open_flags(), 0666), common::E_OK);
+        storage::TableSchema schema(
+            "t1", {common::ColumnSchema("site", common::STRING,
+                                        common::ColumnCategory::TAG),
+                   common::ColumnSchema("v", common::INT64)});
+        storage::TsFileTableWriter writer(&out, &schema);
+        storage::Tablet tablet("t1", schema.get_measurement_names(),
+                               schema.get_data_types(),
+                               schema.get_column_categories(), 1);
+        const std::string tag(70000, 'd');
+        ASSERT_EQ(tablet.add_timestamp(0, 1), common::E_OK);
+        ASSERT_EQ(tablet.add_value(0, "site", tag.c_str()), common::E_OK);
+        ASSERT_EQ(tablet.add_value(0, "v", static_cast<int64_t>(7)),
+                  common::E_OK);
+        ASSERT_EQ(writer.write_table(tablet), common::E_OK);
+        ASSERT_EQ(writer.flush(), common::E_OK);
+        ASSERT_EQ(writer.close(), common::E_OK);
+    }
+    EXPECT_EQ(metrics_of(file.path)["field_points"], "1");
+}
+
+TEST(AnalyzeSizes, MeasurementNameLongerThanOneMebibyte) {
+    storage::libtsfile_init();
+    TempFile file(tsfile_cli_test::unique_temp_path("tsfile_cli_analyze_name",
+                                                    ".tsfile"));
+    const std::string name((1 << 20) + 1, 'n');
+    {
+        storage::WriteFile out;
+        ASSERT_EQ(out.create(file.path, open_flags(), 0666), common::E_OK);
+        storage::TsFileTreeWriter writer(&out);
+        storage::MeasurementSchema measurement(name, common::INT64);
+        std::string device = "root.db.d1";
+        ASSERT_EQ(writer.register_timeseries(device, &measurement),
+                  common::E_OK);
+        storage::TsRecord record(device, 0);
+        ASSERT_EQ(record.add_point(name, static_cast<int64_t>(7)),
+                  common::E_OK);
+        ASSERT_EQ(writer.write(record), common::E_OK);
+        ASSERT_EQ(writer.flush(), common::E_OK);
+        ASSERT_EQ(writer.close(), common::E_OK);
+    }
+    EXPECT_EQ(metrics_of(file.path)["field_points"], "1");
+}
+
+TEST(AnalyzeTable, TagOnlyTableCountsSinglePageTimestamps) {
+    storage::libtsfile_init();
+    TempFile file(tsfile_cli_test::unique_temp_path(
+        "tsfile_cli_analyze_tagonly", ".tsfile"));
+    {
+        storage::WriteFile out;
+        ASSERT_EQ(out.create(file.path, open_flags(), 0666), common::E_OK);
+        storage::TableSchema schema(
+            "t1", {common::ColumnSchema("site", common::STRING,
+                                        common::ColumnCategory::TAG)});
+        storage::TsFileTableWriter writer(&out, &schema);
+        storage::Tablet tablet("t1", schema.get_measurement_names(),
+                               schema.get_data_types(),
+                               schema.get_column_categories(), 7);
+        for (int i = 0; i < 7; ++i) {
+            ASSERT_EQ(tablet.add_timestamp(i, i), common::E_OK);
+            ASSERT_EQ(tablet.add_value(i, "site", i < 4 ? "a" : "b"),
+                      common::E_OK);
+        }
+        ASSERT_EQ(writer.write_table(tablet), common::E_OK);
+        ASSERT_EQ(writer.flush(), common::E_OK);
+        ASSERT_EQ(writer.close(), common::E_OK);
+    }
+    // Two devices, each with a single-page TIME chunk and no value column.
+    const SketchFacts facts = sketch_facts(file.path, "t1");
+    ASSERT_EQ(facts.one_page_chunks, 2u);
+    Grid grid = analyze_csv(file.path, "column");
+    ASSERT_EQ(grid.rows.size(), 1u);
+    EXPECT_EQ(grid.cell(0, "column"), "time");
+    EXPECT_EQ(grid.cell(0, "chunks"), "2");
+    EXPECT_EQ(grid.cell(0, "points"), "7");
+    EXPECT_EQ(metrics_of(file.path)["field_points"], "0");
 }

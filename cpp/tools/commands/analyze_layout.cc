@@ -25,6 +25,7 @@
 #include <limits>
 #include <memory>
 #include <tuple>
+#include <unordered_set>
 #include <vector>
 
 #include "commands/layout_parse.h"
@@ -32,6 +33,7 @@
 #include "common/constant/tsfile_constant.h"
 #include "common/device_id.h"
 #include "file/local_random_access_read_file.h"
+#include "file/tsfile_io_reader.h"
 #include "reader/tsfile_reader.h"
 #include "utils/errno_define.h"
 
@@ -40,11 +42,6 @@ namespace {
 
 constexpr int64_t kInitialHeaderProbe = 256;
 constexpr int64_t kMinReadWindow = 4096;
-constexpr int64_t kMaxChunkHeaderProbe = 1 << 20;
-constexpr int64_t kMaxGroupHeaderProbe = 64 << 10;
-// A page header holds up to four statistic strings for STRING columns and two
-// for TEXT columns, so it can be as large as the values written to the column.
-constexpr int64_t kMaxPageHeaderProbe = 64 << 20;
 constexpr int64_t kOperationIndexRangeBytes = 1 + 16;
 
 // A small read-ahead window over the data area. Page payloads are skipped by
@@ -97,13 +94,15 @@ bool needs_more_bytes(int ret) {
 }
 
 // Decodes a header of unknown length that starts at `offset` and must end at
-// or before `end`. The probe starts small and grows fourfold while the decoder
-// reports that the header continues, up to `max_probe`, `end` or the file,
-// whichever comes first. A header that does not fit is corrupted.
+// or before `end`. Headers hold names and string statistics, so there is no
+// fixed limit on their size. The probe starts small and grows while the decoder
+// reports that the header continues. A decoder that knows how long the header
+// must be sets `needed`; a header that cannot fit before `end` is corrupted.
 int decode_with_growing_probe(
-    FileWindow* window, int64_t offset, int64_t end, int64_t max_probe,
-    const std::function<int(const char*, int32_t)>& decode) {
-    const int64_t available = std::min<int64_t>(end - offset, max_probe);
+    FileWindow* window, int64_t offset, int64_t end,
+    const std::function<int(const char*, int32_t, int64_t*)>& decode) {
+    const int64_t available =
+        std::min<int64_t>(end - offset, std::numeric_limits<int32_t>::max());
     if (available <= 0) {
         return common::E_TSFILE_CORRUPTED;
     }
@@ -114,8 +113,9 @@ int decode_with_growing_probe(
             return common::E_TSFILE_CORRUPTED;
         }
         int ret = common::E_TSFILE_CORRUPTED;
+        int64_t needed = 0;
         try {
-            ret = decode(data, static_cast<int32_t>(probe));
+            ret = decode(data, static_cast<int32_t>(probe), &needed);
         } catch (const std::exception&) {
             // A damaged length field can ask for an impossible allocation.
             return common::E_TSFILE_CORRUPTED;
@@ -123,11 +123,55 @@ int decode_with_growing_probe(
         if (ret == common::E_OK) {
             return common::E_OK;
         }
-        if (!needs_more_bytes(ret) || probe >= available) {
+        if (!needs_more_bytes(ret) || probe >= available ||
+            needed > available) {
             return common::E_TSFILE_CORRUPTED;
         }
-        probe = std::min<int64_t>(available, probe * 4);
+        probe =
+            std::min<int64_t>(available, needed > probe ? needed : probe * 4);
     }
+}
+
+// Serialized length of the device ID at `offset`, summed from its segment
+// lengths without reading the segments. Returns 0 when it does not fit before
+// `end`.
+int64_t chunk_group_id_size(FileWindow* window, int64_t offset, int64_t end) {
+    constexpr int64_t kMaxVarIntSize = 5;
+    int64_t pos = offset;
+    const auto read_var = [&](uint32_t* value) {
+        const char* data = window->at(pos, kMaxVarIntSize, end);
+        if (data == nullptr) {
+            return false;
+        }
+        common::ByteStream bs;
+        bs.wrap_from(
+            const_cast<char*>(data),
+            static_cast<int32_t>(std::min<int64_t>(kMaxVarIntSize, end - pos)));
+        if (common::SerializationUtil::read_var_uint(*value, bs) !=
+            common::E_OK) {
+            return false;
+        }
+        pos += bs.read_pos();
+        return true;
+    };
+    uint32_t segments = 0;
+    if (!read_var(&segments)) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < segments; ++i) {
+        uint32_t zigzag = 0;
+        if (!read_var(&zigzag)) {
+            return 0;
+        }
+        // An odd value is a negative length, which carries no bytes.
+        if ((zigzag & 1) == 0) {
+            pos += zigzag >> 1;
+        }
+        if (pos > end) {
+            return 0;
+        }
+    }
+    return pos - offset;
 }
 
 std::string at_offset(int64_t offset) {
@@ -189,6 +233,7 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
     report_ = AnalyzeReport();
     error_.clear();
     pending_.clear();
+    path_ = path;
 
     int64_t file_size = 0;
     int64_t data_limit = 0;
@@ -208,7 +253,13 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
                                                  : layout.blockers_.front());
         }
         file_size = layout.file_size_;
-        data_limit = layout.file_metadata_pos_;
+        data_limit = layout.footer_.meta_offset_value;
+        if (data_limit < kSketchFileHeaderSize ||
+            data_limit >= layout.file_metadata_pos_) {
+            return fail(common::E_TSFILE_CORRUPTED,
+                        "the footer metaOffset " + std::to_string(data_limit) +
+                            " is outside the data area");
+        }
         layout.close();
     }
 
@@ -216,6 +267,15 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
     int ret = file.open(path);
     if (ret != common::E_OK) {
         return fail(ret, "cannot open the file for reading");
+    }
+    char separator = 0;
+    int32_t separator_read = 0;
+    ret = file.read(data_limit, &separator, 1, separator_read);
+    if (ret != common::E_OK || separator_read != 1 ||
+        separator != storage::SEPARATOR_MARKER) {
+        return fail(common::E_TSFILE_CORRUPTED,
+                    "no separator marker at the footer metaOffset " +
+                        std::to_string(data_limit));
     }
     FileWindow window(&file, data_limit);
 
@@ -225,7 +285,6 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
     uint64_t payload_bytes = 0;
     uint64_t operation_range_bytes = 0;
 
-    int64_t separator = -1;
     bool in_group = false;
     std::string object;
     int64_t pos = kSketchFileHeaderSize;
@@ -237,19 +296,29 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
         }
         const unsigned char marker = static_cast<unsigned char>(marker_byte[0]);
         if (marker == static_cast<unsigned char>(storage::SEPARATOR_MARKER)) {
-            separator = pos;
-            break;
+            return fail(common::E_TSFILE_CORRUPTED,
+                        "separator marker before the footer metaOffset" +
+                            at_offset(pos));
         }
         if (marker ==
             static_cast<unsigned char>(storage::CHUNK_GROUP_HEADER_MARKER)) {
             std::shared_ptr<storage::IDeviceID> device_id;
             uint32_t id_size = 0;
-            ret = decode_with_growing_probe(
-                &window, pos + 1, data_limit, kMaxGroupHeaderProbe,
-                [&](const char* data, int32_t len) {
-                    return decode_chunk_group_id(data, len, &device_id,
-                                                 &id_size);
-                });
+            const int64_t size =
+                chunk_group_id_size(&window, pos + 1, data_limit);
+            ret = common::E_TSFILE_CORRUPTED;
+            if (size > 0 && size <= std::numeric_limits<int32_t>::max()) {
+                const char* data = window.at(pos + 1, size, data_limit);
+                try {
+                    if (data != nullptr) {
+                        ret = decode_chunk_group_id(data,
+                                                    static_cast<int32_t>(size),
+                                                    &device_id, &id_size);
+                    }
+                } catch (const std::exception&) {
+                    ret = common::E_TSFILE_CORRUPTED;
+                }
+            }
             if (ret != common::E_OK || id_size == 0) {
                 return fail(common::E_TSFILE_CORRUPTED,
                             "invalid chunk group header" + at_offset(pos));
@@ -285,13 +354,28 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
         storage::ChunkHeader header;
         uint32_t header_size = 0;
         ret = decode_with_growing_probe(
-            &window, pos, data_limit, kMaxChunkHeaderProbe,
-            [&](const char* data, int32_t len) {
-                return decode_chunk_header(data, len, &header, &header_size);
+            &window, pos, data_limit,
+            [&](const char* data, int32_t len, int64_t* needed) {
+                int64_t name_end = 0;
+                const int decoded = decode_chunk_header(
+                    data, len, &header, &header_size, &name_end);
+                // After the name: a 1-5 byte data size and three type bytes.
+                if (name_end > 0 && decoded != common::E_OK) {
+                    *needed = name_end + 4 > data_limit - pos ? name_end + 4
+                                                              : name_end + 8;
+                }
+                return decoded;
             });
         if (ret != common::E_OK || header_size == 0) {
             return fail(common::E_TSFILE_CORRUPTED,
                         "invalid chunk header" + at_offset(pos));
+        }
+        if (!is_column_data_type(header.data_type_)) {
+            return fail(
+                common::E_TSFILE_CORRUPTED,
+                "invalid data type " +
+                    std::to_string(static_cast<int>(header.data_type_)) +
+                    " in the chunk header" + at_offset(pos));
         }
         const int64_t data_offset = pos + static_cast<int64_t>(header_size);
         const int64_t chunk_end =
@@ -311,8 +395,8 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
         while (page_pos < chunk_end) {
             PageHeaderInfo page;
             ret = decode_with_growing_probe(
-                &window, page_pos, chunk_end, kMaxPageHeaderProbe,
-                [&](const char* data, int32_t len) {
+                &window, page_pos, chunk_end,
+                [&](const char* data, int32_t len, int64_t*) {
                     return decode_page_header(data, len, !one_page,
                                               header.data_type_, &page);
                 });
@@ -370,14 +454,9 @@ int AnalyzeLayout::walk(const std::string& path, bool table_model) {
         totals.add(chunk_totals);
         pos = chunk_end;
     }
-    if (separator < 0) {
-        return fail(common::E_TSFILE_CORRUPTED,
-                    "missing the separator marker after the data area");
-    }
-
     report_.file_bytes = file_size;
-    report_.data_bytes = separator - kSketchFileHeaderSize;
-    report_.metadata_bytes = file_size - kSketchFileTailSize - (separator + 1);
+    report_.data_bytes = data_limit - kSketchFileHeaderSize;
+    report_.metadata_bytes = file_size - kSketchFileTailSize - (data_limit + 1);
     report_.framing_bytes = kSketchFileHeaderSize + 1 + kSketchFileTailSize;
     if (report_.data_bytes + report_.metadata_bytes + report_.framing_bytes !=
         report_.file_bytes) {
@@ -443,15 +522,10 @@ int AnalyzeLayout::resolve_single_page_counts(storage::TsFileReader& reader) {
                 pending_.erase(found);
             }
         };
-    // An aligned series exposes the same time index once per value column, so
-    // resolved chunks leave the pending set and are never counted twice.
-    for (storage::DeviceTimeseriesMetadataMap::iterator device =
-             metadata.begin();
-         device != metadata.end(); ++device) {
-        for (size_t i = 0; i < device->second.size(); ++i) {
-            storage::ITimeseriesIndex* series = device->second[i].get();
+    std::function<void(storage::ITimeseriesIndex*)> apply_series =
+        [&](storage::ITimeseriesIndex* series) {
             if (series == nullptr) {
-                continue;
+                return;
             }
             if (storage::MultiAlignedTimeseriesIndex* multi =
                     dynamic_cast<storage::MultiAlignedTimeseriesIndex*>(
@@ -469,7 +543,46 @@ int AnalyzeLayout::resolve_single_page_counts(storage::TsFileReader& reader) {
                            dynamic_cast<storage::TimeseriesIndex*>(series)) {
                 apply(plain);
             }
+        };
+    // An aligned series exposes the same time index once per value column, so
+    // resolved chunks leave the pending set and are never counted twice.
+    std::vector<std::shared_ptr<storage::IDeviceID>> without_values;
+    for (storage::DeviceTimeseriesMetadataMap::iterator device =
+             metadata.begin();
+         device != metadata.end(); ++device) {
+        if (device->second.empty()) {
+            without_values.push_back(device->first);
         }
+        for (size_t i = 0; i < device->second.size(); ++i) {
+            apply_series(device->second[i].get());
+        }
+    }
+    if (pending_.empty() || without_values.empty()) {
+        return common::E_OK;
+    }
+    // A device of a table without FIELD columns has a time index but no value
+    // series to expose it, so ask for the time column itself (the empty name).
+    storage::TsFileIOReader io_reader;
+    storage::TsFileMeta* meta = nullptr;
+    int io_ret = io_reader.init(path_);
+    if (io_ret == common::E_OK) {
+        // get_timeseries_indexes() expects the footer to be loaded.
+        io_ret = io_reader.get_tsfile_meta(meta);
+    }
+    if (io_ret != common::E_OK) {
+        return fail(io_ret, "cannot read the timeseries metadata index");
+    }
+    common::PageArena pa;
+    pa.init(512, common::MOD_TSFILE_READER);
+    const std::unordered_set<std::string> time_column = {""};
+    for (size_t i = 0; i < without_values.size() && !pending_.empty(); ++i) {
+        std::vector<storage::ITimeseriesIndex*> series(1, nullptr);
+        io_ret = io_reader.get_timeseries_indexes(without_values[i],
+                                                  time_column, series, pa);
+        if (io_ret != common::E_OK) {
+            return fail(io_ret, "cannot read the timeseries metadata index");
+        }
+        apply_series(series[0]);
     }
     return common::E_OK;
 }

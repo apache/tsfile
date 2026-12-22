@@ -517,6 +517,11 @@ int SketchLayout::trace_footer_layout() {
     }
     java_pos += 8;
 
+    // As in TsFileMeta::deserialize_from, the metadata may end after
+    // metaOffset or after the Bloom filter.
+    if (bs.remaining_size() == 0) {
+        return common::E_OK;
+    }
     footer_.bloom_filter_size_offset = java_pos;
     if (RET_FAIL(common::SerializationUtil::read_var_uint(
             footer_.bloom_filter_data_size, bs))) {
@@ -538,12 +543,30 @@ int SketchLayout::trace_footer_layout() {
                 footer_.bloom_filter_hash_count, bs))) {
             return ret;
         }
+    } else if (bs.remaining_size() >= 2) {
+        // Older C++ writers followed an empty filter's zero length with a zero
+        // bit count and a zero hash function count.
+        const auto legacy_fields_pos = bs.read_pos();
+        uint32_t legacy_size = 0;
+        uint32_t legacy_hash_count = 0;
+        int probe = common::SerializationUtil::read_var_uint(legacy_size, bs);
+        if (probe == common::E_OK && legacy_size == 0) {
+            probe =
+                common::SerializationUtil::read_var_uint(legacy_hash_count, bs);
+        }
+        if (probe != common::E_OK || legacy_size != 0 ||
+            legacy_hash_count != 0) {
+            bs.set_read_pos(legacy_fields_pos);
+        }
     }
     footer_.bloom_filter_serialized_size =
         footer_.bloom_filter_data_size == 0
             ? 1
             : footer_.bloom_filter_data_size + 4;
 
+    if (bs.remaining_size() == 0) {
+        return common::E_OK;
+    }
     footer_.properties_offset = file_metadata_pos_ + bs.read_pos();
     if (RET_FAIL(common::SerializationUtil::read_var_int(
             footer_.properties_count, bs))) {

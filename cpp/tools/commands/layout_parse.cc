@@ -42,11 +42,16 @@ bool is_one_page_chunk(char chunk_type) {
 }
 
 int decode_chunk_header(const char* buf, int32_t len,
-                        storage::ChunkHeader* header, uint32_t* header_size) {
+                        storage::ChunkHeader* header, uint32_t* header_size,
+                        int64_t* name_end) {
     common::ByteStream bs;
     bs.wrap_from(const_cast<char*>(buf), len);
     storage::ChunkHeader decoded;
-    const int ret = decoded.deserialize_from(bs);
+    int64_t end_of_name = 0;
+    const int ret = decoded.deserialize_from(bs, end_of_name);
+    if (name_end != nullptr) {
+        *name_end = end_of_name;
+    }
     if (ret != common::E_OK) {
         return ret;
     }
@@ -71,12 +76,7 @@ int decode_chunk_group_id(const char* buf, int32_t len,
     return common::E_OK;
 }
 
-namespace {
-
-// Data types for which the page header statistics can be decoded. Asking the
-// statistics factory for any other type aborts the process, which a damaged
-// chunk header must not be able to trigger.
-bool has_page_statistic_type(common::TSDataType type) {
+bool is_column_data_type(common::TSDataType type) {
     switch (type) {
         case common::BOOLEAN:
         case common::DATE:
@@ -95,11 +95,9 @@ bool has_page_statistic_type(common::TSDataType type) {
     }
 }
 
-}  // namespace
-
 int decode_page_header(const char* buf, int32_t len, bool with_statistic,
                        common::TSDataType data_type, PageHeaderInfo* info) {
-    if (with_statistic && !has_page_statistic_type(data_type)) {
+    if (with_statistic && !is_column_data_type(data_type)) {
         return common::E_TSFILE_CORRUPTED;
     }
     common::ByteStream bs;

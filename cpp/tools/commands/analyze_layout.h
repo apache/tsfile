@@ -114,6 +114,7 @@ class AnalyzeLayout {
 
     AnalyzeReport report_;
     std::string error_;
+    std::string path_;
     // Chunk header offset -> totals that await the chunk's point count.
     std::unordered_map<int64_t, AnalyzeTotals*> pending_;
 };

@@ -325,6 +325,11 @@ bool validate_command_flags(const ParsedArgs& p, std::ostream& err) {
         err << "Error: --by is only valid for analyze\n";
         return false;
     }
+    if (p.command == "analyze" && !p.physical_overrides.empty()) {
+        err << "Error: --encoding and --compression are not supported by "
+               "analyze\n";
+        return false;
+    }
     if (!p.devices.empty() && !p.tables.empty()) {
         err << "Error: -d/--device and -t/--table cannot be used together\n";
         return false;
