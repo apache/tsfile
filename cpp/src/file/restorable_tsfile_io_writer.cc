@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -207,7 +208,7 @@ static int recover_chunk_statistic(
     const ChunkHeader& chdr, const char* chunk_data, int32_t data_size,
     Statistic* out_stat, common::PageArena* pa,
     const std::vector<int64_t>* time_batch = nullptr,
-    std::vector<int64_t>* out_time_batch = nullptr) {
+    std::vector<int64_t>* out_time_batch = nullptr, bool strict = false) {
     if (chunk_data == nullptr || data_size <= 0 || out_stat == nullptr) {
         return E_OK;
     }
@@ -228,6 +229,10 @@ static int recover_chunk_statistic(
                 return ret;
             }
             uint32_t comp = ph.compressed_size_;
+            if (comp > bs.remaining_size()) {
+                ph.reset();
+                return common::E_TSFILE_CORRUPTED;
+            }
             if (ph.statistic_ != nullptr) {
                 if (out_stat->merge_with(ph.statistic_) != common::E_OK) {
                     ph.reset();
@@ -256,8 +261,8 @@ static int recover_chunk_statistic(
     }
     if (ret != common::E_OK || ph.compressed_size_ == 0 ||
         bs.remaining_size() < ph.compressed_size_) {
-        // Align with Java selfCheck behavior: malformed/incomplete page in this
-        // chunk is treated as corrupted data.
+        // Malformed/incomplete page in this chunk is treated as corrupted
+        // data, matching the pre-existing recovery behavior.
         return common::E_TSFILE_CORRUPTED;
     }
     const char* compressed_ptr =
@@ -302,6 +307,12 @@ static int recover_chunk_statistic(
         }
         while (time_decoder->has_remaining(time_in)) {
             if (time_decoder->read_int64(t, time_in) != common::E_OK) {
+                if (strict) {
+                    DecoderFactory::free(time_decoder);
+                    compressor->after_uncompress(uncompressed_buf);
+                    CompressorFactory::free(compressor);
+                    return common::E_TSFILE_CORRUPTED;
+                }
                 break;
             }
             out_stat->update(t);
@@ -334,7 +345,7 @@ static int recover_chunk_statistic(
         if (uncompressed_size < 4) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
-            return E_OK;
+            return strict ? common::E_TSFILE_CORRUPTED : E_OK;
         }
         uint32_t num_values =
             (static_cast<uint32_t>(
@@ -352,7 +363,7 @@ static int recover_chunk_statistic(
         if (uncompressed_size < 4 + bitmap_size) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
-            return E_OK;
+            return strict ? common::E_TSFILE_CORRUPTED : E_OK;
         }
         value_buf = uncompressed_buf + 4 + bitmap_size;
         value_buf_size = uncompressed_size - 4 - bitmap_size;
@@ -393,6 +404,12 @@ static int recover_chunk_statistic(
         int64_t t;
         while (time_decoder->has_remaining(time_in)) {
             if (time_decoder->read_int64(t, time_in) != common::E_OK) {
+                if (strict) {
+                    DecoderFactory::free(time_decoder);
+                    compressor->after_uncompress(uncompressed_buf);
+                    CompressorFactory::free(compressor);
+                    return common::E_TSFILE_CORRUPTED;
+                }
                 break;
             }
             time_decode_buf.push_back(t);
@@ -485,6 +502,24 @@ static int recover_chunk_statistic(
         }
         idx++;
     }
+    // In strict (append) mode the page must decode completely: a truncated
+    // page (e.g. a PLAIN FLOAT page cut short) must be rejected, not
+    // silently recorded with fewer values than its timestamps promise.
+    if (strict) {
+        bool incomplete = false;
+        for (size_t row = idx; row < num_times; row++) {
+            if (bitmap_is_valid(row)) {
+                incomplete = true;
+                break;
+            }
+        }
+        if (incomplete) {
+            DecoderFactory::free(value_decoder);
+            compressor->after_uncompress(uncompressed_buf);
+            CompressorFactory::free(compressor);
+            return common::E_TSFILE_CORRUPTED;
+        }
+    }
     DecoderFactory::free(value_decoder);
     compressor->after_uncompress(uncompressed_buf);
     CompressorFactory::free(compressor);
@@ -499,7 +534,8 @@ RestorableTsFileIOWriter::RestorableTsFileIOWriter()
       write_file_owned_(false),
       truncated_size_(-1),
       crashed_(false),
-      can_write_(false) {
+      can_write_(false),
+      append_on_complete_(false) {
     self_check_arena_.init(512, MOD_TSFILE_READER);
 }
 
@@ -527,13 +563,9 @@ void RestorableTsFileIOWriter::close() {
     self_check_arena_.destroy();
 }
 
-int RestorableTsFileIOWriter::open(const std::string& file_path,
-                                   bool truncate_corrupted) {
-    if (write_file_ != nullptr) {
-        return E_ALREADY_EXIST;
-    }
-
+int RestorableTsFileIOWriter::open_write_file(const std::string& file_path) {
     file_path_ = file_path;
+    append_on_complete_ = false;
     write_file_ = new WriteFile();
     write_file_owned_ = true;
 
@@ -545,13 +577,22 @@ int RestorableTsFileIOWriter::open(const std::string& file_path,
 #endif
     const mode_t mode = 0644;
 
-    int ret = write_file_->create(file_path_, flags, mode);
+    return write_file_->create(file_path_, flags, mode);
+}
+
+int RestorableTsFileIOWriter::open(const std::string& file_path,
+                                   bool truncate_corrupted) {
+    if (write_file_ != nullptr) {
+        return E_ALREADY_EXIST;
+    }
+
+    int ret = open_write_file(file_path);
     if (ret != E_OK) {
         close();
         return ret;
     }
 
-    ret = self_check(truncate_corrupted);
+    ret = self_check(truncate_corrupted, kSalvage);
     if (ret != E_OK) {
         close();
         return ret;
@@ -560,7 +601,86 @@ int RestorableTsFileIOWriter::open(const std::string& file_path,
     return E_OK;
 }
 
-int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
+int RestorableTsFileIOWriter::open_for_append(const std::string& file_path) {
+    if (write_file_ != nullptr) {
+        return E_ALREADY_EXIST;
+    }
+
+    int ret = open_write_file(file_path);
+    if (ret != E_OK) {
+        close();
+        return ret;
+    }
+
+    // A file that never got a footer has to go through the salvage path to
+    // become writable at all, so trimming an unreadable tail is not optional
+    // here even though the caller asked to append.
+    ret = self_check(true, kAppend);
+    if (ret != E_OK) {
+        close();
+        return ret;
+    }
+
+    return E_OK;
+}
+
+int RestorableTsFileIOWriter::adopt_recovered_file(
+    int64_t truncate_to, bool salvage_happened,
+    const std::vector<ChunkGroupMeta*>& recovered_cgm_list) {
+    // truncate_to is -1 when the caller decided the file's length already is
+    // right: recovery without truncation, or nothing to remove.
+    if (truncate_to >= 0) {
+        int ret = write_file_->truncate(truncate_to);
+        if (ret != E_OK) {
+            return ret;
+        }
+    }
+
+    if (write_file_->seek_to_end() != E_OK) {
+        return E_FILE_READ_ERR;
+    }
+
+    // Only now is the file really writable, and only now is it known whether
+    // anything was lost: a caller that reads has_crashed() to decide whether it
+    // needs to look for missing data must not be told a clean append crashed.
+    crashed_ = salvage_happened;
+    can_write_ = true;
+
+    int ret = init(write_file_);
+    if (ret != E_OK) {
+        return ret;
+    }
+    // Merge recovered properties without losing the timestamp policy
+    // init() just recorded from the active config (Java selfCheck merge).
+    for (const auto& property : recovered_properties_) {
+        tsfile_properties_.emplace(property.first, property.second);
+    }
+
+    // --- Restore write_stream_ logical position from existing file size ---
+    const int64_t restored_size = write_file_->get_position();
+    if (restored_size > 0) {
+        ret = restore_recovered_file_position(restored_size);
+        if (ret != E_OK) {
+            return ret;
+        }
+    }
+
+    // Attach recovered ChunkGroupMeta entries to the base writer.  These
+    // live in self_check_arena_ and are *not* tracked in
+    // appended_chunk_group_metas_ — base destroy() leaves them alone, and
+    // close() resets their device_id_ refs before tearing down the arena.
+    for (ChunkGroupMeta* cgm : recovered_cgm_list) {
+        push_chunk_group_meta(cgm);
+    }
+
+    return E_OK;
+}
+
+int RestorableTsFileIOWriter::self_check(bool truncate_corrupted,
+                                         CheckMode mode) {
+    // A reused instance must not carry the previous file's properties.
+    recovered_properties_.clear();
+
     SelfCheckReader reader;
     // Use a separate read-only handle for self-check: on Windows, sharing the
     // O_RDWR fd can cause stale/cached reads when detecting a complete file.
@@ -633,17 +753,98 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
         }
     }
 
-    // --- File is complete: no recovery, close write handle and return ---
+    // The scan walks the chunk region. For a file that was written but never
+    // closed that region ends at the end of the file; for a closed file being
+    // opened for append it ends where its metadata tail begins, so that the
+    // scan never reads metadata bytes as if they were chunks.
+    int64_t scan_limit = file_size;
+    int64_t metadata_start = -1;
+    // True when the file carries a footer and the caller asked to append, so
+    // the footer's metadata body is what gets discarded below.
+    bool trim_tail = false;
+
+    // --- File is complete ---
     if (is_complete) {
-        reader.close();
-        truncated_size_ = TSFILE_CHECK_COMPLETE;
-        crashed_ = false;
-        can_write_ = false;
-        write_file_->close();
-        delete write_file_;
-        write_file_ = nullptr;
-        write_file_owned_ = false;
-        return E_OK;
+        if (mode == kSalvage) {
+            reader.close();
+            truncated_size_ = TSFILE_CHECK_COMPLETE;
+            crashed_ = false;
+            can_write_ = false;
+            write_file_->close();
+            delete write_file_;
+            write_file_ = nullptr;
+            write_file_owned_ = false;
+            return E_OK;
+        }
+
+        // Appending: the cut goes at the separator byte the writer put down
+        // ahead of the metadata tail. Its offset is not derivable from the
+        // footer's length field, because the timeseries index entries written
+        // between the separator and the metadata body are not counted by that
+        // length — the separator's position is only recorded as
+        // TsFileMeta::meta_offset_ inside the body itself, so the body is read
+        // back to get it. Deserializing the body doubles as the check that
+        // this footer really is one this class can append behind.
+        const int64_t tail_len = MAGIC_STRING_TSFILE_LEN + 4;  // magic + i32
+        char size_buf[4];
+        ret = reader.read(file_size - tail_len, size_buf, 4, read_len);
+        if (ret != E_OK || read_len != 4) {
+            reader.close();
+            truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
+            return E_TSFILE_CORRUPTED;
+        }
+        const uint32_t meta_size =
+            common::SerializationUtil::read_ui32(size_buf);
+        const int64_t meta_body_start =
+            static_cast<int64_t>(file_size) - tail_len - meta_size;
+        if (meta_size == 0 || meta_body_start < HEADER_LEN) {
+            reader.close();
+            truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
+            return E_TSFILE_CORRUPTED;
+        }
+        std::vector<char> meta_body(static_cast<size_t>(meta_size));
+        ret = reader.read(meta_body_start, meta_body.data(),
+                          static_cast<int32_t>(meta_size), read_len);
+        if (ret != E_OK || read_len != static_cast<int32_t>(meta_size)) {
+            reader.close();
+            truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
+            return E_TSFILE_CORRUPTED;
+        }
+        TsFileMeta tsfile_meta(&self_check_arena_);
+        common::ByteStream meta_body_stream;
+        meta_body_stream.wrap_from(meta_body.data(),
+                                   static_cast<int32_t>(meta_size));
+        if (tsfile_meta.deserialize_from(meta_body_stream) != E_OK ||
+            tsfile_meta.meta_offset_ < HEADER_LEN ||
+            tsfile_meta.meta_offset_ >= meta_body_start) {
+            reader.close();
+            truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
+            return E_TSFILE_CORRUPTED;
+        }
+        // Encrypted chunks cannot be validated by scanning plaintext page
+        // statistics, and closing would rewrite the footer with this
+        // writer's unencrypted defaults. Refuse before any truncation.
+        const auto encrypt_level_it =
+            tsfile_meta.tsfile_properties_.find("encryptLevel");
+        if (encrypt_level_it != tsfile_meta.tsfile_properties_.end() &&
+            (encrypt_level_it->second.is_null ||
+             encrypt_level_it->second.value.size() != 1 ||
+             encrypt_level_it->second.value[0] != '0')) {
+            reader.close();
+            truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
+            return E_TSFILE_CORRUPTED;
+        }
+        metadata_start = tsfile_meta.meta_offset_;
+        recovered_properties_ = tsfile_meta.tsfile_properties_;
+        // Preserve the footers table schemas (names and TAG/FIELD
+        // categories) so appended rows keep the original schema instead
+        // of the synthesized __levelN names (#923).
+        recovered_schemas_ = tsfile_meta.table_schemas_;
+        schema_seeded_from_footer_ = true;
+        // The footer offset and the exact-consumption scan below are the
+        // validity checks; no particular byte at the cut is required (#923).
+        scan_limit = metadata_start;
+        trim_tail = true;
     }
 
     // --- Recovery path: scan from header to find last valid truncation point
@@ -659,18 +860,22 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
     ChunkGroupMeta* cur_cgm = nullptr;
     std::vector<ChunkGroupMeta*> recovered_cgm_list;
     std::vector<int64_t> cur_group_time_batch;
+    // The writer keeps one ChunkGroupMeta per device and appends every chunk
+    // of that device to it, so several chunk-group sections in the file can
+    // belong to the same recovered meta. Merge them by device identity;
+    // otherwise a later append reuses the first meta while the other metas
+    // stay after it in the footer, which scrambles the chunk order.
+    std::map<std::shared_ptr<IDeviceID>, ChunkGroupMeta*, IDeviceIDComparator>
+        recovered_cgm_by_device;
 
-    auto flush_chunk_group = [this, &cur_device_id, &cur_cgm,
-                              &recovered_cgm_list]() {
+    auto flush_chunk_group = [this, &cur_device_id, &cur_cgm]() {
         if (cur_cgm != nullptr && cur_device_id != nullptr) {
             get_schema()->update_table_schema(cur_cgm);
-            recovered_cgm_list.push_back(cur_cgm);
-            self_check_recovered_cgm_.push_back(cur_cgm);
             cur_cgm = nullptr;
         }
     };
 
-    while (pos < file_size) {
+    while (pos < scan_limit) {
         unsigned char marker;
         ret = reader.read(pos, reinterpret_cast<char*>(&marker), 1, read_len);
         if (ret != E_OK || read_len != 1) {
@@ -702,9 +907,18 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
             }
             seg_len = bs.read_pos();
             pos += seg_len;
+            auto recovered_it = recovered_cgm_by_device.find(cur_device_id);
+            if (recovered_it != recovered_cgm_by_device.end()) {
+                cur_cgm = recovered_it->second;
+                cur_device_id = cur_cgm->device_id_;
+                continue;
+            }
             cur_cgm = new (self_check_arena_.alloc(sizeof(ChunkGroupMeta)))
                 ChunkGroupMeta(&self_check_arena_);
             cur_cgm->init(cur_device_id);
+            recovered_cgm_by_device.emplace(cur_device_id, cur_cgm);
+            recovered_cgm_list.push_back(cur_cgm);
+            self_check_recovered_cgm_.push_back(cur_cgm);
             continue;
         }
 
@@ -712,7 +926,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
             truncated = pos - 1;
             flush_chunk_group();
             cur_device_id.reset();
-            if (pos + 2 * 8 > static_cast<int64_t>(file_size)) {
+            if (pos + 2 * 8 > scan_limit) {
                 break;
             }
             char range_buf[16];
@@ -761,8 +975,8 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
                 stat->reset();
                 if (chdr.data_size_ > 0) {
                     const int32_t header_len = chdr.serialized_size_;
-                    if (header_len > 0 && chunk_start + consumed <=
-                                              static_cast<int64_t>(file_size)) {
+                    if (header_len > 0 &&
+                        chunk_start + consumed <= scan_limit) {
                         std::vector<char> chunk_data(chdr.data_size_);
                         int32_t read_len = 0;
                         ret = reader.read(chunk_start + header_len,
@@ -772,11 +986,18 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
                             ret = recover_chunk_statistic(
                                 chdr, chunk_data.data(), chdr.data_size_, stat,
                                 &self_check_arena_, &cur_group_time_batch,
-                                &cur_group_time_batch);
+                                &cur_group_time_batch, trim_tail);
                         }
                         if (ret != E_OK) {
                             break;
                         }
+                    } else if (mode == kAppend) {
+                        // Salvage is content to record a chunk it cannot decode
+                        // and leave its statistics empty. Appending is not:
+                        // those statistics are what the footer this call
+                        // regenerates will claim the file holds.
+                        ret = E_TSFILE_CORRUPTED;
+                        break;
                     }
                 }
                 cm->init(mname,
@@ -818,48 +1039,42 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
     }
 
     flush_chunk_group();
+    // Seed recovered schemas from the footer before finalizing, so the
+    // scan-built schemas inherit the original table/column names and
+    // TAG categories instead of synthesized __levelN columns (#923).
+    if (schema_seeded_from_footer_) {
+        for (auto& entry : recovered_schemas_) {
+            // Footer schemas are final as written: keep finalize from
+            // synthesizing __levelN TAG columns into them.
+            entry.second->mark_finalized();
+            get_schema()->register_table_schema(entry.second);
+        }
+    }
     get_schema()->finalize_table_schemas();
     reader.close();
+
+    if (trim_tail && ret == E_OK && truncated == metadata_start) {
+        // The scan consumed everything up to the footer this class can append
+        // behind. Drop only the metadata tail; the chunks are known-good.
+        truncated_size_ = static_cast<int64_t>(file_size) - metadata_start;
+        append_on_complete_ = true;
+        return adopt_recovered_file(metadata_start, false, recovered_cgm_list);
+    }
+    // The file looked complete, but its chunk region was damaged (truncated or
+    // corrupted data). That is the same salvage situation as any other damaged
+    // tail: keep the readable prefix, cut where the scan stopped, and report
+    // has_crashed() so callers know data was lost. The scan ran with
+    // trim_tail=true, so statistics were validated strictly; a chunk it could
+    // not decode never reached recovered_cgm_list.
+    // Fall through to salvage below.
+
     truncated_size_ = truncated;
 
     // --- Optionally truncate file to last valid offset ---
-    if (truncate_corrupted && truncated < static_cast<int64_t>(file_size)) {
-        ret = write_file_->truncate(truncated);
-        if (ret != E_OK) {
-            return ret;
-        }
-    }
-
-    if (write_file_->seek_to_end() != E_OK) {
-        return E_FILE_READ_ERR;
-    }
-
-    crashed_ = true;
-    can_write_ = true;
-
-    ret = init(write_file_);
-    if (ret != E_OK) {
-        return ret;
-    }
-
-    // --- Restore write_stream_ logical position from existing file size ---
-    const int64_t restored_size = write_file_->get_position();
-    if (restored_size > 0) {
-        ret = restore_recovered_file_position(restored_size);
-        if (ret != E_OK) {
-            return ret;
-        }
-    }
-
-    // Attach recovered ChunkGroupMeta entries to the base writer.  These
-    // live in self_check_arena_ and are *not* tracked in
-    // appended_chunk_group_metas_ — base destroy() leaves them alone, and
-    // close() resets their device_id_ refs before tearing down the arena.
-    for (ChunkGroupMeta* cgm : recovered_cgm_list) {
-        push_chunk_group_meta(cgm);
-    }
-
-    return E_OK;
+    const bool do_truncate =
+        truncate_corrupted && truncated < static_cast<int64_t>(file_size);
+    return adopt_recovered_file(do_truncate ? truncated : -1, true,
+                                recovered_cgm_list);
 }
 
 bool RestorableTsFileIOWriter::is_device_aligned(
