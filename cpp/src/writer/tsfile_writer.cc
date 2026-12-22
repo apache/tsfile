@@ -148,13 +148,6 @@ int TsFileWriter::init(RandomAccessWriteFile* write_file) {
     return E_OK;
 }
 
-// -----------------------------------------------------------------------------
-// Recovery init: rebuild schemas_ from recovered chunk group metas (aligned
-// with Java). Use each CGM's actual device_id from file as key so tree and
-// table model both get correct lookups. Table model can still lazy-create from
-// table_schema_map_ in do_check_schema_table when a new device appears.
-// All new MeasurementSchemaGroup/MeasurementSchema are freed in destroy().
-// -----------------------------------------------------------------------------
 int TsFileWriter::init(std::unique_ptr<RandomAccessWriteFile> write_file) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (!write_file || !write_file->is_opened()) {
@@ -182,6 +175,8 @@ int TsFileWriter::init(std::unique_ptr<RandomAccessWriteFile> write_file) {
     return E_OK;
 }
 
+// Rebuild schemas_ with the same device keys recovery uses for the footer.
+// New table devices are created lazily in do_check_schema_table().
 int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (rw == nullptr || !rw->can_write()) {

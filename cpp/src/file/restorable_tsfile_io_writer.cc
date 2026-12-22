@@ -655,18 +655,26 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
     // Recover schema and chunk group meta (aligned with Java selfCheck).
     // cur_group_time_batch: timestamps decoded from time chunk, used by aligned
     // value chunks.
-    std::shared_ptr<IDeviceID> cur_device_id;
+    std::shared_ptr<StringArrayDeviceID> cur_device_id;
     ChunkGroupMeta* cur_cgm = nullptr;
+    bool cur_group_aligned = false;
     std::vector<ChunkGroupMeta*> recovered_cgm_list;
     std::vector<int64_t> cur_group_time_batch;
 
     auto flush_chunk_group = [this, &cur_device_id, &cur_cgm,
-                              &recovered_cgm_list]() {
+                              &cur_group_aligned, &recovered_cgm_list]() {
         if (cur_cgm != nullptr && cur_device_id != nullptr) {
+            // Legacy trailing nulls count toward the inferred TAG columns.
+            // Match tablet IDs before indexing this group for append.
             get_schema()->update_table_schema(cur_cgm);
+            cur_device_id->trim_trailing_null_tags();
+            if (cur_group_aligned) {
+                aligned_devices_.insert(cur_device_id);
+            }
             recovered_cgm_list.push_back(cur_cgm);
             self_check_recovered_cgm_.push_back(cur_cgm);
             cur_cgm = nullptr;
+            cur_group_aligned = false;
         }
     };
 
@@ -695,7 +703,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
             }
             ByteStream bs;
             bs.wrap_from(buf.data(), read_len);
-            cur_device_id = std::make_shared<StringArrayDeviceID>("init");
+            cur_device_id = std::make_shared<StringArrayDeviceID>();
             ret = cur_device_id->deserialize(bs);
             if (ret != E_OK) {
                 break;
@@ -787,13 +795,9 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
                              chdr.compression_type_),
                          self_check_arena_);
                 cur_cgm->push(cm);
-                if (cur_device_id != nullptr &&
-                    (static_cast<unsigned char>(chdr.chunk_type_) &
+                if ((static_cast<unsigned char>(chdr.chunk_type_) &
                      kTimeChunkTypeMask) != 0) {
-                    // For aligned series, a time chunk implies this device
-                    // uses aligned layout. Record it so recovered writer state
-                    // can keep alignment behavior consistent.
-                    aligned_devices_.insert(cur_device_id);
+                    cur_group_aligned = true;
                 }
             }
             continue;

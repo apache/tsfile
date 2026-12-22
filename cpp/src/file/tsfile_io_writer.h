@@ -200,11 +200,9 @@ class TsFileIOWriter {
     void push_chunk_group_meta(ChunkGroupMeta* cgm) {
         chunk_group_meta_list_.push_back(cgm);
         if (cgm->device_id_) {
-            // First CGM per device wins, matching the previous linear scan
-            // (which returned the earliest match in list order).  Recovery may
-            // push several CGMs for one device; the lookup must resolve to the
-            // first so reuse targets the same CGM the scan did.
-            chunk_group_meta_index_.emplace(cgm->device_id_, cgm);
+            // The footer merges groups in file order. Append to the last
+            // recovered group so new chunks follow all earlier ones.
+            chunk_group_meta_index_[cgm->device_id_] = cgm;
         }
     }
     /** Chunks/CGMs allocated from meta_allocator_ via start_flush_chunk*()
