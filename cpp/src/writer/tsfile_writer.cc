@@ -49,10 +49,16 @@ int libtsfile_init() {
     if (libtsfile::g_s_is_inited) {
         return E_OK;
     }
+    // Keep the exported active flag. Only a restart resets the legacy fields.
+    static bool started_before = false;
+    if (started_before) {
+        common::init_config_value();
+    }
     ModStat::get_instance().init();
 
     init_common();
 
+    started_before = true;
     libtsfile::g_s_is_inited = true;
     return E_OK;
 }
