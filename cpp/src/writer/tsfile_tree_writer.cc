@@ -20,47 +20,64 @@
 #include "writer/tsfile_tree_writer.h"
 
 #include "file/restorable_tsfile_io_writer.h"
+#include "utils/errno_define.h"
 
 namespace storage {
 
-TsFileTreeWriter::TsFileTreeWriter(storage::RandomAccessWriteFile* writer_file,
-                                   uint64_t memory_threshold) {
-    tsfile_writer_ = std::make_shared<TsFileWriter>();
-    tsfile_writer_->init(writer_file);
-    common::g_config_value_.chunk_group_size_threshold_ = memory_threshold;
-}
+struct TsFileTreeWriter::State {
+    TsFileWriter writer;
+    const int init_result;
 
-// Constructor for appending after recovery: schema and alignment from restored
-// file.
+    template <typename Sink>
+    State(Sink* sink, uint64_t memory_threshold)
+        : init_result(writer.init(sink)) {
+        if (init_result == common::E_OK) {
+            common::g_config_value_.chunk_group_size_threshold_ =
+                memory_threshold;
+        }
+    }
+};
+
+TsFileTreeWriter::TsFileTreeWriter(storage::RandomAccessWriteFile* writer_file,
+                                   uint64_t memory_threshold)
+    : state_(std::make_shared<State>(writer_file, memory_threshold)) {}
+
 TsFileTreeWriter::TsFileTreeWriter(
     storage::RestorableTsFileIOWriter* restorable_writer,
-    uint64_t memory_threshold) {
-    tsfile_writer_ = std::make_shared<TsFileWriter>();
-    tsfile_writer_->init(restorable_writer);
-    common::g_config_value_.chunk_group_size_threshold_ = memory_threshold;
-}
+    uint64_t memory_threshold)
+    : state_(std::make_shared<State>(restorable_writer, memory_threshold)) {}
 
 int TsFileTreeWriter::register_timeseries(std::string& device_id,
                                           MeasurementSchema* schema) {
-    return tsfile_writer_->register_timeseries(device_id, *schema);
+    if (state_->init_result != common::E_OK) return state_->init_result;
+    return state_->writer.register_timeseries(device_id, *schema);
 }
 
 int TsFileTreeWriter::register_timeseries(
     // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
     std::string& device_id, std::vector<MeasurementSchema*> schemas) {
-    return tsfile_writer_->register_aligned_timeseries(device_id, schemas);
+    if (state_->init_result != common::E_OK) return state_->init_result;
+    return state_->writer.register_aligned_timeseries(device_id, schemas);
 }
 
 int TsFileTreeWriter::write(const Tablet& tablet) {
-    return tsfile_writer_->write_tree(tablet);
+    if (state_->init_result != common::E_OK) return state_->init_result;
+    return state_->writer.write_tree(tablet);
 }
 
 int TsFileTreeWriter::write(const TsRecord& record) {
-    return tsfile_writer_->write_tree(record);
+    if (state_->init_result != common::E_OK) return state_->init_result;
+    return state_->writer.write_tree(record);
 }
 
-int TsFileTreeWriter::flush() { return tsfile_writer_->flush(); }
+int TsFileTreeWriter::flush() {
+    if (state_->init_result != common::E_OK) return state_->init_result;
+    return state_->writer.flush();
+}
 
-int TsFileTreeWriter::close() { return tsfile_writer_->close(); }
+int TsFileTreeWriter::close() {
+    if (state_->init_result != common::E_OK) return state_->init_result;
+    return state_->writer.close();
+}
 
 }  // namespace storage

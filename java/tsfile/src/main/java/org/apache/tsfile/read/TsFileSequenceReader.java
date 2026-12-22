@@ -576,24 +576,22 @@ public class TsFileSequenceReader implements AutoCloseable {
    * @param ioSizeRecorder can be null
    */
   public void loadMetadataSize(LongConsumer ioSizeRecorder) throws IOException {
-    int readSize = Integer.BYTES;
-    ByteBuffer metadataSize = ByteBuffer.allocate(readSize);
     if (readTailMagic().equals(TSFileConfig.MAGIC_STRING)) {
-      if (ioSizeRecorder != null) {
-        ioSizeRecorder.accept(readSize);
-      }
-      tsFileInput.read(
-          metadataSize,
-          tsFileInput.size() - TSFileConfig.MAGIC_STRING.getBytes().length - Integer.BYTES);
-      metadataSize.flip();
-      // read file metadata size and position
-      fileMetadataSize = ReadWriteIOUtils.readInt(metadataSize);
-      fileMetadataPos =
-          tsFileInput.size()
-              - TSFileConfig.MAGIC_STRING.getBytes().length
-              - Integer.BYTES
-              - fileMetadataSize;
+      readMetadataSizeFromFooter(ioSizeRecorder);
     }
+  }
+
+  private void readMetadataSizeFromFooter(LongConsumer ioSizeRecorder) throws IOException {
+    long sizeOffset =
+        tsFileInput.size() - TSFileConfig.MAGIC_STRING.getBytes().length - Integer.BYTES;
+    ByteBuffer metadataSize = ByteBuffer.allocate(Integer.BYTES);
+    if (ioSizeRecorder != null) {
+      ioSizeRecorder.accept(Integer.BYTES);
+    }
+    tsFileInput.read(metadataSize, sizeOffset);
+    metadataSize.flip();
+    fileMetadataSize = ReadWriteIOUtils.readInt(metadataSize);
+    fileMetadataPos = sizeOffset - fileMetadataSize;
   }
 
   public long getFileMetadataPos() {
@@ -751,7 +749,8 @@ public class TsFileSequenceReader implements AutoCloseable {
   /**
    * @param ioSizeRecorder can be null
    */
-  public EncryptParameter getEncryptParam(LongConsumer ioSizeRecorder) throws IOException {
+  public synchronized EncryptParameter getEncryptParam(LongConsumer ioSizeRecorder)
+      throws IOException {
     ensureFileEncryptionHeaderLoaded(ioSizeRecorder);
     if (dataEncryptParam != null) {
       return dataEncryptParam;
@@ -761,12 +760,16 @@ public class TsFileSequenceReader implements AutoCloseable {
       return dataEncryptParam;
     }
     if (fileMetadataSize == 0) {
-      if (!EncryptParameter.isUnencrypted(firstEncryptParam)
-          && !firstEncryptParam.isTdePageAead()) {
-        throw new EncryptException(Messages.get("error.encrypt.legacy_footer_required"));
+      // Cached chunk metadata can bypass footer loading on a lazy reader.
+      if (!isComplete()) {
+        if (!EncryptParameter.isUnencrypted(firstEncryptParam)
+            && !firstEncryptParam.isTdePageAead()) {
+          throw new EncryptException(Messages.get("error.encrypt.legacy_footer_required"));
+        }
+        // An incomplete file may have a footer later. Do not cache the plaintext default.
+        return EncryptUtils.getEncryptParameter();
       }
-      // A lazy reader may still load the footer later.
-      return EncryptUtils.getEncryptParameter();
+      readMetadataSizeFromFooter(ioSizeRecorder);
     }
 
     readFileMetadata(ioSizeRecorder);

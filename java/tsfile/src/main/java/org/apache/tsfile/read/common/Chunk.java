@@ -141,10 +141,11 @@ public class Chunk implements AutoCloseable {
     this.deleteIntervalList = list;
   }
 
+  /** Appends raw pages. Convert encrypted chunks with {@link #decryptToPlaintext()} first. */
   public void mergeChunkByAppendPage(Chunk chunk) throws IOException {
-    if ((encryptParam != null && encryptParam.isTdePageAead())
-        || (chunk.encryptParam != null && chunk.encryptParam.isTdePageAead())) {
-      throw new IOException(Messages.get("error.chunk.merge_page_aead_unsupported"));
+    if (!EncryptParameter.isUnencrypted(encryptParam)
+        || !EncryptParameter.isUnencrypted(chunk.encryptParam)) {
+      throw new IOException(Messages.get("error.chunk.merge_encrypted_unsupported"));
     }
     int dataSize = 0;
     // from where the page data of the merged chunk starts, if -1, it means the merged chunk has
