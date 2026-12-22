@@ -24,8 +24,8 @@ import pytest
 
 from tsfile import ColumnSchema, TableSchema, TSDataType, TIME_COLUMN
 from tsfile import TsFileTableWriter, ColumnCategory
-from tsfile import to_dataframe
-from tsfile.exceptions import ColumnNotExistError, TypeMismatchError
+from tsfile import to_dataframe, dataframe_to_tsfile
+from tsfile.exceptions import ColumnNotExistError, OutOfOrderError, TypeMismatchError
 from tsfile.tsfile_table_writer import (
     validate_dataframe_for_tsfile,
     infer_object_column_type,
@@ -405,3 +405,131 @@ def test_validate_dataframe_none_column_name():
     df = pd.DataFrame([[1, 2]], columns=[None, "value"])
     with pytest.raises(ValueError, match="Column name cannot be None or empty"):
         validate_dataframe_for_tsfile(df)
+
+
+@pytest.mark.parametrize("prior_flushed", [False, True])
+@pytest.mark.parametrize("retry", [False, True])
+def test_dataframe_rejects_whole_frame_on_late_duplicate(
+    tmp_path, prior_flushed, retry
+):
+    path = str(tmp_path / "late.tsfile")
+    schema = TableSchema(
+        "t",
+        [
+            ColumnSchema("device", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("v", TSDataType.INT64, ColumnCategory.FIELD),
+        ],
+    )
+    prior = pd.DataFrame({"time": [10], "device": ["b"], "v": [0]})
+    frame = pd.DataFrame(
+        {"device": "a", "time": np.arange(1, 8194), "v": np.arange(1, 8194)}
+    )
+    if prior_flushed:
+        frame.loc[8192, ["device", "time"]] = ["b", 10]
+    else:
+        frame.loc[8192, "time"] = 8192
+
+    with TsFileTableWriter(
+        path, schema, allow_non_decreasing_timestamps=False
+    ) as writer:
+        writer.write_dataframe(prior)
+        if prior_flushed:
+            writer.flush()
+        with pytest.raises(OutOfOrderError):
+            writer.write_dataframe(frame)
+        if retry:
+            frame.loc[8192, "time"] = 11 if prior_flushed else 8193
+            writer.write_dataframe(frame)
+
+    actual = to_dataframe(path, table_name="t")
+    expected = pd.concat([prior, frame]) if retry else prior
+    keys = ["device", "time", "v"]
+    assert sorted(actual[keys].itertuples(index=False, name=None)) == sorted(
+        expected[keys].itertuples(index=False, name=None)
+    )
+
+
+@pytest.mark.parametrize("infer", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("index_name", [None, "tick"])
+def test_dataframe_blob_ignores_duplicate_labels(tmp_path, infer, reverse, index_name):
+    path = str(tmp_path / "blob.tsfile")
+    payload = [bytearray(b"a\\x00"), b"b"]
+    if reverse:
+        payload.reverse()
+    frame = pd.DataFrame(
+        {
+            "tick": [3, 1, 2, 4, 5],
+            "payload": [
+                *payload,
+                np.datetime64("NaT", "ns"),
+                pd.NA,
+                np.timedelta64("NaT", "ns"),
+            ],
+        },
+        index=pd.Index([7] * 5, name=index_name),
+    )
+    original = frame.copy()
+    if infer:
+        dataframe_to_tsfile(frame, path, table_name="t", time_column="tick")
+    else:
+        schema = TableSchema(
+            "t",
+            [
+                ColumnSchema("tick", TSDataType.TIMESTAMP, ColumnCategory.TIME),
+                ColumnSchema("payload", TSDataType.BLOB, ColumnCategory.FIELD),
+            ],
+        )
+        with TsFileTableWriter(path, schema) as writer:
+            writer.write_dataframe(frame)
+    actual = to_dataframe(path, table_name="t")
+    pd.testing.assert_frame_equal(frame, original)
+    assert actual["tick"].tolist() == [1, 2, 3, 4, 5]
+    assert actual["payload"].dropna().tolist() == [bytes(v) for v in reversed(payload)]
+    assert actual["payload"].isna().tolist() == [False, True, False, True, True]
+
+
+@pytest.mark.parametrize("invalid", ["text", 2])
+def test_dataframe_blob_validates_before_submission(tmp_path, monkeypatch, invalid):
+    path = str(tmp_path / "retry.tsfile")
+    schema = TableSchema(
+        "t", [ColumnSchema("payload", TSDataType.BLOB, ColumnCategory.FIELD)]
+    )
+    frame = pd.DataFrame({"time": [1, 2], "payload": [b"a", invalid]})
+    batches = []
+    with TsFileTableWriter(path, schema) as writer:
+        submit = writer.write_arrow_batch
+
+        def record(batch):
+            batches.append(batch.num_rows)
+            submit(batch)
+
+        monkeypatch.setattr(writer, "write_arrow_batch", record)
+        with pytest.raises(TypeMismatchError):
+            writer.write_dataframe(frame)
+        assert not batches
+        frame.at[1, "payload"] = bytearray(b"b")
+        writer.write_dataframe(frame)
+    assert batches == [2]
+    assert to_dataframe(path, table_name="t")["payload"].tolist() == [b"a", b"b"]
+
+
+def test_dataframe_index_timestamp_and_missing_field(tmp_path):
+    path = str(tmp_path / "index.tsfile")
+    schema = TableSchema(
+        "t",
+        [
+            ColumnSchema("value", TSDataType.INT64, ColumnCategory.FIELD),
+            ColumnSchema("other", TSDataType.DOUBLE, ColumnCategory.FIELD),
+        ],
+    )
+    times = [2**53 + 1, 2**53 + 2]
+    frame = pd.DataFrame(
+        {"value": np.array([1, 2], dtype=np.int32)}, index=pd.Index(times, dtype=object)
+    )
+    with TsFileTableWriter(path, schema) as writer:
+        writer.write_dataframe(frame)
+    actual = to_dataframe(path, table_name="t")
+    assert actual["time"].tolist() == times
+    assert actual["value"].tolist() == [1, 2]
+    assert actual["other"].isna().all()
