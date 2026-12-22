@@ -94,6 +94,7 @@ reading rows and release it with `reader.destroy_query_data_set(result)`.
 
 For C++ tree queries, use the exact case of the full path from the result
 metadata, especially when multiple devices share a measurement name.
+The built-in `time` column accepts any capitalization.
 Use `is_null` to distinguish a missing value from an empty string or blob.
 Check the return code of `next(has_next)` before using `has_next`. If using
 `ResultSetIterator`, check `getErrorCode()` after `hasNext()` returns false

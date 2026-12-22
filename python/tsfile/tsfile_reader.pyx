@@ -403,10 +403,11 @@ cdef class ResultSetPy:
         """
         Get value by name from query result set.
         """
-        if tsfile_result_set_is_null_by_name_c(self.result, column_name.lower()):
+        # Resolve once so the null check and value read use the same column.
+        try:
+            ind = self.metadata.get_column_name_index(column_name, self.is_tree)
+        except ValueError:
             return None
-        # get index in metadata, metadata ind from 0.
-        ind = self.metadata.get_column_name_index(column_name.lower(), self.is_tree)
         return self.get_value_by_index(ind)
 
     def get_metadata(self):

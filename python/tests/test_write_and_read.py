@@ -419,6 +419,35 @@ def test_get_all_timeseries_schemas():
             os.remove(file_path)
 
 
+@pytest.mark.parametrize("columns", [["Temp"], ["Temp", "temp"], ["temp", "Temp"]])
+def test_tree_named_access_preserves_measurement_case(tmp_path, columns):
+    path = str(tmp_path / "tree_case.tsfile")
+    device = "root.d1"
+    dtype = TSDataType.INT64
+    with TsFileWriter(path) as writer:
+        for name in ("Temp", "temp"):
+            writer.register_timeseries(device, TimeseriesSchema(name, dtype))
+        writer.write_row_record(
+            RowRecord(device, 1, [Field("Temp", 11, dtype), Field("temp", 22, dtype)])
+        )
+        writer.write_row_record(RowRecord(device, 2, [Field("Temp", 12, dtype)]))
+
+    with TsFileReader(path) as reader:
+        with reader.query_timeseries(device, columns, 0, 2) as result:
+            for t in (1, 2):
+                assert result.next()
+                assert result.get_value_by_name("Temp") == 10 + t
+                assert not result.is_null_by_name("Temp")
+                assert result.get_value_by_name("root.d1.Temp") == 10 + t
+                assert result.get_value_by_name("Time") == t
+                assert not result.is_null_by_name("TIME")
+                assert result.get_value_by_name("TEMP") is None
+                if "temp" in columns:
+                    assert result.get_value_by_name("temp") == (22 if t == 1 else None)
+                    assert result.is_null_by_name("temp") == (t == 2)
+            assert not result.next()
+
+
 def test_tablet_write_and_read():
     try:
         if os.path.exists("tablet_write_and_read.tsfile"):
@@ -515,6 +544,8 @@ def test_tablet_added_mixed_case_column_round_trip(tmp_path):
             assert result.next()
             assert result.get_value_by_name("base") == 11
             assert result.get_value_by_name("value") == 42
+            assert result.get_value_by_name("VaLuE") == 42
+            assert not result.is_null_by_name("VALUE")
 
 
 def test_table_writer_and_reader():

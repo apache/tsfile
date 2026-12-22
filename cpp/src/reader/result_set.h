@@ -101,7 +101,7 @@ class ResultSetIterator;
  */
 class ResultSet : public std::enable_shared_from_this<ResultSet> {
    public:
-    ResultSet() : ResultSet(ColumnNameCase::Insensitive) {}
+    ResultSet() {}
     virtual ~ResultSet() {}
     /**
      * @brief Get the next row of the result set
@@ -212,18 +212,10 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
     virtual void close() = 0;
 
    protected:
-    enum class ColumnNameCase { Sensitive, Insensitive };
-
-    // Tree paths can differ only in case. Table columns ignore case.
-    explicit ResultSet(ColumnNameCase mode)
-        : index_lookup_(0, ColumnNameHash{mode}, ColumnNameEqual{mode}) {}
-
-    struct ColumnNameHash {
-        ColumnNameCase mode;
+    // ABI v1 clients inline named getters and access this map directly.
+    // Keep its original stateless hash, equality and member layout.
+    struct CaseInsensitiveHash {
         std::size_t operator()(const std::string& str) const {
-            if (mode == ColumnNameCase::Sensitive) {
-                return std::hash<std::string>()(str);
-            }
             std::string lowerStr = str;
             std::transform(lowerStr.begin(), lowerStr.end(), lowerStr.begin(),
                            [](unsigned char c) { return std::tolower(c); });
@@ -231,12 +223,8 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
         }
     };
 
-    struct ColumnNameEqual {
-        ColumnNameCase mode;
+    struct CaseInsensitiveEqual {
         bool operator()(const std::string& lhs, const std::string& rhs) const {
-            if (mode == ColumnNameCase::Sensitive) {
-                return lhs == rhs;
-            }
             if (lhs.size() != rhs.size()) {
                 return false;
             }
@@ -250,21 +238,20 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
         }
     };
 
-    std::unordered_map<std::string, uint32_t, ColumnNameHash, ColumnNameEqual>
+    std::unordered_map<std::string, uint32_t, CaseInsensitiveHash,
+                       CaseInsensitiveEqual>
         index_lookup_;
     RowRecord* row_record_ = nullptr;
     common::PageArena pa_;
 
+    // Return a one-based column index, or zero for an unknown name.
+    uint32_t find_column_index(const std::string& name) const;
+    void add_series_column(const std::string& name, uint32_t index);
+
    private:
     Field* find_field(const std::string& name) {
-        // A failed lookup must not insert a new alias for the time column.
-        auto it = index_lookup_.find(name);
-        if (it == index_lookup_.end()) {
-            return nullptr;
-        }
-        auto* row = get_row_record();
-        ASSERT(it->second < row->get_col_num());
-        return row->get_field(it->second);
+        const uint32_t index = find_column_index(name);
+        return index == 0 ? nullptr : get_row_record()->get_field(index - 1);
     }
 };
 
@@ -323,23 +310,24 @@ inline double ResultSet::get_value(uint32_t column_index) {
 class ResultSetIterator {
    public:
     explicit ResultSetIterator(ResultSet* result_set)
-        : result_set_(result_set) {}
+        : result_set_(result_set), cached_record_(nullptr) {}
 
     /**
      * @brief Check if there is a next row available.
      * When false, check getErrorCode() to distinguish EOF from a read error.
      */
     bool hasNext() {
-        if (cached_record_ != nullptr) {
-            return true;
-        }
         if (exhausted_ || !result_set_) {
             return false;
         }
+        if (cached_record_ != nullptr) {
+            return true;
+        }
 
         bool has_next = false;
-        error_code_ = result_set_->next(has_next);
-        if (error_code_ != common::E_OK || !has_next) {
+        const int ret = result_set_->next(has_next);
+        if (ret != common::E_OK || !has_next) {
+            error_code_ = ret;
             exhausted_ = true;
             return false;
         }
@@ -348,7 +336,7 @@ class ResultSetIterator {
     }
 
     /** Returns E_OK on normal completion or the first read error. */
-    int getErrorCode() const { return error_code_; }
+    int getErrorCode() const { return exhausted_ ? error_code_ : common::E_OK; }
 
     /**
      * @brief Get the next row record
@@ -369,8 +357,12 @@ class ResultSetIterator {
 
    private:
     ResultSet* result_set_ = nullptr;
-    RowRecord* cached_record_ = nullptr;
-    int error_code_ = common::E_OK;
+    // No row is cached after exhaustion. Reuse its slot for the terminal
+    // status to keep the ABI v1 layout even on 32-bit targets.
+    union {
+        RowRecord* cached_record_;
+        int error_code_;
+    };
     bool exhausted_ = false;
 };
 

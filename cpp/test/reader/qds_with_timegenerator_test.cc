@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "common/global.h"
@@ -34,6 +35,7 @@
 #include "reader/expression.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
+#include "reader/qds_without_timegenerator.h"
 #include "reader/tsfile_executor.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_writer.h"
@@ -210,6 +212,120 @@ class SeriesRowTest : public QDSWithTimeGeneratorTest {
     }
 };
 
+// ResultSet::iterator() returns this type by value across the ABI boundary.
+struct LegacyIteratorLayout {
+    ResultSet* result;
+    RowRecord* cached;
+    bool exhausted;
+};
+static_assert(sizeof(ResultSetIterator) == sizeof(LegacyIteratorLayout) &&
+                  alignof(ResultSetIterator) == alignof(LegacyIteratorLayout),
+              "Keep the ABI v1 iterator size and alignment");
+
+// ABI v1 clients access the original map directly from inline getters.
+class LegacyIndexReader : public QDSWithTimeGenerator {
+   public:
+    using LegacyIndex =
+        std::unordered_map<std::string, uint32_t, CaseInsensitiveHash,
+                           CaseInsensitiveEqual>;
+    static_assert(std::is_same<decltype(index_lookup_), LegacyIndex>::value,
+                  "The named getter index is part of the C++ ABI");
+    static_assert(std::is_empty<CaseInsensitiveHash>::value &&
+                      std::is_empty<CaseInsensitiveEqual>::value,
+                  "Stateful comparators change the layout of ResultSet");
+
+    int64_t legacy_value(const std::string& name) {
+        return get_row_record()
+            ->get_field(index_lookup_.at(name))
+            ->get_value<int64_t>();
+    }
+};
+
+TEST_F(SeriesRowTest, PreservesLegacyInlineNameLookup) {
+    TsFileIOReader io;
+    ASSERT_EQ(io.init(file_), E_OK);
+    LegacyIndexReader result;
+    bool more = true;
+    ASSERT_EQ(result.next(more), E_OK);
+    EXPECT_FALSE(more);
+    const auto path = series_path(device_, "N");
+    ASSERT_EQ(result.init(&io, QueryExpression::create(
+                                   {path}, series_expr(device_, "N", nullptr))),
+              E_OK);
+    ASSERT_EQ(result.next(more), E_OK);
+    ASSERT_TRUE(more);
+    EXPECT_EQ(result.legacy_value("Time"), -2);
+    EXPECT_EQ(result.legacy_value("N"), 101);
+    EXPECT_EQ(result.legacy_value("n"), 101);
+    EXPECT_TRUE(result.is_null("n"));
+    EXPECT_EQ(result.get_value<int64_t>("N"), 101);
+}
+
+TEST_F(QDSWithTimeGeneratorTest, LegacyGeneratorEntryPoints) {
+    TsFileIOReader io;
+    ASSERT_EQ(io.init(file_), E_OK);
+    PageArena arena;
+    arena.init(512, MOD_TSFILE_READER);
+    const auto path = series_path(device_, "s1");
+    Node leaf(LEAF_NODE);
+    leaf.sss_.io_reader_ = &io;
+    ASSERT_EQ(
+        io.alloc_ssi(path.device_id_, path.measurement_, leaf.sss_.ssi_, arena),
+        E_OK);
+    ASSERT_EQ(leaf.sss_.init(), E_OK);
+    EXPECT_EQ(leaf.sss_.front(), 1);
+    leaf.sss_.pop_front(1);
+    EXPECT_EQ(leaf.get_cur_timestamp(), 2);
+    leaf.next_timestamp(8);
+    EXPECT_EQ(leaf.get_cur_timestamp(), INVALID_NEXT_TIMESTAMP);
+    EXPECT_EQ(leaf.sss_.front(), INVALID_NEXT_TIMESTAMP);
+
+    ValueAt series;
+    series.io_reader_ = &io;
+    ASSERT_EQ(
+        io.alloc_ssi(path.device_id_, path.measurement_, series.ssi_, arena),
+        E_OK);
+    auto* value = static_cast<int64_t*>(series.at(3));
+    ASSERT_NE(value, nullptr);
+    EXPECT_EQ(*value, 30);
+    EXPECT_EQ(series.data_type_, INT64);
+    EXPECT_EQ(series.at(9), nullptr);
+    series.destroy();
+}
+
+TEST_F(SeriesRowTest, PreparedSeriesPreservesNamesAndHandlesEmptyRange) {
+    TsFileIOReader io;
+    ASSERT_EQ(io.init(file_), E_OK);
+    TsFileMeta* metadata = nullptr;
+    ASSERT_EQ(io.get_tsfile_meta(metadata), E_OK);
+    const auto path = series_path(device_, "N");
+    auto prepared =
+        std::make_shared<PreparedSeries>(FileGeneration(), PreparedLocator());
+    std::vector<ITimeseriesIndex*> indexes(1, nullptr);
+    ASSERT_EQ(io.get_timeseries_indexes(path.device_id_, {"N"}, indexes,
+                                        prepared->arena()),
+              E_OK);
+    ASSERT_NE(indexes.front(), nullptr);
+    prepared->set_index(indexes.front());
+
+    QDSWithoutTimeGenerator result;
+    ASSERT_EQ(result.init_prepared(&io, prepared, nullptr, 0, -1, "N"), E_OK);
+    bool more = false;
+    ASSERT_EQ(result.next(more), E_OK);
+    ASSERT_TRUE(more);
+    EXPECT_EQ(result.get_value<int64_t>("TIME"), -2);
+    EXPECT_EQ(result.get_value<int64_t>("N"), 101);
+    EXPECT_TRUE(result.is_null("n"));
+
+    QDSWithoutTimeGenerator empty;
+    ASSERT_EQ(
+        empty.init_prepared(&io, prepared, TimeFilter::gt_eq(100), 0, -1, "N"),
+        E_OK);
+    EXPECT_EQ(empty.get_metadata()->get_column_count(), 1u);
+    ASSERT_EQ(empty.next(more), E_OK);
+    EXPECT_FALSE(more);
+}
+
 TEST_F(SeriesRowTest, TreeColumnNamesAreCaseSensitive) {
     for (bool with_generator : {false, true}) {
         SCOPED_TRACE(with_generator);
@@ -226,6 +342,10 @@ TEST_F(SeriesRowTest, TreeColumnNamesAreCaseSensitive) {
         bool more = false;
         ASSERT_EQ(result->next(more), E_OK);
         ASSERT_TRUE(more);
+        for (const auto* name : {"time", "Time", "TIME", "tImE"}) {
+            EXPECT_FALSE(result->is_null(name));
+            EXPECT_EQ(result->get_value<int64_t>(name), -2);
+        }
         EXPECT_EQ(result->get_value<int64_t>(upper), 101);
         EXPECT_EQ(result->get_value<int64_t>(lower), 28);
         EXPECT_EQ(result->get_value<int64_t>("n"), 28);

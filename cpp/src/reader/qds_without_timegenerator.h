@@ -26,7 +26,6 @@
 
 #include "expression.h"
 #include "file/tsfile_io_reader.h"
-#include "reader/series_row_buffer.h"
 #include "result_set.h"
 
 namespace storage {
@@ -34,8 +33,7 @@ namespace storage {
 class QDSWithoutTimeGenerator : public ResultSet {
    public:
     QDSWithoutTimeGenerator()
-        : ResultSet(ColumnNameCase::Sensitive),
-          result_set_metadata_(nullptr),
+        : result_set_metadata_(nullptr),
           io_reader_(nullptr),
           qe_(nullptr),
           ssi_vec_(),
@@ -86,7 +84,6 @@ class QDSWithoutTimeGenerator : public ResultSet {
     // A failed block load leaves the merge iterators unusable. Keep reporting
     // the failure until the result is closed, including subsequent next calls.
     int read_error_;
-    SeriesRowBuffer row_buffer_;
 };
 
 }  // namespace storage

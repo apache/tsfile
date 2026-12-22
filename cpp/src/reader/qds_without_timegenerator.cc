@@ -19,6 +19,7 @@
 
 #include "qds_without_timegenerator.h"
 
+#include "reader/series_row_buffer.h"
 #include "utils/errno_define.h"
 #include "utils/util_define.h"
 
@@ -54,7 +55,7 @@ int QDSWithoutTimeGenerator::init_prepared(
     if (ret == E_NO_MORE_DATA) {
         // Preserve the normal empty-result contract even when the global
         // statistic rejects the range before an SSI is allocated.
-        row_record_ = new RowRecord(1);
+        row_record_ = new SeriesRowBuffer(1);
         result_set_metadata_ = std::make_shared<ResultSetMetadata>(
             std::vector<std::string>(), std::vector<common::TSDataType>());
         return E_OK;
@@ -68,8 +69,8 @@ int QDSWithoutTimeGenerator::init_prepared(
     tsblocks_.resize(1);
     time_iters_.resize(1);
     value_iters_.resize(1);
-    row_record_ = new RowRecord(2);
-    index_lookup_.insert({column_name, 1});
+    row_record_ = new SeriesRowBuffer(2);
+    add_series_column(column_name, 1);
     if (RET_FAIL(load_next_tsblock(0, true))) {
         return ret;
     }
@@ -140,11 +141,6 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
             // its column (aligned with Java) so callers see a NULL value for it
             // instead of a later column's value. No SSI is allocated, so a
             // nullptr placeholder keeps the column indices aligned.
-            size_t col_idx = ssi_vec_.size();
-            index_lookup_.insert({paths[i].measurement_, col_idx + 1});
-            if (paths[i].full_path_ != paths[i].measurement_) {
-                index_lookup_.insert({paths[i].full_path_, col_idx + 1});
-            }
             ssi_vec_.push_back(nullptr);
             valid_paths.push_back(paths[i]);
             column_names.push_back(paths[i].full_path_);
@@ -159,11 +155,6 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
             }
             ssi_vec_.clear();
             return ret;
-        }
-        size_t col_idx = ssi_vec_.size();
-        index_lookup_.insert({paths[i].measurement_, col_idx + 1});
-        if (paths[i].full_path_ != paths[i].measurement_) {
-            index_lookup_.insert({paths[i].full_path_, col_idx + 1});
         }
         ssi_vec_.push_back(ssi);
         valid_paths.push_back(paths[i]);
@@ -181,7 +172,11 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
                                        is_single_path_ ? remaining_limit_ : -1);
         }
     }
-    row_record_ = new RowRecord(path_count + 1);
+    row_record_ = new SeriesRowBuffer(path_count + 1);
+    for (size_t i = 0; i < path_count; ++i) {
+        add_series_column(valid_paths[i].measurement_, i + 1);
+        add_series_column(valid_paths[i].full_path_, i + 1);
+    }
     tsblocks_.resize(path_count);
     time_iters_.resize(path_count);
     value_iters_.resize(path_count);
@@ -218,7 +213,7 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
 
 void QDSWithoutTimeGenerator::close() {
     if (row_record_ != nullptr) {
-        delete row_record_;
+        delete static_cast<SeriesRowBuffer*>(row_record_);
         row_record_ = nullptr;
     }
     for (size_t i = 0; i < time_iters_.size(); i++) {
@@ -263,10 +258,11 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
     if (read_error_ != E_OK) {
         return read_error_;
     }
+    auto& row = *static_cast<SeriesRowBuffer*>(row_record_);
     // For single path, apply offset/limit at row level.
     if (is_single_path_) {
         while (true) {
-            row_buffer_.reset(*row_record_);
+            row.reset();
             if (heap_time_.size() == 0) {
                 has_next = false;
                 return E_OK;
@@ -288,8 +284,7 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
             uint32_t len = 0;
             uint32_t idx = heap_time_.begin()->second;
             if (!skip_row) {
-                row_buffer_.read(*value_iters_[idx],
-                                 *row_record_->get_field(idx + 1));
+                row.read(*value_iters_[idx], idx + 1);
             }
             value_iters_[idx]->next();
 
@@ -321,7 +316,7 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
 
     // Multi-path: apply offset/limit at merge layer.
     while (true) {
-        row_buffer_.reset(*row_record_);
+        row.reset();
         if (heap_time_.size() == 0) {
             has_next = false;
             return E_OK;
@@ -341,8 +336,7 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
         const auto count = heap_time_.count(time);
         for (size_t i = 0; i < count; ++i) {
             uint32_t len = 0;
-            row_buffer_.read(*value_iters_[iter->second],
-                             *row_record_->get_field(iter->second + 1));
+            row.read(*value_iters_[iter->second], iter->second + 1);
             value_iters_[iter->second]->next();
             if (!time_iters_[iter->second]->end()) {
                 int64_t timev =
@@ -378,12 +372,8 @@ int QDSWithoutTimeGenerator::next(bool& has_next) {
 }
 
 bool QDSWithoutTimeGenerator::is_null(const std::string& column_name) {
-    auto iter = index_lookup_.find(column_name);
-    if (iter == index_lookup_.end()) {
-        return true;
-    } else {
-        return is_null(iter->second + 1);
-    }
+    const auto index = find_column_index(column_name);
+    return index == 0 || is_null(index);
 }
 
 bool QDSWithoutTimeGenerator::is_null(uint32_t column_index) {

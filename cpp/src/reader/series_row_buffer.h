@@ -20,30 +20,48 @@
 #ifndef READER_SERIES_ROW_BUFFER_H
 #define READER_SERIES_ROW_BUFFER_H
 
+#include <unordered_map>
+
 #include "common/row_record.h"
 #include "common/tsblock/tsblock.h"
 
 namespace storage {
 
-// Both tree readers reuse a RowRecord. Keep variable-length payloads alive
-// for the current row without retaining them in the query's metadata arena.
-class SeriesRowBuffer {
+// The existing row pointer owns tree-only state so neither reader grows.
+// Always destroy this object through its concrete type.
+class SeriesRowBuffer final : public RowRecord {
    public:
-    SeriesRowBuffer() { arena_.init(512, common::MOD_TSFILE_READER); }
+    explicit SeriesRowBuffer(uint32_t columns) : RowRecord(columns) {
+        arena_.init(512, common::MOD_TSFILE_READER);
+    }
 
-    void reset(RowRecord& row) {
-        row.reset();
+    void reset() {
+        RowRecord::reset();
         arena_.reset();
     }
 
-    void read(common::ColIterator& values, Field& field) {
-        uint32_t len = 0;
-        bool is_null = false;
-        auto* value = values.read(&len, &is_null);
-        if (!is_null) {
-            field.set_value(values.get_data_type(), value, len, arena_);
+    void set_value(uint32_t column, common::TSDataType type, void* value,
+                   uint32_t len) {
+        if (value) {
+            get_field(column)->set_value(type, value, len, arena_);
         }
     }
+
+    static void* read_value(common::ColIterator& values, uint32_t& len) {
+        bool is_null = false;
+        auto* value = values.read(&len, &is_null);
+        return is_null ? nullptr : value;
+    }
+
+    void read(common::ColIterator& values, uint32_t column) {
+        uint32_t len = 0;
+        void* value = read_value(values, len);
+        set_value(column, values.get_data_type(), value, len);
+    }
+
+    // Only distinct spellings that collide in the legacy index need entries.
+    std::unordered_map<std::string, uint32_t> case_variants_;
+    int read_error_ = common::E_OK;
 
    private:
     common::PageArena arena_;
