@@ -180,6 +180,9 @@ class SprintzDecoder : public Decoder {
                                       uint64_t& varint_len) {
         const uint64_t max_bytes = len < 5 ? len : 5;
         for (uint64_t i = 0; i < max_bytes; ++i) {
+            if (i == 4 && buf[i] > 0x0Fu) {
+                return false;
+            }
             if ((buf[i] & 0x80u) == 0) {
                 varint_len = i + 1;
                 return true;

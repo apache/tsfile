@@ -1584,6 +1584,31 @@ void ExpectEncoderMatchesJava(const std::vector<T>& values,
     ASSERT_EQ(0, std::memcmp(expected, bytes.data(), expected_len));
 }
 
+template <typename DecoderT>
+class CountingBlockSprintzDecoder : public DecoderT {
+   public:
+    int decode_block_calls = 0;
+    int try_skip_block_calls = 0;
+    int try_skip_block_successes = 0;
+
+   protected:
+    int decode_block(common::ByteStream& input) override {
+        ++decode_block_calls;
+        return DecoderT::decode_block(input);
+    }
+
+    bool try_skip_block(common::ByteStream& in, bool gate_tail,
+                        uint64_t min_block_bytes) override {
+        ++try_skip_block_calls;
+        const bool bypassed =
+            DecoderT::try_skip_block(in, gate_tail, min_block_bytes);
+        if (bypassed) {
+            ++try_skip_block_successes;
+        }
+        return bypassed;
+    }
+};
+
 // Decode Java bytes three ways: read_exact (batch plus scalar handoff), a
 // pure per-value drain, and a batch drain with block-splitting capacities.
 template <typename T, typename DecoderT>
@@ -1623,6 +1648,32 @@ void CheckJavaGolden(const uint8_t* bytes, size_t len, const T* expected,
             static_cast<int32_t>(wrapped_bytes.size()));
         CheckSkipStreams<T, DecoderT>(ref_wrapped, fast_wrapped,
                                       {0, 1, 7, 8, 9, 129});
+
+        ByteStream ref_s9;
+        ByteStream fast_s9;
+        ref_s9.wrap_from(reinterpret_cast<const char*>(wrapped_bytes.data()),
+                         static_cast<int32_t>(wrapped_bytes.size()));
+        fast_s9.wrap_from(reinterpret_cast<const char*>(wrapped_bytes.data()),
+                          static_cast<int32_t>(wrapped_bytes.size()));
+        DecoderT ref_dec;
+        CountingBlockSprintzDecoder<DecoderT> fast_dec;
+        int ref_skipped = -1;
+        int fast_skipped = -1;
+        ASSERT_EQ(E_OK, ReferenceSkip(ref_dec, 9, ref_skipped, ref_s9));
+        ASSERT_EQ(E_OK, Skip(fast_dec, 9, fast_skipped, fast_s9));
+        ASSERT_EQ(ref_skipped, fast_skipped);
+        ASSERT_GT(fast_dec.try_skip_block_successes, 0);
+        ASSERT_EQ(ref_s9.remaining_size(), fast_s9.remaining_size());
+        while (ref_dec.has_remaining(ref_s9)) {
+            ASSERT_TRUE(fast_dec.has_remaining(fast_s9));
+            T ref_value = T();
+            T fast_value = T();
+            ASSERT_EQ(E_OK, ReadOne(ref_dec, ref_value, ref_s9));
+            ASSERT_EQ(E_OK, ReadOne(fast_dec, fast_value, fast_s9));
+            ExpectSameBits(ref_value, fast_value,
+                           "java golden, scalar after wrapped skip 9");
+        }
+        ASSERT_FALSE(fast_dec.has_remaining(fast_s9));
     }
 
     ByteStream ref_in(1024, MOD_ENCODER_OBJ);
@@ -2161,18 +2212,6 @@ TEST_F(SprintzCodecTest, DoubleNaNBase) {
     }
 }
 
-template <typename DecoderT>
-class CountingBlockSprintzDecoder : public DecoderT {
-   public:
-    int decode_block_calls = 0;
-
-   protected:
-    int decode_block(common::ByteStream& input) override {
-        ++decode_block_calls;
-        return DecoderT::decode_block(input);
-    }
-};
-
 template <typename T>
 void CheckFullBlockSkipBypassesDecodeBlock() {
     typedef typename SprintzTypes<T>::Encoder Encoder;
@@ -2363,7 +2402,7 @@ TEST_F(SprintzCodecTest, Int64GateTailLoneFullBlock) {
 TEST_F(SprintzCodecTest, WrappedSkipValidatesHeaderVarIntAndPredictMethod) {
     // 1. Over-limit bit width falls back to decode_block() -> E_DECODE_ERR.
     {
-        std::vector<uint8_t> bad_width(16, 0);
+        std::vector<uint8_t> bad_width(48, 0);
         bad_width[0] = 33;  // > 32 for INT32
         ByteStream ref_in;
         ByteStream fast_in;
@@ -2382,18 +2421,90 @@ TEST_F(SprintzCodecTest, WrappedSkipValidatesHeaderVarIntAndPredictMethod) {
         EXPECT_EQ(1, fast_decoder.decode_block_calls);
     }
 
-    // 2. Malformed INT32 VarInt (>5 continuation bytes) falls back cleanly.
+    // 2. Malformed INT32 VarInt (>5 continuation bytes) falls back and
+    // propagates E_TSFILE_CORRUPTED.
     {
-        std::vector<uint8_t> bad_varint = {
-            0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
-        };
+        std::vector<uint8_t> bad_varint(16, 0);
+        bad_varint[0] = 0x01;
+        bad_varint[1] = 0x80;
+        bad_varint[2] = 0x80;
+        bad_varint[3] = 0x80;
+        bad_varint[4] = 0x80;
+        bad_varint[5] = 0x80;
         ByteStream wrapped;
         wrapped.wrap_from(reinterpret_cast<const char*>(bad_varint.data()),
                           static_cast<int32_t>(bad_varint.size()));
         CountingBlockSprintzDecoder<Int32SprintzDecoder> decoder;
         int skipped = -1;
-        EXPECT_EQ(E_OK, decoder.skip_int32(9, skipped, wrapped));
+        EXPECT_EQ(common::E_TSFILE_CORRUPTED,
+                  decoder.skip_int32(9, skipped, wrapped));
         EXPECT_EQ(1, decoder.decode_block_calls);
+    }
+
+    // 2b. Fifth-byte INT32 VarInt overflow (0x10..0x7F) must not bypass and
+    // propagates E_TSFILE_CORRUPTED.
+    {
+        std::vector<uint8_t> ovf(16, 0);
+        ovf[0] = 0x01;
+        ovf[1] = 0x80;
+        ovf[2] = 0x80;
+        ovf[3] = 0x80;
+        ovf[4] = 0x80;
+        ovf[5] = 0x10;
+        ByteStream wrapped;
+        wrapped.wrap_from(reinterpret_cast<const char*>(ovf.data()),
+                          static_cast<int32_t>(ovf.size()));
+        CountingBlockSprintzDecoder<Int32SprintzDecoder> decoder;
+        int skipped = -1;
+        EXPECT_EQ(common::E_TSFILE_CORRUPTED,
+                  decoder.skip_int32(9, skipped, wrapped));
+        EXPECT_EQ(1, decoder.decode_block_calls);
+    }
+
+    // 2c. Valid 5-byte INT32 VarInt with 0x0F terminator bypasses the block
+    // when the trailing bytes satisfy the integer tail check.
+    {
+        std::vector<int32_t> tail_values;
+        for (int32_t i = 1; i <= 9; ++i) {
+            tail_values.push_back((i % 2 == 0 ? -1 : 1) * i * 100000);
+        }
+        ByteStream tail_stream(64, MOD_ENCODER_OBJ);
+        Int32SprintzEncoder tail_encoder;
+        for (int32_t v : tail_values) {
+            ASSERT_EQ(E_OK, tail_encoder.encode(v, tail_stream));
+        }
+        ASSERT_EQ(E_OK, tail_encoder.flush(tail_stream));
+        std::vector<uint8_t> tail_bytes = CopyStreamBytes(tail_stream);
+        ASSERT_GE(tail_bytes.size(), 5u);
+
+        std::vector<uint8_t> vbuf = {0x01, 0x80, 0x80, 0x80, 0x80, 0x0F, 0x00};
+        vbuf.insert(vbuf.end(), tail_bytes.begin(), tail_bytes.end());
+        ByteStream ref_in;
+        ByteStream fast_in;
+        ref_in.wrap_from(reinterpret_cast<const char*>(vbuf.data()),
+                         static_cast<int32_t>(vbuf.size()));
+        fast_in.wrap_from(reinterpret_cast<const char*>(vbuf.data()),
+                          static_cast<int32_t>(vbuf.size()));
+        Int32SprintzDecoder ref_decoder;
+        CountingBlockSprintzDecoder<Int32SprintzDecoder> fast_decoder;
+        int ref_skipped = -1;
+        int fast_skipped = -1;
+        ASSERT_EQ(E_OK,
+                  ref_decoder.Decoder::skip_int32(9, ref_skipped, ref_in));
+        ASSERT_EQ(E_OK, fast_decoder.skip_int32(9, fast_skipped, fast_in));
+        EXPECT_EQ(ref_skipped, fast_skipped);
+        EXPECT_EQ(9, fast_skipped);
+        EXPECT_EQ(1, fast_decoder.try_skip_block_successes);
+        EXPECT_EQ(0, fast_decoder.decode_block_calls);
+        EXPECT_EQ(ref_in.remaining_size(), fast_in.remaining_size());
+        for (int32_t v : tail_values) {
+            int32_t ref_val = 0;
+            int32_t fast_val = 0;
+            ASSERT_EQ(E_OK, ref_decoder.read_int32(ref_val, ref_in));
+            ASSERT_EQ(E_OK, fast_decoder.read_int32(fast_val, fast_in));
+            EXPECT_EQ(v, ref_val);
+            EXPECT_EQ(ref_val, fast_val);
+        }
     }
 
     // 3. Unsupported prediction method falls back to decode_block() ->

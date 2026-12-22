@@ -164,7 +164,11 @@ class Int32SprintzDecoder : public SprintzDecoder {
             }
             decode_size_ = block_size_ + 1;
             uint32_t tmp_prev_value;
-            common::SerializationUtil::read_var_uint(tmp_prev_value, input);
+            ret = common::SerializationUtil::read_var_uint(tmp_prev_value,
+                                                           input);
+            if (ret != common::E_OK) {
+                return ret;
+            }
             pre_value_ = tmp_prev_value;
             current_buffer_[0] = pre_value_;
 
