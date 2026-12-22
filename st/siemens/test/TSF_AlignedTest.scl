@@ -1,0 +1,831 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* Test code: runs the cases of "TSF_AlignedTestVectors" with the aligned writer and compares
+   with the reference writer, as the Codesys TSF_AlignedTest.st.
+   Step cases (first, one step per cycle): every step is executed and its result and the status
+   after it are compared (BadField as "TSF_TestCase"; 18 = SegCount).
+   Recording cases: TSF_AlignedInit on a block filled with 16#A5; the rows (explicit, or computed
+   as StAlignedPatterns.java, MaxRowsPerCycle per cycle); TSF_AlignedPrepare; golden cases
+   compare the message byte for byte; TSF_AlignedCopyMessage into Msg; then CRC-32 per 256-byte
+   window and of the whole message over the segments, and the copy byte for byte
+   (MaxCrcBytesPerCycle per cycle). The case TimingCase is also timed with RUNTIME: each row is
+   generated first ("TSF_ATestGen"), then only its sets and TSF_AlignedAppendRow are timed
+   ("TSF_ATestPut"). The case runs TIMING_RUNS times with the same rows (the last run is the one
+   checked); every row of the first and the last tenth keeps its shortest time, which removes
+   interruptions, as the timing case of "TSF_TestMain". Timing reports the longest and the average
+   of these times and the raw peaks.
+   Usage: call an instance of "TSF_AlignedTest" from OB1 (next to or instead of "TSF_TestMain"),
+   set Start; when Summary.Finished, read Summary, StepResults, Results and Timing in the
+   instance DB.
+   Needs the library (src/), TSF_TestTypes.udt, TSF_AlignedTestVectors.db, TSF_TestMain.scl
+   (TSF_TestExpect, TSF_TestB, TSF_TestFill, TSF_TestClearCase, TSF_TestTimingStats), TSF_Crc32.scl (TSF_CrcNibble)
+   and TSF_TestPatterns.scl. *)
+
+(* Byte I of the prepared message (walks the segments). *)
+FUNCTION "TSF_AMsgByte" : Byte
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      I : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_AlignedWriter";
+   END_VAR
+   VAR_TEMP
+      Seg : Int;
+      Rest : DInt;
+   END_VAR
+
+BEGIN
+	#Rest := #I;
+	FOR #Seg := 1 TO USINT_TO_INT(#Writer.SegCount) DO
+	    IF #Rest < #Writer.SegLength[#Seg] THEN
+	        #TSF_AMsgByte := "TSF_GetByte"(Off := #Writer.SegStart[#Seg] + #Rest, Block := #Block);
+	        RETURN;
+	    END_IF;
+	    #Rest := #Rest - #Writer.SegLength[#Seg];
+	END_FOR;
+	#TSF_AMsgByte := 16#00;
+END_FUNCTION
+
+(* One CRC-32 step over byte B (running value, not XORed). *)
+FUNCTION "TSF_ACrcByte" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Crc : DWord;
+      B : Byte;
+   END_VAR
+   VAR_TEMP
+      C : DWord;
+   END_VAR
+
+BEGIN
+	#C := #Crc XOR BYTE_TO_DWORD(#B);
+	#C := SHR(IN := #C, N := 4) XOR "TSF_CrcNibble"(Index := #C AND 16#0000000F);
+	#TSF_ACrcByte := SHR(IN := #C, N := 4) XOR "TSF_CrcNibble"(Index := #C AND 16#0000000F);
+END_FUNCTION
+
+(* CRC-32 of the prepared message over its segments; 0 without a message. *)
+FUNCTION "TSF_AMessageCrc" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_AlignedWriter";
+   END_VAR
+   VAR_TEMP
+      Seg : Int;
+      I : DInt;
+      C : DWord;
+   END_VAR
+
+BEGIN
+	IF #Writer.State <> 2 AND #Writer.State <> 3 THEN
+	    #TSF_AMessageCrc := 0;
+	    RETURN;
+	END_IF;
+	#C := 16#FFFFFFFF;
+	FOR #Seg := 1 TO USINT_TO_INT(#Writer.SegCount) DO
+	    FOR #I := 0 TO #Writer.SegLength[#Seg] - 1 DO
+	        #C := "TSF_ACrcByte"(Crc := #C, B := "TSF_GetByte"(Off := #Writer.SegStart[#Seg] + #I, Block := #Block));
+	    END_FOR;
+	END_FOR;
+	#TSF_AMessageCrc := #C XOR 16#FFFFFFFF;
+END_FUNCTION
+
+(* Number of recording cases / step cases in the vectors. *)
+FUNCTION "TSF_ACaseCount" : Int
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Cases : Array[*] of "TSF_VecAlignedCase";
+   END_VAR
+
+BEGIN
+	#TSF_ACaseCount := DINT_TO_INT(UPPER_BOUND(ARR := #Cases, DIM := 1) - LOWER_BOUND(ARR := #Cases, DIM := 1) + 1);
+END_FUNCTION
+
+FUNCTION "TSF_AStepCaseCount" : Int
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Cases : Array[*] of "TSF_VecAlignedStepCase";
+   END_VAR
+
+BEGIN
+	#TSF_AStepCaseCount := DINT_TO_INT(UPPER_BOUND(ARR := #Cases, DIM := 1) - LOWER_BOUND(ARR := #Cases, DIM := 1) + 1);
+END_FUNCTION
+
+(* An empty definition (static variables keep the previous case's columns). *)
+FUNCTION "TSF_AClearDefinition" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Def : "TSF_AlignedDefinition";
+   END_VAR
+   VAR_TEMP
+      C : Int;
+   END_VAR
+
+BEGIN
+	#Def.DevicePath := '';
+	#Def.ColumnCount := 0;
+	FOR #C := 1 TO 16 DO
+	    #Def.Measurement[#C] := '';
+	    #Def.DataType[#C] := 0;
+	    #Def.Weight[#C] := 0;
+	END_FOR;
+	#Def.TimeWeight := 0;
+	#Def.TimeBlockSize := 0;
+	#Def.MaxRows := 0;
+	#Def.MaxMessageSize := 0;
+END_FUNCTION
+
+(* Computes row G.K of recording case CaseNo (as StAlignedPatterns.java) without touching the
+   writer. *)
+FUNCTION "TSF_ATestGen" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      CaseNo : Int;
+   END_VAR
+   VAR_IN_OUT
+      G : "TSF_PatternState";
+      Row : "TSF_ATestRowData";
+   END_VAR
+   VAR_TEMP
+      C : Int;
+      Col : Int;
+      Cell : Int;
+      DataType : USInt;
+      Pattern : USInt;
+      Period : DInt;
+      Rnd : DWord;
+   END_VAR
+
+BEGIN
+	#Pattern := "TSF_AlignedTestVectors".Cases[#CaseNo].Pattern;
+	#Period := "TSF_AlignedTestVectors".Cases[#CaseNo].Period;
+	#Row.ColumnCount := "TSF_AlignedTestVectors".Cases[#CaseNo].ColumnCount;
+	IF #Pattern = 0 THEN
+	    #G.Stamp := "TSF_AlignedTestVectors".Rows["TSF_AlignedTestVectors".Cases[#CaseNo].RowFirst + DINT_TO_INT(#G.K)];
+	    FOR #C := 1 TO #Row.ColumnCount DO
+	        #Col := "TSF_AlignedTestVectors".Cases[#CaseNo].ColumnFirst + #C - 1;
+	        #Cell := "TSF_AlignedTestVectors".Cases[#CaseNo].CellFirst
+	            + DINT_TO_INT(#G.K) * #Row.ColumnCount + #C - 1;
+	        #Row.DataType[#C] := "TSF_AlignedTestVectors".Columns[#Col].DataType;
+	        #Row.Present[#C] := "TSF_AlignedTestVectors".Cells[#Cell].Present;
+	        #Row.Bits[#C] := "TSF_AlignedTestVectors".Cells[#Cell].Bits;
+	    END_FOR;
+	ELSE
+	    IF #Pattern = 3 THEN
+	        IF #G.K = 0 THEN
+	            #G.Stamp := "TSF_PatternT0"();
+	        ELSE
+	            #Rnd := "TSF_Xorshift32"(X := #G.Rng);
+	            #G.Stamp := "TSF_I64Add"(A := #G.Stamp,
+	                                     B := "TSF_I64FromDInt"(Value := #Period + UDINT_TO_DINT(DWORD_TO_UDINT(#Rnd) MOD DINT_TO_UDINT(#Period / 2))));
+	        END_IF;
+	    ELSE
+	        #G.Stamp := "TSF_I64Add"(A := "TSF_PatternT0"(),
+	                                 B := "TSF_I64MulU"(Value := "TSF_I64FromDInt"(Value := #Period), Factor := DINT_TO_UDINT(#G.K)));
+	    END_IF;
+	    FOR #C := 1 TO #Row.ColumnCount DO
+	        #Col := "TSF_AlignedTestVectors".Cases[#CaseNo].ColumnFirst + #C - 1;
+	        #DataType := "TSF_AlignedTestVectors".Columns[#Col].DataType;
+	        #Row.DataType[#C] := #DataType;
+	        CASE "TSF_AlignedTestVectors".Columns[#Col].Presence OF
+	            0:
+	                #Row.Present[#C] := TRUE;
+	            1:
+	                #Rnd := "TSF_Xorshift32"(X := #G.Rng);
+	                #Row.Present[#C] := (DWORD_TO_UDINT(#Rnd) MOD 4) <> 0;
+	            ELSE
+	                #Row.Present[#C] := FALSE;
+	        END_CASE;
+	        IF #Row.Present[#C] THEN
+	            IF #Pattern = 5 THEN
+	                #Row.Bits[#C] := "TSF_NoisyValueBits"(DataType := #DataType, G := #G);
+	            ELSE
+	                #Row.Bits[#C] := "TSF_StepValueBits"(DataType := #DataType, M := #G.K / 60 + INT_TO_DINT(#C) - 1);
+	            END_IF;
+	        END_IF;
+	    END_FOR;
+	END_IF;
+	#Row.Stamp := #G.Stamp;
+END_FUNCTION
+
+
+(* Records a generated row: one set per present value, then TSF_AlignedAppendRow (the timed part);
+   returns the result of TSF_AlignedAppendRow. *)
+FUNCTION "TSF_ATestPut" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Typed : Bool;   // stage through the typed setters instead of TSF_AlignedSetBits
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_AlignedWriter";
+      Block : Array[*] of Byte;
+      Row : "TSF_ATestRowData";
+   END_VAR
+   VAR_TEMP
+      C : Int;
+      Code : Word;
+   END_VAR
+
+BEGIN
+	FOR #C := 1 TO #Row.ColumnCount DO
+	    IF #Row.Present[#C] THEN
+	        IF NOT #Typed THEN
+	            #Code := "TSF_AlignedSetBits"(Column := INT_TO_USINT(#C), ValueType := #Row.DataType[#C], Bits := #Row.Bits[#C],
+	                                          Writer := #Writer, Block := #Block);
+	        ELSE
+	            CASE #Row.DataType[#C] OF
+	                0:
+	                    #Code := "TSF_AlignedSetBool"(Column := INT_TO_USINT(#C),
+	                                                  Value := #Row.Bits[#C].Lo <> 0 OR #Row.Bits[#C].Hi <> 0,
+	                                                  Writer := #Writer, Block := #Block);
+	                1:
+	                    #Code := "TSF_AlignedSetDInt"(Column := INT_TO_USINT(#C), Value := DWORD_TO_DINT(#Row.Bits[#C].Lo),
+	                                                  Writer := #Writer, Block := #Block);
+	                2:
+	                    #Code := "TSF_AlignedSetInt64"(Column := INT_TO_USINT(#C), Value := #Row.Bits[#C],
+	                                                   Writer := #Writer, Block := #Block);
+	                3:
+	                    #Code := "TSF_AlignedSetReal"(Column := INT_TO_USINT(#C), Value := "TSF_BitsToReal"(Bits := #Row.Bits[#C].Lo),
+	                                                  Writer := #Writer, Block := #Block);
+	                ELSE
+	                    #Code := "TSF_AlignedSetLReal"(Column := INT_TO_USINT(#C), Value := "TSF_BitsToLReal"(Bits := #Row.Bits[#C]),
+	                                                   Writer := #Writer, Block := #Block);
+	            END_CASE;
+	            // a refused set is returned instead of appending the row
+	            IF #Code <> 16#0000 THEN
+	                #TSF_ATestPut := #Code;
+	                RETURN;
+	            END_IF;
+	        END_IF;
+	    END_IF;
+	END_FOR;
+	#TSF_ATestPut := "TSF_AlignedAppendRow"(Timestamp := #Row.Stamp, Writer := #Writer, Block := #Block);
+END_FUNCTION
+
+(* Executes one step of an aligned step case (Other = a block of another length for Arg = 1). *)
+FUNCTION "TSF_ATestDoStep" : Word
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      VecStep : "TSF_VecAlignedStep";
+   END_VAR
+   VAR_IN_OUT
+      Definition : "TSF_AlignedDefinition";
+      Writer : "TSF_AlignedWriter";
+      Block : Array[*] of Byte;
+      Other : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      UseOther : Bool;
+   END_VAR
+
+BEGIN
+	#UseOther := #VecStep.Arg = 1 AND #VecStep.Op <> 5;
+	CASE #VecStep.Op OF
+	    1:
+	        IF #UseOther THEN
+	            #TSF_ATestDoStep := "TSF_AlignedInit"(Definition := #Definition, Writer := #Writer, Block := #Other);
+	        ELSE
+	            #TSF_ATestDoStep := "TSF_AlignedInit"(Definition := #Definition, Writer := #Writer, Block := #Block);
+	        END_IF;
+	    2:
+	        IF #UseOther THEN
+	            #TSF_ATestDoStep := "TSF_AlignedAppendRow"(Timestamp := #VecStep.Stamp, Writer := #Writer, Block := #Other);
+	        ELSE
+	            #TSF_ATestDoStep := "TSF_AlignedAppendRow"(Timestamp := #VecStep.Stamp, Writer := #Writer, Block := #Block);
+	        END_IF;
+	    3:
+	        IF #UseOther THEN
+	            #TSF_ATestDoStep := "TSF_AlignedPrepare"(Writer := #Writer, Block := #Other);
+	        ELSE
+	            #TSF_ATestDoStep := "TSF_AlignedPrepare"(Writer := #Writer, Block := #Block);
+	        END_IF;
+	    4:
+	        #TSF_ATestDoStep := "TSF_AlignedLock"(Writer := #Writer, Block := #Block);
+	    5:
+	        #TSF_ATestDoStep := "TSF_AlignedUnlock"(Writer := #Writer, Block := #Block);
+	    6:
+	        #TSF_ATestDoStep := "TSF_AlignedRelease"(Writer := #Writer, Block := #Block);
+	    7:
+	        IF #UseOther THEN
+	            #TSF_ATestDoStep := "TSF_AlignedSetBits"(Column := #VecStep.Column, ValueType := #VecStep.VType, Bits := #VecStep.Bits,
+	                                                     Writer := #Writer, Block := #Other);
+	        ELSE
+	            #TSF_ATestDoStep := "TSF_AlignedSetBits"(Column := #VecStep.Column, ValueType := #VecStep.VType, Bits := #VecStep.Bits,
+	                                                     Writer := #Writer, Block := #Block);
+	        END_IF;
+	    ELSE
+	        #TSF_ATestDoStep := 16#FFFF;
+	END_CASE;
+END_FUNCTION
+
+(* Compares the result and the status after a step; returns TRUE if all equal. *)
+FUNCTION "TSF_ATestCheckStep" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      StepNo : Int;
+      VecStep : "TSF_VecAlignedStep";
+      Result : Word;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_AlignedWriter";
+      Res : "TSF_TestCase";
+   END_VAR
+   VAR_TEMP
+      Ok : Bool;
+      MsgLength : DInt;
+      SegCount : USInt;
+   END_VAR
+
+BEGIN
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 1, Expected := WORD_TO_DWORD(#VecStep.Result),
+	                        Got := WORD_TO_DWORD(#Result), Res := #Res);
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 2, Expected := USINT_TO_DWORD(#VecStep.State),
+	                        Got := USINT_TO_DWORD(#Writer.State), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 3, Expected := "TSF_TestB"(B := #VecStep.Busy),
+	                        Got := "TSF_TestB"(B := #Writer.Busy), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 4, Expected := "TSF_TestB"(B := #VecStep.Done),
+	                        Got := "TSF_TestB"(B := #Writer.Done), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 5, Expected := "TSF_TestB"(B := #VecStep.Error),
+	                        Got := "TSF_TestB"(B := #Writer.Error), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 6, Expected := WORD_TO_DWORD(#VecStep.ErrorID),
+	                        Got := WORD_TO_DWORD(#Writer.ErrorID), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 7, Expected := "TSF_TestB"(B := #VecStep.Full),
+	                        Got := "TSF_TestB"(B := #Writer.Full), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 8, Expected := UDINT_TO_DWORD(#VecStep.RejectedCount),
+	                        Got := UDINT_TO_DWORD(#Writer.RejectedCount), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 20, Expected := UDINT_TO_DWORD(#VecStep.TimeOrderCount),
+	                        Got := UDINT_TO_DWORD(#Writer.TimeOrderCount), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 9, Expected := UDINT_TO_DWORD(#VecStep.RowCount),
+	                        Got := UDINT_TO_DWORD(#Writer.SampleCount), Res := #Res) AND #Ok;
+	// the reference reports no message outside Prepared and Locked
+	IF #Writer.State = 2 OR #Writer.State = 3 THEN
+	    #MsgLength := #Writer.MsgLength;
+	    #SegCount := #Writer.SegCount;
+	ELSE
+	    #MsgLength := 0;
+	    #SegCount := 0;
+	END_IF;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 10, Expected := DINT_TO_DWORD(#VecStep.MsgLength),
+	                        Got := DINT_TO_DWORD(#MsgLength), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 18, Expected := USINT_TO_DWORD(#VecStep.SegCount),
+	                        Got := USINT_TO_DWORD(#SegCount), Res := #Res) AND #Ok;
+	#Ok := "TSF_TestExpect"(StepNo := #StepNo, Field := 11, Expected := #VecStep.Crc,
+	                        Got := "TSF_AMessageCrc"(Block := #Block, Writer := #Writer), Res := #Res) AND #Ok;
+	#TSF_ATestCheckStep := #Ok;
+END_FUNCTION
+
+FUNCTION_BLOCK "TSF_AlignedTest"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Start : Bool;   // rising edge: run all cases
+      MaxRowsPerCycle : DInt := 20;   // work per cycle of the recording cases
+      MaxCrcBytesPerCycle : DInt := 256;
+      TimingCase : Int := 4;   // recording case whose appends are timed (4 = a_regular_4d)
+   END_VAR
+   VAR_OUTPUT
+      Summary : "TSF_TestSummary";
+      StepResults : Array[1..24] of "TSF_TestCase";   // as many as "TSF_AlignedTestVectors".StepCases
+      Results : Array[1..9] of "TSF_TestCase";   // as many as "TSF_AlignedTestVectors".Cases
+      Timing : "TSF_TestTiming";
+   END_VAR
+   VAR
+      StartOld : Bool;
+      Phase : Int;   // 0 idle, 1 step case start, 2 step, 3 case start, 4 rows, 5 prepare, golden, copy, 6 CRCs, 7 evaluate, 8 finished
+      StepCaseCount : Int;
+      CaseCount : Int;
+      StepCaseNo : Int;
+      CaseNo : Int;
+      StepNo : Int;
+      CaseOk : Bool;
+      VecStepCase : "TSF_VecAlignedStepCase";
+      VecStep : "TSF_VecAlignedStep";
+      V : "TSF_VecAlignedCase";
+      Def : "TSF_AlignedDefinition";
+      Writer : "TSF_AlignedWriter";
+      Block1k : Array[0..1023] of Byte;
+      Block4k : Array[0..4095] of Byte;
+      Msg : Array[0..4095] of Byte;
+      Other : Array[0..63] of Byte;
+      Gen : "TSF_PatternState";
+      Code : Word;
+      C : Int;
+      Num : DInt;
+      I : DInt;
+      B : Byte;
+      Pos : DInt;
+      Stop : DInt;
+      Window : DInt;
+      WindowCrc : DWord;
+      TotalCrc : DWord;
+      CopyLength : DInt;
+      CopyBad : Bool;
+      Finished : Bool;
+      Ok : Bool;
+      Mem : LReal;
+      Seconds : LReal;
+      Us : LReal;
+      Tenth : DInt;
+      Index : DInt;
+      RowNo : DInt;   // the accepted row just appended (timing windows)
+      Row : "TSF_ATestRowData";
+      TimingPass : Int;
+      TimingEmptyUs : Array[1..100] of Real;   // shortest time per row of the first / last tenth
+      TimingFullUs : Array[1..100] of Real;
+   END_VAR
+   VAR CONSTANT
+      TIMING_RUNS : Int := 5;   // runs of the timing case with the same rows
+      MAX_COLUMNS : Int := 16;   // the column limit of "TSF_AlignedDefinition" and "TSF_AlignedInit" (#N > 16)
+   END_VAR
+
+BEGIN
+	IF #Start AND NOT #StartOld THEN
+	    #StepCaseCount := "TSF_AStepCaseCount"(Cases := "TSF_AlignedTestVectors".StepCases);
+	    #CaseCount := "TSF_ACaseCount"(Cases := "TSF_AlignedTestVectors".Cases);
+	    #Summary.Finished := FALSE;
+	    #Summary.Passed := 0;
+	    #Summary.Failed := 0;
+	    #Summary.Skipped := 0;
+	    FOR #C := 1 TO 24 DO
+	        IF #C <= #StepCaseCount THEN
+	            "TSF_TestClearCase"(CaseName := "TSF_AlignedTestVectors".StepCases[#C].CaseName, Res := #StepResults[#C]);
+	        ELSE
+	            "TSF_TestClearCase"(CaseName := '', Res := #StepResults[#C]);
+	        END_IF;
+	    END_FOR;
+	    FOR #C := 1 TO 9 DO
+	        IF #C <= #CaseCount THEN
+	            "TSF_TestClearCase"(CaseName := "TSF_AlignedTestVectors".Cases[#C].CaseName, Res := #Results[#C]);
+	        ELSE
+	            "TSF_TestClearCase"(CaseName := '', Res := #Results[#C]);
+	        END_IF;
+	    END_FOR;
+	    #TimingPass := 0;
+	    #Timing.Ran := FALSE;
+	    #Timing.Passed := FALSE;
+	    #Timing.Measured := FALSE;
+	    #Timing.FirstBadStep := -1;
+	    #Timing.Got := 0;
+	    #Timing.SampleCount := 0;
+	    #Timing.RejectedCount := 0;
+	    #Timing.MaxAppendUsEmpty := 0.0;
+	    #Timing.MaxAppendUsFull := 0.0;
+	    #Timing.AvgAppendUsEmpty := 0.0;
+	    #Timing.AvgAppendUsFull := 0.0;
+	    #Timing.PeakAppendUsEmpty := 0.0;
+	    #Timing.PeakAppendUsFull := 0.0;
+	    #StepCaseNo := 1;
+	    #CaseNo := 1;
+	    IF #StepCaseCount > 24 OR #CaseCount > 9 THEN
+	        // the vectors were regenerated with more cases: enlarge StepResults / Results
+	        #Summary.Failed := 1;
+	        #Phase := 8;
+	    ELSE
+	        #Phase := 1;
+	    END_IF;
+	END_IF;
+	#StartOld := #Start;
+
+	CASE #Phase OF
+	    1:  // step case: set up
+	        "TSF_AClearWriter"(Writer := #Writer);
+	        "TSF_TestFill"(Block := #Block4k);
+	        #VecStepCase := "TSF_AlignedTestVectors".StepCases[#StepCaseNo];
+	        // more columns than configured: skipped, unless the case expects TSF_AlignedInit to
+	        // refuse the column count (those run with the first MAX_COLUMNS columns)
+	        IF #VecStepCase.ColumnCount > #MAX_COLUMNS
+	            AND "TSF_AlignedTestVectors".Steps[#VecStepCase.StepFirst].Result <> 16#8109 THEN
+	            #StepResults[#StepCaseNo].Ran := TRUE;
+	            #StepResults[#StepCaseNo].Skipped := TRUE;
+	            #Summary.Skipped := #Summary.Skipped + 1;
+	            IF #StepCaseNo < #StepCaseCount THEN
+	                #StepCaseNo := #StepCaseNo + 1;
+	            ELSE
+	                #Phase := 3;
+	            END_IF;
+	            RETURN;
+	        END_IF;
+	        "TSF_AClearDefinition"(Def := #Def);
+	        #Def.DevicePath := #VecStepCase.DevicePath;
+	        #Def.ColumnCount := INT_TO_USINT(#VecStepCase.ColumnCount);
+	        FOR #C := 1 TO #VecStepCase.ColumnCount DO
+	            IF #C <= #MAX_COLUMNS THEN
+	                #Def.Measurement[#C] := "TSF_AlignedTestVectors".Columns[#VecStepCase.ColumnFirst + #C - 1].ColumnName;
+	                #Def.DataType[#C] := "TSF_AlignedTestVectors".Columns[#VecStepCase.ColumnFirst + #C - 1].DataType;
+	                #Def.Weight[#C] := "TSF_AlignedTestVectors".Columns[#VecStepCase.ColumnFirst + #C - 1].Weight;
+	            END_IF;
+	        END_FOR;
+	        #Def.TimeWeight := #VecStepCase.TimeWeight;
+	        #Def.TimeBlockSize := #VecStepCase.TimeBlockSize;
+	        #Def.MaxRows := #VecStepCase.MaxRows;
+	        #Def.MaxMessageSize := #VecStepCase.MaxMessageSize;
+	        #StepNo := 1;
+	        #CaseOk := TRUE;
+	        IF #VecStepCase.BlockSize <> 4096 THEN
+	            #StepResults[#StepCaseNo].BadField := 12;
+	            #StepResults[#StepCaseNo].Got := DINT_TO_DWORD(#VecStepCase.BlockSize);
+	            #StepResults[#StepCaseNo].FirstBadStep := 0;
+	            #CaseOk := FALSE;
+	            #StepNo := #VecStepCase.StepCount + 1;
+	        END_IF;
+	        #Phase := 2;
+
+	    2:  // step case: one step per cycle, then the result
+	        IF #StepNo <= #VecStepCase.StepCount THEN
+	            #VecStep := "TSF_AlignedTestVectors".Steps[#VecStepCase.StepFirst + #StepNo - 1];
+	            #Code := "TSF_ATestDoStep"(VecStep := #VecStep, Definition := #Def, Writer := #Writer,
+	                                       Block := #Block4k, Other := #Other);
+	            #CaseOk := "TSF_ATestCheckStep"(StepNo := #StepNo, VecStep := #VecStep, Result := #Code,
+	                                            Block := #Block4k, Writer := #Writer,
+	                                            Res := #StepResults[#StepCaseNo]) AND #CaseOk;
+	            #StepNo := #StepNo + 1;
+	        ELSE
+	            #StepResults[#StepCaseNo].MsgLength := #Writer.MsgLength;
+	            #StepResults[#StepCaseNo].SampleCount := #Writer.SampleCount;
+	            #StepResults[#StepCaseNo].RejectedCount := #Writer.RejectedCount;
+	            #StepResults[#StepCaseNo].Passed := #CaseOk;
+	            #StepResults[#StepCaseNo].Ran := TRUE;
+	            IF #CaseOk THEN
+	                #Summary.Passed := #Summary.Passed + 1;
+	            ELSE
+	                #Summary.Failed := #Summary.Failed + 1;
+	            END_IF;
+	            IF #StepCaseNo < #StepCaseCount THEN
+	                #StepCaseNo := #StepCaseNo + 1;
+	                #Phase := 1;
+	            ELSE
+	                #Phase := 3;
+	            END_IF;
+	        END_IF;
+
+	    3:  // recording case: definition, block, init
+	        #V := "TSF_AlignedTestVectors".Cases[#CaseNo];
+	        IF #V.ColumnCount > #MAX_COLUMNS THEN
+	            // more columns than configured: skipped before any array is filled
+	            #Results[#CaseNo].Ran := TRUE;
+	            #Results[#CaseNo].Skipped := TRUE;
+	            #Summary.Skipped := #Summary.Skipped + 1;
+	            IF #CaseNo < #CaseCount THEN
+	                #CaseNo := #CaseNo + 1;
+	            ELSE
+	                #Phase := 8;
+	            END_IF;
+	            RETURN;
+	        END_IF;
+	        "TSF_AClearWriter"(Writer := #Writer);
+	        "TSF_AClearDefinition"(Def := #Def);
+	        #Def.DevicePath := #V.DevicePath;
+	        #Def.ColumnCount := INT_TO_USINT(#V.ColumnCount);
+	        FOR #C := 1 TO #V.ColumnCount DO
+	            #Def.Measurement[#C] := "TSF_AlignedTestVectors".Columns[#V.ColumnFirst + #C - 1].ColumnName;
+	            #Def.DataType[#C] := "TSF_AlignedTestVectors".Columns[#V.ColumnFirst + #C - 1].DataType;
+	        END_FOR;
+	        "TSF_PatternStart"(Seed := #V.Seed, G := #Gen);
+	        IF #V.Seed = 0 THEN
+	            #Gen.Rng := 1;   // explicit cases draw no random numbers
+	        END_IF;
+	        #Tenth := UDINT_TO_DINT(#V.RowCount) / 10;
+	        IF #CaseNo = #TimingCase AND #TimingPass = 0 THEN
+	            #TimingPass := 1;
+	            FOR #I := 1 TO 100 DO
+	                #TimingEmptyUs[#I] := 1.0E9;
+	                #TimingFullUs[#I] := 1.0E9;
+	            END_FOR;
+	        END_IF;
+	        #CopyBad := FALSE;
+	        #CopyLength := 0;
+	        IF #V.BlockSize = 1024 THEN
+	            "TSF_TestFill"(Block := #Block1k);
+	            #Code := "TSF_AlignedInit"(Definition := #Def, Writer := #Writer, Block := #Block1k);
+	        ELSIF #V.BlockSize = 4096 THEN
+	            "TSF_TestFill"(Block := #Block4k);
+	            #Code := "TSF_AlignedInit"(Definition := #Def, Writer := #Writer, Block := #Block4k);
+	        ELSE
+	            #Results[#CaseNo].BadField := 12;
+	            #Results[#CaseNo].Got := DINT_TO_DWORD(#V.BlockSize);
+	            #Results[#CaseNo].FirstBadStep := 0;
+	            #Code := 16#FFFF;
+	        END_IF;
+	        IF #Code = 16#0000 THEN
+	            #Phase := 4;
+	        ELSE
+	            IF #Code <> 16#FFFF THEN
+	                #Ok := "TSF_TestExpect"(StepNo := 0, Field := 1, Expected := 0, Got := WORD_TO_DWORD(#Code), Res := #Results[#CaseNo]);
+	            END_IF;
+	            #Phase := 7;
+	        END_IF;
+
+	    4:  // rows, MaxRowsPerCycle per cycle
+	        FOR #Num := 1 TO #MaxRowsPerCycle DO
+	            #Finished := FALSE;
+	            IF #V.Count > 0 AND #Gen.K >= #V.Count THEN
+	                #Finished := TRUE;
+	            ELSIF #Gen.K >= 2000000 THEN
+	                #Ok := "TSF_TestExpect"(StepNo := 0, Field := 13, Expected := 0, Got := DINT_TO_DWORD(#Gen.K), Res := #Results[#CaseNo]);
+	                #Finished := TRUE;
+	            END_IF;
+	            IF #Finished THEN
+	                #Phase := 5;
+	                EXIT;
+	            END_IF;
+	            "TSF_ATestGen"(CaseNo := #CaseNo, G := #Gen, Row := #Row);
+	            #Seconds := RUNTIME(#Mem);
+	            IF #V.BlockSize = 1024 THEN
+	                #Code := "TSF_ATestPut"(Typed := #V.Typed, Writer := #Writer, Block := #Block1k, Row := #Row);
+	            ELSE
+	                #Code := "TSF_ATestPut"(Typed := #V.Typed, Writer := #Writer, Block := #Block4k, Row := #Row);
+	            END_IF;
+	            #Seconds := RUNTIME(#Mem);
+	            #Us := #Seconds * 1000000.0;
+	            IF #TimingPass > 0 AND #Code = 16#0000 THEN
+	                // the windows count accepted rows: Gen.K also counts rejected attempts
+	                #RowNo := UDINT_TO_DINT(#Writer.SampleCount) - 1;
+	                IF #RowNo < #Tenth THEN
+	                    #Index := #RowNo + 1;
+	                    IF #Us > #Timing.PeakAppendUsEmpty THEN
+	                        #Timing.PeakAppendUsEmpty := #Us;
+	                    END_IF;
+	                    IF #Index <= 100 THEN
+	                        IF #Us < REAL_TO_LREAL(#TimingEmptyUs[#Index]) THEN
+	                            #TimingEmptyUs[#Index] := LREAL_TO_REAL(#Us);
+	                        END_IF;
+	                    END_IF;
+	                ELSIF #RowNo >= UDINT_TO_DINT(#V.RowCount) - #Tenth THEN
+	                    #Index := #RowNo - (UDINT_TO_DINT(#V.RowCount) - #Tenth) + 1;
+	                    IF #Us > #Timing.PeakAppendUsFull THEN
+	                        #Timing.PeakAppendUsFull := #Us;
+	                    END_IF;
+	                    IF #Index <= 100 THEN
+	                        IF #Us < REAL_TO_LREAL(#TimingFullUs[#Index]) THEN
+	                            #TimingFullUs[#Index] := LREAL_TO_REAL(#Us);
+	                        END_IF;
+	                    END_IF;
+	                END_IF;
+	            END_IF;
+	            #Gen.K := #Gen.K + 1;
+	            IF #Code = 16#8202 AND #V.Count = 0 THEN
+	                #Phase := 5;
+	                EXIT;
+	            END_IF;
+	        END_FOR;
+	        // the timing case: TIMING_RUNS runs with the same rows; the last one is checked
+	        IF #Phase = 5 AND #TimingPass > 0 AND #TimingPass < #TIMING_RUNS AND #Results[#CaseNo].FirstBadStep < 0 THEN
+	            #TimingPass := #TimingPass + 1;
+	            #Phase := 3;
+	        END_IF;
+
+	    5:  // prepare, golden bytes, copy
+	        IF #V.BlockSize = 1024 THEN
+	            #Code := "TSF_AlignedPrepare"(Writer := #Writer, Block := #Block1k);
+	        ELSE
+	            #Code := "TSF_AlignedPrepare"(Writer := #Writer, Block := #Block4k);
+	        END_IF;
+	        #Ok := "TSF_TestExpect"(StepNo := 0, Field := 1, Expected := 0, Got := WORD_TO_DWORD(#Code), Res := #Results[#CaseNo]);
+	        IF #CaseNo = #TimingCase THEN
+	            #Timing.Ran := TRUE;
+	            #Timing.SampleCount := #Writer.SampleCount;
+	            #Timing.RejectedCount := #Writer.RejectedCount;
+	            "TSF_TestTimingStats"(Count := #Tenth, MaxUs => #Timing.MaxAppendUsEmpty,
+	                                  AvgUs => #Timing.AvgAppendUsEmpty, Times := #TimingEmptyUs);
+	            "TSF_TestTimingStats"(Count := #Tenth, MaxUs => #Timing.MaxAppendUsFull,
+	                                  AvgUs => #Timing.AvgAppendUsFull, Times := #TimingFullUs);
+	            // fewer than 10 accepted rows: no tenth to time, reported as not measured
+	            #Timing.Measured := #Tenth > 0;
+	            #Timing.Passed := #Timing.Measured AND #Timing.MaxAppendUsFull <= 2.0 * #Timing.MaxAppendUsEmpty;
+	            #TimingPass := 0;
+	        END_IF;
+	        IF #Code = 16#0000 AND #V.GoldenLength > 0 THEN
+	            FOR #I := 0 TO #Writer.MsgLength - 1 DO
+	                IF #I >= #V.GoldenLength THEN
+	                    #Results[#CaseNo].FirstBadByte := #I;
+	                    EXIT;
+	                END_IF;
+	                IF #V.BlockSize = 1024 THEN
+	                    #B := "TSF_AMsgByte"(I := #I, Block := #Block1k, Writer := #Writer);
+	                ELSE
+	                    #B := "TSF_AMsgByte"(I := #I, Block := #Block4k, Writer := #Writer);
+	                END_IF;
+	                IF #B <> "TSF_AlignedTestVectors".Golden[#V.GoldenFirst + DINT_TO_INT(#I)] THEN
+	                    #Results[#CaseNo].FirstBadByte := #I;
+	                    EXIT;
+	                END_IF;
+	            END_FOR;
+	        END_IF;
+	        IF #Code = 16#0000 THEN
+	            IF #V.BlockSize = 1024 THEN
+	                #Code := "TSF_AlignedCopyMessage"(Length => #CopyLength, Writer := #Writer, Block := #Block1k, Dest := #Msg);
+	            ELSE
+	                #Code := "TSF_AlignedCopyMessage"(Length => #CopyLength, Writer := #Writer, Block := #Block4k, Dest := #Msg);
+	            END_IF;
+	            #Ok := "TSF_TestExpect"(StepNo := 0, Field := 14, Expected := 0, Got := WORD_TO_DWORD(#Code), Res := #Results[#CaseNo]);
+	            #Ok := "TSF_TestExpect"(StepNo := 0, Field := 15, Expected := DINT_TO_DWORD(#Writer.MsgLength),
+	                                    Got := DINT_TO_DWORD(#CopyLength), Res := #Results[#CaseNo]);
+	            #Pos := 0;
+	            #Window := 0;
+	            #WindowCrc := 16#FFFFFFFF;
+	            #TotalCrc := 16#FFFFFFFF;
+	            #Phase := 6;
+	        ELSE
+	            #Phase := 7;
+	        END_IF;
+
+	    6:  // CRC per window and of the whole message over the segments; the copy byte for byte
+	        #Stop := #Pos + #MaxCrcBytesPerCycle;
+	        IF #Stop > #Writer.MsgLength THEN
+	            #Stop := #Writer.MsgLength;
+	        END_IF;
+	        WHILE #Pos < #Stop DO
+	            IF #V.BlockSize = 1024 THEN
+	                #B := "TSF_AMsgByte"(I := #Pos, Block := #Block1k, Writer := #Writer);
+	            ELSE
+	                #B := "TSF_AMsgByte"(I := #Pos, Block := #Block4k, Writer := #Writer);
+	            END_IF;
+	            IF NOT #CopyBad AND (#Pos >= #CopyLength OR #Msg[#Pos] <> #B) THEN
+	                #CopyBad := TRUE;
+	                #Ok := "TSF_TestExpect"(StepNo := 0, Field := 16, Expected := DINT_TO_DWORD(#Pos), Got := 16#FFFFFFFF,
+	                                        Res := #Results[#CaseNo]);
+	            END_IF;
+	            #WindowCrc := "TSF_ACrcByte"(Crc := #WindowCrc, B := #B);
+	            #TotalCrc := "TSF_ACrcByte"(Crc := #TotalCrc, B := #B);
+	            #Pos := #Pos + 1;
+	            IF #Pos MOD 256 = 0 OR #Pos = #Writer.MsgLength THEN
+	                IF #Window >= INT_TO_DINT(#V.WindowCount) THEN
+	                    IF #Results[#CaseNo].FirstBadWindow < 0 THEN
+	                        #Results[#CaseNo].FirstBadWindow := #Window;
+	                    END_IF;
+	                ELSIF (#WindowCrc XOR 16#FFFFFFFF) <> "TSF_AlignedTestVectors".Windows[#V.WindowFirst + DINT_TO_INT(#Window)] THEN
+	                    IF #Results[#CaseNo].FirstBadWindow < 0 THEN
+	                        #Results[#CaseNo].FirstBadWindow := #Window;
+	                    END_IF;
+	                END_IF;
+	                #Window := #Window + 1;
+	                #WindowCrc := 16#FFFFFFFF;
+	            END_IF;
+	        END_WHILE;
+	        IF #Pos >= #Writer.MsgLength THEN
+	            #TotalCrc := #TotalCrc XOR 16#FFFFFFFF;
+	            #Ok := "TSF_TestExpect"(StepNo := 0, Field := 10, Expected := DINT_TO_DWORD(#V.MsgLength),
+	                                    Got := DINT_TO_DWORD(#Writer.MsgLength), Res := #Results[#CaseNo]);
+	            #Ok := "TSF_TestExpect"(StepNo := 0, Field := 9, Expected := UDINT_TO_DWORD(#V.RowCount),
+	                                    Got := UDINT_TO_DWORD(#Writer.SampleCount), Res := #Results[#CaseNo]);
+	            #Ok := "TSF_TestExpect"(StepNo := 0, Field := 8, Expected := UDINT_TO_DWORD(#V.RejectedCount),
+	                                    Got := UDINT_TO_DWORD(#Writer.RejectedCount), Res := #Results[#CaseNo]);
+	            #Ok := "TSF_TestExpect"(StepNo := 0, Field := 18, Expected := USINT_TO_DWORD(#V.SegCount),
+	                                    Got := USINT_TO_DWORD(#Writer.SegCount), Res := #Results[#CaseNo]);
+	            #Ok := "TSF_TestExpect"(StepNo := 0, Field := 11, Expected := #V.Crc, Got := #TotalCrc, Res := #Results[#CaseNo]);
+	            #Phase := 7;
+	        END_IF;
+
+	    7:  // evaluate
+	        #Results[#CaseNo].MsgLength := #Writer.MsgLength;
+	        #Results[#CaseNo].SampleCount := #Writer.SampleCount;
+	        #Results[#CaseNo].RejectedCount := #Writer.RejectedCount;
+	        #Results[#CaseNo].Passed := #Results[#CaseNo].FirstBadStep < 0 AND #Results[#CaseNo].FirstBadWindow < 0
+	            AND #Results[#CaseNo].FirstBadByte < 0;
+	        #Results[#CaseNo].Ran := TRUE;
+	        IF #Results[#CaseNo].Passed THEN
+	            #Summary.Passed := #Summary.Passed + 1;
+	        ELSE
+	            #Summary.Failed := #Summary.Failed + 1;
+	        END_IF;
+	        IF #CaseNo < #CaseCount THEN
+	            #CaseNo := #CaseNo + 1;
+	            #Phase := 3;
+	        ELSE
+	            #Phase := 8;
+	        END_IF;
+
+	    8:
+	        #Summary.Finished := TRUE;
+	        #Phase := 0;
+	END_CASE;
+END_FUNCTION_BLOCK

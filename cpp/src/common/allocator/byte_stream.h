@@ -1102,48 +1102,42 @@ class SerializationUtil {
         // Follow readUnsignedVarInt in ReadWriteForEncodingUtils.java
         int ret = common::E_OK;
         ui32 = 0;
-        int i = 0;
-        uint8_t ui8 = 0;
-        if (RET_FAIL(read_ui8(ui8, in))) {
-            return ret;
-        }
-        while (ui8 != 0xF && (ui8 & 0x80) != 0) {
-            ui32 = ui32 | ((ui8 & 0x7F) << i);
-            i = i + 7;
+        for (int i = 0; i < 32; i += 7) {
+            uint8_t ui8 = 0;
             if (RET_FAIL(read_ui8(ui8, in))) {
                 return ret;
             }
+            if (i == 28 && ui8 > 0x0F) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            ui32 |= static_cast<uint32_t>(ui8 & 0x7F) << i;
+            if ((ui8 & 0x80) == 0) {
+                return common::E_OK;
+            }
         }
-        ui32 = ui32 | (ui8 << i);
-        return ret;
+        return common::E_TSFILE_CORRUPTED;
     }
     FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, char* in_buf,
                                              int in_buf_len, int* ret_offset) {
         ui32 = 0;
-        int i = 0;
-        uint8_t ui8 = 0;
         int offset = 0;
-        if (offset < in_buf_len) {
-            ui8 = *(uint8_t*)(in_buf + offset);
-            offset++;
-        } else {
-            return common::E_BUF_NOT_ENOUGH;
-        }
-        while (ui8 != 0xF && (ui8 & 0x80) != 0) {
-            ui32 = ui32 | ((ui8 & 0x7F) << i);
-            i = i + 7;
-            if (offset < in_buf_len) {
-                ui8 = *(uint8_t*)(in_buf + offset);
-                offset++;
-            } else {
+        for (int i = 0; i < 32; i += 7) {
+            if (offset >= in_buf_len) {
                 return common::E_BUF_NOT_ENOUGH;
             }
+            uint8_t ui8 = static_cast<uint8_t>(in_buf[offset++]);
+            if (i == 28 && ui8 > 0x0F) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            ui32 |= static_cast<uint32_t>(ui8 & 0x7F) << i;
+            if ((ui8 & 0x80) == 0) {
+                if (ret_offset != nullptr) {
+                    *ret_offset = offset;
+                }
+                return common::E_OK;
+            }
         }
-        ui32 = ui32 | (ui8 << i);
-        if (ret_offset != nullptr) {
-            *ret_offset = offset;
-        }
-        return common::E_OK;
+        return common::E_TSFILE_CORRUPTED;
     }
     FORCE_INLINE static int write_var_int(int32_t i32, ByteStream& out) {
         uint32_t ui32 = static_cast<uint32_t>(i32) << 1;

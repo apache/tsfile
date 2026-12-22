@@ -200,11 +200,8 @@ class QueryExpression {
     void destory();
 
    private:
-    Expression* combine_two_global_time_filter(Expression* left,
-                                               Expression* right,
-                                               ExpressionType type);
     Expression* handle_one_global_time_filter(
-        Expression* left, Expression* expression,
+        Expression* time_expression, Expression* series_expression,
         std::vector<Path>& selected_series, ExpressionType type);
     void add_time_filter_to_query_filter(Filter* time_filter,
                                          Expression* expression);

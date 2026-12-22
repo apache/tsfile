@@ -296,4 +296,36 @@ TEST_F(ZigzagDecoderTest, RejectsValueWiderThanInt64) {
     EXPECT_EQ(decoder.read_int64(value, stream), common::E_TSFILE_CORRUPTED);
 }
 
+TEST_F(ZigzagDecoderTest, ResetClearsBufferedStateAndCursor) {
+    IntZigzagEncoder encoder;
+    common::ByteStream stream1(1024, common::MOD_ZIGZAG_OBJ);
+    for (int32_t v : {10, -20, 30, -40}) {
+        ASSERT_EQ(encoder.encode(v), common::E_OK);
+    }
+    encoder.flush(stream1);
+
+    IntZigzagDecoder decoder;
+    int32_t actual = 0;
+    ASSERT_EQ(decoder.read_int32(actual, stream1), common::E_OK);
+    EXPECT_EQ(actual, 10);
+
+    common::ByteStream empty(64, common::MOD_ZIGZAG_OBJ);
+    EXPECT_TRUE(decoder.has_remaining(empty));
+    decoder.reset();
+    EXPECT_FALSE(decoder.has_remaining(empty));
+
+    IntZigzagEncoder encoder2;
+    common::ByteStream stream2(1024, common::MOD_ZIGZAG_OBJ);
+    for (int32_t v : {-7, 42}) {
+        ASSERT_EQ(encoder2.encode(v), common::E_OK);
+    }
+    encoder2.flush(stream2);
+
+    ASSERT_EQ(decoder.read_int32(actual, stream2), common::E_OK);
+    EXPECT_EQ(actual, -7);
+    ASSERT_EQ(decoder.read_int32(actual, stream2), common::E_OK);
+    EXPECT_EQ(actual, 42);
+    EXPECT_FALSE(decoder.has_remaining(stream2));
+}
+
 }  // namespace storage

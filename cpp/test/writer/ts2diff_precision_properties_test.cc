@@ -19,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -45,8 +46,12 @@ class TS2DiffPrecisionProperties
         ASSERT_EQ(libtsfile_init(), E_OK);
         g_config_value_.time_compress_type_ = UNCOMPRESSED;
         ASSERT_EQ(set_page_max_point_count(17), E_OK);
+        // Parallel CTest processes can observe the same clock tick.
+        std::string test_name =
+            testing::UnitTest::GetInstance()->current_test_info()->name();
+        std::replace(test_name.begin(), test_name.end(), '/', '_');
         path_ =
-            testing::TempDir() + "tsfile-precision-" +
+            testing::TempDir() + "tsfile-precision-" + test_name + "-" +
             std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()) +
             ".tsfile";

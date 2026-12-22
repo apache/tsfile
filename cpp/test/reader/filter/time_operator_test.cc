@@ -35,6 +35,8 @@
 #include "common/schema.h"
 #include "common/statistic.h"
 #include "reader/expression.h"
+#include "reader/filter/and_filter.h"
+#include "reader/filter/or_filter.h"
 #include "reader/tsfile_reader.h"
 #include "writer/tsfile_writer.h"
 
@@ -220,6 +222,42 @@ TEST(TimeOperatorTest, TimeInSemantics) {
               (std::vector<bool>{true, false, true, true, true, true}));
 }
 
+TEST(TimeOperatorTest, TimeInEnumeratesSortedDistinctPoints) {
+    TimeIn in({8, 2, 8}, /*not_in=*/false);
+    TimeEq two(2);
+    TimeEq nine(9);
+    AndFilter intersection(&in, &two);
+    OrFilter either(&in, &nine);
+
+    EXPECT_EQ(collect_time_ranges(in), (std::vector<Range>{{2, 2}, {8, 8}}));
+    EXPECT_EQ(collect_time_ranges(intersection), (std::vector<Range>{{2, 2}}));
+    EXPECT_EQ(collect_time_ranges(either),
+              (std::vector<Range>{{2, 2}, {8, 8}, {9, 9}}));
+}
+
+TEST(TimeOperatorTest, TimeNotInEnumeratesComplement) {
+    const int64_t min_time = std::numeric_limits<int64_t>::min();
+    const int64_t max_time = std::numeric_limits<int64_t>::max();
+
+    TimeIn in_empty({}, /*not_in=*/false);
+    TimeIn not_in_empty({}, /*not_in=*/true);
+    EXPECT_TRUE(collect_time_ranges(in_empty).empty());
+    EXPECT_EQ(collect_time_ranges(not_in_empty),
+              (std::vector<Range>{{min_time, max_time}}));
+
+    TimeIn not_four({4}, /*not_in=*/true);
+    TimeBetween window(3, 5, /*not_between=*/false);
+    AndFilter clipped(&not_four, &window);
+    EXPECT_EQ(collect_time_ranges(not_four),
+              (std::vector<Range>{{min_time, 3}, {5, max_time}}));
+    EXPECT_EQ(collect_time_ranges(clipped),
+              (std::vector<Range>{{3, 3}, {5, 5}}));
+
+    TimeIn excluded({max_time, 0, min_time, 1, 0}, /*not_in=*/true);
+    EXPECT_EQ(collect_time_ranges(excluded),
+              (std::vector<Range>{{min_time + 1, -1}, {2, max_time - 1}}));
+}
+
 TEST(TimeOperatorTest, TimeEqSemantics) {
     TimeEq eq(3);
     Statistic containing = make_stat(1, 5);
@@ -365,10 +403,164 @@ TEST(TimeOperatorTest, BatchHandlesVectorWidthAndTail) {
               (std::vector<bool>{false, true, true, false, false}));
 }
 
+TEST(TimeOperatorTest, AndOrPointAndPagePredicates) {
+    TimeBetween left(1, 4, false);
+    TimeBetween right(3, 6, false);
+    AndFilter both(&left, &right);
+    OrFilter either(&left, &right);
+
+    for (int64_t t = 0; t <= 7; ++t) {
+        SCOPED_TRACE(t);
+        EXPECT_EQ(both.satisfy(t, 0), 3 <= t && t <= 4);
+        EXPECT_EQ(either.satisfy(t, 0), 1 <= t && t <= 6);
+    }
+
+    struct Page {
+        int64_t start, end;
+        bool and_overlaps, or_overlaps, and_contains, or_contains;
+    };
+    const Page pages[] = {
+        {0, 0, false, false, false, false}, {0, 1, false, true, false, false},
+        {1, 2, false, true, false, true},   {3, 4, true, true, true, true},
+        {4, 6, true, true, false, true},    {5, 6, false, true, false, true},
+    };
+    for (const auto& page : pages) {
+        SCOPED_TRACE(::testing::Message() << page.start << ".." << page.end);
+        EXPECT_EQ(satisfy_stat(both, page.start, page.end), page.and_overlaps);
+        EXPECT_EQ(satisfy_stat(either, page.start, page.end), page.or_overlaps);
+        EXPECT_EQ(both.satisfy_start_end_time(page.start, page.end),
+                  page.and_overlaps);
+        EXPECT_EQ(either.satisfy_start_end_time(page.start, page.end),
+                  page.or_overlaps);
+        EXPECT_EQ(both.contain_start_end_time(page.start, page.end),
+                  page.and_contains);
+        EXPECT_EQ(either.contain_start_end_time(page.start, page.end),
+                  page.or_contains);
+    }
+}
+
+TEST(TimeOperatorTest, AndOrBatchMatchesPointPredicates) {
+    TimeBetween left(1, 4, false);
+    TimeBetween right(3, 6, false);
+    AndFilter both(&left, &right);
+    OrFilter either(&left, &right);
+    for (int count : {0, 7, 256, 257}) {
+        SCOPED_TRACE(count);
+        std::vector<int64_t> times;
+        std::vector<bool> intersection, union_mask;
+        for (int i = 0; i < count; ++i) {
+            int64_t t = i % 8;
+            times.push_back(t);
+            intersection.push_back(both.satisfy(t, 0));
+            union_mask.push_back(either.satisfy(t, 0));
+        }
+        EXPECT_EQ(run_batch(both, times), intersection);
+        EXPECT_EQ(run_batch(either, times), union_mask);
+    }
+}
+
+TEST(TimeOperatorTest, AndOrEnumerateClosedTimeRanges) {
+    TimeBetween outer(0, 10, false);
+    TimeBetween gap(3, 7, /*not_between=*/true);
+    AndFilter split(&outer, &gap);
+    EXPECT_EQ(collect_time_ranges(split),
+              (std::vector<Range>{{0, 2}, {8, 10}}));
+
+    TimeBetween bridge(2, 8, false);
+    OrFilter merged(&bridge, &split);
+    AndFilter endpoints(&split, &bridge);
+    EXPECT_EQ(collect_time_ranges(merged), (std::vector<Range>{{0, 10}}));
+    EXPECT_EQ(collect_time_ranges(endpoints),
+              (std::vector<Range>{{2, 2}, {8, 8}}));
+
+    TimeEq last_point(10);
+    AndFilter last_match(&split, &last_point);
+    EXPECT_EQ(collect_time_ranges(last_match), (std::vector<Range>{{10, 10}}));
+
+    TimeEq later(15);
+    AndFilter disjoint(&later, &outer);
+    OrFilter separated(&later, &outer);
+    EXPECT_TRUE(collect_time_ranges(disjoint).empty());
+    EXPECT_EQ(collect_time_ranges(separated),
+              (std::vector<Range>{{0, 10}, {15, 15}}));
+}
+
+TEST(TimeOperatorTest, AndOrEnumerateEmptyOperands) {
+    TimeGt empty(std::numeric_limits<int64_t>::max());
+    TimeEq point(4);
+    AndFilter intersection(&point, &empty);
+    OrFilter empty_left(&empty, &point);
+    OrFilter empty_right(&point, &empty);
+    OrFilter both_empty(&empty, &empty);
+    EXPECT_TRUE(collect_time_ranges(intersection).empty());
+    EXPECT_EQ(collect_time_ranges(empty_left), (std::vector<Range>{{4, 4}}));
+    EXPECT_EQ(collect_time_ranges(empty_right), (std::vector<Range>{{4, 4}}));
+    EXPECT_TRUE(collect_time_ranges(both_empty).empty());
+}
+
 std::string unique_time_operator_file() {
     static std::atomic<uint64_t> counter{0};
     return "time_operator_query_" + std::to_string(TIME_OP_GETPID()) + "_" +
            std::to_string(counter.fetch_add(1)) + ".tsfile";
+}
+
+TEST(TimeOperatorTest, CombinedGlobalTimeFiltersReadStringAndInt64Series) {
+    ASSERT_EQ(libtsfile_init(), E_OK);
+    const std::string file = unique_time_operator_file();
+    const std::string device = "root.combined_time";
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file), E_OK);
+        MeasurementSchema text("s", STRING, PLAIN, UNCOMPRESSED);
+        MeasurementSchema number("n", INT64, PLAIN, UNCOMPRESSED);
+        ASSERT_EQ(writer.register_timeseries(device, text), E_OK);
+        ASSERT_EQ(writer.register_timeseries(device, number), E_OK);
+        for (int64_t t = 0; t <= 7; ++t) {
+            const std::string value = std::to_string(t);
+            TsRecord row(t, device);
+            row.add_point("s", common::String(value));
+            row.add_point("n", t);
+            ASSERT_EQ(writer.write_record(row), E_OK);
+        }
+        ASSERT_EQ(writer.flush(), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file), E_OK);
+    const std::vector<Path> paths{Path(device + ".s"), Path(device + ".n")};
+    for (const auto op : {AND_EXPR, OR_EXPR}) {
+        SCOPED_TRACE(op);
+        auto* predicate = new Expression(
+            op, new Expression(GLOBALTIME_EXPR, new TimeBetween(1, 4, false)),
+            new Expression(GLOBALTIME_EXPR, new TimeBetween(3, 6, false)));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(
+            reader.query(QueryExpression::create(paths, predicate), result),
+            E_OK);
+        ASSERT_NE(result, nullptr);
+        const std::vector<int64_t> expected =
+            op == AND_EXPR ? std::vector<int64_t>{3, 4}
+                           : std::vector<int64_t>{1, 2, 3, 4, 5, 6};
+        bool has_next = false;
+        for (const auto t : expected) {
+            ASSERT_EQ(result->next(has_next), E_OK);
+            ASSERT_TRUE(has_next);
+            RowRecord* row = result->get_row_record();
+            ASSERT_EQ(row->get_timestamp(), t);
+            ASSERT_EQ(row->get_field(1)->type_, STRING);
+            EXPECT_EQ(row->get_field(1)->get_string_value()->to_std_string(),
+                      std::to_string(t));
+            ASSERT_EQ(row->get_field(2)->type_, INT64);
+            EXPECT_EQ(row->get_field(2)->value_.lval_, t);
+        }
+        ASSERT_EQ(result->next(has_next), E_OK);
+        EXPECT_FALSE(has_next);
+        reader.destroy_query_data_set(result);
+    }
+    ASSERT_EQ(reader.close(), E_OK);
+    std::remove(file.c_str());
+    libtsfile_destroy();
 }
 
 // Regression: TimeNotEq::satisfy_start_end_time() used to return false when
