@@ -274,24 +274,31 @@ class FailingChunkFile : public LocalRandomAccessReadFile {
     }
 };
 
-TEST_F(SeriesRowTest, ReadErrorsAreNotEndOfStreamOrNullValues) {
-    reader_.close();
-    const auto path = series_path(device_, "n");
+void get_chunk_offsets(const std::string& file, const Path& path,
+                       int64_t& first, int64_t& second) {
     TsFileIOReader io;
-    ASSERT_EQ(io.init(file_), E_OK);
+    ASSERT_EQ(io.init(file), E_OK);
     TsFileMeta* metadata = nullptr;
     ASSERT_EQ(io.get_tsfile_meta(metadata), E_OK);
     PageArena arena;
     arena.init(512, MOD_TSFILE_READER);
     std::vector<ITimeseriesIndex*> indexes(1);
-    ASSERT_EQ(io.get_timeseries_indexes(path.device_id_, {"n"}, indexes, arena),
+    ASSERT_EQ(io.get_timeseries_indexes(path.device_id_, {path.measurement_},
+                                        indexes, arena),
               E_OK);
     ASSERT_NE(indexes.front(), nullptr);
     auto* chunks = indexes.front()->get_chunk_meta_list();
     ASSERT_NE(chunks, nullptr);
     ASSERT_EQ(chunks->size(), 2U);
-    const auto first = chunks->begin().get()->offset_of_chunk_header_;
-    const auto second = chunks->back()->offset_of_chunk_header_;
+    first = chunks->begin().get()->offset_of_chunk_header_;
+    second = chunks->back()->offset_of_chunk_header_;
+}
+
+TEST_F(SeriesRowTest, ReadErrorsAreNotEndOfStreamOrNullValues) {
+    reader_.close();
+    const auto path = series_path(device_, "n");
+    int64_t first, second;
+    ASSERT_NO_FATAL_FAILURE(get_chunk_offsets(file_, path, first, second));
 
     for (int phase = 0; phase < 3; ++phase) {
         SCOPED_TRACE(phase);
@@ -299,11 +306,13 @@ TEST_F(SeriesRowTest, ReadErrorsAreNotEndOfStreamOrNullValues) {
         std::unique_ptr<RandomAccessReadFile> file(source);
         ASSERT_EQ(source->open(file_), E_OK);
         ASSERT_EQ(reader_.open(std::move(file)), E_OK);
+        auto* expression = series_expr(device_, "n", nullptr);
         if (phase == 0) {
-            // Initial timestamp read fails during query setup.
+            // Fail the initial read after the first child has been opened.
+            expression = new Expression(
+                OR_EXPR, series_expr(device_, "txt", nullptr), expression);
             source->fail_at = first;
         }
-        auto* expression = series_expr(device_, "n", nullptr);
         ResultSet* result = nullptr;
         int rc =
             reader_.query(QueryExpression::create({path}, expression), result);
@@ -327,6 +336,41 @@ TEST_F(SeriesRowTest, ReadErrorsAreNotEndOfStreamOrNullValues) {
             reader_.destroy_query_data_set(result);
         }
         EXPECT_TRUE(source->failed);
+        ASSERT_EQ(reader_.close(), E_OK);
+    }
+}
+
+TEST_F(SeriesRowTest, OrPropagatesReadErrorsFromEitherChild) {
+    reader_.close();
+    int64_t first, second;
+    ASSERT_NO_FATAL_FAILURE(
+        get_chunk_offsets(file_, series_path(device_, "n"), first, second));
+
+    for (bool fail_left : {true, false}) {
+        SCOPED_TRACE(fail_left);
+        auto* source = new FailingChunkFile();
+        std::unique_ptr<RandomAccessReadFile> file(source);
+        ASSERT_EQ(source->open(file_), E_OK);
+        ASSERT_EQ(reader_.open(std::move(file)), E_OK);
+
+        // AND must advance n past {-2, -1} to meet str at 0. The other
+        // OR branch already has a row at -2 and must not mask the error.
+        auto* intersection =
+            new Expression(AND_EXPR, series_expr(device_, "n", nullptr),
+                           series_expr(device_, "str", TimeFilter::gt_eq(0)));
+        auto* other = series_expr(device_, "txt", TimeFilter::eq(-2));
+        auto* expr = fail_left ? new Expression(OR_EXPR, intersection, other)
+                               : new Expression(OR_EXPR, other, intersection);
+        auto* result = query(expr, {"txt"});
+        ASSERT_NE(result, nullptr);
+        source->fail_at = second;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool more = true;
+            EXPECT_EQ(result->next(more), E_FILE_READ_ERR);
+            EXPECT_FALSE(more);
+        }
+        EXPECT_TRUE(source->failed);
+        reader_.destroy_query_data_set(result);
         ASSERT_EQ(reader_.close(), E_OK);
     }
 }
