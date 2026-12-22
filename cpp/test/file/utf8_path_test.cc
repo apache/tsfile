@@ -287,10 +287,11 @@ TEST_F(Utf8PathTest, RestorableWriterSelfChecksUtf8Path) {
     writer.close();
 }
 
-// Creating a regular file through a path that ends in a separator must fail
-// the way POSIX open() does (EISDIR), instead of silently dropping the
-// separator and creating a plain file. On Windows ::_wopen() ignores a trailing
-// '/' or '\\', so "name/" used to create a regular file called "name".
+// Creating a regular file through a path that ends in a separator must fail,
+// instead of silently dropping the separator and creating a plain file. On
+// Windows ::_wopen() ignores a trailing '/' or '\\', so "name/" used to create
+// a regular file called "name". The errno of this failure differs between POSIX
+// systems (Linux: EISDIR, macOS: ENOENT), so only Windows pins it down.
 TEST_F(Utf8PathTest, OpenUtf8RejectsCreateWithTrailingSeparator) {
     const std::string probe = "open_utf8_trailing_slash_probe";
     ::remove(probe.c_str());
@@ -312,7 +313,11 @@ TEST_F(Utf8PathTest, OpenUtf8RejectsCreateWithTrailingSeparator) {
     ::remove(probe.c_str());
 
     EXPECT_EQ(fd, -1);
+#ifdef _WIN32
     EXPECT_EQ(open_errno, EISDIR);
+#else
+    EXPECT_NE(open_errno, 0);
+#endif
     EXPECT_FALSE(created) << "a trailing separator must not create a file";
 }
 
