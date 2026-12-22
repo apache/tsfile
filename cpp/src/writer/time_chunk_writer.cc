@@ -85,12 +85,8 @@ void TimeChunkWriter::destroy() {
 
 int TimeChunkWriter::seal_cur_page(bool end_chunk) {
     int ret = E_OK;
-    // A previous chunk may have freed the deferred first-page statistic.
-    // Allocate before merging so a failed seal can be retried without double
-    // counting.
-    if (num_of_pages_ == 0 && !end_chunk && first_page_statistic_ == nullptr &&
-        RET_FAIL(StatisticFactory::alloc_statistic(common::VECTOR,
-                                                   first_page_statistic_))) {
+    // Allocate before merging so retrying a manual seal cannot count twice.
+    if (!end_chunk && RET_FAIL(prepare_first_page_statistic())) {
         return ret;
     }
     if (RET_FAIL(

@@ -2940,6 +2940,116 @@ class ScopedPageMaxPointCount {
 };
 }  // namespace
 
+#ifdef ENABLE_TEST
+// At one row per page, the first write seals a page and end_encode_chunk()
+// releases its statistic. The same write after reset must be retryable.
+template <typename Writer, typename Append>
+static void CheckAutoSealRetry(Writer& writer, Append append, int32_t rows,
+                               uint32_t non_null) {
+    ASSERT_EQ(append(), E_OK);
+    ASSERT_EQ(writer.end_encode_chunk(), E_OK);
+    writer.reset();
+
+    common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
+    ASSERT_EQ(append(), E_OOM);
+    EXPECT_FALSE(writer.hasData());
+    EXPECT_EQ(writer.get_point_numer(), 0u);
+    ASSERT_EQ(append(), E_OK);
+    ASSERT_EQ(writer.end_encode_chunk(), E_OK);
+    EXPECT_EQ(writer.num_of_pages(), rows);
+    EXPECT_EQ(writer.get_chunk_statistic()->count_, non_null);
+    writer.reset();
+}
+
+TEST_F(TsFileWriterTest, StandaloneAutoSealCanRetryAfterStatisticFailure) {
+    ScopedPageMaxPointCount cap(1);
+    ScopedAllowNonDecreasingTimestamps strict(false);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
+    CheckAutoSealRetry(
+        time, [&] { return time.write(1); }, 1, 1);
+    CheckAutoSealRetry(
+        value, [&] { return value.write(1, int64_t{10}, false); }, 1, 1);
+}
+
+TEST_F(TsFileWriterTest, StandaloneBatchCanRetryAfterStatisticFailure) {
+    ScopedPageMaxPointCount cap(1);
+    const int64_t times[] = {1, 2};
+    const int64_t values[] = {10, 20};
+    const uint32_t offsets[] = {0, 1, 2};
+    common::BitMap nulls;
+    ASSERT_EQ(nulls.init(2), E_OK);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ValueChunkWriter strings;
+    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(strings.init("s2", STRING, PLAIN, UNCOMPRESSED), E_OK);
+    CheckAutoSealRetry(
+        time, [&] { return time.write_batch(times, 2); }, 2, 2);
+    CheckAutoSealRetry(
+        value, [&] { return value.write_batch(times, values, nulls, 0, 2); }, 2,
+        2);
+    CheckAutoSealRetry(
+        value, [&] { return value.write_null_batch(2); }, 2, 0);
+    CheckAutoSealRetry(
+        strings,
+        [&] {
+            return strings.write_string_batch(times, "ab", offsets, nulls, 0,
+                                              2);
+        },
+        2, 2);
+}
+
+TEST_F(TsFileWriterTest, AlignedAutoSealCanRetryAfterStatisticFailure) {
+    ScopedPageMaxPointCount cap(1);
+    ScopedAllowNonDecreasingTimestamps strict(false);
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    auto append = [&](int64_t t) {
+        TsRecord row(t, "device");
+        row.points_.emplace_back("s1", t * 10);
+        return tsfile_writer_->write_record_aligned(row);
+    };
+    ASSERT_EQ(append(1), E_OK);
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+
+    // The first row after flush fills the page. Fail the time statistic.
+    ASSERT_EQ(tsfile_writer_->get_schema_group_map()->size(), 1u);
+    auto* group = tsfile_writer_->get_schema_group_map()->begin()->second;
+    auto* time = group->time_chunk_writer_;
+    auto* value = group->measurement_schema_map_.at("s1")->value_chunk_writer_;
+    ASSERT_NE(time, nullptr);
+    ASSERT_NE(value, nullptr);
+    common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
+    ASSERT_EQ(append(2), E_OOM);
+    EXPECT_FALSE(time->hasData());
+    EXPECT_FALSE(value->hasData());
+
+    // Both columns use MOD_STATISTIC_OBJ. Prepare time first so the next
+    // allocation failure hits the value column on retry.
+    ASSERT_EQ(time->prepare_first_page_statistic(), E_OK);
+    common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
+    ASSERT_EQ(append(2), E_OOM);
+    EXPECT_FALSE(time->hasData());
+    EXPECT_FALSE(value->hasData());
+
+    ASSERT_EQ(append(2), E_OK);
+    ASSERT_EQ(append(3), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    const auto rows = ReadRows(file_name_, {Path("device.s1")});
+    ASSERT_EQ(rows.size(), 3u);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        EXPECT_EQ(rows[i].first, static_cast<int64_t>(i + 1));
+        EXPECT_EQ(rows[i].second.at(0), std::to_string((i + 1) * 10));
+    }
+}
+#endif
+
 // With the flag on, equal timestamps must be accepted on the aligned batch
 // path (TimePageWriter::write_batch) and read back as separate rows.
 TEST_F(TsFileWriterTest, AllowNonDecreasingAlignedTabletWriteAndRead) {

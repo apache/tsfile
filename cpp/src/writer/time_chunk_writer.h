@@ -54,6 +54,10 @@ class TimeChunkWriter {
 
     FORCE_INLINE int write(int64_t timestamp) {
         int ret = common::E_OK;
+        if (enable_page_seal_if_full_ &&
+            RET_FAIL(prepare_first_page_statistic())) {
+            return ret;
+        }
         if (RET_FAIL(time_page_writer_.write(timestamp))) {
             return ret;
         }
@@ -65,6 +69,10 @@ class TimeChunkWriter {
 
     int write_batch(const int64_t* timestamps, uint32_t count) {
         int ret = common::E_OK;
+        // Batches can seal at a page boundary even with auto-seal disabled.
+        if (count != 0 && RET_FAIL(prepare_first_page_statistic())) {
+            return ret;
+        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -115,6 +123,16 @@ class TimeChunkWriter {
     /** True if the current (unsealed) page has at least one point. */
     bool has_current_page_data() const {
         return time_page_writer_.get_point_numer() > 0;
+    }
+
+    // After a flush, prepare the deferred statistic before accepting a row.
+    // Once the first page has been written out, this chunk needs no copy.
+    int prepare_first_page_statistic() {
+        if (num_of_pages_ != 0 || first_page_statistic_ != nullptr) {
+            return common::E_OK;
+        }
+        return StatisticFactory::alloc_statistic(common::VECTOR,
+                                                 first_page_statistic_);
     }
 
     /** Force seal the current page. */

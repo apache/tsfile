@@ -33,6 +33,10 @@ struct MeasurementSchema;
 #define VCW_DO_WRITE_FOR_TYPE(ISNULL)                                       \
     {                                                                       \
         int ret = common::E_OK;                                             \
+        if (enable_page_seal_if_full_ &&                                    \
+            RET_FAIL(prepare_first_page_statistic())) {                     \
+            return ret;                                                     \
+        }                                                                   \
         if (RET_FAIL(value_page_writer_.write(timestamp, value, ISNULL))) { \
             return ret;                                                     \
         }                                                                   \
@@ -117,6 +121,10 @@ class ValueChunkWriter {
                     const common::BitMap& col_notnull_bitmap,
                     uint32_t start_idx, uint32_t count) {
         int ret = common::E_OK;
+        // Batches can seal at a page boundary even with auto-seal disabled.
+        if (count != 0 && RET_FAIL(prepare_first_page_statistic())) {
+            return ret;
+        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -151,6 +159,9 @@ class ValueChunkWriter {
                            const common::BitMap& col_notnull_bitmap,
                            uint32_t start_idx, uint32_t count) {
         int ret = common::E_OK;
+        if (count != 0 && RET_FAIL(prepare_first_page_statistic())) {
+            return ret;
+        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -188,6 +199,9 @@ class ValueChunkWriter {
      */
     int write_null_batch(uint32_t count) {
         int ret = common::E_OK;
+        if (count != 0 && RET_FAIL(prepare_first_page_statistic())) {
+            return ret;
+        }
         uint32_t offset = 0;
         const uint32_t page_cap =
             common::g_config_value_.page_writer_max_point_num_;
@@ -229,6 +243,15 @@ class ValueChunkWriter {
 
     FORCE_INLINE uint32_t get_point_numer() const {
         return value_page_writer_.get_point_numer();
+    }
+
+    // Prepare the value column before the aligned writer advances time.
+    int prepare_first_page_statistic() {
+        if (num_of_pages_ != 0 || first_page_statistic_ != nullptr) {
+            return common::E_OK;
+        }
+        return StatisticFactory::alloc_statistic(data_type_,
+                                                 first_page_statistic_);
     }
 
     /** Force seal the current page. */

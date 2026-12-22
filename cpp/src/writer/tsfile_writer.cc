@@ -610,7 +610,8 @@ int TsFileWriter::do_check_schema(
 int TsFileWriter::ensure_aligned_value_chunk_writer(
     MeasurementSchema* measurement_schema) {
     if (measurement_schema->value_chunk_writer_ != nullptr) {
-        return E_OK;
+        return measurement_schema->value_chunk_writer_
+            ->prepare_first_page_statistic();
     }
     ValueChunkWriter* value_chunk_writer = new (std::nothrow) ValueChunkWriter;
     if (IS_NULL(value_chunk_writer)) {
@@ -626,7 +627,9 @@ int TsFileWriter::ensure_aligned_value_chunk_writer(
 }
 
 static int ensure_time_chunk_writer(MeasurementSchemaGroup* group) {
-    if (group->time_chunk_writer_ != nullptr) return E_OK;
+    if (group->time_chunk_writer_ != nullptr) {
+        return group->time_chunk_writer_->prepare_first_page_statistic();
+    }
     std::unique_ptr<TimeChunkWriter> writer(new (std::nothrow) TimeChunkWriter);
     if (!writer) return E_OOM;
     int ret = writer->init("", g_config_value_.time_encoding_type_,
