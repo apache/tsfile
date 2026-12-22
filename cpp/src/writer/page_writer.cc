@@ -82,19 +82,13 @@ int PageWriter::init(TSDataType data_type, TSEncoding encoding,
 
 int PageWriter::init(const MeasurementSchema& schema) {
     data_type_ = schema.data_type_;
-    int ret = StatisticFactory::alloc_statistic(data_type_, statistic_);
-    if (ret == E_OK) {
-        ret = EncoderFactory::alloc_time_encoder(time_encoder_);
-    }
-    if (ret == E_OK) {
-        ret = EncoderFactory::alloc_value_encoder(
-            schema.encoding_, data_type_, schema.props_, value_encoder_);
-    }
-    if (ret == E_OK) {
-        ret = CompressorFactory::alloc_compressor(schema.compression_type_,
-                                                  compressor_);
-    }
-    if (ret != E_OK) {
+    int ret = E_OK;
+    if (RET_FAIL(StatisticFactory::alloc_statistic(data_type_, statistic_)) ||
+        RET_FAIL(EncoderFactory::alloc_time_encoder(time_encoder_)) ||
+        RET_FAIL(EncoderFactory::alloc_value_encoder(
+            schema.encoding_, data_type_, schema.props_, value_encoder_)) ||
+        RET_FAIL(CompressorFactory::alloc_compressor(schema.compression_type_,
+                                                     compressor_))) {
         destroy();
         return ret;
     }

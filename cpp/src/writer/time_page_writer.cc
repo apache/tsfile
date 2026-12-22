@@ -67,14 +67,11 @@ int TimePageData::init(ByteStream& time_bs, Compressor* compressor) {
 }
 
 int TimePageWriter::init(TSEncoding encoding, CompressionType compression) {
-    int ret = StatisticFactory::alloc_statistic(data_type_, statistic_);
-    if (ret == E_OK) {
-        ret = EncoderFactory::alloc_time_encoder(encoding, time_encoder_);
-    }
-    if (ret == E_OK) {
-        ret = CompressorFactory::alloc_compressor(compression, compressor_);
-    }
-    if (ret != E_OK) {
+    int ret = E_OK;
+    if (RET_FAIL(StatisticFactory::alloc_statistic(data_type_, statistic_)) ||
+        RET_FAIL(EncoderFactory::alloc_time_encoder(encoding, time_encoder_)) ||
+        RET_FAIL(
+            CompressorFactory::alloc_compressor(compression, compressor_))) {
         destroy();
         return ret;
     }
