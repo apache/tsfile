@@ -48,6 +48,12 @@ runtime and output failures.
   to `null` and writes INT64 and TIMESTAMP values as decimal strings.
 - `head` and `cat` stage stdout on disk. Bound the read with `-n` or filters
   and keep diagnostics on stderr.
+- Use `analyze` to see where a file's bytes went or how well it compresses:
+  `analyze` for the layout summary, `analyze --by column|type|encoding|compression`
+  for grouped payload sizes. It reads only headers, accepts `-f` and `--by`
+  but no scope flags, and is NULL (CSV `\N`, NDJSON `null`, table `n/a`) where a
+  ratio or count is undefined, never zero. It is a size report, not a value
+  query; use `stats` or `cat` for values.
 - The CLI's `count` is a read-only per-column report. For the Java tool that
   verifies or backfills persisted table point counts, see the sibling
   `../tsfile/SKILL.md` if installed.
