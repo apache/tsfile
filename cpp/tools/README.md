@@ -297,9 +297,10 @@ column and line number, without committing output; NULL and infinities remain va
 For FLOAT and DOUBLE, `RLE` and `TS_2DIFF` use two-decimal scaling and may
 lose precision. For example, a DOUBLE value of `1.23456` reads back as `1.23`
 with either encoding.
-`schema` and verbose write summaries report ALP by name. ALP is C++/Python-only;
-Java cannot query ALP series. Native build options control compression
-availability; LZMA2 is opt-in.
+`schema` and verbose write summaries report ALP by name. Java readers with
+ALP v1 support can query these FLOAT and DOUBLE series. Java writers do not
+encode ALP. Native build options control compression availability. LZMA2 is
+opt-in.
 
 | Option | Meaning |
 |---|---|

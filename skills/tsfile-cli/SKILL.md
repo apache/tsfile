@@ -68,7 +68,7 @@ runtime and output failures.
   declarations. Create a new output file and use strictly increasing
   timestamps per device. Use command help for the CSV NULL and escaping rules.
 - Avoid `RLE` and `TS_2DIFF` for FLOAT or DOUBLE when precision matters.
-  The CLI scales these values to two decimal places. Avoid `ALP` when Java
-  must read the series.
+  The CLI scales these values to two decimal places. Before writing `ALP`,
+  check that any Java readers support ALP v1 decoding.
 - Use the SDK to write Tree-model files or to write programmatically. Use the
   Java tools for directory imports, schema inference, Parquet, or Arrow input.
