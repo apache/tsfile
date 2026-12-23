@@ -287,19 +287,12 @@ TEST_F(Utf8PathTest, RestorableWriterSelfChecksUtf8Path) {
     writer.close();
 }
 
-// Creating a regular file through a path that ends in a separator must fail,
-// instead of silently dropping the separator and creating a plain file. On
-// Windows ::_wopen() ignores a trailing '/' or '\\', so "name/" used to create
-// a regular file called "name". The errno of this failure differs between POSIX
-// systems (Linux: EISDIR, macOS: ENOENT), so only Windows pins it down.
-TEST_F(Utf8PathTest, OpenUtf8RejectsCreateWithTrailingSeparator) {
-    const std::string probe = "open_utf8_trailing_slash_probe";
-    ::remove(probe.c_str());
-
-    const int flags = O_WRONLY | O_CREAT | O_TRUNC;
+// Opens `path` through open_utf8(), closes the descriptor if the open
+// unexpectedly succeeds, and returns it together with the errno of the call.
+int TryOpenUtf8(const std::string& path, int flags, int* open_errno) {
     errno = 0;
-    const int fd = storage::file_internal::open_utf8(probe + "/", flags, 0666);
-    const int open_errno = errno;
+    const int fd = storage::file_internal::open_utf8(path, flags, 0666);
+    *open_errno = errno;
     if (fd >= 0) {
 #ifdef _WIN32
         ::_close(fd);
@@ -307,6 +300,20 @@ TEST_F(Utf8PathTest, OpenUtf8RejectsCreateWithTrailingSeparator) {
         ::close(fd);
 #endif
     }
+    return fd;
+}
+
+// Creating a regular file through a path that ends in a separator must fail,
+// instead of silently dropping the separator and creating a plain file. On
+// Windows ::_wopen() ignores a trailing '/' or '\\', so "name/" used to create
+// a regular file called "name". The errno of this failure differs between POSIX
+// systems (Linux: EISDIR, macOS: ENOENT), so only Windows pins it down.
+void ExpectCreateRejected(const std::string& probe, const char* separator) {
+    ::remove(probe.c_str());
+
+    int open_errno = 0;
+    const int fd = TryOpenUtf8(probe + separator, O_WRONLY | O_CREAT | O_TRUNC,
+                               &open_errno);
 
     struct stat st;
     const bool created = ::stat(probe.c_str(), &st) == 0;
@@ -319,6 +326,57 @@ TEST_F(Utf8PathTest, OpenUtf8RejectsCreateWithTrailingSeparator) {
     EXPECT_NE(open_errno, 0);
 #endif
     EXPECT_FALSE(created) << "a trailing separator must not create a file";
+}
+
+TEST_F(Utf8PathTest, OpenUtf8RejectsCreateWithTrailingSeparator) {
+    ExpectCreateRejected("open_utf8_trailing_slash_probe", "/");
+}
+
+#ifdef _WIN32
+// '\\' is only a separator on Windows; on POSIX it is a legal file name byte.
+TEST_F(Utf8PathTest, OpenUtf8RejectsCreateWithTrailingBackslash) {
+    ExpectCreateRejected("open_utf8_trailing_backslash_probe", "\\");
+}
+#endif
+
+// Truncating an existing file through a path that ends in a separator, without
+// O_CREAT, must fail and leave the contents alone.
+TEST_F(Utf8PathTest, OpenUtf8TrailingSeparatorDoesNotTruncate) {
+    const std::string probe = "open_utf8_trailing_slash_truncate_probe";
+    const std::string contents = "keep me";
+#ifdef _WIN32
+    const char* separators[] = {"/", "\\"};
+#else
+    const char* separators[] = {"/"};
+#endif
+
+    for (const char* separator : separators) {
+        SCOPED_TRACE(::testing::Message() << "separator=" << separator);
+        FILE* file = ::fopen(probe.c_str(), "wb");
+        ASSERT_NE(file, nullptr);
+        ASSERT_EQ(::fwrite(contents.data(), 1, contents.size(), file),
+                  contents.size());
+        ASSERT_EQ(::fclose(file), 0);
+
+        int open_errno = 0;
+        const int fd =
+            TryOpenUtf8(probe + separator, O_WRONLY | O_TRUNC, &open_errno);
+
+        char buffer[32] = {0};
+        file = ::fopen(probe.c_str(), "rb");
+        ASSERT_NE(file, nullptr);
+        const size_t read_size = ::fread(buffer, 1, sizeof(buffer), file);
+        ::fclose(file);
+        ::remove(probe.c_str());
+
+        EXPECT_EQ(fd, -1);
+#ifdef _WIN32
+        EXPECT_EQ(open_errno, EISDIR);
+#else
+        EXPECT_NE(open_errno, 0);
+#endif
+        EXPECT_EQ(std::string(buffer, read_size), contents);
+    }
 }
 
 #ifdef _WIN32
