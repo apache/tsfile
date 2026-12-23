@@ -35,7 +35,9 @@
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
 #include "writer/chunk_writer.h"
+#include "writer/time_chunk_writer.h"
 #include "writer/tsfile_table_writer.h"
+#include "writer/value_chunk_writer.h"
 
 using namespace storage;
 using namespace common;
@@ -1760,4 +1762,351 @@ TEST_F(TsFileTableReaderTest,
     EXPECT_EQ(E_OK,
               reader.prepare_table_series("t", "v", complete.get(), prepared));
     EXPECT_TRUE(prepared);
+}
+
+namespace {
+
+struct AlignedTestValueSpec {
+    std::string name;
+    int64_t value = 0;
+    bool is_null = false;
+    int row_count = 1;
+};
+
+void WriteTestAlignedChunkGroup(
+    TsFileIOWriter& io, const std::shared_ptr<IDeviceID>& device,
+    const std::vector<int64_t>& timestamps,
+    const std::vector<AlignedTestValueSpec>& values) {
+    ASSERT_EQ(E_OK, io.start_flush_chunk_group(device, true));
+    const CompressionType time_codec = g_config_value_.time_compress_type_;
+    const CompressionType value_codec =
+        g_config_value_.default_compression_type_;
+    if (!timestamps.empty()) {
+        TimeChunkWriter times;
+        std::string time_name;
+        ASSERT_EQ(E_OK, times.init(time_name, TS_2DIFF, time_codec));
+        for (int64_t ts : timestamps) {
+            ASSERT_EQ(E_OK, times.write(ts));
+        }
+        ASSERT_EQ(E_OK, times.end_encode_chunk());
+        ASSERT_EQ(E_OK, io.start_flush_chunk(times.get_chunk_data(), time_name,
+                                             VECTOR, TS_2DIFF, time_codec, 1));
+        ASSERT_EQ(E_OK, io.flush_chunk(times.get_chunk_data()));
+        ASSERT_EQ(E_OK, io.end_flush_chunk(times.get_chunk_statistic()));
+    }
+    for (const auto& spec : values) {
+        ValueChunkWriter writer;
+        std::string col_name = spec.name;
+        ASSERT_EQ(E_OK, writer.init(col_name, INT64, PLAIN, value_codec));
+        const int64_t ts = timestamps.empty() ? 0 : timestamps.front();
+        for (int r = 0; r < spec.row_count; ++r) {
+            ASSERT_EQ(E_OK, writer.write(ts + r, spec.value, spec.is_null));
+        }
+        ASSERT_EQ(E_OK, writer.end_encode_chunk());
+        ASSERT_EQ(E_OK, io.start_flush_chunk(writer.get_chunk_data(), col_name,
+                                             INT64, PLAIN, value_codec, 1));
+        ASSERT_EQ(E_OK, io.flush_chunk(writer.get_chunk_data()));
+        ASSERT_EQ(E_OK, io.end_flush_chunk(writer.get_chunk_statistic()));
+    }
+    ASSERT_EQ(E_OK, io.end_flush_chunk_group(true));
+}
+
+int DrainTableQuery(TsFileReader& reader, const std::string& table_name,
+                    const std::vector<std::string>& columns, int64_t start_time,
+                    int64_t end_time, int batch_size,
+                    const Expression* field_filter,
+                    std::vector<std::pair<int64_t, int64_t>>& observed_values) {
+    ResultSet* rows = nullptr;
+    int rc = reader.query(table_name, columns, start_time, end_time, rows,
+                          nullptr, field_filter, batch_size);
+    if (rc != E_OK) {
+        if (rows != nullptr) reader.destroy_query_data_set(rows);
+        return rc;
+    }
+    if (rows == nullptr) return E_FILE_READ_ERR;
+    bool more = false;
+    while (rc == E_OK) {
+        rc = rows->next(more);
+        if (rc != E_OK || !more) break;
+        if (batch_size == 0) {
+            if (!rows->is_null(columns.front())) {
+                observed_values.emplace_back(
+                    rows->get_value<int64_t>("time"),
+                    rows->get_value<int64_t>(columns.front()));
+            }
+        } else {
+            TsBlock* block = nullptr;
+            rc = rows->get_next_tsblock(block);
+            if (rc != E_OK) break;
+            if (block != nullptr) {
+                RowIterator it(block);
+                while (it.has_next()) {
+                    uint32_t len = 0;
+                    bool is_null = false;
+                    char* ts_data = it.read(0, &len, &is_null);
+                    char* val_data = it.read(1, &len, &is_null);
+                    if (!is_null && ts_data != nullptr && val_data != nullptr) {
+                        int64_t ts = 0;
+                        int64_t val = 0;
+                        std::memcpy(&ts, ts_data, sizeof(ts));
+                        std::memcpy(&val, val_data, sizeof(val));
+                        observed_values.emplace_back(ts, val);
+                    }
+                    it.next();
+                }
+            }
+        }
+    }
+    reader.destroy_query_data_set(rows);
+    return rc;
+}
+
+}  // namespace
+
+TEST_F(TsFileTableReaderTest, AlignedMissingFirstValueChunkReportsError) {
+    TsFileIOWriter io;
+    ASSERT_EQ(E_OK, io.init(&write_file_));
+    auto schema = std::make_shared<TableSchema>(
+        "t",
+        std::vector<ColumnSchema>{
+            {"v", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+            {"missing", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+    io.get_schema()->register_table_schema(schema);
+    ASSERT_EQ(E_OK, io.start_file());
+
+    std::string table = "t";
+    std::vector<std::string*> id{&table};
+    auto device = std::make_shared<StringArrayDeviceID>(id);
+    // Group 1 has time 1 and omits value chunk "v".
+    ASSERT_NO_FATAL_FAILURE(WriteTestAlignedChunkGroup(io, device, {1}, {}));
+    // Group 2 has time 2 and the only value chunk for "v".
+    ASSERT_NO_FATAL_FAILURE(
+        WriteTestAlignedChunkGroup(io, device, {2}, {{"v", 20, false}}));
+    ASSERT_EQ(E_OK, io.end_file());
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+
+    // Multi-column aligned path (row and batch modes) across every overlapping
+    // time range must fail without emitting mispaired rows.
+    for (int batch_size : {0, 16}) {
+        for (const auto& range :
+             std::vector<std::pair<int64_t, int64_t>>{{1, 2}, {2, 2}, {1, 1}}) {
+            SCOPED_TRACE(::testing::Message()
+                         << "batch=" << batch_size << " range=[" << range.first
+                         << "," << range.second << "]");
+            std::vector<std::pair<int64_t, int64_t>> values;
+            EXPECT_EQ(
+                E_TSFILE_CORRUPTED,
+                DrainTableQuery(reader, "t", {"v"}, range.first, range.second,
+                                batch_size, nullptr, values));
+            EXPECT_TRUE(values.empty());
+        }
+    }
+
+    // Structured FIELD filter must also fail rather than match a mispaired row.
+    auto eq_20 = Expression::compare("v", Expression::CompareOp::EQ,
+                                     Expression::Literal::int64(20));
+    {
+        std::vector<std::pair<int64_t, int64_t>> values;
+        EXPECT_EQ(E_TSFILE_CORRUPTED, DrainTableQuery(reader, "t", {"v"}, 1, 2,
+                                                      0, eq_20.get(), values));
+        EXPECT_TRUE(values.empty());
+    }
+
+    // queryByRow (with and without offset) must fail before yielding rows.
+    for (int offset : {0, 1}) {
+        SCOPED_TRACE(offset);
+        ResultSet* rows = nullptr;
+        int rc = reader.queryByRow("t", {"v"}, offset, -1, rows);
+        bool more = false;
+        int emitted = 0;
+        while (rc == E_OK) {
+            rc = rows->next(more);
+            if (rc != E_OK || !more) break;
+            ++emitted;
+        }
+        if (rows != nullptr) reader.destroy_query_data_set(rows);
+        EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+        EXPECT_EQ(0, emitted);
+    }
+
+    // Selecting an unwritten schema column disables the multi-column fast path
+    // and enters the per-column aligned reader directly; every overlapping
+    // range must still fail.
+    for (const auto& range :
+         std::vector<std::pair<int64_t, int64_t>>{{1, 2}, {2, 2}, {1, 1}}) {
+        SCOPED_TRACE(::testing::Message() << "per-column range=[" << range.first
+                                          << "," << range.second << "]");
+        std::vector<std::pair<int64_t, int64_t>> values;
+        EXPECT_EQ(E_TSFILE_CORRUPTED,
+                  DrainTableQuery(reader, "t", {"v", "missing"}, range.first,
+                                  range.second, 0, nullptr, values));
+        EXPECT_TRUE(values.empty());
+    }
+
+    // Direct single-column aligned scan (tree-view path) must also reject the
+    // chunk-count mismatch instead of pairing by position.
+    for (const auto& range :
+         std::vector<std::pair<int64_t, int64_t>>{{1, 2}, {2, 2}}) {
+        SCOPED_TRACE(::testing::Message() << "tree range=[" << range.first
+                                          << "," << range.second << "]");
+        std::vector<std::string> paths{"t.v"};
+        ResultSet* rows = nullptr;
+        int rc = reader.query(paths, range.first, range.second, rows);
+        if (rows != nullptr) reader.destroy_query_data_set(rows);
+        EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+    }
+
+    ASSERT_EQ(E_OK, reader.close());
+}
+
+TEST_F(TsFileTableReaderTest, AlignedExtraValueChunkReportsError) {
+    TsFileIOWriter io;
+    ASSERT_EQ(E_OK, io.init(&write_file_));
+    auto schema = std::make_shared<TableSchema>(
+        "t",
+        std::vector<ColumnSchema>{
+            {"v", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+            {"missing", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+    io.get_schema()->register_table_schema(schema);
+    ASSERT_EQ(E_OK, io.start_file());
+
+    std::string table = "t";
+    std::vector<std::string*> id{&table};
+    auto device = std::make_shared<StringArrayDeviceID>(id);
+    // Group 1 has 1 time chunk and 2 value chunks for "v" (value > time).
+    ASSERT_NO_FATAL_FAILURE(WriteTestAlignedChunkGroup(
+        io, device, {1}, {{"v", 10, false}, {"v", 20, false}}));
+    ASSERT_EQ(E_OK, io.end_file());
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+
+    for (const auto& cols :
+         std::vector<std::vector<std::string>>{{"v"}, {"v", "missing"}}) {
+        std::vector<std::pair<int64_t, int64_t>> values;
+        EXPECT_EQ(E_TSFILE_CORRUPTED,
+                  DrainTableQuery(reader, "t", cols, 1, 2, 0, nullptr, values));
+        EXPECT_TRUE(values.empty());
+    }
+
+    std::vector<std::string> paths{"t.v"};
+    ResultSet* rows = nullptr;
+    int rc = reader.query(paths, 1, 2, rows);
+    if (rows != nullptr) reader.destroy_query_data_set(rows);
+    EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+
+    ASSERT_EQ(E_OK, reader.close());
+}
+
+TEST_F(TsFileTableReaderTest,
+       AlignedAllNullFirstValueChunkReadsNormallyAndSiblingMismatchRejects) {
+    TsFileIOWriter io;
+    ASSERT_EQ(E_OK, io.init(&write_file_));
+    auto schema = std::make_shared<TableSchema>(
+        "t",
+        std::vector<ColumnSchema>{
+            {"v", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+            {"w", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+            {"missing", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+    io.get_schema()->register_table_schema(schema);
+    ASSERT_EQ(E_OK, io.start_file());
+
+    std::string table = "t";
+    std::vector<std::string*> id{&table};
+    auto device = std::make_shared<StringArrayDeviceID>(id);
+    // Group 1: time 1, all-NULL value chunk for "v", no chunk for "w".
+    ASSERT_NO_FATAL_FAILURE(
+        WriteTestAlignedChunkGroup(io, device, {1}, {{"v", 0, true}}));
+    // Group 2: time 2, value chunks for both "v" (20) and "w" (200).
+    ASSERT_NO_FATAL_FAILURE(WriteTestAlignedChunkGroup(
+        io, device, {2}, {{"v", 20, false}, {"w", 200, false}}));
+    ASSERT_EQ(E_OK, io.end_file());
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+
+    // "v" has one value chunk per time chunk, so both ranges return (2, 20).
+    for (int64_t start : {1, 2}) {
+        SCOPED_TRACE(start);
+        std::vector<std::pair<int64_t, int64_t>> values;
+        EXPECT_EQ(E_OK, DrainTableQuery(reader, "t", {"v"}, start, 2, 0,
+                                        nullptr, values));
+        EXPECT_EQ((std::vector<std::pair<int64_t, int64_t>>{{2, 20}}), values);
+    }
+
+    // "v" paired with an unwritten column also succeeds when chunk counts
+    // match.
+    {
+        std::vector<std::pair<int64_t, int64_t>> values;
+        EXPECT_EQ(E_OK, DrainTableQuery(reader, "t", {"v", "missing"}, 1, 2, 0,
+                                        nullptr, values));
+        EXPECT_EQ((std::vector<std::pair<int64_t, int64_t>>{{2, 20}}), values);
+    }
+
+    // Selecting "v" alongside mismatched "w" must fail before emitting rows.
+    {
+        std::vector<std::pair<int64_t, int64_t>> values;
+        EXPECT_EQ(
+            E_TSFILE_CORRUPTED,
+            DrainTableQuery(reader, "t", {"v", "w"}, 1, 2, 0, nullptr, values));
+        EXPECT_TRUE(values.empty());
+    }
+
+    ASSERT_EQ(E_OK, reader.close());
+}
+
+TEST_F(TsFileTableReaderTest,
+       AlignedMismatchedChunkCountsDefeatDenseOffsetAndAllNullShortcuts) {
+    TsFileIOWriter io;
+    ASSERT_EQ(E_OK, io.init(&write_file_));
+    auto schema = std::make_shared<TableSchema>(
+        "t",
+        std::vector<ColumnSchema>{
+            {"v", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+            {"all_null", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+            {"missing", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+    io.get_schema()->register_table_schema(schema);
+    ASSERT_EQ(E_OK, io.start_file());
+
+    std::string table = "t";
+    std::vector<std::string*> id{&table};
+    auto device = std::make_shared<StringArrayDeviceID>(id);
+    // Group 1 has 1 timestamp and no value chunks.
+    ASSERT_NO_FATAL_FAILURE(WriteTestAlignedChunkGroup(io, device, {1}, {}));
+    // Group 2 has 1 timestamp, a 2-point value chunk for "v" (total value
+    // points == total time points == 2 despite chunk-count mismatch), and an
+    // all-NULL value chunk for "all_null".
+    ASSERT_NO_FATAL_FAILURE(WriteTestAlignedChunkGroup(
+        io, device, {2}, {{"v", 20, false, 2}, {"all_null", 0, true, 1}}));
+    ASSERT_EQ(E_OK, io.end_file());
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+
+    // OFFSET >= total time point count must not skip the mismatched device.
+    {
+        ResultSet* rows = nullptr;
+        int rc = reader.queryByRow("t", {"v"}, 2, -1, rows);
+        bool more = false;
+        while (rc == E_OK) {
+            rc = rows->next(more);
+            if (rc != E_OK || !more) break;
+        }
+        if (rows != nullptr) reader.destroy_query_data_set(rows);
+        EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+    }
+
+    // Per-column path must reject an all-NULL column whose chunk count differs
+    // from the time column instead of skipping it via count_ == 0.
+    {
+        std::vector<std::pair<int64_t, int64_t>> values;
+        EXPECT_EQ(E_TSFILE_CORRUPTED,
+                  DrainTableQuery(reader, "t", {"all_null", "missing"}, 1, 2, 0,
+                                  nullptr, values));
+        EXPECT_TRUE(values.empty());
+    }
+
+    ASSERT_EQ(E_OK, reader.close());
 }

@@ -70,7 +70,8 @@ int32_t SingleDeviceTsBlockReader::compute_dense_row_count(
         if (ts_index->is_aligned()) {
             auto* time_list = ts_index->get_time_chunk_meta_list();
             auto* value_list = ts_index->get_value_chunk_meta_list();
-            if (time_list == nullptr || value_list == nullptr) {
+            if (time_list == nullptr || value_list == nullptr ||
+                time_list->size() != value_list->size()) {
                 return -1;
             }
             // Use the time-side and value-side top stats independently:
@@ -910,6 +911,12 @@ int SingleDeviceTsBlockReader::construct_column_context(
          (time_series_index->get_chunk_meta_list() == nullptr ||
           time_series_index->get_chunk_meta_list()->empty()))) {
     } else if (time_series_index->is_aligned()) {
+        auto* time_list = time_series_index->get_time_chunk_meta_list();
+        auto* value_list = time_series_index->get_value_chunk_meta_list();
+        if (time_list == nullptr || value_list == nullptr ||
+            time_list->size() != value_list->size()) {
+            return common::E_TSFILE_CORRUPTED;
+        }
         const int effective_ssi_offset = dense_row_count_ >= 0 ? ssi_offset : 0;
         const int effective_ssi_limit = dense_row_count_ >= 0 ? ssi_limit : -1;
         const AlignedTimeseriesIndex* aligned_time_series_index =
