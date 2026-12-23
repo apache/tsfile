@@ -46,6 +46,16 @@ TEST(TabletTest, BasicFunctionality) {
     EXPECT_EQ(tablet.add_value(1, 1, true), common::E_OK);
 }
 
+TEST(TabletTest, DateChecksColumnIndexBeforeConvertingValue) {
+    Tablet tablet({"day"}, {common::DATE}, 1);
+    std::tm date{};
+    EXPECT_EQ(common::E_INVALID_ARG, tablet.add_value(0u, 0u, date));
+    EXPECT_EQ(common::E_OUT_OF_RANGE, tablet.add_value(0u, 1u, date));
+    date.tm_year = 124;
+    date.tm_mday = 1;
+    EXPECT_EQ(common::E_OK, tablet.add_value(0u, 0u, date));
+}
+
 // Regression: reset() must restore each column's bitmap to all-null. If the
 // previous batch left some cells with non-null bits cleared and the next batch
 // does not re-fill those cells, get_value() must report them as null so the

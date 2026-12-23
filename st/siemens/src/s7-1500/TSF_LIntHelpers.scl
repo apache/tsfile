@@ -1,0 +1,52 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: conversions between LInt and "TSF_Int64" for S7-1500 programs.
+   Not imported on an S7-1200, which has no LInt. Needs "TSF_Int64" (TSF_Int64.udt). *)
+
+(* The halves of an LInt. *)
+FUNCTION "TSF_FromLInt" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : LInt;
+   END_VAR
+   VAR_TEMP
+      Bits : LWord;
+      Res : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	#Bits := LINT_TO_LWORD(#Value);
+	#Res.Hi := LWORD_TO_DWORD(SHR(IN := #Bits, N := 32));
+	#Res.Lo := LWORD_TO_DWORD(#Bits AND 16#00000000FFFFFFFF);
+	#TSF_FromLInt := #Res;
+END_FUNCTION
+
+(* The LInt of a "TSF_Int64". *)
+FUNCTION "TSF_ToLInt" : LInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	#TSF_ToLInt := LWORD_TO_LINT(SHL(IN := DWORD_TO_LWORD(#Value.Hi), N := 32)
+	    OR DWORD_TO_LWORD(#Value.Lo));
+END_FUNCTION

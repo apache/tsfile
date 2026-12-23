@@ -29,7 +29,7 @@ case "$platform" in
     test "$(uname -s)" = Linux
     test "$(uname -m)" = "${platform#manylinux_2_28-}"
     # This hook runs inside cibuildwheel's manylinux container.
-    yum install -y java-17-openjdk-devel cmake pkgconfig libuuid-devel libblkid-devel
+    yum install -y java-17-openjdk-devel cmake pkgconfig libuuid-devel libblkid-devel libcurl-devel
     export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
     export PATH="$JAVA_HOME/bin:$PATH"
     ;;

@@ -17,11 +17,17 @@
  * under the License.
  */
 #include <tsfile/cwrapper/tsfile_cwrapper.h>
+#include <tsfile/file/s3_random_access_read_file.h>
 #include <tsfile/reader/tsfile_reader.h>
 #include <tsfile/writer/tsfile_table_writer.h>
 #include <tsfile/writer/tsfile_tree_writer.h>
 
 int main() {
     if (set_global_time_encoding(TS_ENCODING_TS_2DIFF) != 0) return 1;
-    return get_global_time_encoding() == TS_ENCODING_TS_2DIFF ? 0 : 1;
+    if (get_global_time_encoding() != TS_ENCODING_TS_2DIFF) return 1;
+    // Referencing the object-storage entry point pulls its translation unit
+    // out of a static archive, so an installed static package must propagate
+    // the libcurl link dependency (TsFile::Static_CURL).
+    (void)storage::s3_support_available();
+    return 0;
 }

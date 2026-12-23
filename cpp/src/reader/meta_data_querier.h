@@ -56,10 +56,10 @@ class MetadataQuerier : public IMetadataQuerier {
         int64_t spacePartitionEndPos) const override;
 
     std::unique_ptr<DeviceMetaIterator> device_iterator(
-        MetaIndexNode* root, const Filter* id_filter) override;
+        MetaIndexNode* root, const TagFilter* id_filter) override;
 
     std::unique_ptr<DeviceMetaIterator> device_iterator(
-        std::vector<MetaIndexNode*> root, const Filter* id_filter) override;
+        std::vector<MetaIndexNode*> root, const TagFilter* id_filter) override;
 
     void clear() override;
 

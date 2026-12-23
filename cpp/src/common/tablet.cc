@@ -135,7 +135,7 @@ void Tablet::destroy() {
 
     if (value_matrix_ != nullptr) {
         for (size_t c = 0; c < schema_vec_->size(); c++) {
-            const MeasurementSchema& schema = schema_vec_->at(c);
+            const MeasurementSchema& schema = (*schema_vec_)[c];
             switch (schema.data_type_) {
                 case DATE:
                 case INT32:
@@ -490,16 +490,15 @@ int Tablet::add_value(uint32_t row_index, uint32_t schema_index, std::tm val) {
     if (err_code_ != E_OK) {
         return err_code_;
     }
-    int ret = common::E_OK;
     if (UNLIKELY(schema_index >= schema_vec_->size())) {
-        ASSERT(false);
-        ret = common::E_OUT_OF_RANGE;
+        return common::E_OUT_OF_RANGE;
     }
     int32_t date_int;
-    if (RET_SUCC(common::DateConverter::date_to_int(val, date_int))) {
-        ret = process_val(row_index, schema_index, date_int);
+    int ret = common::DateConverter::date_to_int(val, date_int);
+    if (ret != common::E_OK) {
+        return ret;
     }
-    return ret;
+    return process_val(row_index, schema_index, date_int);
 }
 
 template <>
@@ -531,8 +530,10 @@ int Tablet::add_value(uint32_t row_index, const std::string& measurement_name,
 }
 
 template <>
-int Tablet::add_value(uint32_t row_index, const std::string& measurement_name,
-                      std::string val) {
+int Tablet::add_value(
+    uint32_t row_index, const std::string& measurement_name,
+    // Signature must match the primary template (T val).
+    std::string val) {  // NOLINT(performance-unnecessary-value-param)
     return add_value(row_index, measurement_name, String(val));
 }
 
@@ -609,6 +610,10 @@ std::vector<uint32_t> Tablet::find_all_device_boundaries() const {
     const uint32_t max_boundaries = row_count - 1;
     for (auto it = id_column_indexes_.rbegin(); it != id_column_indexes_.rend();
          ++it) {
+        if (*it == -1) {
+            // A TAG omitted from the tablet is null for every row.
+            continue;
+        }
         const StringColumn& sc = *value_matrix_[*it].string_col;
         const int32_t* off = sc.offsets;
         const char* buf = sc.buffer;
@@ -671,7 +676,9 @@ std::shared_ptr<IDeviceID> Tablet::get_device_id(int i) const {
     id_array.push_back(new std::string(insert_target_name_));
     for (auto id_column_idx : id_column_indexes_) {
         common::TSDataType data_type = INVALID_DATATYPE;
-        void* value_ptr = get_value(i, id_column_idx, data_type);
+        void* value_ptr = id_column_idx == -1
+                              ? nullptr
+                              : get_value(i, id_column_idx, data_type);
         if (value_ptr == nullptr) {
             id_array.push_back(nullptr);
             continue;
@@ -691,6 +698,7 @@ std::shared_ptr<IDeviceID> Tablet::get_device_id(int i) const {
         }
     }
     auto res = std::make_shared<StringArrayDeviceID>(id_array);
+    res->trim_trailing_null_tags();
     for (auto& id : id_array) {
         if (id != nullptr) {
             delete id;

@@ -20,11 +20,15 @@
 package org.apache.tsfile.read.common;
 
 import org.apache.tsfile.common.conf.TSFileDescriptor;
+import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
+import org.apache.tsfile.encrypt.IDecryptor;
+import org.apache.tsfile.encrypt.PageCryptoContext;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.header.ChunkHeader;
+import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.i18n.Messages;
@@ -237,128 +241,393 @@ public class Chunk implements AutoCloseable {
         + (authenticationSize == 0 ? 0 : sizeOfByteArray(authenticationSize));
   }
 
+  /**
+   * Rewrites an aligned value chunk while preserving encryption. The receiver and {@code timeChunk}
+   * must use a compatible encryption context: both plaintext, or both encrypted with the same
+   * Page-AEAD file context or the same legacy encryption algorithm and key. The underlying aligned
+   * reader decrypts time and value pages with the time chunk's encryption parameter, so mixed
+   * Page-AEAD/legacy encryption, Page-AEAD chunks with different file contexts, and
+   * legacy-encrypted chunks with different algorithms or keys are not supported. This method does
+   * not perform additional defensive validation for these unsupported contexts; callers must ensure
+   * compatibility.
+   *
+   * <p>When no type conversion is required, this method does not invoke an aligned reader and
+   * returns the receiver unchanged. The receiver chunk is consumed and closed when a new chunk is
+   * returned. The {@code timeChunk} argument is read-only and remains owned by the caller; it must
+   * stay alive while the returned value chunk is used. The receiver remains owned by the caller
+   * only when this method returns it unchanged.
+   */
   public Chunk rewrite(TSDataType newType, Chunk timeChunk) throws IOException {
+    return rewrite(newType, timeChunk, true);
+  }
+
+  /**
+   * Rewrites an aligned value chunk. The receiver and {@code timeChunk} must use a compatible
+   * encryption context: both plaintext, or both encrypted with the same Page-AEAD file context or
+   * the same legacy encryption algorithm and key. The underlying aligned reader decrypts time and
+   * value pages with the time chunk's encryption parameter, so mixed Page-AEAD/legacy encryption,
+   * Page-AEAD chunks with different file contexts, and legacy-encrypted chunks with different
+   * algorithms or keys are not supported. This method does not perform additional defensive
+   * validation for these unsupported contexts; callers must ensure compatibility.
+   *
+   * <p>When no type conversion is required, this method does not invoke an aligned reader and
+   * returns the receiver unchanged, or decrypts it independently when {@code encryptRewrittenChunk}
+   * is false.
+   *
+   * <p>When {@code encryptRewrittenChunk} is false, the returned chunk contains unencrypted
+   * compressed pages suitable for compaction handoff. The source page count is preserved. The
+   * receiver chunk is consumed and closed when a new chunk is returned. The {@code timeChunk}
+   * argument is read-only and remains owned by the caller; it must stay alive while the returned
+   * value chunk is used. The receiver remains owned by the caller only when this method returns it
+   * unchanged.
+   */
+  public Chunk rewrite(TSDataType newType, Chunk timeChunk, boolean encryptRewrittenChunk)
+      throws IOException {
     if (newType == null || newType == chunkHeader.getDataType()) {
+      if (encryptRewrittenChunk) {
+        return this;
+      }
+      return decryptToPlaintext();
+    }
+    try {
+      if (isEncrypted(encryptParam) != isEncrypted(timeChunk.getEncryptParam())) {
+        throw new IllegalArgumentException(
+            Messages.get("error.read.aligned_rewrite_mixed_encryption"));
+      }
+      EncryptParameter outputEncryptParameter = getRewrittenEncryptParameter(encryptRewrittenChunk);
+      if (encryptRewrittenChunk && encryptParam != null && encryptParam.isTdePageAead()) {
+        encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
+        encryptParam.resumeAfterChunkOrdinal(timeChunk.getHeader().getChunkOrdinal());
+      }
+      TSEncoding encoding = TSFileDescriptor.getInstance().getConfig().getValueEncoder(newType);
+      IMeasurementSchema schema =
+          new MeasurementSchema(
+              chunkHeader.getMeasurementID(), newType, encoding, chunkHeader.getCompressionType());
+
+      ValueChunkWriter chunkWriter =
+          new ValueChunkWriter(
+              chunkHeader.getMeasurementID(),
+              chunkHeader.getCompressionType(),
+              newType,
+              encoding,
+              schema.getValueEncoder(),
+              outputEncryptParameter);
+      try (Chunk readTimeChunk =
+              new Chunk(
+                  timeChunk.getHeader(),
+                  timeChunk.getData().duplicate(),
+                  null,
+                  timeChunk.getChunkStatistic(),
+                  timeChunk.getEncryptParam());
+          Chunk readValueChunk =
+              new Chunk(chunkHeader, chunkData, deleteIntervalList, chunkStatistic, encryptParam)) {
+        List<Chunk> valueChunks = new ArrayList<>();
+        valueChunks.add(readValueChunk);
+        TableChunkReader chunkReader = new TableChunkReader(readTimeChunk, valueChunks, null);
+        List<IPageReader> pages = chunkReader.loadPageReaderList();
+        for (IPageReader page : pages) {
+          IPointReader pointReader = page.getAllSatisfiedPageData().getBatchDataIterator();
+          // Aligned value chunks may contain empty pages; preserve one output page per source page.
+          boolean hasPoint = false;
+          while (pointReader.hasNextTimeValuePair()) {
+            hasPoint = true;
+            TimeValuePair point = pointReader.nextTimeValuePair();
+            Object convertedValue = null;
+            if (point.getValue().getVector()[0] != null) {
+              convertedValue =
+                  newType.castFromSingleValue(
+                      chunkHeader.getDataType(), point.getValue().getVector()[0].getValue());
+            }
+            long timestamp = point.getTimestamp();
+            Type.fromTsDataType(newType)
+                .write(chunkWriter, timestamp, convertedValue, convertedValue == null);
+          }
+          if (hasPoint) {
+            chunkWriter.sealCurrentPage();
+          } else {
+            chunkWriter.writeEmptyPageToPageBuffer();
+          }
+        }
+      }
+      ByteBuffer newChunkData = chunkWriter.getByteBuffer();
+      ChunkHeader newChunkHeader =
+          new ChunkHeader(
+              chunkHeader.getChunkType(),
+              chunkHeader.getMeasurementID(),
+              newChunkData.capacity(),
+              newType,
+              chunkHeader.getCompressionType(),
+              encoding,
+              chunkWriter.getChunkOrdinal());
+      chunkData.flip();
+      return new Chunk(
+          newChunkHeader,
+          newChunkData,
+          deleteIntervalList,
+          chunkWriter.getStatistics(),
+          outputEncryptParameter);
+    } finally {
+      close();
+    }
+  }
+
+  public Chunk rewrite(TSDataType newType) throws IOException {
+    return rewrite(newType, true);
+  }
+
+  /**
+   * Rewrites a non-aligned chunk. When {@code encryptRewrittenChunk} is false, the returned chunk
+   * contains unencrypted compressed pages suitable for compaction handoff. The source chunk is
+   * consumed and closed when a new chunk is returned. The source remains owned by the caller only
+   * when this method returns the source unchanged.
+   */
+  public Chunk rewrite(TSDataType newType, boolean encryptRewrittenChunk) throws IOException {
+    if (newType == null || newType == chunkHeader.getDataType()) {
+      if (encryptRewrittenChunk) {
+        return this;
+      }
+      return decryptToPlaintext();
+    }
+    try {
+      EncryptParameter outputEncryptParameter = getRewrittenEncryptParameter(encryptRewrittenChunk);
+      if (encryptRewrittenChunk && encryptParam != null && encryptParam.isTdePageAead()) {
+        encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
+      }
+      TSEncoding encoding = TSFileDescriptor.getInstance().getConfig().getValueEncoder(newType);
+      IMeasurementSchema schema =
+          new MeasurementSchema(
+              chunkHeader.getMeasurementID(), newType, encoding, chunkHeader.getCompressionType());
+      ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema, outputEncryptParameter);
+      try (Chunk readChunk =
+          new Chunk(chunkHeader, chunkData, deleteIntervalList, chunkStatistic, encryptParam)) {
+        ChunkReader chunkReader = new ChunkReader(readChunk);
+        List<IPageReader> pages = chunkReader.loadPageReaderList();
+        for (IPageReader page : pages) {
+          BatchData batchData = page.getAllSatisfiedPageData();
+          IPointReader pointReader = batchData.getBatchDataIterator();
+          while (pointReader.hasNextTimeValuePair()) {
+            TimeValuePair point = pointReader.nextTimeValuePair();
+            Object convertedValue =
+                newType.castFromSingleValue(chunkHeader.getDataType(), point.getValue().getValue());
+            long timestamp = point.getTimestamp();
+            if (convertedValue == null) {
+              throw new IOException(
+                  Messages.format("error.read.chunk_non_aligned_null", timestamp));
+            }
+            Type.fromTsDataType(newType).write(chunkWriter, timestamp, convertedValue);
+          }
+          chunkWriter.sealCurrentPage();
+        }
+      }
+      ByteBuffer newChunkData = chunkWriter.getByteBuffer();
+      // Non-aligned chunks are independent, so derive the marker from the actual output pages.
+      byte newChunkType =
+          chunkWriter.getNumOfPages() > 1
+              ? MetaMarker.CHUNK_HEADER
+              : MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER;
+      newChunkType |=
+          chunkHeader.getChunkType()
+              & (TsFileConstant.TIME_COLUMN_MASK | TsFileConstant.VALUE_COLUMN_MASK);
+      ChunkHeader newChunkHeader =
+          new ChunkHeader(
+              newChunkType,
+              chunkHeader.getMeasurementID(),
+              newChunkData.capacity(),
+              newType,
+              chunkHeader.getCompressionType(),
+              encoding,
+              chunkWriter.getChunkOrdinal());
+      chunkData.flip();
+      return new Chunk(
+          newChunkHeader,
+          newChunkData,
+          deleteIntervalList,
+          chunkWriter.getStatistics(),
+          outputEncryptParameter);
+    } finally {
+      close();
+    }
+  }
+
+  /**
+   * Returns this chunk when it is already plaintext. For a page-AEAD or legacy encrypted chunk,
+   * decrypts every page into a new plaintext chunk and closes this source chunk. The source page
+   * count, layout, and statistics are preserved.
+   */
+  public Chunk decryptToPlaintext() throws IOException {
+    if (!isEncrypted(encryptParam)) {
       return this;
     }
-    if (encryptParam != null && encryptParam.isTdePageAead()) {
-      encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
-      encryptParam.resumeAfterChunkOrdinal(timeChunk.getHeader().getChunkOrdinal());
+    try {
+      return decryptChunkToPlaintext();
+    } finally {
+      close();
     }
-    TSEncoding encoding = TSFileDescriptor.getInstance().getConfig().getValueEncoder(newType);
-    IMeasurementSchema schema =
-        new MeasurementSchema(
-            chunkHeader.getMeasurementID(), newType, encoding, chunkHeader.getCompressionType());
+  }
 
-    ValueChunkWriter chunkWriter =
-        new ValueChunkWriter(
-            chunkHeader.getMeasurementID(),
-            chunkHeader.getCompressionType(),
-            newType,
-            encoding,
-            schema.getValueEncoder(),
-            encryptParam);
-    try (Chunk readTimeChunk =
-            new Chunk(
-                timeChunk.getHeader(),
-                timeChunk.getData(),
-                null,
-                timeChunk.getChunkStatistic(),
-                timeChunk.getEncryptParam());
-        Chunk readValueChunk =
-            new Chunk(chunkHeader, chunkData, deleteIntervalList, chunkStatistic, encryptParam)) {
-      List<Chunk> valueChunks = new ArrayList<>();
-      valueChunks.add(readValueChunk);
-      TableChunkReader chunkReader = new TableChunkReader(readTimeChunk, valueChunks, null);
-      List<IPageReader> pages = chunkReader.loadPageReaderList();
-      for (IPageReader page : pages) {
-        IPointReader pointReader = page.getAllSatisfiedPageData().getBatchDataIterator();
-        while (pointReader.hasNextTimeValuePair()) {
-          TimeValuePair point = pointReader.nextTimeValuePair();
-          Object convertedValue = null;
-          if (point.getValue().getVector()[0] != null) {
-            convertedValue =
-                newType.castFromSingleValue(
-                    chunkHeader.getDataType(), point.getValue().getVector()[0].getValue());
-          }
-          long timestamp = point.getTimestamp();
-          Type.fromTsDataType(newType)
-              .write(chunkWriter, timestamp, convertedValue, convertedValue == null);
+  private Chunk decryptChunkToPlaintext() throws IOException {
+    boolean singlePageChunk =
+        ((byte) (chunkHeader.getChunkType() & 0x3F)) == MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER;
+    boolean pageAead = encryptParam.isTdePageAead();
+    ByteBuffer source = chunkData.duplicate();
+    // Rebuild the original page layout directly; decryption does not change the schema or encoding.
+    // Page-AEAD page bodies expose their plaintext size before decryption, so the exact output size
+    // can be computed and the backing array reused. Legacy decryptors cannot report the plaintext
+    // size in advance, so only pre-size from the source to reduce growth copies.
+    PublicBAOS plaintextChunkData =
+        pageAead
+            ? new PublicBAOS(computePageAeadPlaintextChunkSize(source.duplicate(), singlePageChunk))
+            : new PublicBAOS(source.remaining());
+    IDecryptor decryptor = IDecryptor.getDecryptor(encryptParam);
+    int pageIndex = 0;
+    while (source.hasRemaining()) {
+      PageHeader pageHeader =
+          singlePageChunk
+              ? PageHeader.deserializeFrom(source, chunkStatistic)
+              : PageHeader.deserializeFrom(source, chunkHeader.getDataType());
+      if (pageHeader.getUncompressedSize() == 0) {
+        ReadWriteForEncodingUtils.writeUnsignedVarInt(0, plaintextChunkData);
+      } else {
+        byte[] plaintextPageBody =
+            decryptPageBody(
+                source, pageHeader, pageHeader.getCompressedSize(), pageIndex, pageAead, decryptor);
+        ReadWriteForEncodingUtils.writeUnsignedVarInt(
+            pageHeader.getUncompressedSize(), plaintextChunkData);
+        ReadWriteForEncodingUtils.writeUnsignedVarInt(plaintextPageBody.length, plaintextChunkData);
+        // A single-page chunk carries no per-page statistics; its statistics live in the chunk.
+        if (!singlePageChunk) {
+          pageHeader.getStatistics().serialize(plaintextChunkData);
         }
-        chunkWriter.sealCurrentPage();
+        plaintextChunkData.write(plaintextPageBody, 0, plaintextPageBody.length);
       }
+      pageIndex++;
     }
-    ByteBuffer newChunkData = chunkWriter.getByteBuffer();
+    byte[] plaintextBytes = plaintextChunkData.getBuf();
+    if (plaintextBytes.length != plaintextChunkData.size()) {
+      plaintextBytes = plaintextChunkData.toByteArray();
+    }
+    ByteBuffer newChunkData = ByteBuffer.wrap(plaintextBytes);
     ChunkHeader newChunkHeader =
         new ChunkHeader(
             chunkHeader.getChunkType(),
             chunkHeader.getMeasurementID(),
             newChunkData.capacity(),
-            newType,
+            chunkHeader.getDataType(),
             chunkHeader.getCompressionType(),
-            encoding,
-            chunkWriter.getChunkOrdinal());
-    chunkData.flip();
-    timeChunk.chunkData.flip();
+            chunkHeader.getEncodingType(),
+            -1L);
+    newChunkHeader.increasePageNums(pageIndex);
     return new Chunk(
         newChunkHeader,
         newChunkData,
         deleteIntervalList,
-        chunkWriter.getStatistics(),
-        encryptParam);
+        chunkStatistic,
+        getRewrittenEncryptParameter(false));
   }
 
-  public Chunk rewrite(TSDataType newType) throws IOException {
-    if (newType == null || newType == chunkHeader.getDataType()) {
-      return this;
-    }
-    if (encryptParam != null && encryptParam.isTdePageAead()) {
-      encryptParam.resumeAfterChunkOrdinal(chunkHeader.getChunkOrdinal());
-    }
-    TSEncoding encoding = TSFileDescriptor.getInstance().getConfig().getValueEncoder(newType);
-    IMeasurementSchema schema =
-        new MeasurementSchema(
-            chunkHeader.getMeasurementID(), newType, encoding, chunkHeader.getCompressionType());
-    ChunkWriterImpl chunkWriter = new ChunkWriterImpl(schema, encryptParam);
-    try (Chunk readChunk =
-        new Chunk(chunkHeader, chunkData, deleteIntervalList, chunkStatistic, encryptParam)) {
-      ChunkReader chunkReader = new ChunkReader(readChunk);
-      List<IPageReader> pages = chunkReader.loadPageReaderList();
-      for (IPageReader page : pages) {
-        BatchData batchData = page.getAllSatisfiedPageData();
-        IPointReader pointReader = batchData.getBatchDataIterator();
-        while (pointReader.hasNextTimeValuePair()) {
-          TimeValuePair point = pointReader.nextTimeValuePair();
-          Object convertedValue =
-              newType.castFromSingleValue(chunkHeader.getDataType(), point.getValue().getValue());
-          long timestamp = point.getTimestamp();
-          if (convertedValue == null) {
-            throw new IOException(Messages.format("error.read.chunk_non_aligned_null", timestamp));
-          }
-          Type.fromTsDataType(newType).write(chunkWriter, timestamp, convertedValue);
+  /**
+   * Computes the exact plaintext chunk size for a Page-AEAD chunk without decrypting any page. The
+   * output keeps the source layout, but each encrypted page body is replaced by its plaintext form.
+   * The supplied buffer is consumed.
+   */
+  private int computePageAeadPlaintextChunkSize(ByteBuffer source, boolean singlePageChunk)
+      throws IOException {
+    int totalSize = 0;
+    while (source.hasRemaining()) {
+      PageHeader pageHeader =
+          singlePageChunk
+              ? PageHeader.deserializeFrom(source, chunkStatistic)
+              : PageHeader.deserializeFrom(source, chunkHeader.getDataType());
+      if (pageHeader.getUncompressedSize() == 0) {
+        totalSize += ReadWriteForEncodingUtils.uVarIntSize(0);
+      } else {
+        int pageBodySize = pageHeader.getCompressedSize();
+        checkPageBodySize(pageBodySize, source.remaining());
+        ByteBuffer encryptedPageBody = source.slice();
+        encryptedPageBody.limit(pageBodySize);
+        int plaintextSize = encryptParam.getPagePlaintextSize(encryptedPageBody);
+        totalSize += ReadWriteForEncodingUtils.uVarIntSize(pageHeader.getUncompressedSize());
+        totalSize += ReadWriteForEncodingUtils.uVarIntSize(plaintextSize);
+        if (!singlePageChunk) {
+          totalSize += pageHeader.getStatistics().getSerializedSize();
         }
-        chunkWriter.sealCurrentPage();
+        totalSize += plaintextSize;
+        source.position(source.position() + pageBodySize);
       }
     }
-    ByteBuffer newChunkData = chunkWriter.getByteBuffer();
-    ChunkHeader newChunkHeader =
-        new ChunkHeader(
-            chunkWriter.getNumOfPages() > 1
-                ? MetaMarker.CHUNK_HEADER
-                : MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER,
-            chunkHeader.getMeasurementID(),
-            newChunkData.capacity(),
-            newType,
-            chunkHeader.getCompressionType(),
-            encoding,
-            chunkWriter.getChunkOrdinal());
-    chunkData.flip();
-    return new Chunk(
-        newChunkHeader,
-        newChunkData,
-        deleteIntervalList,
-        chunkWriter.getStatistics(),
-        encryptParam);
+    return totalSize;
+  }
+
+  private static void checkPageBodySize(int pageBodySize, int remaining) throws IOException {
+    if (pageBodySize < 0 || pageBodySize > remaining) {
+      throw new IOException(
+          Messages.format("error.read.chunk_incomplete_page_body", pageBodySize, remaining));
+    }
+  }
+
+  private static boolean isEncrypted(EncryptParameter parameter) {
+    if (parameter == null) {
+      return false;
+    }
+    if (parameter.isTdePageAead()) {
+      return true;
+    }
+    String type = parameter.getType();
+    return type != null
+        && !"UNENCRYPTED".equals(type)
+        && !"org.apache.tsfile.encrypt.UNENCRYPTED".equals(type);
+  }
+
+  private EncryptParameter getRewrittenEncryptParameter(boolean encryptRewrittenChunk) {
+    return encryptRewrittenChunk
+        ? encryptParam
+        : new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+  }
+
+  private byte[] decryptPageBody(
+      ByteBuffer source,
+      PageHeader pageHeader,
+      int pageBodySize,
+      int pageIndex,
+      boolean pageAead,
+      IDecryptor decryptor)
+      throws IOException {
+    checkPageBodySize(pageBodySize, source.remaining());
+    PageCryptoContext pageCryptoContext =
+        pageAead
+            ? PageCryptoContext.forDecryption(
+                encryptParam,
+                pageHeader.getUncompressedSize(),
+                source.slice().limit(pageBodySize),
+                pageIndex,
+                chunkHeader.getChunkOrdinal())
+            : null;
+    byte[] plaintext;
+    if (source.hasArray()) {
+      int offset = source.arrayOffset() + source.position();
+      plaintext =
+          pageAead
+              ? decryptor.decryptPage(source.array(), offset, pageBodySize, pageCryptoContext)
+              : decryptor.decrypt(source.array(), offset, pageBodySize);
+    } else {
+      byte[] encryptedPageBody = new byte[pageBodySize];
+      ByteBuffer encryptedPage = source.slice();
+      encryptedPage.limit(pageBodySize);
+      encryptedPage.get(encryptedPageBody);
+      plaintext =
+          pageAead
+              ? decryptor.decryptPage(encryptedPageBody, 0, pageBodySize, pageCryptoContext)
+              : decryptor.decrypt(encryptedPageBody, 0, pageBodySize);
+    }
+    if (pageAead && plaintext.length != pageCryptoContext.getCompressedPlaintextSize()) {
+      throw new IOException(
+          Messages.format(
+              "error.encrypt.page_plaintext_size_mismatch",
+              pageCryptoContext.getCompressedPlaintextSize(),
+              plaintext.length));
+    }
+    source.position(source.position() + pageBodySize);
+    return plaintext;
   }
 
   public boolean isSinglePageChunk() {

@@ -20,6 +20,7 @@
 #ifndef COMPRESS_COMPRESSOR_FACTORY_H
 #define COMPRESS_COMPRESSOR_FACTORY_H
 
+#include "common/allocator/alloc_base.h"
 #include "common/db_common.h"
 #include "uncompressed_compressor.h"
 
@@ -49,68 +50,47 @@
 
 namespace storage {
 
-#define ALLOC_AND_RETURN_COMPRESSPR(CompressorClass)               \
-    do {                                                           \
-        void* buf = common::mem_alloc(sizeof(CompressorClass),     \
-                                      common::MOD_COMPRESSOR_OBJ); \
-        if (buf != nullptr) {                                      \
-            CompressorClass* c = new (buf) CompressorClass;        \
-            return c;                                              \
-        } else {                                                   \
-            return nullptr;                                        \
-        }                                                          \
-    } while (false)
-
 class CompressorFactory {
+    template <typename T>
+    static int create(Compressor*& compressor) {
+        return common::alloc_object<T>(common::MOD_COMPRESSOR_OBJ, compressor);
+    }
+
    public:
-    static Compressor* alloc_compressor(common::CompressionType type) {
-        if (type == common::UNCOMPRESSED) {
-            ALLOC_AND_RETURN_COMPRESSPR(UncompressedCompressor);
-        } else if (type == common::SNAPPY) {
+    static int alloc_compressor(common::CompressionType type,
+                                Compressor*& compressor) {
+        compressor = nullptr;
+        switch (type) {
+            case common::UNCOMPRESSED:
+                return create<UncompressedCompressor>(compressor);
 #ifdef ENABLE_SNAPPY
-            ALLOC_AND_RETURN_COMPRESSPR(SnappyCompressor);
-#else
-            return nullptr;
+            case common::SNAPPY:
+                return create<SnappyCompressor>(compressor);
 #endif
-        } else if (type == common::GZIP) {
 #ifdef ENABLE_GZIP
-            ALLOC_AND_RETURN_COMPRESSPR(GZIPCompressor);
-#else
-            return nullptr;
+            case common::GZIP:
+                return create<GZIPCompressor>(compressor);
 #endif
-        } else if (type == common::LZO) {
 #ifdef ENABLE_LZOKAY
-            ALLOC_AND_RETURN_COMPRESSPR(LZOCompressor);
-#else
-            return nullptr;
+            case common::LZO:
+                return create<LZOCompressor>(compressor);
 #endif
-        } else if (type == common::LZ4) {
 #ifdef ENABLE_LZ4
-            ALLOC_AND_RETURN_COMPRESSPR(LZ4Compressor);
-#else
-            return nullptr;
+            case common::LZ4:
+                return create<LZ4Compressor>(compressor);
 #endif
-        } else if (type == common::SDT) {
-            return nullptr;
-        } else if (type == common::PAA) {
-            return nullptr;
-        } else if (type == common::PLA) {
-            return nullptr;
-        } else if (type == common::ZSTD) {
 #ifdef ENABLE_ZSTD
-            ALLOC_AND_RETURN_COMPRESSPR(ZstdCompressor);
-#else
-            return nullptr;
+            case common::ZSTD:
+                return create<ZstdCompressor>(compressor);
 #endif
-        } else if (type == common::LZMA2) {
 #ifdef ENABLE_LZMA2
-            ALLOC_AND_RETURN_COMPRESSPR(LZMA2Compressor);
-#else
-            return nullptr;
+            case common::LZMA2:
+                return create<LZMA2Compressor>(compressor);
 #endif
-        } else {
-            ASSERT(false);
-            return nullptr;
+            default:
+                // Known compression types may be disabled at build time.
+                return type <= common::LZMA2 ? common::E_NOT_SUPPORT
+                                             : common::E_INVALID_ARG;
         }
     }
 

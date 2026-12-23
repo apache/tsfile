@@ -18,6 +18,8 @@
  */
 package org.apache.tsfile.write.writer;
 
+import org.apache.tsfile.encoding.encoder.Encoder;
+import org.apache.tsfile.encoding.encoder.PlainEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
@@ -29,9 +31,11 @@ import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
+import org.apache.tsfile.write.schema.MeasurementSchema;
 
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -40,6 +44,109 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
 public class AlignedChunkWriterImplTest {
+
+  // A configured value-buffer capacity must reach the aligned column encoder before its first
+  // write.
+  @Test
+  public void testValuePageBufferInitialCapacity() {
+    int initialCapacity = 4096;
+    Encoder encoder =
+        new PlainEncoder(TSDataType.FLOAT, 0) {
+          @Override
+          public void encode(float value, ByteArrayOutputStream out) {
+            assertEquals(initialCapacity, ((PublicBAOS) out).getBuf().length);
+            super.encode(value, out);
+          }
+        };
+    MeasurementSchema schema =
+        new MeasurementSchema(
+            "s1", TSDataType.FLOAT, TSEncoding.PLAIN, CompressionType.UNCOMPRESSED) {
+          @Override
+          public Encoder getValueEncoder() {
+            return encoder;
+          }
+        };
+    AlignedChunkWriterImpl chunkWriter =
+        new AlignedChunkWriterImpl(Arrays.asList(schema), null, initialCapacity);
+
+    chunkWriter.write(1L, 42.0f, false, 0);
+  }
+
+  // A sparse aligned column uses its own output-buffer capacity instead of reserving the dense
+  // column's full page buffer.
+  @Test
+  public void testPerColumnValuePageBufferInitialCapacities() {
+    int[] observedCapacities = new int[] {-1, -1};
+    MeasurementSchema first =
+        new MeasurementSchema("s1", TSDataType.INT32) {
+          @Override
+          public Encoder getValueEncoder(int initialValueCount) {
+            return new PlainEncoder(TSDataType.INT32, initialValueCount) {
+              @Override
+              public void encode(int value, ByteArrayOutputStream out) {
+                observedCapacities[0] = ((PublicBAOS) out).getBuf().length;
+                super.encode(value, out);
+              }
+            };
+          }
+        };
+    MeasurementSchema second =
+        new MeasurementSchema("s2", TSDataType.INT32) {
+          @Override
+          public Encoder getValueEncoder(int initialValueCount) {
+            return new PlainEncoder(TSDataType.INT32, initialValueCount) {
+              @Override
+              public void encode(int value, ByteArrayOutputStream out) {
+                observedCapacities[1] = ((PublicBAOS) out).getBuf().length;
+                super.encode(value, out);
+              }
+            };
+          }
+        };
+    AlignedChunkWriterImpl chunkWriter =
+        new AlignedChunkWriterImpl(
+            Arrays.asList(first, second), null, new int[] {256, 0}, new int[] {2, 0});
+
+    chunkWriter.write(1L, 42, false, 0);
+    chunkWriter.write(1L, 43, false, 1);
+
+    assertEquals(256, observedCapacities[0]);
+    assertEquals(32, observedCapacities[1]);
+  }
+
+  // Each aligned value column receives its own expected page cardinality.
+  @Test
+  public void testPerColumnEncoderInitialValueCounts() {
+    int[] receivedCounts = new int[] {-1, -1};
+    MeasurementSchema first =
+        new MeasurementSchema("s1", TSDataType.INT32) {
+          @Override
+          public Encoder getValueEncoder(int initialValueCount) {
+            receivedCounts[0] = initialValueCount;
+            return super.getValueEncoder(initialValueCount);
+          }
+        };
+    MeasurementSchema second =
+        new MeasurementSchema("s2", TSDataType.INT64) {
+          @Override
+          public Encoder getValueEncoder(int initialValueCount) {
+            receivedCounts[1] = initialValueCount;
+            return super.getValueEncoder(initialValueCount);
+          }
+        };
+
+    new AlignedChunkWriterImpl(Arrays.asList(first, second), null, 0, new int[] {2, 5});
+
+    assertEquals(2, receivedCounts[0]);
+    assertEquals(5, receivedCounts[1]);
+  }
+
+  // The per-column count array must have one entry for each schema.
+  @Test(expected = IllegalArgumentException.class)
+  public void testPerColumnEncoderInitialValueCountSizeMustMatchSchemaCount() {
+    new AlignedChunkWriterImpl(
+        Arrays.asList(new MeasurementSchema("s1", TSDataType.INT32)), null, 0, new int[0]);
+  }
 
   @Test
   public void testBatchWrite() {

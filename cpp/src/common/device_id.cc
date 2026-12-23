@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include "common/tag_order.h"
 #include "constant/tsfile_constant.h"
 #ifdef ENABLE_ANTLR4
 #include "parser/path_nodes_generator.h"
@@ -109,6 +110,9 @@ void StringArrayDeviceID::init_prefix_segments() {
         delete prefix_segment;
     }
     prefix_segments_.clear();
+    if (segments_.empty()) {
+        return;
+    }
 
 #ifdef ENABLE_ANTLR4
     auto splits = storage::PathNodesGenerator::invokeParser(*segments_[0]);
@@ -176,19 +180,19 @@ const std::vector<std::string*>& StringArrayDeviceID::get_segments() const {
 }
 
 bool StringArrayDeviceID::operator<(const IDeviceID& other) {
-    auto other_segments = other.get_segments();
+    const auto& other_segments = other.get_segments();
     return std::lexicographical_compare(
         segments_.begin(), segments_.end(), other_segments.begin(),
         other_segments.end(), [](const std::string* a, const std::string* b) {
             if (a == nullptr && b == nullptr) return false;  // equal
             if (a == nullptr) return true;   // nullptr < any string
             if (b == nullptr) return false;  // any string > nullptr
-            return *a < *b;
+            return compare_tag_values(*a, *b) < 0;
         });
 }
 
 bool StringArrayDeviceID::operator==(const IDeviceID& other) {
-    auto other_segments = other.get_segments();
+    const auto& other_segments = other.get_segments();
     return (segments_.size() == other_segments.size()) &&
            std::equal(segments_.begin(), segments_.end(),
                       other_segments.begin(),
@@ -235,9 +239,9 @@ std::vector<std::string> StringArrayDeviceID::split_device_id_string(
     if (segment_cnt == 1) {
         // "root" -> {"root"}
         final_segments.push_back(splits[0]);
-    } else if (segment_cnt <
-               static_cast<size_t>(storage::DEFAULT_SEGMENT_NUM_FOR_TABLE_NAME +
-                                   1)) {
+    } else if (segment_cnt < static_cast<size_t>(
+                                 storage::DEFAULT_SEGMENT_NUM_FOR_TABLE_NAME) +
+                                 1) {
         // "root.a" -> {"root", "a"}
         // "root.a.b" -> {"root.a", "b"}
         std::string table_name = std::accumulate(

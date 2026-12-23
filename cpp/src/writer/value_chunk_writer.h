@@ -28,6 +28,8 @@
 
 namespace storage {
 
+struct MeasurementSchema;
+
 #define VCW_DO_WRITE_FOR_TYPE(ISNULL)                                       \
     {                                                                       \
         int ret = common::E_OK;                                             \
@@ -51,7 +53,7 @@ class ValueChunkWriter {
           chunk_statistic_(nullptr),
           chunk_data_(PAGES_DATA_PAGE_SIZE, common::MOD_CW_PAGES_DATA),
           first_page_data_(),
-          first_page_statistic_(nullptr),
+          first_page_pending_(false),
           chunk_header_(),
           num_of_pages_(0) {}
     ~ValueChunkWriter() { destroy(); }
@@ -59,6 +61,7 @@ class ValueChunkWriter {
     int init(const std::string& measurement_name, common::TSDataType data_type,
              common::TSEncoding encoding,
              common::CompressionType compression_type);
+    int init(const MeasurementSchema& schema);
     void reset();
     void destroy();
 
@@ -246,25 +249,18 @@ class ValueChunkWriter {
                 common::g_config_value_.page_writer_max_memory_bytes_);
     }
     FORCE_INLINE int seal_cur_page_if_full() {
-        if (UNLIKELY(!enable_page_seal_if_full_)) {
-            return common::E_OK;
-        }
-        if (UNLIKELY(is_cur_page_full())) {
+        if (UNLIKELY(enable_page_seal_if_full_ && is_cur_page_full())) {
             return seal_cur_page(false);
         }
-        return common::E_OK;
+        return seal_status_;
     }
-    FORCE_INLINE void free_first_writer_data() {
+    void clear_first_page() {
         first_page_data_.destroy();
-        if (first_page_statistic_ != nullptr) {
-            StatisticFactory::free(first_page_statistic_);
-            first_page_statistic_ = nullptr;
-        }
+        first_page_pending_ = false;
     }
     int seal_cur_page(bool end_chunk);
-    void save_first_page_data(ValuePageWriter& first_page_writer);
-    int write_first_page_data(common::ByteStream& pages_data,
-                              bool with_statistic = true);
+    int write_page(bool end_chunk);
+    int write_first_page_data(bool with_statistic);
 
    private:
     common::TSDataType data_type_;
@@ -272,9 +268,10 @@ class ValueChunkWriter {
     Statistic* chunk_statistic_;
     common::ByteStream chunk_data_{common::MOD_CW_PAGES_DATA};
 
-    // to save first page data
+    // A deferred first page can be all NULLs and have no payload.
     ValuePageData first_page_data_;
-    Statistic* first_page_statistic_;
+    bool first_page_pending_;
+    int seal_status_ = common::E_OK;
 
     ChunkHeader chunk_header_;
     int32_t num_of_pages_;

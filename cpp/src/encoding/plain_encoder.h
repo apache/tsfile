@@ -33,7 +33,9 @@ namespace storage {
 class PlainEncoder : public Encoder {
    public:
     PlainEncoder() {}
-    ~PlainEncoder() { destroy(); }
+    // Qualified call: destroy() is virtual, but a destructor must not
+    // dispatch to derived overrides (and none exist for PlainEncoder).
+    ~PlainEncoder() { PlainEncoder::destroy(); }
     void destroy() override { /* do nothing for PlainEncoder */
     }
     void reset() override { /* do thing for PlainEncoder */

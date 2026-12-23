@@ -36,7 +36,9 @@ TEST(PageHeaderTest, Reset) {
     PageHeader header;
     header.uncompressed_size_ = 100;
     header.compressed_size_ = 50;
-    header.statistic_ = StatisticFactory::alloc_statistic(common::BOOLEAN);
+    ASSERT_EQ(
+        StatisticFactory::alloc_statistic(common::BOOLEAN, header.statistic_),
+        common::E_OK);
 
     header.reset();
     EXPECT_EQ(header.uncompressed_size_, 0);
@@ -82,6 +84,39 @@ TEST(PageHeaderTest, DeserializeEmptyPageWithStatisticConsumesSingleVarint) {
     EXPECT_EQ(header.compressed_size_, 0U);
     EXPECT_EQ(header.statistic_, nullptr);
     EXPECT_EQ(1U, in.read_pos());
+}
+
+TEST(PageHeaderTest, DeserializeRejectsUnsupportedDataType) {
+    for (common::TSDataType dt : {common::UNKNOWN, common::INVALID_DATATYPE,
+                                  static_cast<common::TSDataType>(99)}) {
+        common::ByteStream in(1024, common::MOD_DEFAULT);
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(16, in));
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(8, in));
+
+        PageHeader header;
+        EXPECT_EQ(header.deserialize_from(in, true, dt),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(header.statistic_, nullptr);
+
+        common::PageArena arena;
+        arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+        TimeseriesIndex ts_index;
+        ts_index.set_data_type(dt);
+        EXPECT_EQ(ts_index.init_statistic(dt), common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(ts_index.deserialize_statistic(in, &arena),
+                  common::E_TYPE_NOT_SUPPORTED);
+
+        ChunkMeta chunk_meta;
+        chunk_meta.data_type_ = dt;
+        common::ByteStream cm_in(64, common::MOD_DEFAULT);
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_i64(100, cm_in));
+        EXPECT_EQ(chunk_meta.deserialize_from(cm_in, true, &arena),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(chunk_meta.statistic_, nullptr);
+    }
 }
 
 TEST(ChunkHeaderTest, DefaultConstructor) {
@@ -141,6 +176,27 @@ TEST(ChunkMetaTest, Init) {
     EXPECT_EQ(meta.mask_, 1);
 }
 
+TEST(ChunkMetaTest, CanRetryCloneAfterStatisticAllocationFails) {
+    common::PageArena arena;
+    // Both names fit in one page, but the statistic needs a separate page.
+    arena.init(sizeof(Int32Statistic) - 1, common::MOD_STATISTIC_OBJ);
+    char name[] = "s";
+    common::String measurement(name, 1);
+    ChunkMeta source, copy;
+    Int32Statistic stat;
+    stat.update(1, int32_t{42});
+    ASSERT_EQ(source.init(measurement, common::INT32, 0, &stat, 0,
+                          common::PLAIN, common::UNCOMPRESSED, arena),
+              common::E_OK);
+    common::TEST_fail_next_mem_alloc(common::MOD_STATISTIC_OBJ);
+    EXPECT_EQ(copy.clone_from(source, &arena), common::E_OOM);
+    EXPECT_EQ(copy.statistic_, nullptr);
+    ASSERT_EQ(copy.clone_from(source, &arena), common::E_OK);
+    ASSERT_NE(copy.statistic_, nullptr);
+    EXPECT_NE(copy.statistic_, &stat);
+    EXPECT_EQ(copy.statistic_->count_, 1);
+}
+
 TEST(ChunkGroupMetaTest, Constructor) {
     common::PageArena pa;
     ChunkGroupMeta group_meta(&pa);
@@ -181,6 +237,37 @@ TEST_F(TimeseriesIndexTest, ResetFunction) {
     EXPECT_EQ(tsIndex.get_chunk_meta_list(), nullptr);
 }
 
+TEST_F(TimeseriesIndexTest, CanRetryCloneAfterStatisticAllocationFails) {
+    common::PageArena arena;
+    arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    TimeseriesIndex source, copy;
+    source.set_data_type(common::INT32);
+    ASSERT_EQ(source.init_statistic(common::INT32), common::E_OK);
+    common::TEST_fail_next_mem_alloc(common::MOD_TIMESERIES_INDEX_OBJ);
+    EXPECT_EQ(copy.clone_from(source, &arena), common::E_OOM);
+    EXPECT_EQ(copy.get_statistic(), nullptr);
+    ASSERT_EQ(copy.clone_from(source, &arena), common::E_OK);
+    ASSERT_NE(copy.get_statistic(), nullptr);
+    EXPECT_EQ(copy.get_statistic()->get_type(), common::INT32);
+}
+
+TEST_F(TimeseriesIndexTest, CanReuseIndexAfterStatisticReadFails) {
+    common::PageArena arena;
+    arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    common::ByteStream stats(1024, common::MOD_TIMESERIES_INDEX_OBJ);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(1, stats),
+              common::E_OK);
+    TimeseriesIndex index;
+    index.set_data_type(common::INT32);
+    ASSERT_EQ(index.init_statistic(common::INT32), common::E_OK);
+    ASSERT_EQ(index.deserialize_statistic(stats, &arena),
+              common::E_PARTIAL_READ);
+    index.reset();
+    EXPECT_EQ(index.get_statistic(), nullptr);
+    ASSERT_EQ(index.init_statistic(common::INT64), common::E_OK);
+    EXPECT_EQ(index.get_statistic()->get_type(), common::INT64);
+}
+
 TEST_F(TimeseriesIndexTest, SerializeAndDeserialize) {
     common::PageArena arena;
     arena.init(1024, common::MOD_TIMESERIES_INDEX_OBJ);
@@ -217,7 +304,8 @@ class TSMIteratorTest : public ::testing::Test {
         auto chunk_meta = new (buf) ChunkMeta();
         char measure_name[] = "measurement_1";
         common::String measurement_name(measure_name, sizeof(measure_name));
-        stat_ = StatisticFactory::alloc_statistic(common::TSDataType::INT32);
+        ASSERT_EQ(StatisticFactory::alloc_statistic(common::INT32, stat_),
+                  common::E_OK);
         chunk_meta->init(measurement_name, common::TSDataType::INT32, 100,
                          stat_, 1, common::PLAIN, common::UNCOMPRESSED, arena);
 
@@ -278,6 +366,53 @@ TEST_F(TSMIteratorTest, GetNext) {
     ASSERT_EQ(
         iter.get_next(ret_device_name, ret_measurement_name, ret_ts_index),
         common::E_NO_MORE_DATA);
+}
+
+TEST_F(TSMIteratorTest, IndexOrdersChunksByFileOffset) {
+    auto& chunks = chunk_group_meta_list_->front()->chunk_meta_list_;
+    void* buf = arena.alloc(sizeof(ChunkMeta));
+    ASSERT_NE(buf, nullptr);
+    auto* earlier = new (buf) ChunkMeta(*chunks.front());
+    earlier->offset_of_chunk_header_ = 50;
+    ASSERT_EQ(chunks.push_back(earlier), common::E_OK);
+
+    TSMIterator iter(*chunk_group_meta_list_);
+    ASSERT_EQ(iter.init(), common::E_OK);
+    std::shared_ptr<IDeviceID> device;
+    common::String measurement;
+    TimeseriesIndex index;
+    ASSERT_EQ(iter.get_next(device, measurement, index), common::E_OK);
+
+    common::ByteStream out(1024, common::MOD_DEFAULT);
+    ASSERT_EQ(index.serialize_to(out), common::E_OK);
+    TimeseriesIndex decoded;
+    ASSERT_EQ(decoded.deserialize_from(out, &arena), common::E_OK);
+    auto* indexed_chunks = decoded.get_chunk_meta_list();
+    ASSERT_NE(indexed_chunks, nullptr);
+    ASSERT_EQ(indexed_chunks->size(), 2);
+    EXPECT_EQ(indexed_chunks->front()->offset_of_chunk_header_, 50);
+    EXPECT_EQ(indexed_chunks->back()->offset_of_chunk_header_, 100);
+}
+
+TEST_F(TSMIteratorTest, GetNextPropagatesStatisticInitializationError) {
+    auto* chunk =
+        chunk_group_meta_list_->begin().get()->chunk_meta_list_.begin().get();
+    chunk->data_type_ = common::UNKNOWN;
+    stat_->update(10, int32_t{7});
+    TSMIterator iter(*chunk_group_meta_list_);
+    ASSERT_EQ(iter.init(), common::E_OK);
+    ASSERT_TRUE(iter.has_next());
+
+    TimeseriesIndex index;
+    ASSERT_EQ(index.init_statistic(common::INT32), common::E_OK);
+    Statistic* previous = index.get_statistic();
+    previous->update(1, int32_t{1});
+    std::shared_ptr<IDeviceID> device;
+    common::String measurement;
+    EXPECT_EQ(iter.get_next(device, measurement, index),
+              common::E_TYPE_NOT_SUPPORTED);
+    EXPECT_EQ(index.get_statistic(), previous);
+    EXPECT_EQ(previous->get_count(), 1);
 }
 
 class MetaIndexEntryTest : public ::testing::Test {
@@ -485,6 +620,16 @@ class TsFileMetaTest : public ::testing::Test {
     }
 
     void TearDown() override { delete out_; }
+
+    void write_metadata_prefix() {
+        // Empty table index and schema maps, followed by metaOffset.
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(0, *out_));
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(0, *out_));
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_i64(456, *out_));
+    }
 };
 
 TEST_F(TsFileMetaTest, SerializeDeserialize) {
@@ -541,12 +686,116 @@ TEST_F(TsFileMetaTest, SerializeDeserialize) {
     ASSERT_TRUE(new_meta.tsfile_properties_["null_key"].value.empty());
 }
 
+TEST_F(TsFileMetaTest, AcceptsMetadataEndingAfterMetaOffset) {
+    write_metadata_prefix();
+    TsFileMeta meta(&pa_);
+    ASSERT_EQ(common::E_OK, meta.deserialize_from(*out_));
+    EXPECT_EQ(456, meta.meta_offset_);
+    EXPECT_TRUE(meta.bloom_filter_ == nullptr ||
+                meta.bloom_filter_->is_empty());
+    EXPECT_TRUE(meta.tsfile_properties_.empty());
+}
+
+TEST_F(TsFileMetaTest, AcceptsBloomFilterWithoutProperties) {
+    write_metadata_prefix();
+    BloomFilter filter;
+    ASSERT_EQ(common::E_OK, filter.init(0.1, 1));
+    common::String device("root.plc.d1", pa_);
+    common::String measurement("temp", pa_);
+    ASSERT_EQ(common::E_OK, filter.add_path_entry(device, measurement));
+    ASSERT_EQ(common::E_OK, filter.serialize_to(*out_));
+
+    TsFileMeta meta(&pa_);
+    ASSERT_EQ(common::E_OK, meta.deserialize_from(*out_));
+    ASSERT_NE(nullptr, meta.bloom_filter_);
+    EXPECT_FALSE(meta.bloom_filter_->is_empty());
+    EXPECT_TRUE(meta.bloom_filter_->contains(device, measurement));
+    EXPECT_TRUE(meta.tsfile_properties_.empty());
+    EXPECT_EQ(0U, out_->remaining_size());
+}
+
+TEST_F(TsFileMetaTest, RejectsInvalidIndexNodeMapCount) {
+    for (uint8_t fifth_byte : {0x80, 0x10}) {
+        SCOPED_TRACE(static_cast<int>(fifth_byte));
+        common::ByteStream in(1024, common::MOD_DEFAULT);
+        const uint8_t invalid_count[] = {0x80, 0x80,       0x80,
+                                         0x80, fifth_byte, 0x00};
+        ASSERT_EQ(common::E_OK,
+                  in.write_buf(reinterpret_cast<const char*>(invalid_count),
+                               sizeof(invalid_count)));
+        ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, in));
+
+        TsFileMeta meta(&pa_);
+        meta.meta_offset_ = -1;
+        EXPECT_EQ(common::E_TSFILE_CORRUPTED, meta.deserialize_from(in));
+        EXPECT_EQ(-1, meta.meta_offset_);
+        EXPECT_EQ(9U, in.remaining_size());
+    }
+}
+
+TEST_F(TsFileMetaTest, RejectsInvalidTableSchemaCount) {
+    for (uint8_t fifth_byte : {0x80, 0x10}) {
+        SCOPED_TRACE(static_cast<int>(fifth_byte));
+        common::ByteStream in(1024, common::MOD_DEFAULT);
+        ASSERT_EQ(common::E_OK,
+                  common::SerializationUtil::write_var_uint(0, in));
+        const uint8_t invalid_count[] = {0x80, 0x80,       0x80,
+                                         0x80, fifth_byte, 0x00};
+        ASSERT_EQ(common::E_OK,
+                  in.write_buf(reinterpret_cast<const char*>(invalid_count),
+                               sizeof(invalid_count)));
+        ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, in));
+
+        TsFileMeta meta(&pa_);
+        meta.meta_offset_ = -1;
+        EXPECT_EQ(common::E_TSFILE_CORRUPTED, meta.deserialize_from(in));
+        EXPECT_EQ(-1, meta.meta_offset_);
+        EXPECT_EQ(9U, in.remaining_size());
+    }
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedIndexNodeMapCount) {
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0x80, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedTableSchemaCount) {
+    ASSERT_EQ(common::E_OK,
+              common::SerializationUtil::write_var_uint(0, *out_));
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0x80, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedMetaOffset) {
+    ASSERT_EQ(common::E_OK,
+              common::SerializationUtil::write_var_uint(0, *out_));
+    ASSERT_EQ(common::E_OK,
+              common::SerializationUtil::write_var_uint(0, *out_));
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i32(0, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedBloomFilterLength) {
+    write_metadata_prefix();
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0x80, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
+TEST_F(TsFileMetaTest, RejectsTruncatedPropertyCount) {
+    write_metadata_prefix();
+    ASSERT_EQ(common::E_OK,
+              common::SerializationUtil::write_var_uint(0, *out_));
+    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0x80, *out_));
+    TsFileMeta meta(&pa_);
+    EXPECT_EQ(common::E_PARTIAL_READ, meta.deserialize_from(*out_));
+}
+
 TEST_F(TsFileMetaTest, DeserializesLegacyEmptyBloomFilterEncoding) {
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, *out_));
+    write_metadata_prefix();
     ASSERT_EQ(common::E_OK,
               common::SerializationUtil::write_var_uint(0, *out_));
     ASSERT_EQ(common::E_OK,
@@ -569,11 +818,7 @@ TEST_F(TsFileMetaTest, DeserializesLegacyEmptyBloomFilterEncoding) {
 }
 
 TEST_F(TsFileMetaTest, RejectsPropertyKeyLengthBeyondRemainingInput) {
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, *out_));
+    write_metadata_prefix();
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0, *out_));
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_var_int(1, *out_));
     ASSERT_EQ(common::E_OK,
@@ -584,11 +829,7 @@ TEST_F(TsFileMetaTest, RejectsPropertyKeyLengthBeyondRemainingInput) {
 }
 
 TEST_F(TsFileMetaTest, RejectsPropertyValueLengthBeyondRemainingInput) {
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK,
-              common::SerializationUtil::write_var_uint(0, *out_));
-    ASSERT_EQ(common::E_OK, common::SerializationUtil::write_i64(0, *out_));
+    write_metadata_prefix();
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_ui8(0, *out_));
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_var_int(1, *out_));
     ASSERT_EQ(common::E_OK, common::SerializationUtil::write_var_int(1, *out_));
@@ -601,13 +842,14 @@ TEST_F(TsFileMetaTest, RejectsPropertyValueLengthBeyondRemainingInput) {
 }
 
 // Regression: the default-compression configuration must name a compressor
-// that the build actually provides; otherwise CompressorFactory returns
-// nullptr at write time. init_config_value() previously gated SNAPPY on
-// ENABLE_LZ4, which broke --disable-snappy --enable-lz4 builds.
+// that the build actually provides. init_config_value() previously gated SNAPPY
+// on ENABLE_LZ4, which broke --disable-snappy --enable-lz4 builds.
 TEST(DefaultCompressorTest, DefaultIsAllocatable) {
     common::init_config_value();
-    Compressor* c = CompressorFactory::alloc_compressor(
-        common::g_config_value_.default_compression_type_);
+    Compressor* c = nullptr;
+    ASSERT_EQ(common::E_OK,
+              CompressorFactory::alloc_compressor(
+                  common::g_config_value_.default_compression_type_, c));
     ASSERT_NE(c, nullptr);
     // Priority mirrors init_config_value(): LZ4 first (matches the Java
     // reference default and the previous C++ default), then SNAPPY, then

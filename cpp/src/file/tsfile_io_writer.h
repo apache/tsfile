@@ -115,6 +115,7 @@ class TsFileIOWriter {
     int end_flush_chunk(Statistic* chunk_statistic);
     int end_flush_chunk_group(bool is_aligned = false);
     int end_file();
+    bool footer_rollback_failed() const { return footer_rollback_failed_; }
 
     FORCE_INLINE std::string get_file_path() { return file_->file_path(); }
     FORCE_INLINE std::shared_ptr<Schema> get_schema() { return schema_; }
@@ -159,13 +160,13 @@ class TsFileIOWriter {
                                        std::shared_ptr<MetaIndexNode>& ret_node,
                                        MetaIndexNodeType node_type);
     int add_cur_index_node_to_queue(
-        std::shared_ptr<MetaIndexNode> node,
+        const std::shared_ptr<MetaIndexNode>& node,
         common::SimpleList<std::shared_ptr<MetaIndexNode>>* queue) const;
     int alloc_meta_index_node_queue(
         FileIndexWritingMemManager& wmm,
         common::SimpleList<std::shared_ptr<MetaIndexNode>>*& queue);
     int add_device_node(DeviceNodeMap& device_map,
-                        std::shared_ptr<IDeviceID> device_id,
+                        const std::shared_ptr<IDeviceID>& device_id,
                         common::SimpleList<std::shared_ptr<MetaIndexNode>>*
                             measurement_index_node_queue,
                         FileIndexWritingMemManager& wmm);
@@ -191,10 +192,6 @@ class TsFileIOWriter {
 
     int write_separator_marker(int64_t& meta_offset);
 
-    // for bloom filter
-    int init_bloom_filter(BloomFilter& filter);
-    int32_t get_path_count(common::SimpleList<ChunkGroupMeta*>& cgm_list);
-
     // for open file
     void add_ts_time_index_entry(TimeseriesIndex& ts_index);
 
@@ -203,11 +200,9 @@ class TsFileIOWriter {
     void push_chunk_group_meta(ChunkGroupMeta* cgm) {
         chunk_group_meta_list_.push_back(cgm);
         if (cgm->device_id_) {
-            // First CGM per device wins, matching the previous linear scan
-            // (which returned the earliest match in list order).  Recovery may
-            // push several CGMs for one device; the lookup must resolve to the
-            // first so reuse targets the same CGM the scan did.
-            chunk_group_meta_index_.emplace(cgm->device_id_, cgm);
+            // The footer merges groups in file order. Append to the last
+            // recovered group so new chunks follow all earlier ones.
+            chunk_group_meta_index_[cgm->device_id_] = cgm;
         }
     }
     /** Chunks/CGMs allocated from meta_allocator_ via start_flush_chunk*()
@@ -254,11 +249,14 @@ class TsFileIOWriter {
     std::string encrypt_key_;
     TsFileProperties tsfile_properties_;
     bool is_aligned_;
-    /** Recovery only: absolute file offset at which write_stream_ logically
-     * begins.  Normal (non-recovery) path keeps this at 0. */
+    bool footer_rollback_failed_ = false;
+    /** Absolute file offset at which the pending write stream begins. */
     int64_t file_base_offset_ = 0;
 
     friend class RestorableTsFileIOWriter;  // uses push_chunk_group_meta
+#ifdef ENABLE_TEST
+    friend class ChunkMetaAllocationTest;
+#endif
 };
 
 }  // end namespace storage

@@ -22,6 +22,12 @@
 #include <math.h>
 #endif
 
+#ifdef ENABLE_TEST
+#include <new>
+
+#include "utils/injection.h"
+#endif
+
 using namespace common;
 
 namespace storage {
@@ -194,6 +200,14 @@ int BloomFilter::add_path_entry(const String& device_name,
         return E_INVALID_ARG;
     }
 
+#ifdef ENABLE_TEST
+    // Looking up the hook name can allocate even when the hook is disabled.
+    try {
+        DBUG_EXECUTE_IF("bloom_filter_add_path_oom", throw std::bad_alloc(););
+    } catch (const std::bad_alloc&) {
+        return E_OOM;
+    }
+#endif
     String entry = get_entry_string(device_name, measurement_name);
     if (IS_NULL(entry.buf_)) {
         return E_OOM;

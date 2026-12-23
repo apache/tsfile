@@ -20,7 +20,8 @@
 // SPRINTZ decode throughput: the batch overrides against the per-value
 // loop they replace, for all four value types.
 //
-//   ./sprintz_batch_decode_benchmark [values] [reps] [batch]
+//   ./sprintz_batch_decode_benchmark [values] [reps] [batch] [skip]
+// Add skip to compare batch skipping with the per-value skip implementation.
 //
 // The per-value arm calls storage::Decoder::read_batch_* qualified, which is
 // exactly the loop that ran before the SPRINTZ overrides existed (it reads one
@@ -71,6 +72,16 @@ struct BatchApi<int32_t> {
                         int& actual, common::ByteStream& in) {
         return decoder.Decoder::read_batch_int32(out, capacity, actual, in);
     }
+
+    static int Skip(Decoder& decoder, int32_t*, int capacity, int& actual,
+                    common::ByteStream& in) {
+        return decoder.skip_int32(capacity, actual, in);
+    }
+
+    static int PerValueSkip(Decoder& decoder, int32_t*, int capacity,
+                            int& actual, common::ByteStream& in) {
+        return decoder.storage::Decoder::skip_int32(capacity, actual, in);
+    }
 };
 
 template <>
@@ -86,6 +97,16 @@ struct BatchApi<int64_t> {
     static int PerValue(Decoder& decoder, int64_t* out, int capacity,
                         int& actual, common::ByteStream& in) {
         return decoder.Decoder::read_batch_int64(out, capacity, actual, in);
+    }
+
+    static int Skip(Decoder& decoder, int64_t*, int capacity, int& actual,
+                    common::ByteStream& in) {
+        return decoder.skip_int64(capacity, actual, in);
+    }
+
+    static int PerValueSkip(Decoder& decoder, int64_t*, int capacity,
+                            int& actual, common::ByteStream& in) {
+        return decoder.storage::Decoder::skip_int64(capacity, actual, in);
     }
 };
 
@@ -103,6 +124,16 @@ struct BatchApi<float> {
                         common::ByteStream& in) {
         return decoder.Decoder::read_batch_float(out, capacity, actual, in);
     }
+
+    static int Skip(Decoder& decoder, float*, int capacity, int& actual,
+                    common::ByteStream& in) {
+        return decoder.skip_float(capacity, actual, in);
+    }
+
+    static int PerValueSkip(Decoder& decoder, float*, int capacity, int& actual,
+                            common::ByteStream& in) {
+        return decoder.storage::Decoder::skip_float(capacity, actual, in);
+    }
 };
 
 template <>
@@ -118,6 +149,16 @@ struct BatchApi<double> {
     static int PerValue(Decoder& decoder, double* out, int capacity,
                         int& actual, common::ByteStream& in) {
         return decoder.Decoder::read_batch_double(out, capacity, actual, in);
+    }
+
+    static int Skip(Decoder& decoder, double*, int capacity, int& actual,
+                    common::ByteStream& in) {
+        return decoder.skip_double(capacity, actual, in);
+    }
+
+    static int PerValueSkip(Decoder& decoder, double*, int capacity,
+                            int& actual, common::ByteStream& in) {
+        return decoder.storage::Decoder::skip_double(capacity, actual, in);
     }
 };
 
@@ -226,14 +267,14 @@ bool DecodeEqual(const std::vector<uint8_t>& bytes, int batch,
 
 template <typename T>
 void RunPattern(const std::string& type_name, const std::string& pattern,
-                const std::vector<T>& values, int batch, int reps) {
+                const std::vector<T>& values, int batch, int reps, bool skip) {
     typedef typename BatchApi<T>::Decoder Decoder;
     uint64_t encoded_bytes = 0;
     std::vector<uint8_t> bytes = EncodeAll(values, encoded_bytes);
 
     std::vector<T> fast_out;
     std::vector<T> slow_out;
-    if (!DecodeEqual<T>(bytes, batch, fast_out, slow_out)) {
+    if (!skip && !DecodeEqual<T>(bytes, batch, fast_out, slow_out)) {
         std::cout << type_name << " " << pattern
                   << ": VALUE MISMATCH between arms" << std::endl;
     }
@@ -243,12 +284,15 @@ void RunPattern(const std::string& type_name, const std::string& pattern,
     uint64_t decoded_fast = 0;
     uint64_t decoded_slow = 0;
     for (int rep = 0; rep < reps; ++rep) {
-        best_fast = std::min(
-            best_fast,
-            DecodeOnce<T>(bytes, batch, &BatchApi<T>::Fast, decoded_fast));
-        best_slow = std::min(
-            best_slow,
-            DecodeOnce<T>(bytes, batch, &BatchApi<T>::PerValue, decoded_slow));
+        best_fast = std::min(best_fast, DecodeOnce<T>(bytes, batch,
+                                                      skip ? &BatchApi<T>::Skip
+                                                           : &BatchApi<T>::Fast,
+                                                      decoded_fast));
+        best_slow =
+            std::min(best_slow, DecodeOnce<T>(bytes, batch,
+                                              skip ? &BatchApi<T>::PerValueSkip
+                                                   : &BatchApi<T>::PerValue,
+                                              decoded_slow));
     }
     if (decoded_fast != decoded_slow) {
         std::cout << type_name << " " << pattern
@@ -373,12 +417,14 @@ std::vector<double> HighEntropyValues<double>(int count, uint32_t seed) {
 }
 
 template <typename T>
-void RunType(const std::string& type_name, int count, int batch, int reps) {
-    RunPattern<T>(type_name, "smooth", SmoothValues<T>(count, 1), batch, reps);
+void RunType(const std::string& type_name, int count, int batch, int reps,
+             bool skip) {
+    RunPattern<T>(type_name, "smooth", SmoothValues<T>(count, 1), batch, reps,
+                  skip);
     RunPattern<T>(type_name, "entropy", HighEntropyValues<T>(count, 2), batch,
-                  reps);
+                  reps, skip);
     RunPattern<T>(type_name, "constant", std::vector<T>(count, T(0)), batch,
-                  reps);
+                  reps, skip);
 }
 
 }  // namespace
@@ -388,17 +434,20 @@ int main(int argc, char** argv) {
     int reps = argc > 2 ? std::atoi(argv[2]) : 5;
     int batch = argc > 3 ? std::atoi(argv[3]) : 129;
 
-    std::cout << "SPRINTZ decode, " << count << " values, best of " << reps
-              << ", batch capacity " << batch << std::endl;
+    const bool skip = argc > 4 && std::string(argv[4]) == "skip";
+
+    std::cout << (skip ? "SPRINTZ skip, " : "SPRINTZ decode, ") << count
+              << " values, best of " << reps << ", batch capacity " << batch
+              << std::endl;
     std::cout << std::left << std::setw(8) << "type" << std::setw(12)
               << "pattern" << std::right << std::setw(10) << "values"
               << std::setw(12) << "bytes" << std::setw(16) << "per-value/s"
               << std::setw(16) << "batch/s" << std::setw(10) << "speedup"
               << std::endl;
 
-    RunType<int32_t>("INT32", count, batch, reps);
-    RunType<int64_t>("INT64", count, batch, reps);
-    RunType<float>("FLOAT", count, batch, reps);
-    RunType<double>("DOUBLE", count, batch, reps);
+    RunType<int32_t>("INT32", count, batch, reps, skip);
+    RunType<int64_t>("INT64", count, batch, reps, skip);
+    RunType<float>("FLOAT", count, batch, reps, skip);
+    RunType<double>("DOUBLE", count, batch, reps, skip);
     return 0;
 }

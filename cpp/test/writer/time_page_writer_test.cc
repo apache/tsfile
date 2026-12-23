@@ -20,6 +20,9 @@
 
 #include <gtest/gtest.h>
 
+#include <utility>
+#include <vector>
+
 #include "common/allocator/byte_stream.h"
 #include "common/statistic.h"
 #include "encoding/plain_encoder.h"
@@ -53,6 +56,34 @@ TEST_F(TimePageWriterTest, WriteLargeDataSet) {
         page_writer.write(i);
     }
     EXPECT_EQ(page_writer.get_point_numer(), 10000);
+}
+
+TEST_F(TimePageWriterTest, AdjacentTimeOrderAcrossFullInt64Range) {
+    const bool previous_policy = common::get_allow_non_decreasing_timestamps();
+    for (bool allow_equal : {false, true}) {
+        common::set_allow_non_decreasing_timestamps(allow_equal);
+        int64_t times[] = {INT64_MIN, INT64_MAX};
+        EXPECT_EQ(page_writer_->write_batch(times, 2), E_OK);
+        page_writer_->reset();
+
+        std::vector<int64_t> range(259);
+        for (size_t i = 0; i < range.size(); ++i) {
+            range[i] = static_cast<int64_t>(i);
+        }
+        for (size_t i = 1; i < range.size(); ++i) {
+            range[i] = range[i - 1];
+            EXPECT_EQ(
+                TimePageWriter::is_batch_in_order(range.data(), range.size()),
+                allow_equal);
+            range[i] = INT64_MIN;
+            EXPECT_FALSE(
+                TimePageWriter::is_batch_in_order(range.data(), range.size()));
+            range[i] = static_cast<int64_t>(i);
+        }
+        std::swap(times[0], times[1]);
+        EXPECT_EQ(page_writer_->write_batch(times, 2), E_OUT_OF_ORDER);
+    }
+    common::set_allow_non_decreasing_timestamps(previous_policy);
 }
 
 TEST_F(TimePageWriterTest, ResetTimePageWriter) {

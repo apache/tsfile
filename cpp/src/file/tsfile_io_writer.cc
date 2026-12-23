@@ -59,6 +59,8 @@ int TsFileIOWriter::init(RandomAccessWriteFile* write_file) {
     const uint32_t page_size = 1024;
     meta_allocator_.init(page_size, MOD_TSFILE_WRITER_META);
     chunk_meta_count_ = 0;
+    // Clients built with the older inline constructor leave this byte unset.
+    footer_rollback_failed_ = false;
     file_ = write_file;
     // Record the writer's timestamp policy so downstream readers (e.g. an
     // IoTDB load) can tell that series in this file may contain duplicate
@@ -111,6 +113,8 @@ void TsFileIOWriter::destroy() {
     use_prev_alloc_cgm_ = false;
     is_aligned_ = false;
     file_base_offset_ = 0;
+    footer_rollback_failed_ = false;
+    write_stream_consumer_.reset();
     tsfile_properties_.clear();
     destroyed_ = true;
 
@@ -164,6 +168,7 @@ int TsFileIOWriter::start_file() {
 }
 
 int TsFileIOWriter::start_flush_chunk_group(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
     std::shared_ptr<IDeviceID> device_name, bool is_aligned) {
     int ret = write_byte(CHUNK_GROUP_HEADER_MARKER);
     if (ret != common::E_OK) {
@@ -215,21 +220,23 @@ int TsFileIOWriter::start_flush_chunk(common::ByteStream& chunk_data,
     // Step 1. record chunk meta
     const int mask = 0;  // for common chunk
     ASSERT(cur_chunk_meta_ == nullptr);
-    void* buf1 = meta_allocator_.alloc(sizeof(*cur_chunk_meta_));
-    void* buf2 = meta_allocator_.alloc(get_typed_statistic_sizeof(data_type));
-    if (IS_NULL(buf1) || IS_NULL(buf2)) {
-        ret = E_OOM;
-    } else {
-        cur_chunk_meta_ = new (buf1) ChunkMeta();
-        Statistic* chunk_statistic_copy =
-            placement_new_statistic(data_type, buf2);
-        String mname((char*)measurement_name.c_str(),
-                     strlen(measurement_name.c_str()));
-        ret = cur_chunk_meta_->init(mname, data_type, cur_file_position(),
-                                    chunk_statistic_copy, mask, encoding,
-                                    compression, meta_allocator_);
-        appended_chunk_metas_.push_back(cur_chunk_meta_);
+    Statistic* chunk_statistic_copy = nullptr;
+    if (RET_FAIL(StatisticFactory::alloc_chunk_statistic(
+            data_type, meta_allocator_, chunk_statistic_copy))) {
+        return ret;
     }
+    void* buf = meta_allocator_.alloc(sizeof(*cur_chunk_meta_));
+    if (IS_NULL(buf)) {
+        chunk_statistic_copy->destroy();
+        return E_OOM;
+    }
+    cur_chunk_meta_ = new (buf) ChunkMeta();
+    String mname((char*)measurement_name.c_str(),
+                 strlen(measurement_name.c_str()));
+    ret = cur_chunk_meta_->init(mname, data_type, cur_file_position(),
+                                chunk_statistic_copy, mask, encoding,
+                                compression, meta_allocator_);
+    appended_chunk_metas_.push_back(cur_chunk_meta_);
 
     // Step 2. serialize chunk header to write_stream_
     if (IS_SUCC(ret)) {
@@ -304,8 +311,7 @@ int TsFileIOWriter::end_flush_chunk_group(bool is_aligned) {
         cur_chunk_group_meta_ = nullptr;
         return common::E_OK;
     }
-    // First CGM per device wins (emplace, no overwrite); reached only when the
-    // device was not already present, so this records its first CGM.
+    // This is the first group for a newly written device.
     chunk_group_meta_index_.emplace(cur_device_name_, cur_chunk_group_meta_);
     int ret = chunk_group_meta_list_.push_back(cur_chunk_group_meta_);
     cur_chunk_group_meta_ = nullptr;
@@ -314,21 +320,35 @@ int TsFileIOWriter::end_flush_chunk_group(bool is_aligned) {
 
 int TsFileIOWriter::end_file() {
     int ret = E_OK;
+    if (footer_rollback_failed_) {
+        return E_DATA_INCONSISTENCY;
+    }
     if (file_ == nullptr || !file_->is_opened()) {
         return E_OK;
     }
     OFFSET_DEBUG("before end file");
 
+    // Keep any pending chunk-group bytes when discarding a failed index.
+    if (write_stream_.total_size() != 0 && RET_FAIL(flush_stream_to_file())) {
+        return ret;
+    }
     if (RET_FAIL(write_log_index_range())) {
-        std::cout << "writer range index error, ret =" << ret << std::endl;
+        std::cout << "writer range index error, ret =" << ret << '\n';
     } else if (RET_FAIL(write_file_index())) {
-        std::cout << "writer file index error, ret = " << ret << std::endl;
-    } else if (RET_FAIL(write_file_footer())) {
-        std::cout << "writer file footer error, ret = " << ret << std::endl;
+        std::cout << "writer file index error, ret = " << ret << '\n';
+    }
+    if (ret != E_OK) {
+        // The footer is the first operation that sends these bytes to the
+        // file. Drop the partial index before another write or close().
+        write_stream_.reset();
+        return ret;
+    }
+    if (RET_FAIL(write_file_footer())) {
+        std::cout << "writer file footer error, ret = " << ret << '\n';
     } else if (g_config_value_.sync_on_close_ && RET_FAIL(sync_file())) {
-        std::cout << "sync file error, ret = " << ret << std::endl;
+        std::cout << "sync file error, ret = " << ret << '\n';
     } else if (RET_FAIL(close_file())) {
-        std::cout << "close file error, ret = " << ret << std::endl;
+        std::cout << "close file error, ret = " << ret << '\n';
     }
 
     return ret;
@@ -341,13 +361,13 @@ int TsFileIOWriter::write_log_index_range() {
     const int64_t max_plan_index = 0;  // 0x8000000000000000;
     //  OFFSET_DEBUG("before writer log index");
     if (RET_FAIL(write_byte(OPERATION_INDEX_RANGE))) {
-        std::cout << "writer byte error " << ret << std::endl;
+        std::cout << "writer byte error " << ret << '\n';
     } else if (RET_FAIL(SerializationUtil::write_i64(min_plan_index,
                                                      write_stream_))) {
-        std::cout << "min index error " << ret << std::endl;
+        std::cout << "min index error " << ret << '\n';
     } else if (RET_FAIL(SerializationUtil::write_i64(max_plan_index,
                                                      write_stream_))) {
-        std::cout << "max index error " << ret << std::endl;
+        std::cout << "max index error " << ret << '\n';
     }
     return ret;
 }
@@ -402,11 +422,13 @@ int TsFileIOWriter::write_file_index() {
 
     if (RET_FAIL(write_separator_marker(meta_offset))) {
         return ret;
-    } else if (RET_FAIL(init_bloom_filter(filter))) {
+    } else if (RET_FAIL(tsm_iter.init())) {
         return ret;
     }
 
-    if (RET_FAIL(tsm_iter.init())) {
+    if (RET_FAIL(filter.init(
+            g_config_value_.tsfile_index_bloom_filter_error_percent_,
+            tsm_iter.get_path_count()))) {
         return ret;
     }
 
@@ -467,27 +489,23 @@ int TsFileIOWriter::write_file_index() {
 
         if (IS_SUCC(ret)) {
             OFFSET_DEBUG("before ts_index written");
-            common::String tmp_device_name;
-            tmp_device_name.dup_from(device_id->get_device_name(),
-                                     meta_allocator_);
-            // Time column also need add to bloom filter.
-            ret = filter.add_path_entry(tmp_device_name, measurement_name);
-
-            if (RET_FAIL(ts_index.serialize_to(write_stream_))) {
-            } else {
-#if DEBUG_SE
-                std::cout << "ts_index.serialize. ts_index=" << ts_index
-                          << " file_pos=" << cur_file_position() << std::endl;
-#endif
-                entry_count_in_cur_device++;
-                // add_ts_time_index_entry(ts_index);
+            const std::string device_name = device_id->get_device_name();
+            // An empty device still contributes ".<measurement>" to the filter.
+            if (RET_FAIL(filter.add_path_entry(String(device_name),
+                                               measurement_name)) ||
+                RET_FAIL(ts_index.serialize_to(write_stream_))) {
+                break;
             }
+#if DEBUG_SE
+            std::cout << "ts_index.serialize. ts_index=" << ts_index
+                      << " file_pos=" << cur_file_position() << std::endl;
+#endif
+            entry_count_in_cur_device++;
         }
     }  // end while
     if (ret == E_NO_MORE_DATA) {
         ret = E_OK;
     }
-    ASSERT(ret == E_OK);
     if (IS_SUCC(ret) && cur_index_node != nullptr &&
         cur_index_node_queue != nullptr) {  // iter finish
         ASSERT(cur_index_node != nullptr);
@@ -619,42 +637,22 @@ int TsFileIOWriter::write_separator_marker(int64_t& meta_offset) {
     return write_byte(SEPARATOR_MARKER);
 }
 
-int TsFileIOWriter::init_bloom_filter(BloomFilter& filter) {
-    int ret = E_OK;
-    int32_t path_count = get_path_count(chunk_group_meta_list_);
-    if (RET_FAIL(filter.init(
-            g_config_value_.tsfile_index_bloom_filter_error_percent_,
-            path_count))) {
-    }
-    return ret;
-}
-
-int32_t TsFileIOWriter::get_path_count(
-    common::SimpleList<ChunkGroupMeta*>& cgm_list) {
-    int32_t path_count = 0;
-    String prev_measurement;
-
-    SimpleList<ChunkGroupMeta*>::Iterator cgm_it = cgm_list.begin();
-    for (; cgm_it != cgm_list.end(); cgm_it++) {
-        ChunkGroupMeta* cgm = cgm_it.get();
-        SimpleList<ChunkMeta*>::Iterator cm_it = cgm->chunk_meta_list_.begin();
-        for (; cm_it != cgm->chunk_meta_list_.end(); cm_it++) {
-            ChunkMeta* cm = cm_it.get();
-            // TODO currently, we do not have multi chunks of same timeseries in
-            // tsfile.
-            if (!cm->measurement_name_.equal_to(prev_measurement)) {
-                path_count++;
-                prev_measurement = cm->measurement_name_;
-            }
+int TsFileIOWriter::write_file_footer() {
+    int ret = write_buf(MAGIC_STRING_TSFILE, MAGIC_STRING_TSFILE_LEN);
+    if (ret == E_OK) {
+        // file_base_offset_ stays at the end of the chunk data until the
+        // entire footer is flushed. Even the rejected write may have put
+        // some bytes on the sink.
+        ret = flush_stream_to_file();
+        if (ret != E_OK) {
+            footer_rollback_failed_ =
+                file_->truncate(file_base_offset_) != E_OK ||
+                file_->seek_to_end() != E_OK;
         }
     }
-    return path_count;
-}
-
-int TsFileIOWriter::write_file_footer() {
-    int ret = E_OK;
-    if (RET_FAIL(write_buf(MAGIC_STRING_TSFILE, MAGIC_STRING_TSFILE_LEN))) {
-    } else if (RET_FAIL(flush_stream_to_file())) {
+    if (ret != E_OK) {
+        write_stream_.reset();
+        write_stream_consumer_.reset();
     }
     return ret;
 }
@@ -719,7 +717,7 @@ int TsFileIOWriter::alloc_and_init_meta_index_node(
 }
 
 int TsFileIOWriter::add_cur_index_node_to_queue(
-    std::shared_ptr<MetaIndexNode> node,
+    const std::shared_ptr<MetaIndexNode>& node,
     SimpleList<std::shared_ptr<MetaIndexNode>>* queue) const {
     node->end_offset_ = cur_file_position();
 #if DEBUG_SE
@@ -741,7 +739,7 @@ int TsFileIOWriter::alloc_meta_index_node_queue(
 }
 
 int TsFileIOWriter::add_device_node(
-    DeviceNodeMap& device_map, std::shared_ptr<IDeviceID> device_id,
+    DeviceNodeMap& device_map, const std::shared_ptr<IDeviceID>& device_id,
     common::SimpleList<std::shared_ptr<MetaIndexNode>>*
         measurement_index_node_queue,
     FileIndexWritingMemManager& wmm) {
@@ -935,6 +933,9 @@ int TsFileIOWriter::restore_recovered_file_position(int64_t recovered_size) {
  * when finish flushing stream to file, reclaim memory used by stream
  */
 int TsFileIOWriter::flush_stream_to_file() {
+    if (footer_rollback_failed_) {
+        return E_DATA_INCONSISTENCY;
+    }
     int ret = E_OK;
     while (true) {
         ByteStream::Buffer b =

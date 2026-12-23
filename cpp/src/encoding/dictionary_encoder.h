@@ -79,7 +79,7 @@ class DictionaryEncoder : public Encoder {
         return encode(std::string(value), out);
     }
 
-    int encode(std::string value, common::ByteStream& out) {
+    int encode(const std::string& value, common::ByteStream& out) {
         if (entry_index_.count(value) == 0) {
             index_entry_.push_back(value);
             map_size_ = map_size_ + value.length();

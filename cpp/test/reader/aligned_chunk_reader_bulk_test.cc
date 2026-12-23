@@ -43,8 +43,9 @@
 #include "file/tsfile_io_reader.h"
 #include "file/write_file.h"
 #include "reader/aligned_chunk_reader.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/time_operator.h"
+#include "reader/tsfile_reader.h"
 #include "writer/tsfile_table_writer.h"
 #ifdef ENABLE_THREADS
 #include "common/thread_pool.h"
@@ -207,15 +208,16 @@ class AlignedBulkCopyTest : public ::testing::Test {
     std::vector<Row> read_all(const std::vector<std::string>& columns,
                               Filter* time_filter, uint32_t block_rows,
                               size_t* max_direct_pages = nullptr,
-                              size_t* bulk_pages = nullptr) {
+                              size_t* bulk_pages = nullptr,
+                              bool chunk_field_all_match = false) {
         if (max_direct_pages != nullptr) *max_direct_pages = 0;
         if (bulk_pages != nullptr) *bulk_pages = 0;
         std::vector<ChunkMeta*> value_metas;
         for (const auto& name : columns) {
             value_metas.push_back(value_metas_[name]);
         }
-        if (reader_->load_by_aligned_meta_multi(time_meta_, value_metas) !=
-            E_OK) {
+        if (reader_->load_by_aligned_meta_multi(
+                time_meta_, value_metas, chunk_field_all_match) != E_OK) {
             ADD_FAILURE() << "load_by_aligned_meta_multi failed";
             return {};
         }
@@ -321,6 +323,40 @@ class AlignedBulkCopyTest : public ::testing::Test {
     AlignedChunkReader* reader_ = nullptr;
 };
 
+TEST_F(AlignedBulkCopyTest, FieldStatisticsRejectChunkBeforeReadingHeaders) {
+    class RejectChunkRead : public LocalRandomAccessReadFile {
+       public:
+        explicit RejectChunkRead(int64_t offset) : blocked_(offset) {}
+        int read(int64_t offset, char* buf, int32_t len,
+                 int32_t& read_len) override {
+            if (offset == blocked_) {
+                read_len = 0;
+                return E_FILE_READ_ERR;
+            }
+            return LocalRandomAccessReadFile::read(offset, buf, len, read_len);
+        }
+
+       private:
+        int64_t blocked_;
+    };
+    std::unique_ptr<RejectChunkRead> file(
+        new RejectChunkRead(time_meta_->offset_of_chunk_header_));
+    ASSERT_EQ(E_OK, file->open(path_));
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(std::move(file)));
+    for (auto op : {Expression::CompareOp::LT, Expression::CompareOp::GE}) {
+        auto expr = Expression::compare("v", op, Expression::Literal::int64(0));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(E_OK, reader.queryByRow("t", {"w"}, 0, -1, result, nullptr,
+                                          expr.get()));
+        std::unique_ptr<ResultSet> owned(result);
+        bool next = false;
+        EXPECT_EQ(op == Expression::CompareOp::LT ? E_OK : E_FILE_READ_ERR,
+                  result->next(next));
+        EXPECT_FALSE(next);
+    }
+}
+
 // A window whose endpoints fall inside pages leaves whole pages in the middle.
 // Those are BOUNDARY pages restricted to [0, data_num), and a contiguous time
 // filter proves every row in that range matches, so they are bulk-copied.
@@ -406,16 +442,52 @@ TEST_F(AlignedBulkCopyTest, RowsSpanMultipleBlocks) {
     }
 }
 
+TEST_F(AlignedBulkCopyTest, TimeBoundariesReuseFieldStatistics) {
+    using E = Expression;
+    TimeIn times({kBaseTime + 9, kBaseTime + 12, kBaseTime + 17}, false);
+    // One column uses lazy decode. Two columns also exercise the worker pool.
+    for (const auto& columns :
+         {std::vector<std::string>{"v"}, std::vector<std::string>{"v", "w"}}) {
+        for (bool chunk_all_match : {false, true}) {
+            SCOPED_TRACE(::testing::Message()
+                         << "columns=" << columns.size()
+                         << ", chunk_all_match=" << chunk_all_match);
+            reader_->reset();
+            // v contains the row index. The whole chunk satisfies v >= 0.
+            // For v >= 8 only the retained pages prove a full FIELD match.
+            auto expr = E::compare("v", E::CompareOp::GE,
+                                   E::Literal::int64(chunk_all_match ? 0 : 8));
+            FieldFilter::Ptr filter;
+            ASSERT_EQ(E_OK, FieldFilter::bind(*expr, *schema_, filter));
+            reader_->set_field_filter(filter.get());
+            const auto rows =
+                read_all(columns, &times, 1, nullptr, nullptr, chunk_all_match);
+            ASSERT_EQ(3u, rows.size());
+            const int indices[] = {9, 12, 17};
+            for (size_t i = 0; i < rows.size(); ++i) {
+                EXPECT_EQ(kBaseTime + indices[i], rows[i].time);
+                EXPECT_EQ(indices[i], rows[i].v);
+                if (columns.size() == 2) EXPECT_EQ(2 * indices[i], rows[i].w);
+            }
+            EXPECT_EQ(0u, reader_->TEST_field_mask_evaluations());
+        }
+    }
+}
+
 // A field predicate can still reject rows inside a page's retained range, so a
 // partially matching page must stay on the row-by-row path. Page 1 (rows 8..15)
 // is only half retained; if it were bulk-copied, rows 8..11 would leak out.
 TEST_F(AlignedBulkCopyTest, FieldFilterKeepsPartialPageOnSlowPath) {
-    auto field_filter =
-        AlignedFieldFilter::compare("v", AlignedFieldFilter::CompareOp::GE,
-                                    AlignedFieldFilter::Literal::int64(12));
+    FieldFilter::Ptr field_filter;
+    ASSERT_EQ(
+        common::E_OK,
+        FieldFilter::bind(*Expression::compare("v", Expression::CompareOp::GE,
+                                               Expression::Literal::int64(12)),
+                          *schema_, field_filter));
     ASSERT_NE(field_filter, nullptr);
     reader_->set_field_filter(field_filter.get());
     const std::vector<Row> rows = read_all({"v", "w"}, nullptr, kRowCount);
+    EXPECT_GT(reader_->TEST_field_mask_evaluations(), 0u);
     ASSERT_EQ(rows.size(), static_cast<size_t>(kRowCount - 12));
     for (int r = 12; r < kRowCount; r++) {
         EXPECT_EQ(rows[r - 12].time, kBaseTime + r);

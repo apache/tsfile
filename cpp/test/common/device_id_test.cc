@@ -25,6 +25,22 @@
 
 namespace storage {
 using namespace ::common;
+TEST(DeviceIdTest, UnicodeSegmentsFollowUtf16Order) {
+    // Include both sides of the surrogate range, shared prefixes and a
+    // supplementary pair with the same UTF-8 lead byte.
+    const std::vector<std::string> tags = {
+        "x",           "x\uD7FF", "x\U00010000", "x\U0001F600",
+        "x\U0010FFFF", "x\uE000", "x\uFF21",     "x\uFFFF"};
+    for (size_t i = 0; i < tags.size(); ++i) {
+        StringArrayDeviceID a(std::vector<std::string>{"t", "a", tags[i]});
+        for (size_t j = 0; j < tags.size(); ++j) {
+            StringArrayDeviceID b(std::vector<std::string>{"t", "a", tags[j]});
+            EXPECT_EQ(i < j, a < b);
+            EXPECT_EQ(i == j, a == b);
+        }
+    }
+}
+
 TEST(DeviceIdTest, NormalTest) {
     std::string device_id_string = "root.db.tb.device1";
     StringArrayDeviceID device_id = StringArrayDeviceID(device_id_string);

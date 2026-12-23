@@ -3030,3 +3030,178 @@ def test_dataset_tree_model_loc_aligns_sparse_non_aligned_fields(
             ),
             equal_nan=True,
         )
+
+
+def _reference_list_timeseries_metadata(tsdf, path_prefix: str = ""):
+    names = tsdf.list_timeseries(path_prefix)
+    rows = []
+    for series_name in names:
+        series_ref = tsdf._resolve_series_name(series_name)
+        info = tsdf._build_series_info(series_ref)
+        row = {
+            "field": info["field"],
+            "start_time": pd.to_datetime(info["min_time"], unit="ms"),
+            "end_time": pd.to_datetime(info["max_time"], unit="ms"),
+            "count": int(info["count"]),
+        }
+        if tsdf._index.model != "tree":
+            row["table"] = info["table_name"]
+        for column, value in zip(info["tag_columns"], info["tag_values_ordered"]):
+            row[column] = value
+        rows.append((series_name, row))
+
+    if not rows:
+        columns = ["field", "start_time", "end_time", "count"]
+        if tsdf._index.model != "tree":
+            columns.insert(0, "table")
+        columns.extend(tsdf._collect_tag_columns())
+        return pd.DataFrame(columns=columns)
+
+    df = pd.DataFrame([row for _, row in rows], index=[name for name, _ in rows])
+    leading = ["field", "start_time", "end_time", "count"]
+    if tsdf._index.model != "tree":
+        leading.insert(0, "table")
+    tag_order = list(tsdf._collect_tag_columns())
+    ordered_columns = leading + [c for c in tag_order if c in df.columns]
+    for extra in df.columns:
+        if extra not in ordered_columns:
+            ordered_columns.append(extra)
+    return df.reindex(columns=ordered_columns)
+
+
+def test_list_timeseries_metadata_vectorized_timestamps_and_equivalence(
+    tmp_path, dataframe_use_index, monkeypatch
+):
+    table_path = tmp_path / "weather.tsfile"
+    _write_weather_file(table_path, 0)
+
+    tree_path_shallow = tmp_path / "tree_shallow.tsfile"
+    tree_path_deep = tmp_path / "tree_deep.tsfile"
+    _write_tree_rows(tree_path_shallow, {"root.a.b": [("m1", TSDataType.DOUBLE)]})
+    _write_tree_rows(
+        tree_path_deep,
+        {
+            "root.a.b.c": [
+                ("m1", TSDataType.DOUBLE),
+                ("m2", TSDataType.INT32),
+            ]
+        },
+    )
+
+    real_to_datetime = pd.to_datetime
+    call_count = 0
+
+    def counting_to_datetime(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return real_to_datetime(*args, **kwargs)
+
+    cases = [
+        ([str(table_path)], "weather.device_a.temperature", "weather.nonexistent"),
+        ([str(tree_path_shallow), str(tree_path_deep)], "root.a.b.c", "root.missing"),
+    ]
+
+    for paths, valid_prefix, empty_prefix in cases:
+        with TsFileDataFrame(
+            paths, show_progress=False, use_index=dataframe_use_index
+        ) as tsdf:
+            subset = tsdf[:1]
+            for frame, prefix, expect_non_empty in (
+                (tsdf, "", True),
+                (tsdf, valid_prefix, True),
+                (subset, "", True),
+                (tsdf, empty_prefix, False),
+            ):
+                expected = _reference_list_timeseries_metadata(frame, prefix)
+                call_count = 0
+                monkeypatch.setattr(pd, "to_datetime", counting_to_datetime)
+                actual = frame.list_timeseries_metadata(prefix)
+                monkeypatch.setattr(pd, "to_datetime", real_to_datetime)
+
+                pd.testing.assert_frame_equal(actual, expected)
+                assert call_count == (2 if expect_non_empty else 0)
+
+
+def test_list_timeseries_metadata_multi_table_null_tag_dtype_equivalence(
+    tmp_path, dataframe_use_index
+):
+    alpha_path = tmp_path / "alpha.tsfile"
+    beta_path = tmp_path / "beta.tsfile"
+
+    alpha_schema = TableSchema(
+        "alpha",
+        [
+            ColumnSchema("device", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("room", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("temperature", TSDataType.DOUBLE, ColumnCategory.FIELD),
+        ],
+    )
+    with TsFileTableWriter(str(alpha_path), alpha_schema) as writer:
+        writer.write_dataframe(
+            pd.DataFrame(
+                {
+                    "time": [0, 1],
+                    "device": ["d1", "d1"],
+                    "room": [None, None],
+                    "temperature": [20.0, 21.0],
+                }
+            )
+        )
+
+    beta_schema = TableSchema(
+        "beta",
+        [
+            ColumnSchema("device", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("temperature", TSDataType.DOUBLE, ColumnCategory.FIELD),
+        ],
+    )
+    with TsFileTableWriter(str(beta_path), beta_schema) as writer:
+        writer.write_dataframe(
+            pd.DataFrame(
+                {
+                    "time": [10, 11],
+                    "device": ["d2", "d2"],
+                    "temperature": [25.0, 26.0],
+                }
+            )
+        )
+
+    with TsFileDataFrame(
+        [str(alpha_path), str(beta_path)],
+        show_progress=False,
+        use_index=dataframe_use_index,
+    ) as tsdf:
+        expected = _reference_list_timeseries_metadata(tsdf)
+        actual = tsdf.list_timeseries_metadata()
+        pd.testing.assert_frame_equal(actual, expected)
+
+
+def test_list_timeseries_metadata_tag_matching_metadata_column_name(
+    tmp_path, dataframe_use_index
+):
+    path = tmp_path / "colliding_tag.tsfile"
+    schema = TableSchema(
+        "metrics",
+        [
+            ColumnSchema("count", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("temperature", TSDataType.DOUBLE, ColumnCategory.FIELD),
+        ],
+    )
+    with TsFileTableWriter(str(path), schema) as writer:
+        writer.write_dataframe(
+            pd.DataFrame(
+                {
+                    "time": [100, 200],
+                    "count": ["north", "north"],
+                    "temperature": [1.0, 2.0],
+                }
+            )
+        )
+
+    with TsFileDataFrame(
+        [str(path)], show_progress=False, use_index=dataframe_use_index
+    ) as tsdf:
+        for prefix in ("", "metrics", "metrics.missing"):
+            expected = _reference_list_timeseries_metadata(tsdf, prefix)
+            actual = tsdf.list_timeseries_metadata(prefix)
+            pd.testing.assert_frame_equal(actual, expected)

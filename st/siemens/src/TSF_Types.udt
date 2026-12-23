@@ -1,0 +1,234 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: data types, the same fields as the Codesys
+   TSF_Types.st; 64-bit integers as "TSF_Int64". Needs "TSF_Int64" (TSF_Int64.udt). *)
+
+(* Series definition, input of TSF_Init. *)
+TYPE "TSF_Definition"
+VERSION : 0.1
+   STRUCT
+      DevicePath : String[254];   // >= 3 levels starting with root, levels only A-Z a-z 0-9 _, each serialised segment <= 63 bytes
+      Measurement : String[63];   // 1-63 characters A-Z a-z 0-9 _
+      DataType : USInt;   // 0 BOOLEAN, 1 INT32, 2 INT64, 3 FLOAT, 4 DOUBLE
+      TimeBlockSize : USInt;   // 0 = automatic: 32 below 3 KB usable block size, 64 below 8 KB, 128 from 8 KB; else 1-128
+      TimeAreaShare : USInt;   // 0 = default per type (BOOLEAN 75, INT32 50, INT64 40, FLOAT 60, DOUBLE 60), else 1-99
+      MaxMessageSize : DInt;   // 0 = no limit, else the writer uses only that many bytes of the block
+   END_STRUCT;
+
+END_TYPE
+
+(* State of one TS_2DIFF stream: the time stream, or INT32/INT64 values. *)
+TYPE "TSF_Ts2DiffState"
+VERSION : 0.1
+   STRUCT
+      Start : DInt;   // area [Start, LimitPos) in the block
+      LimitPos : DInt;
+      IsInt32 : Bool;   // 32-bit variant (INT32 values): 4-byte header fields and deltas
+      BlockSize : USInt;   // deltas per block, 1-128
+      Write : DInt;   // start of the open block, or the end of the stream if no block is open
+      Open : Bool;
+      Pending : DInt;   // deltas in the open block
+      HeaderLen : DInt;   // block header: 16 (32-bit variant) or 24 bytes
+      RawLen : DInt;   // one raw delta while the block is open: 4 or 8 bytes
+      First : "TSF_Int64";
+      Previous : "TSF_Int64";
+      MinDelta : "TSF_Int64";
+      MaxDelta : "TSF_Int64";   // the packed width is the bit length of MaxDelta - MinDelta
+   END_STRUCT;
+
+END_TYPE
+
+(* State of the GORILLA stream, FLOAT or DOUBLE. *)
+TYPE "TSF_GorillaState"
+VERSION : 0.1
+   STRUCT
+      Start : DInt;
+      LimitBits : DInt;
+      IsDouble : Bool;
+      BitPos : DInt;
+      FirstWritten : Bool;
+      Stored : "TSF_Int64";   // raw bits of the previous value (FLOAT: Hi = 0)
+      StoredLeading : USInt;   // 255 = none stored yet
+      StoredTrailing : USInt;
+      PlanValid : Bool;   // TSF_GFits measured PlanBits: its XOR with Stored has PlanLead/PlanTrail zeros
+      PlanBits : "TSF_Int64";
+      PlanLead : USInt;
+      PlanTrail : USInt;
+   END_STRUCT;
+
+END_TYPE
+
+(* State of the BOOLEAN stream. *)
+TYPE "TSF_RleState"
+VERSION : 0.1
+   STRUCT
+      Start : DInt;
+      LimitPos : DInt;
+      Write : DInt;
+      RunStart : DInt;   // -1 = no run open
+      Groups : USInt;
+      BitsInGroup : USInt;
+   END_STRUCT;
+
+END_TYPE
+
+(* Running statistics. FLOAT values are kept as Real (MinR .. LastR), so they are never
+   converted and NaN payloads stay unchanged. *)
+TYPE "TSF_Stats"
+VERSION : 0.1
+   STRUCT
+      Count : UDInt;
+      StartTime : "TSF_Int64";
+      EndTime : "TSF_Int64";
+      MinL : "TSF_Int64";   // BOOLEAN, INT32, INT64
+      MaxL : "TSF_Int64";
+      FirstL : "TSF_Int64";
+      LastL : "TSF_Int64";
+      SumL : "TSF_Int64";   // sum of BOOLEAN and INT32 values
+      MinD : LReal;   // DOUBLE
+      MaxD : LReal;
+      FirstD : LReal;
+      LastD : LReal;
+      SumD : LReal;   // FLOAT, DOUBLE and INT64 sum
+      MinIsNaN : Bool;   // MinD/MinR (and MaxD/MaxR) are NaN: the first value was NaN
+      SumIsNaN : Bool;   // SumD is NaN (it stays NaN)
+      MinR : Real;   // FLOAT
+      MaxR : Real;
+      FirstR : Real;
+      LastR : Real;
+   END_STRUCT;
+
+END_TYPE
+
+(* One writer instance per series. The program reads the status fields and the message
+   segments; it never writes to this structure. *)
+TYPE "TSF_Writer"
+VERSION : 0.1
+   STRUCT
+      State : USInt;   // 0 uninitialised, 1 recording, 2 prepared, 3 locked
+      Busy : Bool;
+      Done : Bool;
+      Error : Bool;
+      ErrorID : Word;
+      FillLevel : USInt;   // used share of the data space in percent
+      Full : Bool;
+      RejectedCount : UDInt;
+      TimeOrderCount : UDInt;   // refused because the time was not after the last recorded one, since init; also in RejectedCount
+      SampleCount : UDInt;
+      SegStart : Array[1..3] of DInt;   // message (valid while prepared or locked), 0-based offsets into the block
+      SegLength : Array[1..3] of DInt;
+      MsgLength : DInt;
+      BlockLength : DInt;   // layout, set by TSF_Init
+      DataType : USInt;
+      HeaderEnd : DInt;
+      ValueStart : DInt;
+      TailStart : DInt;
+      ChunkHeaderOffset : DInt;
+      HeadStart : DInt;   // start of the head: 0 after TSF_Init, moved by TSF_Prepare to the saving of the shortest size fields
+      DevicePos : DInt;   // serialised device id and measurement in the header; the tail copies them from there
+      DeviceLen : DInt;
+      MeasurementPos : DInt;
+      MeasurementLen : DInt;
+      LastTimestamp : "TSF_Int64";
+      TimeStream : "TSF_Ts2DiffState";
+      IntStream : "TSF_Ts2DiffState";
+      FloatStream : "TSF_GorillaState";
+      BoolStream : "TSF_RleState";
+      Stats : "TSF_Stats";
+   END_STRUCT;
+
+END_TYPE
+
+(* Aligned device definition, input of TSF_AlignedInit. Up to 16 columns (TSF_MAX_COLUMNS of the
+   Codesys version; the array bounds below and the loops in TSF_Aligned.scl use the number). *)
+TYPE "TSF_AlignedDefinition"
+VERSION : 0.1
+   STRUCT
+      DevicePath : String[254];   // rules of TSF_Definition.DevicePath
+      ColumnCount : USInt;   // 1-16
+      Measurement : Array[1..16] of String[63];   // per column: 1-63 characters A-Z a-z 0-9 _, all different
+      DataType : Array[1..16] of USInt;   // per column: 0 BOOLEAN, 1 INT32, 2 INT64, 3 FLOAT, 4 DOUBLE
+      Weight : Array[1..16] of USInt;   // per column: weight of its value area, 0 = default (BOOLEAN 4, INT32 12, INT64 18, FLOAT 8, DOUBLE 8)
+      TimeWeight : USInt;   // weight of the time area, 0 = default 12
+      TimeBlockSize : USInt;   // TS_2DIFF block size: 0 = automatic per stream (largest of 128/64/32/16/8 whose open block takes at most half of its area), else 1-128
+      MaxRows : DInt;   // most rows in one message: 0 = automatic (8 x space / (2 + 5 x ColumnCount))
+      MaxMessageSize : DInt;   // 0 = no limit, else the writer uses only that many bytes of the block
+   END_STRUCT;
+
+END_TYPE
+
+(* One column of an aligned writer. *)
+TYPE "TSF_AlignedColumn"
+VERSION : 0.1
+   STRUCT
+      DataType : USInt;
+      HeadStart : DInt;   // areas in the block: head (chunk header up to the row count), bitmap, values [ValueStart, ValueLimit)
+      BitmapStart : DInt;
+      ValueStart : DInt;
+      ValueLimit : DInt;
+      HeadPos : DInt;   // where the head starts: HeadStart after init, moved by the prepare to start after the bytes its shortest size fields save
+      NameLen : DInt;   // serialised name (zstr incl. length byte) in the head; the file end copies it from there
+      ChunkOffset : DInt;   // logical file offset of the chunk header, set by the prepare
+      IntStream : "TSF_Ts2DiffState";   // the stream of the column's type
+      FloatStream : "TSF_GorillaState";
+      BoolStream : "TSF_RleState";
+      Stats : "TSF_Stats";
+      Staged : Bool;   // value set for the next row
+      StagedBits : "TSF_Int64";   // BOOLEAN 0/1, INT32/INT64 the value, FLOAT/DOUBLE the raw bits (FLOAT: Hi = 0)
+   END_STRUCT;
+
+END_TYPE
+
+(* One aligned writer instance per device. The program reads the status fields and the message
+   segments; it never writes to this structure. *)
+TYPE "TSF_AlignedWriter"
+VERSION : 0.1
+   STRUCT
+      State : USInt;   // 0 uninitialised, 1 recording, 2 prepared, 3 locked
+      Busy : Bool;
+      Done : Bool;
+      Error : Bool;
+      ErrorID : Word;
+      FillLevel : USInt;   // largest used share of the time area, a value area or the row limit, in percent
+      Full : Bool;
+      RejectedCount : UDInt;
+      TimeOrderCount : UDInt;   // refused because the time was not after the last recorded one, since init; also in RejectedCount
+      SampleCount : UDInt;   // rows
+      SegCount : USInt;   // message (valid while prepared or locked), 0-based offsets into the block
+      SegStart : Array[1..34] of DInt;
+      SegLength : Array[1..34] of DInt;
+      MsgLength : DInt;
+      BlockLength : DInt;   // layout, set by TSF_AlignedInit
+      ColumnCount : USInt;
+      FileStart : DInt;   // start of the file start: 0 after init, moved by the prepare (see HeadPos)
+      DevicePos : DInt;
+      DeviceLen : DInt;
+      TimeChunkOffset : DInt;
+      HeaderEnd : DInt;
+      TimeLimit : DInt;
+      TailStart : DInt;
+      MaxRows : DInt;
+      NameOrder : Array[1..16] of USInt;   // columns sorted by name (unsigned byte order) for the file end
+      FirstTimestamp : "TSF_Int64";
+      LastTimestamp : "TSF_Int64";
+      TimeStream : "TSF_Ts2DiffState";
+      Col : Array[1..16] of "TSF_AlignedColumn";
+   END_STRUCT;
+
+END_TYPE

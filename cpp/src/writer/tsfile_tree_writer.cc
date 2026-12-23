@@ -46,6 +46,7 @@ int TsFileTreeWriter::register_timeseries(std::string& device_id,
 }
 
 int TsFileTreeWriter::register_timeseries(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
     std::string& device_id, std::vector<MeasurementSchema*> schemas) {
     return tsfile_writer_->register_aligned_timeseries(device_id, schemas);
 }

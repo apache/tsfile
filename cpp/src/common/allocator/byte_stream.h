@@ -111,33 +111,18 @@ FORCE_INLINE float int_to_float(int32_t i) {
     return my_fi.f_;
 }
 
+// Match Java's Float.floatToIntBits for serialized values and SPRINTZ block
+// bases.
+FORCE_INLINE int32_t float_to_int_canonical(float f) {
+    return UNLIKELY(f != f) ? 0x7fc00000 : float_to_int(f);
+}
+
 FORCE_INLINE void float_to_bytes(float f, uint8_t bytes[4]) {
-    /*
-     * See:
-     * floatToBytes in BytesUtils.java of IoTDB project and
-     * Java_java_lang_Float_intBitsToFloat in JDK project
-     */
-    if (UNLIKELY(f != f)) {  // this is NaN
-        // IEEE754: 0x7FC00000 for NanN
-        bytes[0] = 0x7F;
-        bytes[1] = 0xC0;
-        bytes[2] = 0x00;
-        bytes[3] = 0x00;
-        return;
-    }
-
-    // follow jdk implementation style.
-    union {
-        int i;
-        float f;
-    } u;
-
-    u.f = f;
-
-    bytes[3] = (uint8_t)(u.i);
-    bytes[2] = (uint8_t)(u.i >> 8);
-    bytes[1] = (uint8_t)(u.i >> 16);
-    bytes[0] = (uint8_t)(u.i >> 24);
+    const uint32_t bits = static_cast<uint32_t>(float_to_int_canonical(f));
+    bytes[3] = static_cast<uint8_t>(bits);
+    bytes[2] = static_cast<uint8_t>(bits >> 8);
+    bytes[1] = static_cast<uint8_t>(bits >> 16);
+    bytes[0] = static_cast<uint8_t>(bits >> 24);
 }
 
 FORCE_INLINE float bytes_to_float(uint8_t bytes[4]) {
@@ -180,30 +165,22 @@ FORCE_INLINE double long_to_double(int64_t l) {
     return my_dl.d_;
 }
 
+// Match Java's Double.doubleToLongBits for serialized values and SPRINTZ block
+// bases.
+FORCE_INLINE int64_t double_to_long_canonical(double d) {
+    return UNLIKELY(d != d) ? INT64_C(0x7ff8000000000000) : double_to_long(d);
+}
+
 FORCE_INLINE void double_to_bytes(double d, uint8_t bytes[8]) {
-    if (UNLIKELY(d != d)) {
-        // NaN, 0x7FF8000000000000L
-        memset(bytes, 0, 8);
-        bytes[0] = 0x7F;
-        bytes[1] = 0xF8;
-        return;
-    }
-    // follow jdk implementation style.
-    union {
-        long long l;
-        double d;
-    } u;
-
-    u.d = d;
-
-    bytes[7] = (uint8_t)u.l;
-    bytes[6] = (uint8_t)(u.l >> 8);
-    bytes[5] = (uint8_t)(u.l >> 16);
-    bytes[4] = (uint8_t)(u.l >> 24);
-    bytes[3] = (uint8_t)(u.l >> 32);
-    bytes[2] = (uint8_t)(u.l >> 40);
-    bytes[1] = (uint8_t)(u.l >> 48);
-    bytes[0] = (uint8_t)(u.l >> 56);
+    const uint64_t bits = static_cast<uint64_t>(double_to_long_canonical(d));
+    bytes[7] = static_cast<uint8_t>(bits);
+    bytes[6] = static_cast<uint8_t>(bits >> 8);
+    bytes[5] = static_cast<uint8_t>(bits >> 16);
+    bytes[4] = static_cast<uint8_t>(bits >> 24);
+    bytes[3] = static_cast<uint8_t>(bits >> 32);
+    bytes[2] = static_cast<uint8_t>(bits >> 40);
+    bytes[1] = static_cast<uint8_t>(bits >> 48);
+    bytes[0] = static_cast<uint8_t>(bits >> 56);
 }
 
 FORCE_INLINE double bytes_to_double(uint8_t bytes[8]) {
@@ -420,7 +397,7 @@ class ByteStream {
         uint32_t write_len = 0;
         while (write_len < len) {
             if (RET_FAIL(prepare_space())) {
-                std::cout << "write_buf error " << ret << std::endl;
+                std::cout << "write_buf error " << ret << '\n';
                 return ret;
             }
             uint32_t remainder = page_size_ - (total_size_.load() & page_mask_);
@@ -873,12 +850,8 @@ class SerializationUtil {
     }
 
     FORCE_INLINE static int read_ui8(uint8_t& ui8, ByteStream& in) {
-        int ret = common::E_OK;
-        char buf[1];
         uint32_t read_len = 0;
-        ret = in.read_buf(buf, 1, read_len);
-        ui8 = (uint8_t)buf[0];
-        return ret;
+        return in.read_buf(&ui8, 1, read_len);
     }
     FORCE_INLINE static int read_ui16(uint16_t& ui16, ByteStream& in) {
         int ret = common::E_OK;
@@ -1129,48 +1102,42 @@ class SerializationUtil {
         // Follow readUnsignedVarInt in ReadWriteForEncodingUtils.java
         int ret = common::E_OK;
         ui32 = 0;
-        int i = 0;
-        uint8_t ui8 = 0;
-        if (RET_FAIL(read_ui8(ui8, in))) {
-            return ret;
-        }
-        while (ui8 != 0xF && (ui8 & 0x80) != 0) {
-            ui32 = ui32 | ((ui8 & 0x7F) << i);
-            i = i + 7;
+        for (int i = 0; i < 32; i += 7) {
+            uint8_t ui8 = 0;
             if (RET_FAIL(read_ui8(ui8, in))) {
                 return ret;
             }
+            if (i == 28 && ui8 > 0x0F) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            ui32 |= static_cast<uint32_t>(ui8 & 0x7F) << i;
+            if ((ui8 & 0x80) == 0) {
+                return common::E_OK;
+            }
         }
-        ui32 = ui32 | (ui8 << i);
-        return ret;
+        return common::E_TSFILE_CORRUPTED;
     }
     FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, char* in_buf,
                                              int in_buf_len, int* ret_offset) {
         ui32 = 0;
-        int i = 0;
-        uint8_t ui8 = 0;
         int offset = 0;
-        if (offset < in_buf_len) {
-            ui8 = *(uint8_t*)(in_buf + offset);
-            offset++;
-        } else {
-            return common::E_BUF_NOT_ENOUGH;
-        }
-        while (ui8 != 0xF && (ui8 & 0x80) != 0) {
-            ui32 = ui32 | ((ui8 & 0x7F) << i);
-            i = i + 7;
-            if (offset < in_buf_len) {
-                ui8 = *(uint8_t*)(in_buf + offset);
-                offset++;
-            } else {
+        for (int i = 0; i < 32; i += 7) {
+            if (offset >= in_buf_len) {
                 return common::E_BUF_NOT_ENOUGH;
             }
+            uint8_t ui8 = static_cast<uint8_t>(in_buf[offset++]);
+            if (i == 28 && ui8 > 0x0F) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            ui32 |= static_cast<uint32_t>(ui8 & 0x7F) << i;
+            if ((ui8 & 0x80) == 0) {
+                if (ret_offset != nullptr) {
+                    *ret_offset = offset;
+                }
+                return common::E_OK;
+            }
         }
-        ui32 = ui32 | (ui8 << i);
-        if (ret_offset != nullptr) {
-            *ret_offset = offset;
-        }
-        return common::E_OK;
+        return common::E_TSFILE_CORRUPTED;
     }
     FORCE_INLINE static int write_var_int(int32_t i32, ByteStream& out) {
         uint32_t ui32 = static_cast<uint32_t>(i32) << 1;

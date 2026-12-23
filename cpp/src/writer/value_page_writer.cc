@@ -21,6 +21,7 @@
 
 #include "common/config/config.h"
 #include "common/logger/elog.h"
+#include "common/schema.h"
 #include "compress/compressor_factory.h"
 #include "encoding/encoder_factory.h"
 
@@ -87,31 +88,22 @@ int ValuePageData::init(ByteStream& col_notnull_bitmap_bs, ByteStream& value_bs,
 
 int ValuePageWriter::init(TSDataType data_type, TSEncoding encoding,
                           CompressionType compression) {
+    return init(MeasurementSchema("", data_type, encoding, compression));
+}
+
+int ValuePageWriter::init(const MeasurementSchema& schema) {
+    data_type_ = schema.data_type_;
     int ret = E_OK;
-    data_type_ = data_type;
-    if (nullptr == (value_encoder_ = EncoderFactory::alloc_value_encoder(
-                        encoding, data_type))) {
-        ret = E_OOM;
-    } else if (nullptr ==
-               (statistic_ = StatisticFactory::alloc_statistic(data_type))) {
-        ret = E_OOM;
-    } else if (nullptr == (compressor_ = CompressorFactory::alloc_compressor(
-                               compression))) {
-        ret = E_OOM;
+    if (RET_FAIL(StatisticFactory::alloc_statistic(data_type_, statistic_)) ||
+        RET_FAIL(EncoderFactory::alloc_value_encoder(
+            schema.encoding_, data_type_, schema.props_, value_encoder_)) ||
+        RET_FAIL(CompressorFactory::alloc_compressor(schema.compression_type_,
+                                                     compressor_))) {
+        destroy();
+        return ret;
     }
-    if (ret != E_OK) {
-        if (value_encoder_ != nullptr) {
-            EncoderFactory::free(value_encoder_);
-        }
-        if (statistic_ != nullptr) {
-            statistic_->destroy();
-            StatisticFactory::free(statistic_);
-        }
-    }
-    if (ret == E_OK) {
-        is_inited_ = true;
-    }
-    return ret;
+    is_inited_ = true;
+    return E_OK;
 }
 
 void ValuePageWriter::reset() {
@@ -128,19 +120,13 @@ void ValuePageWriter::reset() {
 }
 
 void ValuePageWriter::destroy() {
-    if (is_inited_) {
-        is_inited_ = false;
-        value_encoder_->destroy();
-        statistic_->destroy();
-
-        EncoderFactory::free(value_encoder_);
-        StatisticFactory::free(statistic_);
-        CompressorFactory::free(compressor_);
-
-        value_encoder_ = nullptr;
-        statistic_ = nullptr;
-        compressor_ = nullptr;
-    }
+    is_inited_ = false;
+    EncoderFactory::free(value_encoder_);
+    value_encoder_ = nullptr;
+    StatisticFactory::free(statistic_);
+    statistic_ = nullptr;
+    CompressorFactory::free(compressor_);
+    compressor_ = nullptr;
 }
 
 int ValuePageWriter::write_to_chunk(ByteStream& pages_data, bool write_header,

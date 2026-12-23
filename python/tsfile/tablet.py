@@ -51,7 +51,7 @@ class Tablet(object):
         self.column_name_list = [
             column_name.lower() for column_name in column_name_list
         ]
-        self.type_list = type_list
+        self.type_list = list(type_list)
         self.max_row_num = max_row_num
 
         self._type_ranges = {
@@ -94,13 +94,16 @@ class Tablet(object):
         return self.max_row_num
 
     def add_column(self, column_name: str, data_type: TSDataType):
-        self.column_name_list.append(column_name)
+        values = [None] * self.max_row_num
+        self.column_name_list.append(column_name.lower())
         self.type_list.append(data_type)
+        self.data_list.append(values)
 
     def remove_column(self, column_name: str):
-        ind = self.column_name_list.index(column_name)
-        self.column_name_list.remove(column_name)
-        self.type_list.remove(self.type_list[ind])
+        col_index = self.column_name_list.index(column_name.lower())
+        del self.column_name_list[col_index]
+        del self.type_list[col_index]
+        del self.data_list[col_index]
 
     def set_timestamp_list(self, timestamp_list: list[int]):
         self.timestamp_list = timestamp_list
@@ -175,7 +178,7 @@ class Tablet(object):
 
     def get_value_by_name(self, column_name: str, row_index: int):
         try:
-            col_index = self.column_name_list.index(column_name)
+            col_index = self.column_name_list.index(column_name.lower())
         except ValueError:
             raise ValueError(f"Column '{column_name}' does not exist") from None
         if not (0 <= row_index < self.max_row_num):
@@ -186,7 +189,7 @@ class Tablet(object):
 
     def get_value_list_by_name(self, column_name: str):
         try:
-            col_index = self.column_name_list.index(column_name)
+            col_index = self.column_name_list.index(column_name.lower())
         except ValueError:
             raise ValueError(f"Column '{column_name}' does not exist") from None
         return self.data_list[col_index]

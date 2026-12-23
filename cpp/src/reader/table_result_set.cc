@@ -36,7 +36,9 @@ void TableResultSet::init() {
         std::make_shared<ResultSetMetadata>(column_names_, data_types_);
 }
 
-TableResultSet::~TableResultSet() { close(); }
+// Qualified call: close() is virtual, but a destructor must not dispatch to
+// derived overrides.
+TableResultSet::~TableResultSet() { TableResultSet::close(); }
 
 int TableResultSet::next(bool& has_next) {
     int ret = common::E_OK;
