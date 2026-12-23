@@ -248,7 +248,7 @@ class TsFileIOWriter {
     std::string encrypt_type_;
     std::string encrypt_key_;
     TsFileProperties tsfile_properties_;
-    bool is_aligned_;
+    bool is_aligned_ = false;
     bool footer_rollback_failed_ = false;
     /** Absolute file offset at which the pending write stream begins. */
     int64_t file_base_offset_ = 0;
