@@ -241,6 +241,20 @@ TEST_F(TsFileWriterTest, UnavailableCompressionAndFailedTimeInitCanBeRetried) {
 
 // The installed SDK does not expose the fault-injection hooks.
 #ifdef ENABLE_TEST
+TEST_F(TsFileWriterTest, AlignedTabletPropagatesTimestampAllocationFailure) {
+    auto columns = std::make_shared<std::vector<MeasurementSchema>>();
+    columns->emplace_back("v", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(
+        tsfile_writer_->register_aligned_timeseries("root.d", columns->front()),
+        E_OK);
+
+    common::TEST_fail_next_mem_alloc(MOD_TABLET);
+    Tablet batch("root.d", columns, 1);
+    ASSERT_EQ(batch.err_code_, E_OOM);
+    EXPECT_EQ(tsfile_writer_->write_tablet_aligned(batch), E_OOM);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
 TEST_F(TsFileWriterTest, TableTimeEncoderAllocationCanBeRetried) {
     auto table = std::make_shared<TableSchema>(
         "retry",
@@ -3261,6 +3275,44 @@ TEST_F(TsFileWriterTest, AlignedTabletRejectsWholeBatchBeforeSplittingPages) {
     for (int i = 0; i < 4; ++i) {
         EXPECT_EQ(rows[i].first, 10 + i);
         EXPECT_EQ(rows[i].second.at(0), std::to_string(1 + i));
+    }
+}
+
+TEST_F(TsFileWriterTest, AlignedTabletRetryPreservesPartialPage) {
+    ScopedAllowNonDecreasingTimestamps order(false);
+    ScopedPageMaxPointCount cap(3);
+    const std::string device = "root.d";
+    auto columns = std::make_shared<std::vector<MeasurementSchema>>();
+    columns->emplace_back("v", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(
+        tsfile_writer_->register_aligned_timeseries(device, columns->front()),
+        E_OK);
+    for (int64_t t : {10, 11}) {
+        TsRecord row(t, device);
+        ASSERT_EQ(row.add_point("v", t * 10), E_OK);
+        ASSERT_EQ(tsfile_writer_->write_tree(row), E_OK);
+    }
+
+    // The first timestamp would fill the current page before the inversion.
+    Tablet batch(device, columns, 4);
+    const int64_t disordered[] = {12, 13, 15, 14};
+    const int64_t rejected_values[] = {1, 2, 3, 4};
+    ASSERT_EQ(batch.set_timestamps(disordered, 4), E_OK);
+    ASSERT_EQ(batch.set_column_values(0u, rejected_values, nullptr, 4), E_OK);
+    ASSERT_EQ(tsfile_writer_->write_tree(batch), E_OUT_OF_ORDER);
+
+    const int64_t ordered[] = {12, 13, 14, 15};
+    const int64_t values[] = {120, 130, 140, 150};
+    ASSERT_EQ(batch.set_timestamps(ordered, 4), E_OK);
+    ASSERT_EQ(batch.set_column_values(0u, values, nullptr, 4), E_OK);
+    ASSERT_EQ(tsfile_writer_->write_tree(batch), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    const auto rows = ReadRows(file_name_, {Path("root.d.v")});
+    ASSERT_EQ(rows.size(), 6u);
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_EQ(rows[i].first, 10 + i);
+        EXPECT_EQ(rows[i].second.at(0), std::to_string((10 + i) * 10));
     }
 }
 

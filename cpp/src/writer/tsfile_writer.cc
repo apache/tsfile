@@ -1120,11 +1120,11 @@ int TsFileWriter::write_point_aligned(ValueChunkWriter* value_chunk_writer,
 int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
+    if (tablet.err_code_ != E_OK) return tablet.err_code_;
     int ret = E_OK;
     auto device_id =
         std::make_shared<StringArrayDeviceID>(tablet.insert_target_name_);
     const uint32_t total_rows = tablet.get_cur_row_size();
-    if (tablet.err_code_ != E_OK) return tablet.err_code_;
     if (total_rows > tablet.max_row_num_) return E_OUT_OF_RANGE;
     if (total_rows > 0 && tablet.timestamps_ == nullptr) return E_INVALID_ARG;
     SimpleVector<ValueChunkWriter*> value_chunk_writers;
