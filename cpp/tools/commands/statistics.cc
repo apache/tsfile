@@ -317,7 +317,8 @@ int collect_series_stats(const ParsedArgs& args, storage::TsFileReader& reader,
 }
 
 int collect_file_summary(const ParsedArgs& args, storage::TsFileReader& reader,
-                         FileSummary& summary, std::ostream& err) {
+                         FileSummary& summary, std::ostream& err,
+                         int64_t known_file_size) {
     bool table_model = false;
     const int model_ret = resolve_table_model(args, reader, table_model, err);
     if (model_ret != kExitOk) {
@@ -342,7 +343,9 @@ int collect_file_summary(const ParsedArgs& args, storage::TsFileReader& reader,
     }
     s.device_count = static_cast<long long>(devices.size());
     s.table_count = static_cast<long long>(schemas.size());
-    s.file_size_bytes = file_size(args.file);
+    s.file_size_bytes =
+        known_file_size >= 0 ? static_cast<long long>(known_file_size)
+                             : file_size(args.file);
 
     storage::DeviceTimeseriesMetadataMap metadata;
     const int metadata_ret = reader.get_timeseries_metadata(metadata);

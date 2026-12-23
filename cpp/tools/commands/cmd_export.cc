@@ -125,6 +125,9 @@ std::string extension_for_format(ParsedArgs::Format fmt) {
     if (fmt == ParsedArgs::Format::kJson) {
         return ".ndjson";
     }
+    if (fmt == ParsedArgs::Format::kArrowStream) {
+        return ".arrows";
+    }
     return ".txt";
 }
 
@@ -134,6 +137,9 @@ std::string type_name_for_format(ParsedArgs::Format fmt) {
     }
     if (fmt == ParsedArgs::Format::kJson) {
         return "ndjson";
+    }
+    if (fmt == ParsedArgs::Format::kArrowStream) {
+        return "arrow-stream";
     }
     return "table";
 }

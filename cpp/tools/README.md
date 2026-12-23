@@ -106,8 +106,10 @@ Check the exit code before using output.
 | `sketch` | Print the physical file sketch, optionally to `-o` |
 | `analyze` | Explain where the bytes of one file went: payload sizes, compression, and chunk/page size distributions, optionally grouped with `--by` |
 | `head` | First N rows (default 10; use `-n`) |
-| `cat` | All matching rows, staged on disk before writing to stdout |
+| `cat` | All matching rows (`arrow-stream` streams without staging) |
 | `export` | Export one object to `-o`, or multiple objects to `--output-dir`, using `--type` |
+| `preview` | Fast summary card with metadata, schema, numeric sparklines, and sample rows |
+| `repair` | Recover and seal an unclosed local TsFile via `RestorableTsFileIOWriter` |
 
 `ls`, `schema`, and `meta` read metadata. `stats` can scan when statistics
 are unavailable, and table-model `count` scans rows. The Java
@@ -118,14 +120,25 @@ Shared options:
 
 | Option | Meaning |
 |---|---|
-| `-f, --format table\|ndjson\|csv` | Output format; defaults to `table` |
+| `-f, --format table\|ndjson\|csv\|arrow-stream` | Output format; defaults to `table` (`arrow-stream` for `head`/`cat`) |
 | `-d, --device <id>` / `-t, --table <name>` | Scope to one device / table (mutually exclusive) |
 | `-m, --measurements <name>` | Repeat once per column. Only FIELD columns are valid for `head`, `cat`, `export`, and `stats` |
-| `-n, --limit N` / `--offset N` | Max rows / rows to skip (`head`, `cat`, `export`) |
+| `-n, --limit N` / `--offset N` | Max rows / rows to skip (`head`, `cat`, `export`, `preview`) |
 | `--start <time>` / `--end <time>` | Inclusive raw int64 timestamp range (`head`, `cat`, `export`) |
 | `--tag-filter C OP [V]` | Table TAG predicate for row reads; `OP` is `eq`, `neq`, `regexp`, `is-null`, or `not-null` |
 | `--tag-match all\|any` | Required when more than one `--tag-filter` is supplied |
 | `--by column\|type\|encoding\|compression` | Group `analyze` output; valid for `analyze` only |
+| `--field-filter C OP [V]` | Table FIELD predicate for row reads; `OP` is `eq`, `neq`, `lt`, `le`, `gt`, `ge`, `regexp`, `is-null`, or `not-null` |
+| `--field-match all\|any` | Required when more than one `--field-filter` is supplied |
+| `--s3-endpoint <url>` / `--s3-region <region>` | Override endpoint/region for `s3://` and `oss://` URIs (or use `TSFILE_S3_*` / `AWS_*` env vars) |
+| `--s3-path-style` / `--s3-virtual-hosted` | Force path-style or virtual-hosted S3 URLs |
+
+### Remote URIs, Directories, Globs, Arrow IPC & Crash Recovery
+
+- **Remote range reads**: pass `s3://bucket/key.tsfile`, `oss://bucket/key.tsfile`, or `http(s)://host/path.tsfile` to read commands (`ls`, `schema`, `meta`, `stats`, `count`, `sketch`, `head`, `cat`, `export`, `preview`). Built on `libtsfile`'s cached range-read stack (requires libcurl at build time).
+- **Directory & glob pruning**: pass a glob (`'./lake/**/*.tsfile'`) or a directory with `-r`/`--recursive` (`tsfile-cli cat -r ./lake/`) to `head`, `cat`, `meta`, `ls`, or `preview` (`preview` also accepts bare directories directly). Row queries automatically prune files outside `--start`/`--end` or missing `-t`/`-d` using footer metadata only (use `-v` to log scanned vs pruned counts to stderr).
+- **Arrow IPC streaming**: `-f arrow-stream` (and `export --type arrow-stream`) emits zero-dependency Apache Arrow IPC Stream RecordBatches directly to stdout for piping into DuckDB (`read_arrow('/dev/stdin')`), Polars, or PyArrow.
+- **Crash recovery**: `tsfile-cli repair (-o <out.tsfile> | --in-place) <file.tsfile>` recovers and seals valid chunk groups from unclosed edge/PLC TsFiles. See [`integrations/README.md`](./integrations/README.md) for `yazi`, `fzf`, `rga`, and DuckDB/PyArrow pipeline snippets.
 
 For `head` and `cat`, pass `-d` or `-t` when the selected model has multiple
 objects. Table results include `time`, all TAG columns, and the selected
@@ -373,6 +386,8 @@ export, or import a `.tsfile`. Re-run the copy command to update an installed co
 cpp/tools/
 ├── tools_main.cc          # main(): forwards argv to run_cli
 ├── cli/                   # argument parsing, top-level dispatch, exit codes
-├── format/                # csv/ndjson/table output + CSV input parsing
-└── commands/              # commands and shared row-query / statistics helpers
+├── source/                # remote URI (s3/oss/http) & directory/glob pruning
+├── format/                # csv/ndjson/table/arrow-stream output + CSV input
+├── commands/              # commands, preview, repair, sketch, stats
+└── integrations/          # yazi, fzf, rga, and DuckDB/PyArrow snippets
 ```

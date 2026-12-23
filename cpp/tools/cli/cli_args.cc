@@ -86,10 +86,44 @@ bool parse_format(const std::string& s, ParsedArgs::Format& out) {
         out = ParsedArgs::Format::kJson;
     } else if (s == "table") {
         out = ParsedArgs::Format::kTable;
+    } else if (s == "arrow-stream") {
+        out = ParsedArgs::Format::kArrowStream;
     } else {
         return false;
     }
     return true;
+}
+
+bool parse_field_filter_op(const std::string& s,
+                           ParsedArgs::FieldFilterOp& out) {
+    if (s == "eq") {
+        out = ParsedArgs::FieldFilterOp::kEq;
+    } else if (s == "neq") {
+        out = ParsedArgs::FieldFilterOp::kNeq;
+    } else if (s == "lt") {
+        out = ParsedArgs::FieldFilterOp::kLt;
+    } else if (s == "le") {
+        out = ParsedArgs::FieldFilterOp::kLe;
+    } else if (s == "gt") {
+        out = ParsedArgs::FieldFilterOp::kGt;
+    } else if (s == "ge") {
+        out = ParsedArgs::FieldFilterOp::kGe;
+    } else if (s == "regexp") {
+        out = ParsedArgs::FieldFilterOp::kRegexp;
+    } else if (s == "is-null") {
+        out = ParsedArgs::FieldFilterOp::kIsNull;
+    } else if (s == "not-null") {
+        out = ParsedArgs::FieldFilterOp::kNotNull;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool field_filter_op_needs_value(ParsedArgs::FieldFilterOp op) {
+    return op != ParsedArgs::FieldFilterOp::kIsNull &&
+           op != ParsedArgs::FieldFilterOp::kNotNull &&
+           op != ParsedArgs::FieldFilterOp::kNone;
 }
 
 bool parse_tag_filter_op(const std::string& s, ParsedArgs::TagFilterOp& out) {
@@ -187,7 +221,7 @@ ParsedArgs parse_args(const std::vector<std::string>& args) {
             }
             if (!parse_format(val, p.format)) {
                 p.error = "unsupported format '" + val +
-                          "'; expected table, ndjson, or csv";
+                          "'; expected table, ndjson, csv, or arrow-stream";
                 return p;
             }
             p.format_set = true;
@@ -289,7 +323,7 @@ ParsedArgs parse_args(const std::vector<std::string>& args) {
             }
             if (!parse_format(val, p.export_format)) {
                 p.error = "unsupported export type '" + val +
-                          "'; expected table, ndjson, or csv";
+                          "'; expected table, ndjson, csv, or arrow-stream";
                 return p;
             }
             p.export_format_set = true;
@@ -413,6 +447,68 @@ ParsedArgs parse_args(const std::vector<std::string>& args) {
                 return p;
             }
             p.tag_match = val;
+        } else if (a == "--field-filter") {
+            if (i + 2 >= args.size()) {
+                p.error = "Missing value for " + a;
+                return p;
+            }
+            ParsedArgs::FieldFilterSpec spec;
+            spec.column = args[++i];
+            std::string op = args[++i];
+            if (!parse_field_filter_op(op, spec.op)) {
+                p.error =
+                    "Invalid --field-filter operator: " + op +
+                    " (use eq|neq|lt|le|gt|ge|regexp|is-null|not-null)";
+                return p;
+            }
+            if (field_filter_op_needs_value(spec.op)) {
+                if (i + 1 >= args.size()) {
+                    p.error = "Missing value for " + a;
+                    return p;
+                }
+                spec.value = args[++i];
+            }
+            p.has_field_filter = true;
+            p.field_filters.push_back(spec);
+        } else if (a == "--field-match") {
+            if (!need_value(a, val)) {
+                return p;
+            }
+            if (val != "all" && val != "any") {
+                p.error = "Invalid --field-match: " + val + " (use all or any)";
+                return p;
+            }
+            if (!p.field_match.empty()) {
+                p.error = "--field-match specified more than once";
+                return p;
+            }
+            p.field_match = val;
+        } else if (a == "--s3-endpoint") {
+            if (!p.s3_endpoint.empty()) {
+                p.error = "--s3-endpoint specified more than once";
+                return p;
+            }
+            if (!need_value(a, p.s3_endpoint)) {
+                return p;
+            }
+        } else if (a == "--s3-region") {
+            if (!p.s3_region.empty()) {
+                p.error = "--s3-region specified more than once";
+                return p;
+            }
+            if (!need_value(a, p.s3_region)) {
+                return p;
+            }
+        } else if (a == "--s3-path-style") {
+            p.s3_path_style = 1;
+        } else if (a == "--s3-virtual-hosted") {
+            p.s3_path_style = 0;
+        } else if (a == "-r" || a == "--recursive") {
+            p.recursive = true;
+        } else if (a == "--in-place") {
+            p.in_place = true;
+        } else if (a == "--no-sparkline") {
+            p.no_sparkline = true;
         } else if (a == "--model") {
             p.error = "Unknown flag: --model";
             return p;
