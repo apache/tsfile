@@ -1635,20 +1635,20 @@ public final class VariantArray implements Accountable {
       count = Math.addExact(count, checkedLength(range));
     }
     // Reuse the output type codes for group selection so the null mask is read only once.
-    byte[] codes = new byte[count];
+    byte[] outputTypes = new byte[count];
     int[] counts = new int[sizes.length];
     int index = 0;
     for (int[] range : ranges) {
       for (int row = range[0]; row < range[1]; row++) {
         if (isNull.test(row)) {
-          codes[index++] = NULL_MARKER;
+          outputTypes[index++] = NULL_MARKER;
         } else {
           counts[checkedGroup(row)]++;
-          codes[index++] = types[row];
+          outputTypes[index++] = types[row];
         }
       }
     }
-    out.write(codes);
+    out.write(outputTypes);
 
     // Write values directly from the source arrays in the same order as the type codes.
     ByteBuffer scratch = null;
@@ -1661,18 +1661,18 @@ public final class VariantArray implements Accountable {
       if (batch && scratch == null) {
         scratch = streamBuffer(counts);
       }
-      writeRangeGroup(g, ranges, codes, out, batch ? scratch : null);
+      writeRangeGroup(g, ranges, outputTypes, out, batch ? scratch : null);
     }
     out.writeByte(END_MARKER);
   }
 
   private void writeRangeGroup(
-      int g, List<int[]> ranges, byte[] codes, DataOutputStream out, ByteBuffer scratch)
+      int g, List<int[]> ranges, byte[] outputTypes, DataOutputStream out, ByteBuffer scratch)
       throws IOException {
     int index = 0;
     for (int[] range : ranges) {
       for (int row = range[0]; row < range[1]; row++) {
-        if (GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(codes[index++])] != g) {
+        if (GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(outputTypes[index++])] != g) {
           continue;
         }
         if (scratch != null && scratch.remaining() < WIDTH[g]) {
