@@ -20,6 +20,7 @@ package org.apache.tsfile.read.filter;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.FilterFactory;
 import org.apache.tsfile.read.filter.factory.TimeFilterApi;
@@ -28,6 +29,9 @@ import org.apache.tsfile.utils.Binary;
 
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.LinkedHashSet;
+import java.util.List;
 
 import static org.apache.tsfile.read.filter.factory.ValueFilterApi.DEFAULT_MEASUREMENT_INDEX;
 
@@ -154,6 +158,27 @@ public class OperatorTest {
     Filter isNotNullFilter = ValueFilterApi.isNotNull(DEFAULT_MEASUREMENT_INDEX);
     Assert.assertFalse(isNotNullFilter.satisfyRow(100, new Object[] {null}));
     Assert.assertTrue(isNotNullFilter.satisfyRow(100, new Object[] {1}));
+  }
+
+  @Test
+  public void testTimeInRangesWithAndOr() {
+    // Force descending iteration without relying on the iteration order of a HashSet.
+    Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(20L, 12L)));
+
+    Assert.assertEquals(
+        List.of(new TimeRange(12, 12)),
+        FilterFactory.and(timeIn, TimeFilterApi.lt(15)).getTimeRanges());
+    Assert.assertEquals(
+        List.of(new TimeRange(12, 12), new TimeRange(16, 16), new TimeRange(20, 20)),
+        FilterFactory.or(timeIn, TimeFilterApi.eq(16)).getTimeRanges());
+  }
+
+  @Test
+  public void testTimeInOverlapsNegativeRange() {
+    Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(20L, -12L)));
+    Assert.assertEquals(
+        List.of(new TimeRange(-15, -10), new TimeRange(20, 20)),
+        FilterFactory.or(timeIn, TimeFilterApi.between(-15, -10)).getTimeRanges());
   }
 
   @Test

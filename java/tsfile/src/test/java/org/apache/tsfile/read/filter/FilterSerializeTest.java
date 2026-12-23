@@ -20,6 +20,7 @@ package org.apache.tsfile.read.filter;
 
 import org.apache.tsfile.common.regexp.LikePattern;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.FilterFactory;
 import org.apache.tsfile.read.filter.factory.TimeFilterApi;
@@ -35,6 +36,8 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
@@ -65,6 +68,15 @@ public class FilterSerializeTest {
     for (Filter filter : filters) {
       validateSerialization(filter);
     }
+  }
+
+  @Test
+  public void testTimeInRangesBeforeAndAfterSerialization() throws IOException {
+    Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(604_800_020L, 12L)));
+    List<TimeRange> expected =
+        List.of(new TimeRange(12, 12), new TimeRange(604_800_020L, 604_800_020L));
+    assertEquals(expected, timeIn.getTimeRanges());
+    assertEquals(expected, validateSerialization(timeIn).getTimeRanges());
   }
 
   @Test
@@ -427,7 +439,7 @@ public class FilterSerializeTest {
     }
   }
 
-  private void validateSerialization(Filter filter) throws IOException {
+  private Filter validateSerialization(Filter filter) throws IOException {
     ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
     DataOutputStream dataOutputStream = new DataOutputStream(outputStream);
     filter.serialize(dataOutputStream);
@@ -436,5 +448,6 @@ public class FilterSerializeTest {
     Filter serialized = Filter.deserialize(buffer);
     assertEquals(buffer.limit(), buffer.position());
     assertEquals(filter, serialized);
+    return serialized;
   }
 }
