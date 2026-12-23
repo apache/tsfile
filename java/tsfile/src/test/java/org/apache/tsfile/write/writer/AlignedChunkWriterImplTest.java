@@ -24,6 +24,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.PageException;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.header.PageHeader;
+import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.file.metadata.statistics.IntegerStatistics;
@@ -36,6 +37,7 @@ import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
 import org.apache.tsfile.write.chunk.ValueChunkWriter;
 import org.apache.tsfile.write.schema.MeasurementSchema;
+import org.apache.tsfile.write.writer.tsmiterator.TSMIterator;
 
 import org.junit.Test;
 
@@ -214,6 +216,42 @@ public class AlignedChunkWriterImplTest {
     assertEquals(Integer.valueOf(3), chunkStatistics.getLastValue());
     assertEquals(1, chunkStatistics.getStartTime());
     assertEquals(20, chunkStatistics.getEndTime());
+  }
+
+  @Test
+  public void testTimeseriesMetadataPreservesWriteOrderFirstAndLast() throws IOException {
+    IntegerStatistics firstChunkStatistics = new IntegerStatistics();
+    firstChunkStatistics.update(20, 20);
+    firstChunkStatistics.update(10, 10);
+    firstChunkStatistics.setFirstLastValueInWriteOrder(true);
+    IntegerStatistics secondChunkStatistics = new IntegerStatistics();
+    secondChunkStatistics.update(1, 1);
+    secondChunkStatistics.update(3, 3);
+    secondChunkStatistics.setFirstLastValueInWriteOrder(true);
+
+    ChunkMetadata firstChunk =
+        new ChunkMetadata(
+            "s1",
+            TSDataType.INT32,
+            TSEncoding.PLAIN,
+            CompressionType.UNCOMPRESSED,
+            0,
+            firstChunkStatistics);
+    ChunkMetadata secondChunk =
+        new ChunkMetadata(
+            "s1",
+            TSDataType.INT32,
+            TSEncoding.PLAIN,
+            CompressionType.UNCOMPRESSED,
+            1,
+            secondChunkStatistics);
+
+    IntegerStatistics seriesStatistics =
+        (IntegerStatistics)
+            TSMIterator.constructOneTimeseriesMetadata("s1", Arrays.asList(firstChunk, secondChunk))
+                .getStatistics();
+    assertEquals(Integer.valueOf(20), seriesStatistics.getFirstValue());
+    assertEquals(Integer.valueOf(3), seriesStatistics.getLastValue());
   }
 
   @Test

@@ -55,14 +55,24 @@ public class BinaryStatistics extends Statistics<Binary> {
   /** The output of this method should be identical to the method "serializeStats(outputStream)". */
   @Override
   public int getStatsSize() {
-    return 4 + firstValue.getValues().length + 4 + lastValue.getValues().length;
+    return 4 + getValueLength(firstValue) + 4 + getValueLength(lastValue);
   }
 
   @Override
   public long getRetainedSizeInBytes() {
-    return INSTANCE_SIZE
-        + sizeOfCharArray(firstValue.getLength())
-        + sizeOfCharArray(lastValue.getLength());
+    return INSTANCE_SIZE + getValueRetainedSize(firstValue) + getValueRetainedSize(lastValue);
+  }
+
+  private static int getValueLength(Binary value) {
+    return value == null || value.getValues() == null ? 0 : value.getValues().length;
+  }
+
+  private static long getValueRetainedSize(Binary value) {
+    return value == null || value.getLength() <= 0 ? 0 : sizeOfCharArray(value.getLength());
+  }
+
+  private static int hashValue(Binary value) {
+    return value == null || value.getValues() == null ? 0 : value.hashCode();
   }
 
   /**
@@ -194,12 +204,19 @@ public class BinaryStatistics extends Statistics<Binary> {
       return false;
     }
     BinaryStatistics that = (BinaryStatistics) o;
-    return Objects.equals(firstValue, that.firstValue) && Objects.equals(lastValue, that.lastValue);
+    return sameValue(firstValue, that.firstValue) && sameValue(lastValue, that.lastValue);
+  }
+
+  private static boolean sameValue(Binary left, Binary right) {
+    boolean leftIsNull = left == null || left.getValues() == null;
+    boolean rightIsNull = right == null || right.getValues() == null;
+    return leftIsNull ? rightIsNull : !rightIsNull && left.equals(right);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), firstValue, lastValue);
+    return Objects.hash(
+        getCount(), getStartTime(), getEndTime(), hashValue(firstValue), hashValue(lastValue));
   }
 
   @Override
