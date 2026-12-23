@@ -25,9 +25,11 @@ that a factory can construct the requested codec.
 
 ## Java
 
-Validate with `TSEncoding.isSupported(dataType, encoding)`, create encoders with
-`TSEncodingBuilder.getEncodingBuilder(encoding).getEncoder(dataType)`, and
-create decoders with `Decoder.getDecoderByType(encoding, dataType)`.
+For writes, check `TSEncoding.isSupported(dataType, encoding)` before creating
+an encoder with `TSEncodingBuilder.getEncodingBuilder(encoding).getEncoder(dataType)`.
+For reads, call `Decoder.getDecoderByType(encoding, dataType)` directly.
+The write check returns `false` for ALP even when a decoder is available.
+
 Page writers that know the expected value count can call
 `getEncoder(dataType, initialValueCount)`. RLE uses the count to reserve its
 input-value list. Other encodings keep their normal construction behavior.

@@ -154,10 +154,15 @@ public enum TSEncoding {
     }
   }
 
+  /**
+   * Returns whether Java can write this type with the given encoding. Read-only encodings such as
+   * {@link #ALP} return {@code false} even when a decoder is available.
+   */
   public static boolean isSupported(TSDataType type, TSEncoding encoding) {
     return TYPE_SUPPORTED_ENCODINGS.get(type).contains(encoding);
   }
 
+  /** Returns whether Java can write the given type with this encoding. */
   public boolean isSupported(TSDataType type) {
     return TYPE_SUPPORTED_ENCODINGS.get(type).contains(this);
   }

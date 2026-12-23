@@ -21,11 +21,8 @@
 
 # ALP Float/Double Codec Design
 
-Status: draft for the C++-first implementation on `colin/alp-codec`.
-
 ## Scope
 
-- This work is C++-only. The Java implementation is intentionally untouched.
 - ALP is an opt-in encoding for `FLOAT` and `DOUBLE` only.
 - The existing Gorilla default is preserved. A column selects ALP by asking
   for `TSEncoding::ALP`; there is no build flag. Readers that predate the
