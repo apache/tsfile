@@ -228,3 +228,21 @@ def test_tag_only_returns_rows_where_every_field_is_null(tmp_path):
     result = to_dataframe(path, "t", ["region", "device"])
     assert list(result.columns) == ["time", "region", "device"]
     assert result["time"].tolist() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("columns", [["ts", "device", "ts"], ["ts", "v", "ts"]])
+def test_to_dataframe_repeated_time_column(tmp_path, columns, stream):
+    path = str(tmp_path / "repeated_time.tsfile")
+    df = pd.DataFrame({"ts": [10, 11, 12], "device": ["a"] * 3, "v": [100, 101, 102]})
+    dataframe_to_tsfile(df, path, "t", time_column="ts", tag_column=["device"])
+
+    out = to_dataframe(
+        path, "t", columns, start_time=11, end_time=11, as_iterator=stream
+    )
+    if stream:
+        out = pd.concat(out, ignore_index=True)
+
+    second = "a" if columns[1] == "device" else 101
+    assert list(out.columns) == ["time"] + columns
+    assert out.iloc[0].tolist() == [11, 11, second, 11]

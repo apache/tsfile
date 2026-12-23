@@ -127,6 +127,7 @@ def to_dataframe(
             is_tree_model = len(table_schema) == 0
             time_column = None
             column_name_to_query = []
+            positions = None
             if is_tree_model:
                 if _column_names is None:
                     print("columns name is None, return all columns")
@@ -162,6 +163,24 @@ def to_dataframe(
                                 context=f"Column '{column}' does not exist"
                             )
                     column_name_to_query = _column_names
+                    if _column_names.count(time_column) > 1:
+                        # The native reader takes one TIME column; copy the
+                        # repeats by position afterwards.
+                        first = _column_names.index(time_column)
+                        column_name_to_query = [
+                            column
+                            for i, column in enumerate(_column_names)
+                            if column != time_column or i == first
+                        ]
+                        # Position 0 of a frame is the implicit timestamp.
+                        positions = [0]
+                        index = 1
+                        for i, column in enumerate(_column_names):
+                            if column == time_column and i != first:
+                                positions.append(first + 1)
+                            else:
+                                positions.append(index)
+                                index += 1
                 else:
                     column_name_to_query = column_names_in_file
 
@@ -202,6 +221,8 @@ def to_dataframe(
 
             with query_result as result:
                 while (dataframe := result.read_data_frame(frame_arg)) is not None:
+                    if positions is not None:
+                        dataframe = dataframe.iloc[:, positions]
                     if time_column is not None:
                         if _column_names is None or time_column not in _column_names:
                             # By position: a FIELD may also be named "time".
