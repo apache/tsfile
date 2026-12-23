@@ -20,6 +20,7 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from tsfile import ColumnSchema, TableSchema, TSDataType, TIME_COLUMN
@@ -487,6 +488,79 @@ def test_dataframe_blob_ignores_duplicate_labels(tmp_path, infer, reverse, index
     assert actual["tick"].tolist() == [1, 2, 3, 4, 5]
     assert actual["payload"].dropna().tolist() == [bytes(v) for v in reversed(payload)]
     assert actual["payload"].isna().tolist() == [False, True, False, True, True]
+
+
+@pytest.mark.parametrize(
+    "kind,value,storage",
+    [
+        (TSDataType.BLOB, b"abc", object),
+        (TSDataType.STRING, "abc", object),
+        (TSDataType.TEXT, "abc", object),
+        (TSDataType.DATE, date(2025, 1, 2), object),
+        (TSDataType.BLOB, b"abc", pd.ArrowDtype(pa.binary())),
+        (TSDataType.STRING, "abc", pd.ArrowDtype(pa.large_string())),
+        (TSDataType.DATE, date(2025, 1, 2), pd.ArrowDtype(pa.date32())),
+    ],
+)
+def test_dataframe_nullable_field(tmp_path, kind, value, storage):
+    path = str(tmp_path / "nullable.tsfile")
+    schema = TableSchema("t", [ColumnSchema("v", kind, ColumnCategory.FIELD)])
+    missing = np.float32("nan") if storage is object else None
+    values = pd.Series([value, missing], dtype=storage)
+    with TsFileTableWriter(path, schema) as writer:
+        writer.write_dataframe(pd.DataFrame({"time": [1, 2], "v": values}))
+    actual = to_dataframe(path, table_name="t")
+    assert actual["time"].tolist() == [1, 2]
+    assert actual["v"].iloc[0] == value
+    assert pd.isna(actual["v"].iloc[1])
+
+
+@pytest.mark.parametrize("use_index", [False, True])
+def test_dataframe_arrow_integer_time(tmp_path, use_index):
+    path = str(tmp_path / "arrow_time.tsfile")
+    columns = [ColumnSchema("v", TSDataType.INT64, ColumnCategory.FIELD)]
+    times = pd.array([1, 2], dtype=pd.ArrowDtype(pa.int32()))
+    frame = pd.DataFrame({"v": [3, 4]})
+    if use_index:
+        frame.index = times
+    else:
+        columns.insert(
+            0, ColumnSchema("tick", TSDataType.TIMESTAMP, ColumnCategory.TIME)
+        )
+        frame["tick"] = times
+    with TsFileTableWriter(path, TableSchema("t", columns)) as writer:
+        writer.write_dataframe(frame)
+    actual = to_dataframe(path, table_name="t")
+    assert actual["time" if use_index else "tick"].tolist() == [1, 2]
+    assert actual["v"].tolist() == [3, 4]
+
+
+def test_dataframe_chunked_arrow_columns(tmp_path):
+    path = str(tmp_path / "chunked.tsfile")
+    schema = TableSchema(
+        "t",
+        [
+            ColumnSchema("v", TSDataType.BLOB, ColumnCategory.FIELD),
+            ColumnSchema("s", TSDataType.STRING, ColumnCategory.FIELD),
+        ],
+    )
+    times = pa.chunked_array([[1], [2, 3]], type=pa.int32())
+    values = pa.chunked_array([[b"a", None], [b"b"]], type=pa.binary())
+    strings = pd.concat(
+        [pd.Series(part, dtype="string[pyarrow]") for part in [["a"], [None, "b"]]]
+    )
+    frame = pd.DataFrame(
+        {"v": pd.arrays.ArrowExtensionArray(values), "s": strings.array},
+        index=pd.arrays.ArrowExtensionArray(times),
+    )
+    with TsFileTableWriter(path, schema) as writer:
+        writer.write_dataframe(frame)
+    actual = to_dataframe(path, table_name="t")
+    assert actual["time"].tolist() == [1, 2, 3]
+    assert actual["v"].dropna().tolist() == [b"a", b"b"]
+    assert actual["v"].isna().tolist() == [False, True, False]
+    assert actual["s"].dropna().tolist() == ["a", "b"]
+    assert actual["s"].isna().tolist() == [False, True, False]
 
 
 @pytest.mark.parametrize("invalid", ["text", 2])

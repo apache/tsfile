@@ -50,15 +50,33 @@ _OBJECT_KINDS = {
 }
 
 
-def _field_array(values, dtype):
+def _column_array(values, dtype):
     target = _ARROW_TYPES[dtype]
     if isinstance(values.dtype, pd.CategoricalDtype):
         # Preserve categorical ordering through sorting, then validate actual values.
         values = values.astype(object)
+    if isinstance(values.dtype, pd.ArrowDtype):
+        # Older pandas may ignore the requested type when exporting Arrow data.
+        source = values.dtype.pyarrow_dtype
+        if (
+            source == target
+            or (source == pa.large_string() and target == pa.string())
+            or (pa.types.is_integer(source) and target == pa.int64())
+        ):
+            data = pa.array(values.array)
+            if source != target:
+                data = data.cast(target, safe=True)
+            return data
+
     mask = None
     expected = _OBJECT_KINDS.get(dtype)
-    if expected and pd.api.types.infer_dtype(values, skipna=True) not in expected:
+    needs_check = (
+        expected and pd.api.types.infer_dtype(values, skipna=True) not in expected
+    )
+    # Inference skips pandas nulls that Arrow may treat as values (e.g. float32 NaN).
+    if needs_check or (expected and values.dtype == object):
         mask = values.isna().to_numpy(copy=False)
+    if needs_check:
         if mask.all():
             return pa.nulls(len(values), type=target)
         if dtype == TSDataType.BLOB and values.dtype == object:
@@ -72,7 +90,11 @@ def _field_array(values, dtype):
             )
     if dtype == TSDataType.TIMESTAMP:
         return pa.array(values, type=pa.int64(), from_pandas=True).cast(target)
-    result = pa.array(values, type=target, mask=mask, from_pandas=True)
+    return pa.array(values, type=target, mask=mask, from_pandas=True)
+
+
+def _field_array(values, dtype):
+    result = _column_array(values, dtype)
     if dtype == TSDataType.DATE and result.null_count < len(result):
         parse_date_to_int(pc.min(result).as_py())
     if dtype in (TSDataType.FLOAT, TSDataType.DOUBLE) and isinstance(
@@ -283,7 +305,7 @@ class TsFileTableWriter:
             integer_time = pd.api.types.infer_dtype(times, skipna=False) == "integer"
         if not integer_time or times.isna().any():
             raise ValueError("Timestamps must be non-null integers")
-        arrays = {clock: pa.array(times, type=pa.int64(), from_pandas=True)}
+        arrays = {clock: _column_array(times, TSDataType.INT64)}
         for col in self.tableSchema.get_columns():
             if col.get_category() == ColumnCategory.TIME:
                 continue
@@ -295,6 +317,13 @@ class TsFileTableWriter:
                 arrays[name] = _field_array(dataframe[name], dtype)
             else:
                 arrays[name] = pa.nulls(len(dataframe), type=_ARROW_TYPES[dtype])
+        # Concatenated Series can export multiple chunks, including pandas
+        # string[pyarrow]. A RecordBatch needs one array per column.
+        for name, data in arrays.items():
+            if isinstance(data, pa.ChunkedArray):
+                arrays[name] = (
+                    data.chunk(0) if data.num_chunks == 1 else data.combine_chunks()
+                )
         self.write_arrow_batch(pa.record_batch(arrays))
 
     def write_arrow_batch(self, data):
