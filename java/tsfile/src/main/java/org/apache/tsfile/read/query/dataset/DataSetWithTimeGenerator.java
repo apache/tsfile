@@ -106,27 +106,22 @@ public class DataSetWithTimeGenerator extends QueryDataSet {
     RowRecord rowRecord = new RowRecord(timestamp);
 
     for (int i = 0; i < paths.size(); i++) {
-
-      // get value from readers in time generator
-      if (Boolean.TRUE.equals(cached.get(i))) {
-        Object value = timeGenerator.getValue(paths.get(i));
-        if (dataTypes.get(i) == TSDataType.VECTOR) {
-          TsPrimitiveType v = ((TsPrimitiveType[]) value)[0];
-          rowRecord.addField(v.getValue(), v.getDataType());
-        } else {
-          rowRecord.addField(value, dataTypes.get(i));
-        }
+      Object value =
+          Boolean.TRUE.equals(cached.get(i))
+              ? timeGenerator.getValue(paths.get(i))
+              : readers.get(i).getValueInTimestamp(timestamp);
+      TSDataType dataType = dataTypes.get(i);
+      if (dataType != TSDataType.VECTOR) {
+        rowRecord.addField(value, dataType);
         continue;
       }
 
-      // get value from series reader without filter
-      FileSeriesReaderByTimestamp fileSeriesReaderByTimestamp = readers.get(i);
-      Object value = fileSeriesReaderByTimestamp.getValueInTimestamp(timestamp);
-      if (dataTypes.get(i) == TSDataType.VECTOR) {
-        TsPrimitiveType v = ((TsPrimitiveType[]) value)[0];
-        rowRecord.addField(v.getValue(), v.getDataType());
+      // Each aligned path projects one measurement, which may be absent at this timestamp.
+      TsPrimitiveType point = value == null ? null : ((TsPrimitiveType[]) value)[0];
+      if (point == null) {
+        rowRecord.addField(null);
       } else {
-        rowRecord.addField(value, dataTypes.get(i));
+        rowRecord.addField(point.getValue(), point.getDataType());
       }
     }
 
