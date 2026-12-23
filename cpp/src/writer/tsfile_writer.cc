@@ -918,9 +918,6 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
     }
     int ret = E_OK;
     auto device_id = std::make_shared<StringArrayDeviceID>(record.device_id_);
-    if (recovered_last_time_order_violated(device_id, record.timestamp_)) {
-        return E_OUT_OF_ORDER;
-    }
     SimpleVector<ValueChunkWriter*> value_chunk_writers;
     SimpleVector<common::TSDataType> data_types;
     TimeChunkWriter* time_chunk_writer;
@@ -938,6 +935,13 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
         return E_DEVICE_NOT_EXIST;
     }
     MeasurementSchemaGroup* device_schema = dev_it->second;
+    // The time chunk writer checks the current chunk. The device retains the
+    // last timestamp of earlier chunks across both flush and recovery.
+    if (device_schema->has_last_time_ &&
+        TimePageWriter::is_out_of_order(record.timestamp_,
+                                        device_schema->last_time_)) {
+        return E_OUT_OF_ORDER;
+    }
     // A record may only carry a subset of the device's measurements. The
     // measurements it does not mention still have to advance one row (as a
     // NULL) so that every value column's not-null bitmap stays aligned with
@@ -1007,12 +1011,6 @@ int TsFileWriter::write_record_aligned(const TsRecord& record) {
             value_pages_before))) {
         unrecoverable_ = true;
         return ret;
-    }
-    if (enforce_recovered_last_time_order_) {
-        auto schema_it = schemas_.find(device_id);
-        if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->update_last_time(record.timestamp_);
-        }
     }
     return ret;
 }
@@ -1126,10 +1124,9 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
     auto device_id =
         std::make_shared<StringArrayDeviceID>(tablet.insert_target_name_);
     const uint32_t total_rows = tablet.get_cur_row_size();
-    if (total_rows > 0 && tablet.timestamps_ != nullptr &&
-        recovered_last_time_order_violated(device_id, tablet.timestamps_[0])) {
-        return E_OUT_OF_ORDER;
-    }
+    if (tablet.err_code_ != E_OK) return tablet.err_code_;
+    if (total_rows > tablet.max_row_num_) return E_OUT_OF_RANGE;
+    if (total_rows > 0 && tablet.timestamps_ == nullptr) return E_INVALID_ARG;
     SimpleVector<ValueChunkWriter*> value_chunk_writers;
     TimeChunkWriter* time_chunk_writer = nullptr;
     SimpleVector<common::TSDataType> data_types;
@@ -1153,6 +1150,11 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
         return E_DEVICE_NOT_EXIST;
     }
     MeasurementSchemaGroup* device_schema = dev_it->second;
+    if (total_rows > 0 && device_schema->has_last_time_ &&
+        TimePageWriter::is_out_of_order(tablet.timestamps_[0],
+                                        device_schema->last_time_)) {
+        return E_OUT_OF_ORDER;
+    }
     // Measurements of this aligned device that the tablet does not carry still
     // have to advance one row per tablet row (as NULLs), otherwise their
     // not-null bitmap would start at the wrong row index and their values
@@ -1251,14 +1253,6 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
             value_pages_before))) {
         unrecoverable_ = true;
         return ret;
-    }
-    if (enforce_recovered_last_time_order_ && total_rows > 0 &&
-        tablet.timestamps_ != nullptr) {
-        auto schema_it = schemas_.find(device_id);
-        if (schema_it != schemas_.end() && schema_it->second != nullptr) {
-            schema_it->second->update_last_time(
-                tablet.timestamps_[total_rows - 1]);
-        }
     }
     return ret;
 }
