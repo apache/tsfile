@@ -70,6 +70,9 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
   }
 
   private static long mapError(long err) {
+    if (err == Long.MIN_VALUE) {
+      return -1L;
+    }
     return err <= 0L ? (-err << 1) : ((err << 1) - 1L);
   }
 
@@ -95,7 +98,7 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
     for (int i = 0; i < Block_size; i++) {
       orAll |= cb[i];
     }
-    packPreparedBlock(Double.doubleToLongBits(values[0]), orAll);
+    packPreparedBlock(Double.doubleToRawLongBits(values[0]), orAll);
   }
 
   private void packPreparedBlock(long firstBits, long orAll) {
@@ -138,8 +141,8 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
     v[valueCount++] = value;
     if (valueCount == Block_size + 1) {
       int scheme = resolvePredictScheme();
-      long firstBits = Double.doubleToLongBits(v[0]);
-      long prevBits = firstBits;
+      long firstBits = Double.doubleToRawLongBits(v[0]);
+      long prevBits = Double.doubleToLongBits(v[0]);
       long[] cb = convertBuffer;
       long orAll = 0L;
       if (scheme == PREDICT_DELTA) {

@@ -193,4 +193,12 @@ public class BitOutputStream extends BitStream {
   public int getBitsWritten() {
     return bitsWritten;
   }
+
+  /**
+   * Returns the number of whole bytes that are staged in this stream and have not been written to
+   * the underlying {@link OutputStream} yet.
+   */
+  public int getPendingByteCount() {
+    return blockPos + (bufferBitCount >>> 3);
+  }
 }

@@ -66,6 +66,9 @@ public class IntSprintzEncoder extends SprintzEncoder {
   }
 
   private static int mapError(int err) {
+    if (err == Integer.MIN_VALUE) {
+      return -1;
+    }
     return err <= 0 ? (-err << 1) : ((err << 1) - 1);
   }
 

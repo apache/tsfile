@@ -1085,6 +1085,34 @@ public class TabletTest {
   }
 
   @Test
+  public void testAppendThenAddNullPoint() {
+    Tablet t1 =
+        new Tablet(
+            "table1", colNamesForAppendTest, dataTypesForAppendTest, categoriesForAppendTest, 2);
+    fillTablet(t1, 0, 2);
+    Tablet t2 =
+        new Tablet(
+            "table1", colNamesForAppendTest, dataTypesForAppendTest, categoriesForAppendTest, 2);
+    fillTablet(t2, 0, 2);
+
+    assertTrue(t1.append(t2, 8));
+    t1.addValue(colNamesForAppendTest.get(1), 3, null);
+    assertTrue(t1.getBitMaps()[1].isMarked(3));
+
+    Tablet dynamic =
+        new Tablet(
+            "table1", colNamesForAppendTest, dataTypesForAppendTest, categoriesForAppendTest, 8);
+    BitMap[] bitMaps = new BitMap[dataTypesForAppendTest.size()];
+    for (int i = 0; i < bitMaps.length; i++) {
+      bitMaps[i] = BitMap.createBitMapDynamically(8);
+    }
+    dynamic.setBitMaps(bitMaps);
+    dynamic.addTimestamp(0, 0);
+    dynamic.addValue(colNamesForAppendTest.get(1), 0, null);
+    assertTrue(dynamic.getBitMaps()[1].isMarked(0));
+  }
+
+  @Test
   public void testAppendNullBitMapColumn() {
     int nullBitMapNum = 5;
     Random random = new Random();

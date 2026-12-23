@@ -362,7 +362,7 @@ public class ChunkWriterImpl implements IChunkWriter {
           this.firstPageStatistics = null;
         }
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        if (!firstPageStatisticsWritten) {
+        if (!firstPageStatisticsWritten && firstPageStatistics != null) {
           insertFirstPageStatistics();
         }
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
@@ -426,15 +426,16 @@ public class ChunkWriterImpl implements IChunkWriter {
 
   @Override
   public long getSerializedChunkSize() {
-    if (pageBuffer.size() == 0) {
+    int pageBufferSize = getSerializedPageBufferSize();
+    if (pageBufferSize == 0) {
       return 0;
     }
     // return the serialized size of the chunk header + all pages
     return ChunkHeader.getSerializedSize(
             measurementSchema.getMeasurementName(),
-            pageBuffer.size(),
+            pageBufferSize,
             chunkOrdinal >= 0 ? encryptParam.getChunkAuthenticationSize() : 0)
-        + (long) pageBuffer.size();
+        + (long) pageBufferSize;
   }
 
   @Override
@@ -462,14 +463,22 @@ public class ChunkWriterImpl implements IChunkWriter {
     if (!firstPageStatisticsWritten || numOfPages != 1) {
       return;
     }
-    byte[] firstPage = pageBuffer.getFirstPage();
-    int dataStart = sizeWithoutStatistic + firstPageStatisticsSize;
-    int tail = firstPage.length - dataStart;
-    byte[] compacted = new byte[sizeWithoutStatistic + tail];
-    System.arraycopy(firstPage, 0, compacted, 0, sizeWithoutStatistic);
-    System.arraycopy(firstPage, dataStart, compacted, sizeWithoutStatistic, tail);
+    byte[] compacted = getSerializedPageBufferBytes();
     pageBuffer.replaceFirstPage(compacted);
     firstPageStatisticsWritten = false;
+  }
+
+  private int getSerializedPageBufferSize() {
+    return ChunkWriterUtils.getSerializedPageBufferSize(
+        pageBuffer, firstPageStatisticsWritten && numOfPages == 1, firstPageStatisticsSize);
+  }
+
+  private byte[] getSerializedPageBufferBytes() {
+    return ChunkWriterUtils.getSerializedPageBufferBytes(
+        pageBuffer,
+        firstPageStatisticsWritten && numOfPages == 1,
+        firstPageStatisticsSize,
+        sizeWithoutStatistic);
   }
 
   /** Inserts the first page statistics between the first page header and its data. */
@@ -565,7 +574,9 @@ public class ChunkWriterImpl implements IChunkWriter {
         this.sizeWithoutStatistic +=
             ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        insertFirstPageStatistics();
+        if (!firstPageStatisticsWritten && firstPageStatistics != null) {
+          insertFirstPageStatistics();
+        }
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
         header.getStatistics().serialize(pageBuffer);
@@ -669,7 +680,7 @@ public class ChunkWriterImpl implements IChunkWriter {
   }
 
   public ByteBuffer getByteBuffer() {
-    return ByteBuffer.wrap(pageBuffer.toByteArray());
+    return ByteBuffer.wrap(getSerializedPageBufferBytes());
   }
 
   public Statistics getStatistics() {

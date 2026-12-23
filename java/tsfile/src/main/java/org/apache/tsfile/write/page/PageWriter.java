@@ -275,9 +275,17 @@ public class PageWriter {
 
   /** Retained heap bytes of this page writer's buffers, for the global flush threshold. */
   public long retainedBufferBytes() {
+    long encoderBytes = 0;
+    if (timeEncoder != null) {
+      encoderBytes += (long) timeEncoder.getPendingByteCount() + timeEncoder.getMaxByteSize();
+    }
+    if (valueEncoder != null) {
+      encoderBytes += (long) valueEncoder.getPendingByteCount() + valueEncoder.getMaxByteSize();
+    }
     return (long) timeOut.getBuf().length
         + valueOut.getBuf().length
-        + pageBodyBuffer.retainedBytes();
+        + pageBodyBuffer.retainedBytes()
+        + encoderBytes;
   }
 
   /** Same as {@link #getUncompressedBytes()} but reuses the writer's scratch buffer. */

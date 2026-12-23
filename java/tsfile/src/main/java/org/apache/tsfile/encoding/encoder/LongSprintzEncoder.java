@@ -66,6 +66,9 @@ public class LongSprintzEncoder extends SprintzEncoder {
   }
 
   private static long mapError(long err) {
+    if (err == Long.MIN_VALUE) {
+      return -1L;
+    }
     return err <= 0L ? (-err << 1) : ((err << 1) - 1L);
   }
 

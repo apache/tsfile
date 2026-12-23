@@ -425,7 +425,8 @@ public class ValueChunkWriter {
      * It may happen if subsequent write operations are all out of order, then count of statistics
      * in this chunk will be 0 and this chunk will not be flushed.
      */
-    if (pageBuffer.size() == 0) {
+    int pageBufferSize = getSerializedPageBufferSize();
+    if (pageBufferSize == 0) {
       return 0;
     }
 
@@ -439,9 +440,9 @@ public class ValueChunkWriter {
     // return the serialized size of the chunk header + all pages
     return ChunkHeader.getSerializedSize(
             measurementId,
-            pageBuffer.size(),
+            pageBufferSize,
             chunkOrdinal >= 0 ? encryptParam.getChunkAuthenticationSize() : 0)
-        + (long) pageBuffer.size();
+        + (long) pageBufferSize;
   }
 
   public boolean checkPageSizeAndMayOpenANewPage() {
@@ -494,14 +495,22 @@ public class ValueChunkWriter {
     if (!firstPageStatisticsWritten || numOfPages != 1) {
       return;
     }
-    byte[] firstPage = pageBuffer.getFirstPage();
-    int dataStart = sizeWithoutStatistic + firstPageStatisticsSize;
-    int tail = firstPage.length - dataStart;
-    byte[] compacted = new byte[sizeWithoutStatistic + tail];
-    System.arraycopy(firstPage, 0, compacted, 0, sizeWithoutStatistic);
-    System.arraycopy(firstPage, dataStart, compacted, sizeWithoutStatistic, tail);
+    byte[] compacted = getSerializedPageBufferBytes();
     pageBuffer.replaceFirstPage(compacted);
     firstPageStatisticsWritten = false;
+  }
+
+  private int getSerializedPageBufferSize() {
+    return ChunkWriterUtils.getSerializedPageBufferSize(
+        pageBuffer, firstPageStatisticsWritten && numOfPages == 1, firstPageStatisticsSize);
+  }
+
+  private byte[] getSerializedPageBufferBytes() {
+    return ChunkWriterUtils.getSerializedPageBufferBytes(
+        pageBuffer,
+        firstPageStatisticsWritten && numOfPages == 1,
+        firstPageStatisticsSize,
+        sizeWithoutStatistic);
   }
 
   public long getRetainedMemSize() {
@@ -619,7 +628,7 @@ public class ValueChunkWriter {
   }
 
   public ByteBuffer getByteBuffer() {
-    return ByteBuffer.wrap(pageBuffer.toByteArray());
+    return ByteBuffer.wrap(getSerializedPageBufferBytes());
   }
 
   public Statistics getStatistics() {

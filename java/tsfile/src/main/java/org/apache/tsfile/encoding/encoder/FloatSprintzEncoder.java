@@ -70,6 +70,9 @@ public class FloatSprintzEncoder extends SprintzEncoder {
   }
 
   private static int mapError(int err) {
+    if (err == Integer.MIN_VALUE) {
+      return -1;
+    }
     return err <= 0 ? (-err << 1) : ((err << 1) - 1);
   }
 
@@ -95,7 +98,7 @@ public class FloatSprintzEncoder extends SprintzEncoder {
     for (int i = 0; i < Block_size; i++) {
       orAll |= cb[i];
     }
-    packPreparedBlock(Float.floatToIntBits(values[0]), orAll);
+    packPreparedBlock(Float.floatToRawIntBits(values[0]), orAll);
   }
 
   private void packPreparedBlock(int firstBits, int orAll) {
@@ -138,8 +141,8 @@ public class FloatSprintzEncoder extends SprintzEncoder {
     v[valueCount++] = value;
     if (valueCount == Block_size + 1) {
       int scheme = resolvePredictScheme();
-      int firstBits = Float.floatToIntBits(v[0]);
-      int prevBits = firstBits;
+      int firstBits = Float.floatToRawIntBits(v[0]);
+      int prevBits = Float.floatToIntBits(v[0]);
       int[] cb = convertBuffer;
       int orAll = 0;
       if (scheme == PREDICT_DELTA) {

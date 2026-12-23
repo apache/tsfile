@@ -18,6 +18,7 @@
  */
 package org.apache.tsfile.write.chunk;
 
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.PublicBAOS;
 
 import java.io.IOException;
@@ -209,7 +210,7 @@ final class ChunkPageBuffer extends PublicBAOS {
 
   void replaceFirstPage(byte[] page) {
     if (firstPageFlushed) {
-      throw new IllegalStateException("first page has already been flushed");
+      throw new IllegalStateException(Messages.get("error.write.chunk_first_page_flushed"));
     }
     firstPage.reset();
     firstPage.write(page, 0, page.length);
@@ -217,11 +218,12 @@ final class ChunkPageBuffer extends PublicBAOS {
 
   void truncateFirstPage(int newSize) {
     if (firstPageFlushed) {
-      throw new IllegalStateException("first page has already been flushed");
+      throw new IllegalStateException(Messages.get("error.write.chunk_first_page_flushed"));
     }
     byte[] page = firstPage.toByteArray();
     if (newSize < 0 || newSize > page.length) {
-      throw new IllegalArgumentException("newSize=" + newSize + ", pageSize=" + page.length);
+      throw new IllegalArgumentException(
+          Messages.format("error.write.chunk_page_buffer_invalid_size", newSize, page.length));
     }
     firstPage.reset();
     firstPage.write(page, 0, newSize);

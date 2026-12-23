@@ -116,6 +116,11 @@ public class CamelEncoder extends Encoder {
     return 1L + baos.size() + 16L;
   }
 
+  @Override
+  public int getPendingByteCount() {
+    return out.getPendingByteCount();
+  }
+
   public class GorillaEncoder {
     private int leadingZeros = Integer.MAX_VALUE;
     private int trailingZeros = 0;
@@ -196,9 +201,9 @@ public class CamelEncoder extends Encoder {
     long absBits = rawBits & 0x7FFF_FFFF_FFFF_FFFFL;
     double absVal = Double.longBitsToDouble(absBits);
 
-    if (absVal == 0.0 || absVal >= 1e11 || absVal < 1e-10) {
+    if (Double.isNaN(absVal) || absVal == 0.0 || absVal >= 1e11 || absVal < 1e-10) {
       out.writeCleanBits(signBit << 1, 2);
-      gorillaEncoder.encodeBits(absBits, out);
+      gorillaEncoder.encodeBits(Double.doubleToLongBits(absVal), out);
       return;
     }
 
@@ -206,7 +211,7 @@ public class CamelEncoder extends Encoder {
     int numDigits = countDigits(integerPart);
     if (numDigits >= DECIMAL_MAX_COUNT) {
       out.writeCleanBits(signBit << 1, 2);
-      gorillaEncoder.encodeBits(absBits, out);
+      gorillaEncoder.encodeBits(Double.doubleToLongBits(absVal), out);
       return;
     }
 
@@ -216,7 +221,7 @@ public class CamelEncoder extends Encoder {
     while (scaled > (long) scaled) {
       if (++decimalCount > maxDec) {
         out.writeCleanBits(signBit << 1, 2);
-        gorillaEncoder.encodeBits(absBits, out);
+        gorillaEncoder.encodeBits(Double.doubleToLongBits(absVal), out);
         return;
       }
       scaled = absVal * POWERS_DOUBLE[decimalCount];

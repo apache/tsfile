@@ -91,9 +91,6 @@ public class Tablet implements Accountable {
 
   private BitMap[] bitMaps;
 
-  /** Backing bytes cached from bitMaps, used to avoid two virtual calls per value. */
-  private byte[][] bitMapBytes;
-
   /**
    * For compatibility with the usage of directly modifying Tablet content through public fields.
    */
@@ -293,11 +290,9 @@ public class Tablet implements Accountable {
 
   public void initBitMaps() {
     this.bitMaps = new BitMap[schemas.size()];
-    this.bitMapBytes = new byte[schemas.size()][];
     for (int column = 0; column < schemas.size(); column++) {
       BitMap bitMap = new BitMap(getMaxRowNumber());
       this.bitMaps[column] = bitMap;
-      this.bitMapBytes[column] = bitMap.getByteArray();
     }
   }
 
@@ -317,7 +312,6 @@ public class Tablet implements Accountable {
     this.trackNull = trackNull;
     if (!trackNull) {
       this.bitMaps = null;
-      this.bitMapBytes = null;
       this.autoUpdateBitMaps = false;
     }
   }
@@ -333,8 +327,7 @@ public class Tablet implements Accountable {
       final TSDataType dataType, final int rowIndex, final int indexOfSchema, final Object value) {
 
     if (!trackNull && value == null) {
-      throw new IllegalArgumentException(
-          "Null value cannot be added when null bitmap tracking is disabled");
+      throw new IllegalArgumentException(Messages.get("error.write.tablet_null_tracking_disabled"));
     }
     // Mark the null value position
     updateBitMap(rowIndex, indexOfSchema, value == null);
@@ -585,20 +578,20 @@ public class Tablet implements Accountable {
     if (!autoUpdateBitMaps) {
       initBitMapsWithApiUsage();
     }
-    byte[] bits = bitMapBytes == null ? null : bitMapBytes[columnIndex];
-    if (bits == null) {
-      bits = bitMaps[columnIndex].getByteArray();
-      if (bitMapBytes == null) {
-        bitMapBytes = new byte[bitMaps.length][];
+    BitMap bitMap = bitMaps[columnIndex];
+    if (bitMap.isByteArrayBacked()) {
+      byte[] bits = bitMap.getByteArray();
+      int byteIndex = rowIndex >>> 3;
+      byte mask = (byte) (1 << (rowIndex & 7));
+      if (mark) {
+        bits[byteIndex] |= mask;
+      } else {
+        bits[byteIndex] &= (byte) ~mask;
       }
-      bitMapBytes[columnIndex] = bits;
-    }
-    int byteIndex = rowIndex >>> 3;
-    byte mask = (byte) (1 << (rowIndex & 7));
-    if (mark) {
-      bits[byteIndex] |= mask;
+    } else if (mark) {
+      bitMap.mark(rowIndex);
     } else {
-      bits[byteIndex] &= (byte) ~mask;
+      bitMap.unmark(rowIndex);
     }
   }
 
@@ -611,12 +604,8 @@ public class Tablet implements Accountable {
     }
     if (!autoUpdateBitMaps) {
       autoUpdateBitMaps = true;
-      for (int i = 0; i < bitMaps.length; i++) {
-        BitMap bitMap = bitMaps[i];
+      for (BitMap bitMap : bitMaps) {
         bitMap.markAll();
-        if (bitMapBytes != null) {
-          bitMapBytes[i] = bitMap.getByteArray();
-        }
       }
     }
   }
@@ -1206,15 +1195,6 @@ public class Tablet implements Accountable {
 
   public void setBitMaps(BitMap[] bitMaps) {
     this.bitMaps = bitMaps;
-    this.bitMapBytes = null;
-    if (bitMaps != null) {
-      this.bitMapBytes = new byte[bitMaps.length][];
-      for (int i = 0; i < bitMaps.length; i++) {
-        if (bitMaps[i] != null) {
-          this.bitMapBytes[i] = bitMaps[i].getByteArray();
-        }
-      }
-    }
   }
 
   /**

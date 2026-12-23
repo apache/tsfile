@@ -774,9 +774,14 @@ public class ValuePageWriter {
 
   /** Retained heap bytes of this page writer's buffers, for the global flush threshold. */
   public long retainedBufferBytes() {
+    long encoderBytes =
+        valueEncoder == null
+            ? 0
+            : (long) valueEncoder.getPendingByteCount() + valueEncoder.getMaxByteSize();
     return (long) bitmapOut.getBuf().length
         + valueOut.retainedBytes()
-        + pageBodyBuffer.retainedBytes();
+        + pageBodyBuffer.retainedBytes()
+        + encoderBytes;
   }
 
   public int getLastPageDataSize() {

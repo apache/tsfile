@@ -50,4 +50,35 @@ final class ChunkWriterUtils {
         firstPage.length - sizeWithoutStatistic);
     pageBuffer.replaceFirstPage(newPage);
   }
+
+  /**
+   * Returns the page-buffer size that would actually be serialized. A single-page chunk must not
+   * contain the first-page statistics, even when they were written up front for a multi-page hint.
+   */
+  static int getSerializedPageBufferSize(
+      ChunkPageBuffer pageBuffer, boolean prewrittenFirstPageStatistics, int statisticsSize) {
+    int size = pageBuffer.size();
+    return prewrittenFirstPageStatistics ? size - statisticsSize : size;
+  }
+
+  /**
+   * Returns a snapshot of the page-buffer bytes that would actually be serialized. The internal
+   * buffer is left untouched so a caller can inspect a single-page chunk without preventing a later
+   * page from turning it into a multi-page chunk.
+   */
+  static byte[] getSerializedPageBufferBytes(
+      ChunkPageBuffer pageBuffer,
+      boolean prewrittenFirstPageStatistics,
+      int statisticsSize,
+      int sizeWithoutStatistic) {
+    byte[] bytes = pageBuffer.toByteArray();
+    if (!prewrittenFirstPageStatistics) {
+      return bytes;
+    }
+    int dataStart = sizeWithoutStatistic + statisticsSize;
+    byte[] compacted = new byte[bytes.length - statisticsSize];
+    System.arraycopy(bytes, 0, compacted, 0, sizeWithoutStatistic);
+    System.arraycopy(bytes, dataStart, compacted, sizeWithoutStatistic, bytes.length - dataStart);
+    return compacted;
+  }
 }

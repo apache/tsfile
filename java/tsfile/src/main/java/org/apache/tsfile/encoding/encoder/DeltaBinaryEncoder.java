@@ -73,6 +73,10 @@ public abstract class DeltaBinaryEncoder extends Encoder {
 
   @Override
   public void flush(ByteArrayOutputStream out) {
+    flushBlockBufferSafely(out);
+  }
+
+  protected final void flushBlockBufferSafely(ByteArrayOutputStream out) {
     try {
       flushBlockBuffer(out);
     } catch (IOException e) {
@@ -374,6 +378,10 @@ public abstract class DeltaBinaryEncoder extends Encoder {
     }
 
     private void flushBlockFast(ByteArrayOutputStream out) {
+      if (getClass() != IntDeltaEncoder.class) {
+        flushBlockBufferSafely(out);
+        return;
+      }
       int count = writeIndex;
       if (count == -1) {
         return;
@@ -724,6 +732,10 @@ public abstract class DeltaBinaryEncoder extends Encoder {
     }
 
     private void flushBlockFast(ByteArrayOutputStream out) {
+      if (getClass() != LongDeltaEncoder.class) {
+        flushBlockBufferSafely(out);
+        return;
+      }
       int count = writeIndex;
       if (count == -1) {
         return;
