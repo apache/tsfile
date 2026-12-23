@@ -213,10 +213,11 @@ class AlignedChunkReader : public IChunkReader {
 #endif
 
     // Upper bound on the rows the caller will still consume, or -1 when
-    // unknown. A page plan holding more rows than this is decoded lazily, page
-    // by page, instead of pre-decoding every planned page in parallel: with a
-    // small limit the pre-decode would decode (and discard) the rest of the
-    // chunk. Survives reset(); the owner refreshes it before each read.
+    // unknown. A page plan whose last page this bound does not reach (or a
+    // single page it only partly consumes) is decoded lazily, page by page,
+    // instead of pre-decoding every planned page in parallel: with a small
+    // limit the pre-decode would decode (and discard) the rest of the chunk.
+    // Survives reset(); the owner refreshes it before each read.
     void set_row_limit_hint(int64_t rows) { row_limit_hint_ = rows; }
 
    private:

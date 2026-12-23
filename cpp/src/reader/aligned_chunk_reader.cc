@@ -2117,17 +2117,20 @@ int AlignedChunkReader::decode_all_planned_pages() {
 
 #ifdef ENABLE_THREADS
     // Pre-decoding the whole plan only pays off when the caller consumes it.
-    // A limited read that needs fewer rows than the plan holds decodes lazily.
-    bool plan_exceeds_limit = false;
+    // A limited read that leaves the last planned page (or part of a
+    // single-page plan) untouched decodes lazily; one that reaches into the
+    // last of several pages needs them all, so it keeps the parallel decode.
+    bool limit_leaves_pages_unused = false;
     if (row_limit_hint_ >= 0) {
-        int64_t planned_rows = 0;
-        for (const auto& page : chunk_pages_) {
-            planned_rows += page.row_end - page.row_begin;
-        }
-        plan_exceeds_limit = planned_rows > row_limit_hint_;
+        const auto& last = chunk_pages_.back();
+        const int64_t planned_rows =
+            last.out_row_begin + (last.row_end - last.row_begin);
+        limit_leaves_pages_unused =
+            row_limit_hint_ < planned_rows &&
+            (chunk_pages_.size() == 1 || row_limit_hint_ <= last.out_row_begin);
     }
     if (decode_pool_ != nullptr && value_columns_.size() > 1 &&
-        !plan_exceeds_limit) {
+        !limit_leaves_pages_unused) {
         page_plan_lazy_ = false;
         // Lazily grow the per-task time decoder/compressor pool. Both
         // factories can return nullptr on OOM/unsupported config; without
@@ -2361,6 +2364,12 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
         const ChunkPageInfo& page_info = chunk_pages_[current_page_plan_index_];
 
         if (!current_page_loaded_) {
+            // Do not read the next page for a block that cannot take another
+            // row; a later call resumes here if more rows are wanted.
+            if (row_appender.remaining() == 0 &&
+                ret_tsblock->get_row_count() > 0) {
+                return E_OK;
+            }
             if (single_thread_lazy &&
                 RET_FAIL(decode_page_lazy(current_page_plan_index_))) {
                 return ret;

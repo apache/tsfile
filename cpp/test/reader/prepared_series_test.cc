@@ -23,14 +23,17 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #include "common/global.h"
 #include "common/schema.h"
 #include "common/tablet.h"
+#include "file/local_random_access_read_file.h"
 #include "file/write_file.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
@@ -1189,6 +1192,279 @@ TEST_F(PreparedSeriesBatchTest, TimeRangeEndingBeforeLastPageReturnsAllRows) {
     ASSERT_EQ(common::E_OK, common::set_thread_count(saved_threads));
     EXPECT_EQ(common::E_OK, reader.close());
 }
+
+// Counts the value-page reads issued by a reader.  The files read through it
+// hold two PLAIN, UNCOMPRESSED INT64 columns without NULLs, so a full value
+// page is a 4-byte row count, a 500-byte bitmap and 4,000 8-byte values.  Time
+// pages (TS_2DIFF) and page header reads never have that size.
+class ValuePageCountingReadFile : public RandomAccessReadFile {
+   public:
+    static constexpr int32_t kValuePageBytes = 4 + 500 + 4000 * 8;
+
+    struct Counters {
+        std::atomic<int> value_pages{0};
+        std::atomic<int> value_pages_on_caller{0};
+        std::thread::id caller = std::this_thread::get_id();
+    };
+
+    explicit ValuePageCountingReadFile(std::shared_ptr<Counters> counters)
+        : counters_(std::move(counters)) {}
+
+    int open(const std::string& path) { return file_.open(path); }
+    bool is_opened() const override { return file_.is_opened(); }
+    int64_t file_size() const override { return file_.file_size(); }
+    const std::string& file_path() const override { return file_.file_path(); }
+    int generation(uint64_t& size, uint64_t& fingerprint) const override {
+        return file_.generation(size, fingerprint);
+    }
+    int read(int64_t offset, char* buffer, int32_t size,
+             int32_t& read_size) override {
+        if (size == kValuePageBytes) {
+            ++counters_->value_pages;
+            if (std::this_thread::get_id() == counters_->caller) {
+                ++counters_->value_pages_on_caller;
+            }
+        }
+        return file_.read(offset, buffer, size, read_size);
+    }
+    void close() override { file_.close(); }
+
+   private:
+    LocalRandomAccessReadFile file_;
+    std::shared_ptr<Counters> counters_;
+};
+
+constexpr int32_t ValuePageCountingReadFile::kValuePageBytes;
+
+// Restores the read configuration a test overrides.
+class ReadConfigGuard {
+   public:
+    ReadConfigGuard()
+        : parallel_(common::g_config_value_.parallel_read_enabled_),
+          cache_(common::g_config_value_.read_cache_enabled_),
+          threads_(common::g_config_value_.thread_count_) {}
+    ~ReadConfigGuard() {
+        common::g_config_value_.parallel_read_enabled_ = parallel_;
+        common::g_config_value_.read_cache_enabled_ = cache_;
+        common::set_thread_count(threads_);
+    }
+
+   private:
+    bool parallel_;
+    bool cache_;
+    int threads_;
+};
+
+// Two-column limited prepared reads over chunks of 4,000-row pages, with the
+// number of value pages each read fetched.
+class PreparedSeriesPageReadTest : public PreparedSeriesBatchTest {
+   protected:
+    static constexpr int kPageRows = 4000;
+    static constexpr int kChunkRows = 5 * kPageRows;
+
+    void write_chunks(int chunks) {
+        PagePointGuard guard(kPageRows);
+        WriteFile write_file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(common::E_OK, write_file.create(file_name_, flags, 0666));
+        std::vector<common::ColumnSchema> columns = {
+            common::ColumnSchema("device", common::STRING,
+                                 common::ColumnCategory::TAG),
+            common::ColumnSchema("value", common::INT64, common::UNCOMPRESSED,
+                                 common::PLAIN, common::ColumnCategory::FIELD),
+            common::ColumnSchema("value2", common::INT64, common::UNCOMPRESSED,
+                                 common::PLAIN, common::ColumnCategory::FIELD),
+        };
+        TableSchema schema("weather", columns);
+        TsFileTableWriter writer(&write_file, &schema);
+        for (int chunk = 0; chunk < chunks; ++chunk) {
+            Tablet tablet(
+                "weather", {"device", "value", "value2"},
+                {common::STRING, common::INT64, common::INT64},
+                {common::ColumnCategory::TAG, common::ColumnCategory::FIELD,
+                 common::ColumnCategory::FIELD},
+                kChunkRows);
+            for (int row = 0; row < kChunkRows; ++row) {
+                const int64_t t =
+                    static_cast<int64_t>(chunk) * kChunkRows + row;
+                ASSERT_EQ(common::E_OK, tablet.add_timestamp(row, t));
+                ASSERT_EQ(common::E_OK, tablet.add_value(row, "device", "d0"));
+                ASSERT_EQ(common::E_OK, tablet.add_value(row, "value", t));
+                ASSERT_EQ(common::E_OK,
+                          tablet.add_value(row, "value2", t * 10));
+            }
+            ASSERT_EQ(common::E_OK, writer.write_table(tablet));
+            ASSERT_EQ(common::E_OK, writer.flush());
+        }
+        ASSERT_EQ(common::E_OK, writer.close());
+    }
+
+    // Reads `limit` rows from offset 0 (all rows when negative), checks every
+    // returned row and leaves the value-page counts in `counters`.
+    void read_rows(
+        int limit, uint32_t block_rows, int total_rows,
+        std::shared_ptr<ValuePageCountingReadFile::Counters>& counters) {
+        counters = std::make_shared<ValuePageCountingReadFile::Counters>();
+        std::unique_ptr<ValuePageCountingReadFile> file(
+            new ValuePageCountingReadFile(counters));
+        ASSERT_EQ(common::E_OK, file->open(file_name_));
+        TsFileReader reader;
+        ASSERT_EQ(common::E_OK, reader.open(std::move(file)));
+
+        FileGeneration generation;
+        generation.mapped_index_identity = 1;
+        generation.file_id = 0;
+        struct stat file_stat {};
+        ASSERT_EQ(0, stat(file_name_.c_str(), &file_stat));
+        generation.file_size = static_cast<uint64_t>(file_stat.st_size);
+        std::shared_ptr<PreparedSeries> prepared_value;
+        std::shared_ptr<PreparedSeries> prepared_value2;
+        for (const auto& device_entry : reader.get_timeseries_metadata()) {
+            for (const auto& index : device_entry.second) {
+                auto* aligned =
+                    dynamic_cast<AlignedTimeseriesIndex*>(index.get());
+                if (aligned == nullptr || aligned->value_ts_idx_ == nullptr) {
+                    continue;
+                }
+                const std::string name =
+                    aligned->value_ts_idx_->get_measurement_name()
+                        .to_std_string();
+                PreparedLocator locator;
+                locator.locator_id = name == "value" ? 0 : 1;
+                locator.layout = 1;
+                locator.flags = 1;
+                locator.value_metadata_offset =
+                    aligned->value_ts_idx_->get_metadata_offset();
+                locator.value_metadata_length =
+                    aligned->value_ts_idx_->get_metadata_length();
+                locator.time_metadata_offset =
+                    aligned->time_ts_idx_->get_metadata_offset();
+                locator.time_metadata_length =
+                    aligned->time_ts_idx_->get_metadata_length();
+                auto& slot = name == "value" ? prepared_value : prepared_value2;
+                ASSERT_EQ(common::E_OK,
+                          reader.prepare_series(generation, locator, slot));
+            }
+        }
+        ASSERT_NE(nullptr, prepared_value);
+        ASSERT_NE(nullptr, prepared_value2);
+
+        ResultSet* result = nullptr;
+        ASSERT_EQ(common::E_OK, reader.query_prepared_multi(
+                                    {prepared_value, prepared_value2},
+                                    std::numeric_limits<int64_t>::min(),
+                                    std::numeric_limits<int64_t>::max(), 0,
+                                    limit, result, block_rows));
+        auto* table = dynamic_cast<TableResultSet*>(result);
+        ASSERT_NE(nullptr, table);
+        int64_t rows = 0;
+        common::TsBlock* block = nullptr;
+        int ret = common::E_OK;
+        while ((ret = table->get_next_tsblock(block)) == common::E_OK) {
+            ASSERT_NE(nullptr, block);
+            common::RowIterator iterator(block);
+            while (iterator.has_next()) {
+                uint32_t len = 0;
+                bool null = false;
+                int64_t t = 0;
+                int64_t value = 0;
+                int64_t value2 = 0;
+                char* buf = iterator.read(0, &len, &null);
+                ASSERT_FALSE(null);
+                std::memcpy(&t, buf, sizeof(t));
+                buf = iterator.read(1, &len, &null);
+                ASSERT_FALSE(null);
+                std::memcpy(&value, buf, sizeof(value));
+                buf = iterator.read(2, &len, &null);
+                ASSERT_FALSE(null);
+                std::memcpy(&value2, buf, sizeof(value2));
+                ASSERT_EQ(rows, t);
+                ASSERT_EQ(t, value);
+                ASSERT_EQ(t * 10, value2);
+                ++rows;
+                iterator.next();
+            }
+            block = nullptr;
+        }
+        EXPECT_EQ(common::E_NO_MORE_DATA, ret);
+        EXPECT_EQ(limit < 0 ? total_rows : limit, rows);
+        reader.destroy_query_data_set(result);
+        EXPECT_EQ(common::E_OK, reader.close());
+    }
+};
+
+constexpr int PreparedSeriesPageReadTest::kPageRows;
+constexpr int PreparedSeriesPageReadTest::kChunkRows;
+
+#ifdef ENABLE_THREADS
+// A limited read must not fetch value pages past the last row it returns: not
+// when the block fills exactly at a page boundary, and not when a block is
+// refilled from the next chunk.
+TEST_F(PreparedSeriesPageReadTest, LimitReadsOnlyNeededValuePages) {
+    write_chunks(2);
+    ReadConfigGuard config;
+    ASSERT_EQ(common::E_OK, common::set_thread_count(4));
+    common::g_config_value_.parallel_read_enabled_ = true;
+    common::g_config_value_.read_cache_enabled_ = false;
+
+    struct Case {
+        int limit;
+        uint32_t block_rows;
+        int value_pages;  // for both columns together
+    };
+    const Case cases[] = {
+        {-1, 0, 20},                    // every page of both chunks
+        {kPageRows - 1, 0, 2},          // inside the first page
+        {kPageRows, 0, 2},              // ends on a page boundary
+        {kPageRows + 1, 0, 4},          // one row into the second page
+        {2 * kPageRows, kPageRows, 4},  // blocks that end on page ends
+        {kChunkRows, 0, 10},            // ends on the chunk boundary
+        {kChunkRows + 1, 0, 12},        // one row into the second chunk
+        {kChunkRows + 1, kChunkRows, 12},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(::testing::Message()
+                     << "limit=" << c.limit << " block_rows=" << c.block_rows);
+        std::shared_ptr<ValuePageCountingReadFile::Counters> counters;
+        ASSERT_NO_FATAL_FAILURE(
+            read_rows(c.limit, c.block_rows, 2 * kChunkRows, counters));
+        EXPECT_EQ(c.value_pages, counters->value_pages.load());
+    }
+}
+
+// Lazy, single-threaded decoding only saves work when whole pages at the end of
+// the plan are not needed.  A limit that reaches the last planned page needs
+// every page, so the value pages must still be decoded on the worker pool.
+TEST_F(PreparedSeriesPageReadTest, LimitReachingLastPageDecodesInParallel) {
+    write_chunks(1);
+    ReadConfigGuard config;
+    ASSERT_EQ(common::E_OK, common::set_thread_count(4));
+    common::g_config_value_.parallel_read_enabled_ = true;
+    common::g_config_value_.read_cache_enabled_ = false;
+
+    struct Case {
+        int limit;
+        int value_pages;
+        int value_pages_on_caller;
+    };
+    const Case cases[] = {
+        {kChunkRows - 1, 10, 0},              // skips one row
+        {kChunkRows - kPageRows + 1, 10, 0},  // one row of the last page
+        {kChunkRows - kPageRows, 8, 8},       // last page not needed
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(::testing::Message() << "limit=" << c.limit);
+        std::shared_ptr<ValuePageCountingReadFile::Counters> counters;
+        ASSERT_NO_FATAL_FAILURE(read_rows(c.limit, 0, kChunkRows, counters));
+        EXPECT_EQ(c.value_pages, counters->value_pages.load());
+        EXPECT_EQ(c.value_pages_on_caller,
+                  counters->value_pages_on_caller.load());
+    }
+}
+#endif  // ENABLE_THREADS
 
 }  // namespace
 }  // namespace storage
