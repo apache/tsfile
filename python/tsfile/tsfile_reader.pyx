@@ -828,10 +828,11 @@ cdef class TsFileReaderPy:
                                  limit, tag_filter, field_filter, batch_size)
 
     @_reader_operation
-    def query_timeseries(self, device_name : str, sensor_list : List[str], start_time : int = 0,
-                         end_time : int = 0) -> ResultSetPy:
+    def query_timeseries(self, device_name : str, sensor_list : List[str],
+                         start_time : int = INT64_MIN, end_time : int = INT64_MAX) -> ResultSetPy:
         """
-        Execute a time range query on a specify device.
+        Query a device's measurements over the inclusive range [start_time, end_time].
+        By default, the query covers the full signed 64-bit timestamp range.
         """
         cdef ResultSet result;
         result = tsfile_reader_query_paths_c(self.reader, device_name, sensor_list, start_time, end_time)
