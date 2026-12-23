@@ -244,6 +244,8 @@ public final class AlpDecoder extends Decoder {
 
     // Addition wraps modulo 2^32 (FLOAT) or 2^64 (DOUBLE), then the bits are read as signed.
     long encoded = base + unpackDelta(i);
+    // Match the C++ encoder's left-to-right multiplication in its round-trip check.
+    // Multiplying the scale factors first can change rounding and break bit-exact decoding.
     return floatType
         ? Float.floatToRawIntBits(
             (float) (int) encoded * (float) FACTORS[factor] * FLOAT_FRACTIONS[exponent])

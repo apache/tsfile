@@ -39,6 +39,24 @@ public class AlpDecoderTest {
   private static final int BLOCK_HEADER_BYTES = 28;
   private static final int PAYLOAD = PAGE_HEADER_BYTES + BLOCK_HEADER_BYTES;
 
+  // For these two C++ constant blocks, combining the scale factors first changes each
+  // decoded value by one ULP.
+  @Test
+  public void preservesFloatScalingOrder() throws Exception {
+    ByteBuffer page = constantPage(0, 7, 10, 42125);
+    Decoder decoder = Decoder.getDecoderByType(TSEncoding.ALP, TSDataType.FLOAT);
+    assertEquals(
+        Float.floatToRawIntBits(42.125f), Float.floatToRawIntBits(decoder.readFloat(page)));
+  }
+
+  @Test
+  public void preservesDoubleScalingOrder() throws Exception {
+    ByteBuffer page = constantPage(1, 15, 16, 35);
+    Decoder decoder = Decoder.getDecoderByType(TSEncoding.ALP, TSDataType.DOUBLE);
+    assertEquals(
+        Double.doubleToRawLongBits(3.5), Double.doubleToRawLongBits(decoder.readDouble(page)));
+  }
+
   @Test
   public void decodesWideDeltasAcrossWordBoundaries() throws Exception {
     Decoder decoder = Decoder.getDecoderByType(TSEncoding.ALP, TSDataType.DOUBLE);
@@ -109,6 +127,15 @@ public class AlpDecoderTest {
   private static void assertMalformed(ByteBuffer page) {
     AlpDecoder decoder = new AlpDecoder(TSDataType.DOUBLE);
     assertThrows(TsFileDecodingException.class, () -> decoder.readDouble(page));
+  }
+
+  // One block of 1024 equal values, with zero bit width and no exceptions.
+  private static ByteBuffer constantPage(int type, int factor, int exponent, long base) {
+    ByteBuffer page = ByteBuffer.allocate(PAYLOAD).order(ByteOrder.LITTLE_ENDIAN);
+    page.put((byte) 1).put((byte) type).putShort((short) 0).putInt(1024).putInt(1).putInt(0);
+    page.put((byte) 0).put((byte) factor).put((byte) exponent).put((byte) 0);
+    page.putInt(1024).putInt(0).putInt(0).putLong(base).putInt(0);
+    return page.flip();
   }
 
   private static ByteBuffer blockWithException() {

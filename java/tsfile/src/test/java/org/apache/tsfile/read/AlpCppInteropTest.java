@@ -20,6 +20,8 @@ package org.apache.tsfile.read;
 
 import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.metadata.ChunkMetadata;
+import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.TableSchema;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.read.query.dataset.ResultSet;
@@ -35,6 +37,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 public class AlpCppInteropTest {
@@ -101,6 +104,12 @@ public class AlpCppInteropTest {
             TSDataType.FLOAT, schemas.get("alp_table").getColumnSchemas().get(2).getType());
         Assert.assertEquals(
             TSDataType.DOUBLE, schemas.get("alp_table").getColumnSchemas().get(3).getType());
+
+        // Check the actual chunk headers so a regenerated fixture still exercises ALP.
+        List<IDeviceID> devices = sequenceReader.getAllDevices();
+        Assert.assertEquals(1, devices.size());
+        assertAlpChunks(sequenceReader, devices.get(0), "f");
+        assertAlpChunks(sequenceReader, devices.get(0), "d");
       }
 
       try (DeviceTableModelReader reader = new DeviceTableModelReader(tsFile);
@@ -145,6 +154,18 @@ public class AlpCppInteropTest {
     Decoder decoder = Decoder.getDecoderByType(TSEncoding.ALP, TSDataType.FLOAT);
     Assert.assertFalse(decoder.hasNext(page));
     Assert.assertFalse(page.hasRemaining());
+  }
+
+  private static void assertAlpChunks(TsFileSequenceReader reader, IDeviceID device, String column)
+      throws IOException {
+    List<ChunkMetadata> chunks = reader.getChunkMetadataList(device, column, false);
+    Assert.assertFalse("Missing chunks for " + column, chunks.isEmpty());
+    for (ChunkMetadata chunk : chunks) {
+      Assert.assertEquals(
+          column,
+          TSEncoding.ALP,
+          reader.readChunkHeader(chunk.getOffsetOfChunkHeader()).getEncodingType());
+    }
   }
 
   private static File copyFixture() throws IOException {
