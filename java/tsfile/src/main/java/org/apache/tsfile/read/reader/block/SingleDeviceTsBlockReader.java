@@ -30,6 +30,7 @@ import org.apache.tsfile.read.controller.IChunkLoader;
 import org.apache.tsfile.read.controller.IMetadataQuerier;
 import org.apache.tsfile.read.expression.ExpressionTree;
 import org.apache.tsfile.read.filter.basic.Filter;
+import org.apache.tsfile.read.query.executor.TableQueryExecutor.ColumnMapping;
 import org.apache.tsfile.read.query.executor.task.DeviceQueryTask;
 import org.apache.tsfile.read.reader.series.AbstractFileSeriesReader;
 import org.apache.tsfile.read.reader.series.FileSeriesReader;
@@ -115,12 +116,9 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     try {
       if (seriesReader.hasNextBatch()) {
         if (chunkMetadata instanceof AbstractAlignedChunkMetadata) {
-          final List<String> currentChunkMeasurementNames =
-              seriesReader.getCurrentChunkMeasurementNames();
-          List<List<Integer>> posInResult = new ArrayList<>();
-          for (String currentChunkMeasurementName : currentChunkMeasurementNames) {
-            posInResult.add(task.getColumnMapping().getColumnPos(currentChunkMeasurementName));
-          }
+          List<List<Integer>> posInResult =
+              buildPosInResult(
+                  seriesReader.getCurrentChunkMeasurementNames(), task.getColumnMapping());
           measureColumnContextMap.put(
               "",
               new VectorMeasurementColumnContext(
@@ -247,6 +245,15 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     }
   }
 
+  private static List<List<Integer>> buildPosInResult(
+      List<String> measurementNames, ColumnMapping columnMapping) {
+    List<List<Integer>> posInResult = new ArrayList<>(measurementNames.size());
+    for (String measurementName : measurementNames) {
+      posInResult.add(columnMapping.getColumnPos(measurementName));
+    }
+    return posInResult;
+  }
+
   private void advanceColumn(BatchData batchData, MeasurementColumnContext columnContext)
       throws IOException {
     batchData.next();
@@ -254,6 +261,7 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
       // get next batch of the column
       if (columnContext.seriesReader.hasNextBatch()) {
         columnContext.currentBatch = columnContext.seriesReader.nextBatch();
+        columnContext.onBatchUpdated(task.getColumnMapping());
       } else {
         // no more data in this column
         columnContext.removeFrom(measureColumnContextMap);
@@ -339,6 +347,8 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     abstract void removeFrom(Map<String, MeasurementColumnContext> columnContextMap);
 
     abstract void fillInto(TsBlock block, int position);
+
+    void onBatchUpdated(ColumnMapping columnMapping) {}
   }
 
   // gather necessary fields in this class to avoid redundant map access
@@ -376,7 +386,7 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
 
   public static class VectorMeasurementColumnContext extends MeasurementColumnContext {
 
-    private final List<List<Integer>> posInResult;
+    private List<List<Integer>> posInResult;
 
     public VectorMeasurementColumnContext(
         List<List<Integer>> posInResult,
@@ -392,6 +402,12 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     }
 
     @Override
+    void onBatchUpdated(ColumnMapping columnMapping) {
+      this.posInResult =
+          buildPosInResult(seriesReader.getCurrentChunkMeasurementNames(), columnMapping);
+    }
+
+    @Override
     void fillInto(TsBlock block, int blockRowNum) {
       final TsPrimitiveType[] vector = currentBatch.getVector();
       for (int i = 0; i < vector.length; i++) {
@@ -399,12 +415,16 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
         final List<Integer> columnPositions = posInResult.get(i);
         final Type type = value == null ? null : Type.fromTsDataType(value.getDataType());
         for (Integer pos : columnPositions) {
-          if (value != null) {
-            type.setTo(value, block.getColumn(pos), blockRowNum);
-          } else {
-            block.getColumn(pos).setNull(blockRowNum, blockRowNum + 1);
+          final Column column = block.getColumn(pos);
+          if (column.getPositionCount() < blockRowNum) {
+            column.setNull(column.getPositionCount(), blockRowNum);
           }
-          block.getColumn(pos).setPositionCount(blockRowNum + 1);
+          if (value != null) {
+            type.setTo(value, column, blockRowNum);
+          } else {
+            column.setNull(blockRowNum, blockRowNum + 1);
+          }
+          column.setPositionCount(blockRowNum + 1);
         }
       }
     }
