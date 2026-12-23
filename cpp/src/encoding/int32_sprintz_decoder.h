@@ -164,8 +164,8 @@ class Int32SprintzDecoder : public SprintzDecoder {
             }
             decode_size_ = block_size_ + 1;
             uint32_t tmp_prev_value;
-            ret = common::SerializationUtil::read_var_uint(tmp_prev_value,
-                                                           input);
+            ret =
+                common::SerializationUtil::read_var_uint(tmp_prev_value, input);
             if (ret != common::E_OK) {
                 return ret;
             }
@@ -195,7 +195,10 @@ class Int32SprintzDecoder : public SprintzDecoder {
     }
 
     int recalculate() override {
-        int ret = common::E_OK;
+        const bool delta = predict_scheme_ == "delta";
+        if (!delta && predict_scheme_ != "fire") {
+            return common::E_DECODE_ERR;
+        }
         for (int i = 1; i <= block_size_; ++i) {
             // Inverse of the encoder's ZigZag. Unsigned arithmetic decodes a
             // residual whose encoded form has bit 31 set (which arrives as a
@@ -206,26 +209,35 @@ class Int32SprintzDecoder : public SprintzDecoder {
             current_buffer_[i] = int32_from_bits(residual);
         }
 
-        if (predict_scheme_ == "delta") {
-            for (size_t i = 1; i < current_buffer_.size(); ++i) {
-                current_buffer_[i] = int32_from_bits(
-                    static_cast<uint32_t>(current_buffer_[i]) +
-                    static_cast<uint32_t>(current_buffer_[i - 1]));
-            }
-        } else if (predict_scheme_ == "fire") {
-            fire_pred_.reset();
-            for (int i = 1; i <= block_size_; ++i) {
-                int32_t pred = fire_pred_.predict(current_buffer_[i - 1]);
-                int32_t err = current_buffer_[i];
-                current_buffer_[i] = int32_from_bits(
-                    static_cast<uint32_t>(pred) + static_cast<uint32_t>(err));
-                fire_pred_.train(current_buffer_[i - 1], current_buffer_[i],
-                                 err);
+        // Reconstruct into a local block and copy it back once. Updating
+        // current_buffer_ and the member predictor in place makes the compiler
+        // keep the running value and the predictor state in memory (the
+        // buffer stores may alias them), which puts a store-to-load forward on
+        // the loop-carried dependency chain.
+        int32_t block[kBlockSize];
+        int32_t prev = current_buffer_[0];
+        if (delta) {
+            for (int i = 0; i < block_size_; ++i) {
+                prev = int32_from_bits(
+                    static_cast<uint32_t>(current_buffer_[i + 1]) +
+                    static_cast<uint32_t>(prev));
+                block[i] = prev;
             }
         } else {
-            ret = common::E_DECODE_ERR;
+            IntFire fire = fire_pred_;
+            fire.reset();
+            for (int i = 0; i < block_size_; ++i) {
+                int32_t err = current_buffer_[i + 1];
+                int32_t cur =
+                    int32_from_bits(static_cast<uint32_t>(fire.predict(prev)) +
+                                    static_cast<uint32_t>(err));
+                fire.train(prev, cur, err);
+                block[i] = cur;
+                prev = cur;
+            }
         }
-        return ret;
+        std::memcpy(current_buffer_.data() + 1, block, sizeof(block));
+        return common::E_OK;
     }
 
    private:

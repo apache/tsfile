@@ -51,17 +51,13 @@ int AlignedChunkReader::init(RandomAccessReadFile* read_file, String m_name,
                              TSDataType data_type, Filter* time_filter) {
     read_file_ = read_file;
     measurement_name_.shallow_copy_from(m_name);
-    time_decoder_ = DecoderFactory::alloc_time_decoder();
     value_decoder_ = nullptr;
     time_compressor_ = nullptr;
     value_compressor_ = nullptr;
     time_filter_ = time_filter;
     time_uncompressed_buf_ = nullptr;
     value_uncompressed_buf_ = nullptr;
-    if (IS_NULL(time_decoder_)) {
-        return E_OOM;
-    }
-    return E_OK;
+    return DecoderFactory::alloc_time_decoder(time_decoder_);
 }
 
 void AlignedChunkReader::reset() {
@@ -319,29 +315,22 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
 int AlignedChunkReader::alloc_compressor_and_decoder(
     storage::Decoder*& decoder, storage::Compressor*& compressor,
     TSEncoding encoding, TSDataType data_type, CompressionType compression) {
-    // Invalid enum bytes indicate corrupted chunk metadata, not an allocator
-    // failure.  Reject them before asking the factory for a decoder.
-    if (encoding < common::PLAIN || encoding > common::ALP) {
+    // Invalid on-disk enum bytes indicate corrupted chunk metadata.
+    if (encoding > common::ALP || compression > common::LZMA2) {
         return E_TSFILE_CORRUPTED;
     }
     if (decoder != nullptr) {
         decoder->reset();
     } else {
-        decoder = DecoderFactory::alloc_value_decoder(encoding, data_type);
-        if (IS_NULL(decoder)) {
-            return E_OOM;
-        }
+        int ret =
+            DecoderFactory::alloc_value_decoder(encoding, data_type, decoder);
+        if (ret != E_OK) return ret;
     }
 
     if (compressor != nullptr) {
-        compressor->reset(false);
-    } else {
-        compressor = CompressorFactory::alloc_compressor(compression);
-        if (compressor == nullptr) {
-            return E_OOM;
-        }
+        return compressor->reset(/*for_compress*/ false);
     }
-    return E_OK;
+    return CompressorFactory::alloc_compressor(compression, compressor);
 }
 
 int AlignedChunkReader::get_next_page(TsBlock* ret_tsblock,
@@ -2098,10 +2087,7 @@ int AlignedChunkReader::decode_all_planned_pages() {
 #ifdef ENABLE_THREADS
     if (decode_pool_ != nullptr && value_columns_.size() > 1) {
         page_plan_lazy_ = false;
-        // Lazily grow the per-task time decoder/compressor pool. Both
-        // factories can return nullptr on OOM/unsupported config; without
-        // checking, the worker task below dereferences null when calling
-        // decode_time_page_with().
+        // Initialize all worker codecs before scheduling any decoding.
         size_t worker_count = decode_pool_->num_threads();
         if (time_decoder_pool_.size() < worker_count) {
             time_decoder_pool_.resize(worker_count, nullptr);
@@ -2111,13 +2097,15 @@ int AlignedChunkReader::decode_all_planned_pages() {
         // even when the vectors already have the requested size.
         for (size_t w = 0; w < worker_count; w++) {
             if (time_decoder_pool_[w] == nullptr) {
-                time_decoder_pool_[w] = DecoderFactory::alloc_time_decoder();
-                if (time_decoder_pool_[w] == nullptr) return E_OOM;
+                int ret =
+                    DecoderFactory::alloc_time_decoder(time_decoder_pool_[w]);
+                if (ret != E_OK) return ret;
             }
             if (time_compressor_pool_[w] == nullptr) {
-                time_compressor_pool_[w] = CompressorFactory::alloc_compressor(
-                    time_chunk_header_.compression_type_);
-                if (time_compressor_pool_[w] == nullptr) return E_OOM;
+                int ret = CompressorFactory::alloc_compressor(
+                    time_chunk_header_.compression_type_,
+                    time_compressor_pool_[w]);
+                if (ret != E_OK) return ret;
             }
         }
 

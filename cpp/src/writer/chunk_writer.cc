@@ -38,24 +38,22 @@ int ChunkWriter::init(const std::string& measurement_name, TSDataType data_type,
 }
 
 int ChunkWriter::init(const MeasurementSchema& schema) {
-    Statistic* statistic = nullptr;
-    int ret = StatisticFactory::alloc_statistic(schema.data_type_, statistic);
-    if (ret != E_OK) {
+    int ret =
+        StatisticFactory::alloc_statistic(schema.data_type_, chunk_statistic_);
+    if (ret != E_OK) return ret;
+    if (RET_FAIL(page_writer_.init(schema)) ||
+        RET_FAIL(StatisticFactory::alloc_statistic(schema.data_type_,
+                                                   first_page_statistic_))) {
+        destroy();
         return ret;
     }
-    chunk_statistic_ = statistic;
     has_last_timestamp_ = false;
-    if (RET_FAIL(page_writer_.init(schema))) {
-    } else if (RET_FAIL(StatisticFactory::alloc_statistic(
-                   schema.data_type_, first_page_statistic_))) {
-    } else {
-        data_type_ = schema.data_type_;
-        chunk_header_.measurement_name_ = schema.measurement_name_;
-        chunk_header_.data_type_ = schema.data_type_;
-        chunk_header_.compression_type_ = schema.compression_type_;
-        chunk_header_.encoding_type_ = schema.encoding_;
-    }
-    return ret;
+    data_type_ = schema.data_type_;
+    chunk_header_.measurement_name_ = schema.measurement_name_;
+    chunk_header_.data_type_ = schema.data_type_;
+    chunk_header_.compression_type_ = schema.compression_type_;
+    chunk_header_.encoding_type_ = schema.encoding_;
+    return E_OK;
 }
 
 void ChunkWriter::destroy() {

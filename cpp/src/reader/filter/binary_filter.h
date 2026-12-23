@@ -19,25 +19,53 @@
 #ifndef READER_FILTER_BASIC_BINARY_FILTER_H
 #define READER_FILTER_BASIC_BINARY_FILTER_H
 
+#include <memory>
+#include <utility>
+
 #include "filter.h"
 #include "filter_type.h"
 
 namespace storage {
 class BinaryFilter : public Filter {
    public:
-    BinaryFilter() : Filter(), left_(nullptr), right_(nullptr) {}
-    BinaryFilter(Filter* left, Filter* right)
-        : Filter(), left_(left), right_(right) {}
-    virtual ~BinaryFilter() {}
+    BinaryFilter() = default;
 
-    void set_left(Filter* left) { left_ = left; }
-    void set_right(Filter* right) { right_ = right; }
-    Filter get_left() { return *left_; }
-    Filter get_right() { return *right_; }
+    // Raw operands are borrowed and may live on the caller's stack. The
+    // optimizer transfers ownership explicitly when constructing a new tree.
+    BinaryFilter(Filter* left, Filter* right)
+        : left_(borrow(left)), right_(borrow(right)) {}
+    BinaryFilter(std::unique_ptr<Filter> left, std::unique_ptr<Filter> right)
+        : left_(std::move(left)), right_(std::move(right)) {}
+
+    void set_left(Filter* left) { left_ = borrow(left); }
+    void set_right(Filter* right) { right_ = borrow(right); }
 
    protected:
-    Filter* left_;
-    Filter* right_;
+    template <typename LogicalFilter>
+    std::unique_ptr<Filter> clone_as() const {
+        if (typeid(*this) != typeid(LogicalFilter) || !left_ || !right_) {
+            return nullptr;
+        }
+        auto left = left_->clone();
+        if (!left) {
+            return nullptr;
+        }
+        auto right = right_->clone();
+        if (!right) {
+            return nullptr;
+        }
+        return std::unique_ptr<Filter>(
+            new LogicalFilter(std::move(left), std::move(right)));
+    }
+
+    std::shared_ptr<Filter> left_;
+    std::shared_ptr<Filter> right_;
+
+   private:
+    static std::shared_ptr<Filter> borrow(Filter* filter) {
+        // Alias an empty owner so copies never delete the borrowed operand.
+        return std::shared_ptr<Filter>(std::shared_ptr<Filter>(), filter);
+    }
 };
 
 }  // namespace storage

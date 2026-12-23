@@ -32,31 +32,32 @@ enum class FileReadBackend : uint8_t {
     PREAD = 2,
 };
 
+extern TSFILE_API const CompressionType kTimeCompressionDefault;
+extern TSFILE_API const CompressionType kValueCompressionDefault;
+
 typedef struct ConfigValue {
-    uint32_t
-        tsblock_mem_inc_step_size_;  // tsblock memory self-increment step size
-    uint32_t tsblock_max_memory_;    // the maximum memory of a single tsblock
-    uint32_t page_writer_max_point_num_;
-    uint32_t page_writer_max_memory_bytes_;
-    uint32_t max_degree_of_index_node_;
-    double tsfile_index_bloom_filter_error_percent_;
-    TSEncoding time_encoding_type_;
-    TSDataType time_data_type_;
-    CompressionType time_compress_type_;
-    int64_t chunk_group_size_threshold_;
-    int32_t record_count_for_next_mem_check_;
+    uint32_t tsblock_mem_inc_step_size_ =
+        8000;  // tsblock memory self-increment step size
+    uint32_t tsblock_max_memory_ =
+        2 * 1024 * 1024;  // the maximum memory of a single tsblock
+    uint32_t page_writer_max_point_num_ = 10000;
+    uint32_t page_writer_max_memory_bytes_ = 128 * 1024;
+    uint32_t max_degree_of_index_node_ = 256;
+    double tsfile_index_bloom_filter_error_percent_ = 0.05;
+    TSEncoding time_encoding_type_ = TS_2DIFF;
+    TSDataType time_data_type_ = INT64;
+    CompressionType time_compress_type_ = kTimeCompressionDefault;
+    int64_t chunk_group_size_threshold_ = 128 * 1024 * 1024;
+    int32_t record_count_for_next_mem_check_ = 100;
     bool encrypt_flag_ = false;
-    TSEncoding boolean_encoding_type_;
-    TSEncoding int32_encoding_type_;
-    TSEncoding int64_encoding_type_;
-    TSEncoding float_encoding_type_;
-    TSEncoding double_encoding_type_;
-    TSEncoding string_encoding_type_;
-    CompressionType default_compression_type_;
-    // Unlike the fields above, these two keep their in-class default instead
-    // of being assigned by init_config_value(): a caller may configure the
-    // parallel paths before the first reader/writer triggers lazy library
-    // initialization, and the init-time assignment would silently reset them.
+    TSEncoding boolean_encoding_type_ = PLAIN;
+    TSEncoding int32_encoding_type_ = TS_2DIFF;
+    TSEncoding int64_encoding_type_ = TS_2DIFF;
+    TSEncoding float_encoding_type_ = GORILLA;
+    TSEncoding double_encoding_type_ = GORILLA;
+    TSEncoding string_encoding_type_ = PLAIN;
+    CompressionType default_compression_type_ = kValueCompressionDefault;
+    // These switches survive explicit configuration resets.
     bool parallel_read_enabled_ = true;
     bool parallel_write_enabled_ = true;
     // Size of the single global worker pool (common::g_thread_pool_) shared by

@@ -828,10 +828,11 @@ cdef class TsFileReaderPy:
                                  limit, tag_filter, field_filter, batch_size)
 
     @_reader_operation
-    def query_timeseries(self, device_name : str, sensor_list : List[str], start_time : int = 0,
-                         end_time : int = 0) -> ResultSetPy:
+    def query_timeseries(self, device_name : str, sensor_list : List[str],
+                         start_time : int = INT64_MIN, end_time : int = INT64_MAX) -> ResultSetPy:
         """
-        Execute a time range query on a specify device.
+        Query a device's measurements over the inclusive range [start_time, end_time].
+        By default, the query covers the full signed 64-bit timestamp range.
         """
         cdef ResultSet result;
         result = tsfile_reader_query_paths_c(self.reader, device_name, sensor_list, start_time, end_time)
@@ -985,9 +986,14 @@ cdef class TsFileReaderPy:
         Return map device-segments-tuple -> :class:`tsfile.schema.DeviceTimeseriesMetadataGroup`
         (table name, segments, and list of :class:`tsfile.schema.TimeseriesMetadata`).
 
-        The key is the device's full segment tuple (a null tag is ``None``), not
-        the dotted path string, so a real null tag and the literal string
-        ``"null"`` map to distinct entries instead of colliding.
+        Each key is the tuple of device ID segments stored in the file.
+        The current table writer omits trailing null TAGs, so the tuple may
+        be shorter than the table name plus all declared TAGs. Interior null
+        TAGs appear as ``None`` and the literal ``"null"`` stays a string.
+
+        Older writers may have stored trailing nulls as additional ``None``
+        segments. For an exact match across writer versions, pass the
+        ``DeviceID`` objects returned by this file's ``get_all_devices()``.
 
         ``device_ids is None``: all devices. ``device_ids == []``: empty map.
         Non-empty list restricts to those devices (only existing devices appear).

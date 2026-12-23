@@ -27,6 +27,7 @@
 #include "alp/alp_encoder.h"
 #include "camel_encoder.h"
 #include "chimp_encoder.h"
+#include "common/allocator/alloc_base.h"
 #include "common/global.h"
 #include "dictionary_encoder.h"
 #include "double_sprintz_encoder.h"
@@ -47,58 +48,51 @@
 
 namespace storage {
 
-#define ALLOC_AND_RETURN_ENCODER(EncoderType)                                \
-    do {                                                                     \
-        void* buf =                                                          \
-            common::mem_alloc(sizeof(EncoderType), common::MOD_ENCODER_OBJ); \
-        if (buf != nullptr) {                                                \
-            EncoderType* encoder = new (buf) EncoderType;                    \
-            return encoder;                                                  \
-        } else {                                                             \
-            return nullptr;                                                  \
-        }                                                                    \
-    } while (false)
-
 class EncoderFactory {
+    template <typename T>
+    static int create(Encoder*& encoder) {
+        return common::alloc_object<T>(common::MOD_ENCODER_OBJ, encoder);
+    }
+
    public:
-    static Encoder* alloc_time_encoder() {
-        if (common::g_config_value_.time_encoding_type_ == common::PLAIN) {
-            ALLOC_AND_RETURN_ENCODER(PlainEncoder);
-        } else if (common::g_config_value_.time_encoding_type_ ==
-                   common::TS_2DIFF) {
-            ALLOC_AND_RETURN_ENCODER(LongTS2DIFFEncoder);
-        } else {
-            // not support now
-            return nullptr;
+    static int alloc_time_encoder(Encoder*& encoder) {
+        return alloc_time_encoder(common::g_config_value_.time_encoding_type_,
+                                  encoder);
+    }
+
+    static int alloc_time_encoder(common::TSEncoding encoding,
+                                  Encoder*& encoder) {
+        encoder = nullptr;
+        switch (encoding) {
+            case common::PLAIN:
+                return create<PlainEncoder>(encoder);
+            case common::TS_2DIFF:
+                return create<LongTS2DIFFEncoder>(encoder);
+            default:
+                return common::E_INVALID_ARG;
         }
     }
 
-    static Encoder* alloc_time_encoder(common::TSEncoding encoding) {
-        if (encoding == common::PLAIN) {
-            ALLOC_AND_RETURN_ENCODER(PlainEncoder);
-        } else if (encoding == common::TS_2DIFF) {
-            ALLOC_AND_RETURN_ENCODER(LongTS2DIFFEncoder);
-        } else {
-            // not support now
-            return nullptr;
-        }
-    }
-
-    static Encoder* alloc_value_encoder(common::TSEncoding encoding,
-                                        common::TSDataType data_type) {
+    static int alloc_value_encoder(common::TSEncoding encoding,
+                                   common::TSDataType data_type,
+                                   Encoder*& encoder) {
         using namespace common;
+        encoder = nullptr;
+        if (data_type == UNKNOWN || data_type == VECTOR || data_type > STRING) {
+            return E_TYPE_NOT_SUPPORTED;
+        }
 
         switch (encoding) {
             case PLAIN:
-                ALLOC_AND_RETURN_ENCODER(PlainEncoder);
+                return create<PlainEncoder>(encoder);
 
             case DICTIONARY:
                 switch (data_type) {
                     case STRING:
                     case TEXT:
-                        ALLOC_AND_RETURN_ENCODER(DictionaryEncoder);
+                        return create<DictionaryEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case RLE:
@@ -106,166 +100,164 @@ class EncoderFactory {
                     case BOOLEAN:
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_ENCODER(Int32RleEncoder);
+                        return create<Int32RleEncoder>(encoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_ENCODER(Int64RleEncoder);
+                        return create<Int64RleEncoder>(encoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_ENCODER(FloatRLEEncoder);
+                        return create<FloatRLEEncoder>(encoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(DoubleRLEEncoder);
+                        return create<DoubleRLEEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case TS_2DIFF:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_ENCODER(IntTS2DIFFEncoder);
+                        return create<IntTS2DIFFEncoder>(encoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_ENCODER(LongTS2DIFFEncoder);
+                        return create<LongTS2DIFFEncoder>(encoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_ENCODER(FloatTS2DIFFEncoder);
+                        return create<FloatTS2DIFFEncoder>(encoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(DoubleTS2DIFFEncoder);
+                        return create<DoubleTS2DIFFEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case GORILLA:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_ENCODER(IntGorillaEncoder);
+                        return create<IntGorillaEncoder>(encoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_ENCODER(LongGorillaEncoder);
+                        return create<LongGorillaEncoder>(encoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_ENCODER(FloatGorillaEncoder);
+                        return create<FloatGorillaEncoder>(encoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(DoubleGorillaEncoder);
+                        return create<DoubleGorillaEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case CHIMP:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_ENCODER(IntChimpEncoder);
+                        return create<IntChimpEncoder>(encoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_ENCODER(LongChimpEncoder);
+                        return create<LongChimpEncoder>(encoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_ENCODER(FloatChimpEncoder);
+                        return create<FloatChimpEncoder>(encoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(DoubleChimpEncoder);
+                        return create<DoubleChimpEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case ZIGZAG:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_ENCODER(IntZigzagEncoder);
+                        return create<IntZigzagEncoder>(encoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_ENCODER(LongZigzagEncoder);
+                        return create<LongZigzagEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case SPRINTZ:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_ENCODER(Int32SprintzEncoder);
+                        return create<Int32SprintzEncoder>(encoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_ENCODER(Int64SprintzEncoder);
+                        return create<Int64SprintzEncoder>(encoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_ENCODER(FloatSprintzEncoder);
+                        return create<FloatSprintzEncoder>(encoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(DoubleSprintzEncoder);
+                        return create<DoubleSprintzEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case RLBE:
                 switch (data_type) {
                     case INT32:
                     case DATE:
-                        ALLOC_AND_RETURN_ENCODER(IntRLBEEncoder);
+                        return create<IntRLBEEncoder>(encoder);
                     case INT64:
                     case TIMESTAMP:
-                        ALLOC_AND_RETURN_ENCODER(LongRLBEEncoder);
+                        return create<LongRLBEEncoder>(encoder);
                     case FLOAT:
-                        ALLOC_AND_RETURN_ENCODER(FloatRLBEEncoder);
+                        return create<FloatRLBEEncoder>(encoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(DoubleRLBEEncoder);
+                        return create<DoubleRLBEEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case CAMEL:
                 switch (data_type) {
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(CamelEncoder);
+                        return create<CamelEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case GORILLA_V1:
                 switch (data_type) {
                     case FLOAT:
-                        ALLOC_AND_RETURN_ENCODER(FloatGorillaV1Encoder);
+                        return create<FloatGorillaV1Encoder>(encoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(DoubleGorillaV1Encoder);
+                        return create<DoubleGorillaV1Encoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case ALP:
                 switch (data_type) {
                     case FLOAT:
-                        ALLOC_AND_RETURN_ENCODER(FloatAlpEncoder);
+                        return create<FloatAlpEncoder>(encoder);
                     case DOUBLE:
-                        ALLOC_AND_RETURN_ENCODER(DoubleAlpEncoder);
+                        return create<DoubleAlpEncoder>(encoder);
                     default:
-                        return nullptr;
+                        return E_INVALID_ARG;
                 }
 
             case DIFF:
             case BITMAP:
             case REGULAR:
             case FREQ:
-                return nullptr;
-
+                return E_NOT_SUPPORT;
             default:
-                return nullptr;
+                return E_INVALID_ARG;
         }
-        return nullptr;
     }
 
-    static Encoder* alloc_value_encoder(
+    static int alloc_value_encoder(
         common::TSEncoding encoding, common::TSDataType data_type,
-        const std::map<std::string, std::string>& props) {
-        Encoder* encoder = alloc_value_encoder(encoding, data_type);
-        if (encoder == nullptr || encoding != common::TS_2DIFF ||
+        const std::map<std::string, std::string>& props, Encoder*& encoder) {
+        const int ret = alloc_value_encoder(encoding, data_type, encoder);
+        if (ret != common::E_OK || encoding != common::TS_2DIFF ||
             (data_type != common::FLOAT && data_type != common::DOUBLE)) {
-            return encoder;
+            return ret;
         }
         const auto it = props.find("max_point_number");
-        if (it == props.end()) return encoder;
+        if (it == props.end()) return ret;
 
         // Invalid text or overflow selects zero. Negative values keep the
         // encoder's default precision.
         int32_t precision;
         if (!common::parse_unicode_int32(it->second, precision)) precision = 0;
-        if (precision < 0) return encoder;
+        if (precision < 0) return ret;
 
         if (data_type == common::FLOAT) {
             static_cast<FloatTS2DIFFEncoder*>(encoder)->set_max_point_number(
@@ -274,7 +266,7 @@ class EncoderFactory {
             static_cast<DoubleTS2DIFFEncoder*>(encoder)->set_max_point_number(
                 precision);
         }
-        return encoder;
+        return ret;
     }
 
     static void free(Encoder* encoder) {

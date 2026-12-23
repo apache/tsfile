@@ -192,7 +192,10 @@ class Int64SprintzDecoder : public SprintzDecoder {
     }
 
     int recalculate() override {
-        int ret = common::E_OK;
+        const bool delta = predict_scheme_ == "delta";
+        if (!delta && predict_scheme_ != "fire") {
+            return common::E_DECODE_ERR;
+        }
         for (int i = 1; i <= block_size_; ++i) {
             // Inverse of the encoder's ZigZag. Unsigned arithmetic decodes a
             // residual whose encoded form has bit 63 set (which arrives as a
@@ -204,26 +207,35 @@ class Int64SprintzDecoder : public SprintzDecoder {
             current_buffer_[i] = int64_from_bits(residual);
         }
 
-        if (predict_scheme_ == "delta") {
-            for (int i = 1; i <= block_size_; ++i) {
-                current_buffer_[i] = int64_from_bits(
-                    static_cast<uint64_t>(current_buffer_[i]) +
-                    static_cast<uint64_t>(current_buffer_[i - 1]));
-            }
-        } else if (predict_scheme_ == "fire") {
-            fire_pred_.reset();
-            for (int i = 1; i <= block_size_; ++i) {
-                int64_t pred = fire_pred_.predict(current_buffer_[i - 1]);
-                int64_t err = current_buffer_[i];
-                current_buffer_[i] = int64_from_bits(
-                    static_cast<uint64_t>(pred) + static_cast<uint64_t>(err));
-                fire_pred_.train(current_buffer_[i - 1], current_buffer_[i],
-                                 err);
+        // Reconstruct into a local block and copy it back once. Updating
+        // current_buffer_ and the member predictor in place makes the compiler
+        // keep the running value and the predictor state in memory (the
+        // buffer stores may alias them), which puts a store-to-load forward on
+        // the loop-carried dependency chain.
+        int64_t block[kBlockSize];
+        int64_t prev = current_buffer_[0];
+        if (delta) {
+            for (int i = 0; i < block_size_; ++i) {
+                prev = int64_from_bits(
+                    static_cast<uint64_t>(current_buffer_[i + 1]) +
+                    static_cast<uint64_t>(prev));
+                block[i] = prev;
             }
         } else {
-            ret = common::E_DECODE_ERR;
+            LongFire fire = fire_pred_;
+            fire.reset();
+            for (int i = 0; i < block_size_; ++i) {
+                int64_t err = current_buffer_[i + 1];
+                int64_t cur =
+                    int64_from_bits(static_cast<uint64_t>(fire.predict(prev)) +
+                                    static_cast<uint64_t>(err));
+                fire.train(prev, cur, err);
+                block[i] = cur;
+                prev = cur;
+            }
         }
-        return ret;
+        std::memcpy(current_buffer_.data() + 1, block, sizeof(block));
+        return common::E_OK;
     }
 
    private:

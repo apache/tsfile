@@ -155,14 +155,18 @@ TEST(RLBECodecTest, DoubleRoundTripWithRepeatedFlushes) {
 }
 
 TEST(RLBECodecTest, FactoryAllocatesRLBECodecs) {
-    Encoder* float_encoder =
-        EncoderFactory::alloc_value_encoder(common::RLBE, common::FLOAT);
-    Decoder* float_decoder =
-        DecoderFactory::alloc_value_decoder(common::RLBE, common::FLOAT);
-    Encoder* double_encoder =
-        EncoderFactory::alloc_value_encoder(common::RLBE, common::DOUBLE);
-    Decoder* double_decoder =
-        DecoderFactory::alloc_value_decoder(common::RLBE, common::DOUBLE);
+    Encoder* float_encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::RLBE, common::FLOAT, float_encoder));
+    Decoder* float_decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::RLBE, common::FLOAT, float_decoder));
+    Encoder* double_encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::RLBE, common::DOUBLE, double_encoder));
+    Decoder* double_decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::RLBE, common::DOUBLE, double_decoder));
 
     ASSERT_NE(float_encoder, nullptr);
     ASSERT_NE(float_decoder, nullptr);
