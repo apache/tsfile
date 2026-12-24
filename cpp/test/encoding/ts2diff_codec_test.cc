@@ -914,6 +914,78 @@ void expect_max_pn_once_per_page(const std::vector<uint8_t>& b,
     EXPECT_GE(segment_count, 1);
 }
 
+// Exercise both the per-value path and the SIMD path with a scalar tail.
+template <typename T>
+void check_wrapping_block(
+    const std::vector<T>& values,
+    int (TS2DIFFDecoder<T>::*read_batch)(T*, int, int&, common::ByteStream&)) {
+    TS2DIFFEncoder<T> scalar_encoder, batch_encoder;
+    common::ByteStream scalar_stream(1024, common::MOD_TS2DIFF_OBJ);
+    common::ByteStream batch_stream(1024, common::MOD_TS2DIFF_OBJ);
+    for (T value : values) {
+        ASSERT_EQ(common::E_OK, scalar_encoder.encode(value, scalar_stream));
+    }
+    ASSERT_EQ(common::E_OK, scalar_encoder.flush(scalar_stream));
+    ASSERT_EQ(common::E_OK, batch_encoder.encode_batch(
+                                values.data(), values.size(), batch_stream));
+    ASSERT_EQ(common::E_OK, batch_encoder.flush(batch_stream));
+    const auto bytes = byte_stream_bytes(scalar_stream);
+    ASSERT_EQ(bytes, byte_stream_bytes(batch_stream));
+    common::ByteStream input;
+    wrap_bytes(bytes, input);
+    TS2DIFFDecoder<T> scalar_decoder;
+    for (T value : values) EXPECT_EQ(value, scalar_decoder.decode(input));
+    common::ByteStream batch_input;
+    wrap_bytes(bytes, batch_input);
+    TS2DIFFDecoder<T> batch_decoder;
+    std::vector<T> decoded(values.size());
+    int actual = 0;
+    ASSERT_EQ(common::E_OK,
+              (batch_decoder.*read_batch)(decoded.data(), decoded.size(),
+                                          actual, batch_input));
+    ASSERT_EQ(values.size(), static_cast<size_t>(actual));
+    EXPECT_EQ(values, decoded);
+}
+
+TEST(TS2DIFFWrappingTest, ExtremesAcrossBlocks) {
+    std::vector<int32_t> values32;
+    std::vector<int64_t> values64;
+    for (int i = 0; i < 67; ++i) {
+        values32.insert(values32.end(),
+                        {INT32_MIN, INT32_MAX, 0, 1501000000, -646483648});
+        values64.insert(values64.end(),
+                        {INT64_MIN, INT64_MAX, 0, INT64_MAX / 2, -1});
+    }
+    check_wrapping_block(values32, &IntTS2DIFFDecoder::read_batch_int32);
+    check_wrapping_block(values64, &LongTS2DIFFDecoder::read_batch_int64);
+    // Every adjacent difference is INT64_MIN, so there are no residual bits.
+    check_wrapping_block<int64_t>({0, INT64_MIN, 0, INT64_MIN, 0, INT64_MIN, 0},
+                                  &LongTS2DIFFDecoder::read_batch_int64);
+}
+
+TEST(TS2DIFFWrappingTest, TimestampUpperBoundAtInt64Limit) {
+    for (const std::vector<int64_t>& values : std::vector<std::vector<int64_t>>{
+             {INT64_MAX - 5, INT64_MAX - 4, INT64_MAX - 1},
+             {INT64_MIN, -(int64_t{1} << 62), 0, int64_t{1} << 62},
+             {INT64_MIN, INT64_MAX}}) {
+        LongTS2DIFFEncoder encoder;
+        common::ByteStream out(1024, common::MOD_TS2DIFF_OBJ);
+        ASSERT_EQ(common::E_OK,
+                  encoder.encode_batch(values.data(), values.size(), out));
+        ASSERT_EQ(common::E_OK, encoder.flush(out));
+        const auto bytes = byte_stream_bytes(out);
+        common::ByteStream in;
+        wrap_bytes(bytes, in);
+        LongTS2DIFFDecoder decoder;
+        int64_t lo, hi;
+        int count;
+        ASSERT_TRUE(decoder.peek_next_block_range_int64(in, lo, hi, count));
+        EXPECT_EQ(values.front(), lo);
+        EXPECT_GE(hi, values.back());
+        EXPECT_EQ(values.size(), static_cast<size_t>(count));
+    }
+}
+
 }  // namespace
 
 // A page holds multiple 129-value segments; the maxPointNumber must appear
@@ -1003,7 +1075,7 @@ TEST_F(FloatDoubleTS2DIFFCodecTest,
     size_t pos = 0;
     uint32_t tag = 0;
     ASSERT_TRUE(parse_var_uint(b, pos, tag));
-    EXPECT_EQ(tag, ts2diff_java_detail::FLAG_SCALED_VALUE_OVERFLOW);
+    EXPECT_EQ(tag, float_page_detail::FLAG_SCALED_VALUE_OVERFLOW);
     uint32_t n = 0;
     ASSERT_TRUE(parse_var_uint(b, pos, n));
     EXPECT_EQ(n, 140u);  // page-wide bitmap covers every value in the page
@@ -1287,6 +1359,32 @@ TEST_F(FloatDoubleTS2DIFFCodecTest, ScalarReadRejectsTruncatedFixedFields) {
     EXPECT_EQ(decoder.read_float(value, dec), common::E_PARTIAL_READ);
 }
 
+TEST_F(TS2DIFFCodecTest, ScalarReadClearsValueOnIncompleteNextBlock) {
+    common::ByteStream ints(128, common::MOD_TS2DIFF_OBJ);
+    common::ByteStream longs(128, common::MOD_TS2DIFF_OBJ);
+    for (int value : {1, 2, 5}) {
+        ASSERT_EQ(encoder_int_->encode(int32_t{value}, ints), common::E_OK);
+        ASSERT_EQ(encoder_long_->encode(int64_t{value}, longs), common::E_OK);
+    }
+    ASSERT_EQ(encoder_int_->flush(ints), common::E_OK);
+    ASSERT_EQ(encoder_long_->flush(longs), common::E_OK);
+    // A partial next header follows a valid block with a nonzero final delta.
+    ASSERT_EQ(ints.write_buf("x", 1), common::E_OK);
+    ASSERT_EQ(longs.write_buf("x", 1), common::E_OK);
+    int32_t i = 0;
+    int64_t l = 0;
+    for (int expected : {1, 2, 5}) {
+        ASSERT_EQ(decoder_int_->read_int32(i, ints), common::E_OK);
+        ASSERT_EQ(decoder_long_->read_int64(l, longs), common::E_OK);
+        EXPECT_EQ(i, expected);
+        EXPECT_EQ(l, expected);
+    }
+    EXPECT_EQ(decoder_int_->read_int32(i, ints), common::E_PARTIAL_READ);
+    EXPECT_EQ(decoder_long_->read_int64(l, longs), common::E_PARTIAL_READ);
+    EXPECT_EQ(i, 0);
+    EXPECT_EQ(l, 0);
+}
+
 // A page whose trailing block header is truncated mid-field: the skip
 // paths must reject it via the grouped header-read check instead of
 // acting on stale stack values.
@@ -1307,11 +1405,11 @@ TEST_F(TS2DIFFCodecTest, SkipRejectsTruncatedBlockHeader) {
     EXPECT_EQ(rc, common::E_PARTIAL_READ);
 }
 
-// Java Math.round semantics: floor(x + 0.5), ties towards +infinity.
+// Ties round towards positive infinity.
 // -0.125 * 100 = -12.5 exactly (0.125 is a binary fraction), and the tie
 // must store as -12 (std::lround would give -13), so the round trip
 // returns -0.12 rather than -0.13.
-TEST_F(FloatDoubleTS2DIFFCodecTest, JavaRoundNegativeHalfTiesFloat) {
+TEST_F(FloatDoubleTS2DIFFCodecTest, RoundsNegativeHalfTiesUpFloat) {
     common::ByteStream out_stream(1024, common::MOD_TS2DIFF_OBJ, false);
     const float data[] = {-0.125f, -0.375f, 0.125f, 0.375f};
     const float expect[] = {-0.12f, -0.37f, 0.13f, 0.38f};
@@ -1327,7 +1425,7 @@ TEST_F(FloatDoubleTS2DIFFCodecTest, JavaRoundNegativeHalfTiesFloat) {
     }
 }
 
-TEST_F(FloatDoubleTS2DIFFCodecTest, JavaRoundNegativeHalfTiesDouble) {
+TEST_F(FloatDoubleTS2DIFFCodecTest, RoundsNegativeHalfTiesUpDouble) {
     common::ByteStream out_stream(1024, common::MOD_TS2DIFF_OBJ, false);
     const double data[] = {-2.5, -7.5, 2.5, 7.5};  // mpn=0: scaled == value
     const double expect[] = {-2.0, -7.0, 3.0, 8.0};

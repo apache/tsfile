@@ -23,37 +23,45 @@
 
 namespace common {
 
-// March-based Gregorian years put the leap day at the end of the year.
-// One 400-year cycle contains 146097 days. Day 719468 is 1970-01-01
-// when counted from 0000-03-01.
+// Both TsFile DATE and Arrow date32 represent calendar days. Counting seconds
+// between local times loses a day when the UTC offset changes. Start each
+// Gregorian year in March so that any leap day falls at the end of the year.
+// Number of days from 0000-03-01 to 1970-01-01.
+constexpr int32_t kDaysFromMarchYearZeroToEpoch = 719468;
+
 inline int32_t YYYYMMDDToDaysSinceEpoch(int32_t yyyymmdd) {
-    int year = yyyymmdd / 10000;
-    const int month = yyyymmdd / 100 % 100;
-    const int day = yyyymmdd % 100;
-    if (month <= 2) --year;
-    const int era = (year >= 0 ? year : year - 399) / 400;
-    const int year_of_era = year - era * 400;
-    const int march_month = month + (month > 2 ? -3 : 9);
-    const int day_of_year = (153 * march_month + 2) / 5 + day - 1;
-    return era * 146097 + year_of_era * 365 + year_of_era / 4 -
-           year_of_era / 100 + day_of_year - 719468;
+    const int32_t month = yyyymmdd / 100 % 100;
+    const int32_t day = yyyymmdd % 100;
+    const int32_t year = yyyymmdd / 10000 - (month <= 2);
+    const int32_t march_month = month <= 2 ? month + 9 : month - 3;
+
+    // From March, each block of five months contains 153 days.
+    const int32_t day_of_year = (153 * march_month + 2) / 5 + day - 1;
+    return 365 * year + year / 4 - year / 100 + year / 400 + day_of_year -
+           kDaysFromMarchYearZeroToEpoch;
 }
 
 inline int32_t DaysSinceEpochToYYYYMMDD(int32_t days) {
-    const int64_t absolute_day = static_cast<int64_t>(days) + 719468;
-    const int64_t era =
-        (absolute_day >= 0 ? absolute_day : absolute_day - 146096) / 146097;
-    const int day_of_era = static_cast<int>(absolute_day - era * 146097);
-    const int year_of_era = (day_of_era - day_of_era / 1460 +
-                             day_of_era / 36524 - day_of_era / 146096) /
-                            365;
-    const int day_of_year =
-        day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    const int march_month = (5 * day_of_year + 2) / 153;
-    const int day = day_of_year - (153 * march_month + 2) / 5 + 1;
-    const int month = march_month + (march_month < 10 ? 3 : -9);
-    const int64_t year = era * 400 + year_of_era + (month <= 2);
-    return static_cast<int32_t>(year * 10000 + month * 100 + day);
+    // Use wide intermediates for the full range of Arrow date32 values.
+    const int64_t march_days =
+        static_cast<int64_t>(days) + kDaysFromMarchYearZeroToEpoch;
+    if (march_days < 0) {
+        return 0;
+    }
+
+    // A Gregorian 400-year cycle has 146097 days. Within a century each
+    // four-year cycle has 1461 days, with the century exception at the end.
+    const int64_t century = (4 * march_days + 3) / 146097;
+    const int64_t day_of_century = march_days - 146097 * century / 4;
+    const int64_t year_of_century = (4 * day_of_century + 3) / 1461;
+    const int64_t day_of_year = day_of_century - 1461 * year_of_century / 4;
+
+    const int64_t march_month = (5 * day_of_year + 2) / 153;
+    const int64_t day = day_of_year - (153 * march_month + 2) / 5 + 1;
+    const int64_t month = march_month < 10 ? march_month + 3 : march_month - 9;
+    const int64_t year = 100 * century + year_of_century + (month <= 2);
+    const int64_t yyyymmdd = year * 10000 + month * 100 + day;
+    return yyyymmdd <= INT32_MAX ? static_cast<int32_t>(yyyymmdd) : 0;
 }
 
 }  // namespace common

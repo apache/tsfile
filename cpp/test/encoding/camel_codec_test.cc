@@ -67,13 +67,26 @@ TEST(CamelCodecTest, DecimalAndIntegerPathRoundTrip) {
 }
 
 TEST(CamelCodecTest, GorillaFallbackRoundTrip) {
-    round_trip({std::numeric_limits<double>::quiet_NaN(),
-                std::numeric_limits<double>::infinity(),
-                -std::numeric_limits<double>::infinity(), +0.0, -0.0,
-                std::numeric_limits<double>::min(),
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    round_trip({qnan, std::numeric_limits<double>::infinity(),
+                -std::numeric_limits<double>::infinity(), +0.0, -0.0, qnan,
+                12.5, -7.101, std::numeric_limits<double>::min(),
                 -std::numeric_limits<double>::min(),
                 std::numeric_limits<double>::max(),
                 -std::numeric_limits<double>::max()});
+}
+
+TEST(CamelCodecTest, NonFirstNaNRoundTrip) {
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    const double neg_nan =
+        camel_detail::long_bits_to_double(UINT64_C(0xfff8000000000000));
+    const double payload_nan =
+        camel_detail::long_bits_to_double(UINT64_C(0x7ff8000000000001));
+
+    round_trip({10.5, qnan, 3.141592653589793, -2.718281828459045, 12.5, -7.101,
+                qnan, qnan, neg_nan, payload_nan, -3.141592653589793, 100.0001,
+                qnan});
+    round_trip({neg_nan, qnan, 3.141592653589793, 1.5});
 }
 
 TEST(CamelCodecTest, RepeatedFlushBlocksRoundTrip) {
@@ -102,14 +115,20 @@ TEST(CamelCodecTest, RepeatedFlushBlocksRoundTrip) {
 }
 
 TEST(CamelCodecTest, FactoryAllocatesDoubleCodecsOnly) {
-    Encoder* double_encoder =
-        EncoderFactory::alloc_value_encoder(common::CAMEL, common::DOUBLE);
-    Decoder* double_decoder =
-        DecoderFactory::alloc_value_decoder(common::CAMEL, common::DOUBLE);
-    Encoder* float_encoder =
-        EncoderFactory::alloc_value_encoder(common::CAMEL, common::FLOAT);
-    Decoder* float_decoder =
-        DecoderFactory::alloc_value_decoder(common::CAMEL, common::FLOAT);
+    Encoder* double_encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::CAMEL, common::DOUBLE, double_encoder));
+    Decoder* double_decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::CAMEL, common::DOUBLE, double_decoder));
+    Encoder* float_encoder = nullptr;
+    ASSERT_EQ(common::E_INVALID_ARG,
+              EncoderFactory::alloc_value_encoder(common::CAMEL, common::FLOAT,
+                                                  float_encoder));
+    Decoder* float_decoder = nullptr;
+    ASSERT_EQ(common::E_INVALID_ARG,
+              DecoderFactory::alloc_value_decoder(common::CAMEL, common::FLOAT,
+                                                  float_decoder));
 
     ASSERT_NE(double_encoder, nullptr);
     ASSERT_NE(double_decoder, nullptr);

@@ -32,7 +32,7 @@ namespace storage {
 class LZMA2Compressor : public Compressor {
    public:
     LZMA2Compressor() : compressed_buf_(nullptr), uncompressed_buf_(nullptr) {}
-    ~LZMA2Compressor() OVERRIDE { destroy(); }
+    ~LZMA2Compressor() OVERRIDE { LZMA2Compressor::destroy(); }
 
     int reset(bool for_compress) OVERRIDE;
     void destroy() OVERRIDE;

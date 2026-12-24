@@ -19,36 +19,18 @@
 
 #include "reader/table_query_executor.h"
 
+#include "reader/filter/tag_filter.h"
 #include "utils/db_utils.h"
 
 namespace storage {
-int TableQueryExecutor::query(const std::string& table_name,
+int TableQueryExecutor::query(const std::shared_ptr<TableSchema>& table_schema,
+                              MetaIndexNode* table_root,
                               const std::vector<std::string>& columns,
-                              Filter* time_filter, Filter* tag_filter,
-                              Filter* field_filter, ResultSet*& ret_qds) {
-    int ret = common::E_OK;
-    TsFileMeta* file_metadata = nullptr;
+                              TimeFilter::Ptr time_filter, int offset,
+                              int limit, ResultSet*& ret_qds,
+                              TagFilter::Ptr tag_filter,
+                              FieldFilter::Ptr field_filter, int batch_size) {
     ret_qds = nullptr;
-    if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_metadata))) {
-        delete time_filter;
-        delete field_filter;
-        return ret;
-    }
-    common::PageArena pa;
-    pa.init(512, common::MOD_TSFILE_READER);
-    MetaIndexNode* table_root = nullptr;
-    std::shared_ptr<TableSchema> table_schema;
-    // A schema-only table has no device-level index.  Resolve the schema
-    // first, then leave table_root null so DeviceMetaIterator yields an empty
-    // result set with the correct columns instead of reporting "table does
-    // not exist".
-    if (RET_FAIL(file_metadata->get_table_schema(table_name, table_schema))) {
-        ret_qds = nullptr;
-        delete time_filter;
-        delete field_filter;
-        return ret;
-    }
-    file_metadata->get_table_metaindex_node(table_name, table_root);
     std::vector<std::string> lower_case_column_names(columns);
     for (auto& column : lower_case_column_names) {
         to_lowercase_inplace(column);
@@ -64,125 +46,37 @@ int TableQueryExecutor::query(const std::string& table_name,
     for (size_t i = 0; i < lower_case_column_names.size(); ++i) {
         auto ind = table_schema->find_column_index(lower_case_column_names[i]);
         if (ind < 0) {
-            delete time_filter;
-            delete field_filter;
             return common::E_COLUMN_NOT_EXIST;
         }
         data_types.push_back(table_schema->get_column_type(ind));
     }
-    if (auto* aligned_filter =
-            dynamic_cast<AlignedFieldFilter*>(field_filter)) {
-        ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
-                                               *aligned_filter, *table_schema)
-                                         : common::E_INVALID_ARG;
-        if (ret != common::E_OK) {
-            delete time_filter;
-            delete field_filter;
-            return ret;
-        }
+    if (field_filter) {
+        column_mapping->add_filter_columns(field_filter->referenced_columns());
     }
 
     auto device_task_iterator =
         std::unique_ptr<DeviceTaskIterator>(new DeviceTaskIterator(
             lower_case_column_names, table_root, column_mapping,
-            meta_data_querier_, tag_filter, table_schema));
+            meta_data_querier_, std::move(tag_filter), table_schema));
 
     if (table_query_ordering_ != TableQueryOrdering::DEVICE) {
-        delete time_filter;
-        delete field_filter;
-        ret_qds = nullptr;
         return common::E_UNSUPPORTED_ORDER;
     }
     std::unique_ptr<QueryScanExecutor> scan(new QueryScanExecutor(
         std::move(device_task_iterator), tsfile_io_reader_,
-        lower_case_column_names, data_types, block_size_, time_filter,
-        field_filter));
-    ret_qds = new TableResultSet(std::move(scan), lower_case_column_names,
-                                 data_types, return_mode_, table_schema);
-    return ret;
-}
-
-int TableQueryExecutor::query(const std::string& table_name,
-                              const std::vector<std::string>& columns,
-                              Filter* time_filter, Filter* tag_filter,
-                              Filter* field_filter, int offset, int limit,
-                              ResultSet*& ret_qds) {
-    int ret = common::E_OK;
-    TsFileMeta* file_metadata = nullptr;
-    ret_qds = nullptr;
-    if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_metadata))) {
-        delete time_filter;
-        delete field_filter;
-        return ret;
-    }
-    common::PageArena pa;
-    pa.init(512, common::MOD_TSFILE_READER);
-    MetaIndexNode* table_root = nullptr;
-    std::shared_ptr<TableSchema> table_schema;
-    if (RET_FAIL(file_metadata->get_table_schema(table_name, table_schema))) {
-        ret_qds = nullptr;
-        delete time_filter;
-        delete field_filter;
-        return ret;
-    }
-    file_metadata->get_table_metaindex_node(table_name, table_root);
-    std::vector<std::string> lower_case_column_names(columns);
-    for (auto& column : lower_case_column_names) {
-        to_lowercase_inplace(column);
-    }
-    std::shared_ptr<ColumnMapping> column_mapping =
-        std::make_shared<ColumnMapping>();
-    for (size_t i = 0; i < lower_case_column_names.size(); ++i) {
-        column_mapping->add(lower_case_column_names[i], static_cast<int>(i),
-                            *table_schema);
-    }
-    std::vector<common::TSDataType> data_types;
-    data_types.reserve(lower_case_column_names.size());
-    for (size_t i = 0; i < lower_case_column_names.size(); ++i) {
-        auto ind = table_schema->find_column_index(lower_case_column_names[i]);
-        if (ind < 0) {
-            delete time_filter;
-            delete field_filter;
-            return common::E_COLUMN_NOT_EXIST;
-        }
-        data_types.push_back(table_schema->get_column_type(ind));
-    }
-    if (auto* aligned_filter =
-            dynamic_cast<AlignedFieldFilter*>(field_filter)) {
-        ret = aligned_filter->is_valid() ? column_mapping->add_filter_columns(
-                                               *aligned_filter, *table_schema)
-                                         : common::E_INVALID_ARG;
-        if (ret != common::E_OK) {
-            delete time_filter;
-            delete field_filter;
-            return ret;
-        }
-    }
-
-    auto device_task_iterator =
-        std::unique_ptr<DeviceTaskIterator>(new DeviceTaskIterator(
-            lower_case_column_names, table_root, column_mapping,
-            meta_data_querier_, tag_filter, table_schema));
-
-    if (table_query_ordering_ != TableQueryOrdering::DEVICE) {
-        delete time_filter;
-        delete field_filter;
-        ret_qds = nullptr;
-        return common::E_UNSUPPORTED_ORDER;
-    }
-    std::unique_ptr<QueryScanExecutor> scan(new QueryScanExecutor(
-        std::move(device_task_iterator), tsfile_io_reader_,
-        lower_case_column_names, data_types, block_size_, time_filter,
-        field_filter, offset, limit));
-    ret_qds = new TableResultSet(std::move(scan), lower_case_column_names,
-                                 data_types, return_mode_, table_schema);
-    return ret;
+        lower_case_column_names, data_types,
+        batch_size > 0 ? batch_size : block_size_, std::move(time_filter),
+        std::move(field_filter), offset, limit));
+    ret_qds = new TableResultSet(
+        std::move(scan), lower_case_column_names, data_types,
+        batch_size > 0 ? RETURN_BATCH : RETURN_ROW, table_schema);
+    return common::E_OK;
 }
 
 int TableQueryExecutor::query_on_tree(
     const std::vector<std::shared_ptr<IDeviceID>>& devices,
     const std::vector<std::string>& tag_columns,
-    const std::vector<std::string>& field_columns, Filter* time_filter,
+    const std::vector<std::string>& field_columns, TimeFilter::Ptr time_filter,
     ResultSet*& ret_qds) {
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
@@ -190,7 +84,6 @@ int TableQueryExecutor::query_on_tree(
     ret_qds = nullptr;
     TsFileMeta* file_meta = nullptr;
     if (RET_FAIL(tsfile_io_reader_->get_tsfile_meta(file_meta))) {
-        delete time_filter;
         return ret;
     }
     std::unordered_set<MetaIndexNode*> table_inodes;
@@ -198,13 +91,13 @@ int TableQueryExecutor::query_on_tree(
         MetaIndexNode* table_inode = nullptr;
         if (RET_FAIL(file_meta->get_table_metaindex_node(
                 device->get_table_name(), table_inode))) {
-            delete time_filter;
             return ret;
         }
         table_inodes.insert(table_inode);
     }
 
     std::vector<common::ColumnSchema> col_schema;
+    col_schema.reserve(tag_columns.size());
     for (auto const& tag : tag_columns) {
         col_schema.emplace_back(tag, common::TSDataType::STRING,
                                 common::ColumnCategory::TAG);
@@ -275,17 +168,15 @@ int TableQueryExecutor::query_on_tree(
             schema->get_measurement_names(), index_nodes, column_mapping,
             meta_data_querier_, nullptr, schema));
     if (table_query_ordering_ != TableQueryOrdering::DEVICE) {
-        delete time_filter;
-        ret_qds = nullptr;
         return common::E_UNSUPPORTED_ORDER;
     }
     std::unique_ptr<QueryScanExecutor> scan(new QueryScanExecutor(
         std::move(device_task_iterator), tsfile_io_reader_,
-        schema->get_measurement_names(), datatypes, block_size_, time_filter,
-        nullptr));
+        schema->get_measurement_names(), datatypes, block_size_,
+        std::move(time_filter), nullptr));
     ret_qds =
         new TableResultSet(std::move(scan), schema->get_measurement_names(),
-                           datatypes, return_mode_, schema);
+                           datatypes, RETURN_ROW, schema);
     return ret;
 }
 

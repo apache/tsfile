@@ -25,6 +25,7 @@ import org.apache.tsfile.encrypt.EncryptionProviderRegistry;
 import org.apache.tsfile.encrypt.IDecryptor;
 import org.apache.tsfile.encrypt.PageCryptoContext;
 import org.apache.tsfile.encrypt.TestAeadEncryptionProvider;
+import org.apache.tsfile.exception.encrypt.EncryptException;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 
 import org.junit.AfterClass;
@@ -36,6 +37,7 @@ import java.nio.ByteBuffer;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 
 public class PageBodyEncoderTest {
 
@@ -64,6 +66,45 @@ public class PageBodyEncoderTest {
     assertEquals(input.remaining(), encoded.remaining());
     assertEquals(input.arrayOffset() + input.position(), encoded.position());
     assertArrayEquals(remainingBytes(input), remainingBytes(encoded));
+    assertEquals(2, input.position());
+  }
+
+  @Test
+  public void testEncryptPageBodyForUnencryptedTargetKeepsInputPosition() {
+    EncryptParameter[] targets =
+        new EncryptParameter[] {
+          null,
+          new EncryptParameter("UNENCRYPTED", null),
+          new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null)
+        };
+    for (EncryptParameter target : targets) {
+      ByteBuffer input = slicedInput();
+      ByteBuffer encoded = PageBodyEncoder.encryptPageBody(input, input.remaining(), target, 0, -1);
+      assertEquals(2, input.position());
+      assertEquals(input.remaining(), encoded.remaining());
+      assertArrayEquals(remainingBytes(input), remainingBytes(encoded));
+      encoded.position(encoded.limit());
+      assertEquals(2, input.position());
+    }
+  }
+
+  @Test
+  public void testMalformedEncryptionParameterFailsClosed() {
+    EncryptParameter malformed = new EncryptParameter(null, new byte[16]);
+    ByteBuffer input = slicedInput();
+    assertThrows(
+        EncryptException.class,
+        () -> PageBodyEncoder.encryptPageBody(input, input.remaining(), malformed, 0, -1));
+    assertThrows(
+        EncryptException.class,
+        () ->
+            PageBodyEncoder.encode(
+                input,
+                input.remaining(),
+                ICompressor.getCompressor(CompressionType.UNCOMPRESSED),
+                malformed,
+                0,
+                0));
     assertEquals(2, input.position());
   }
 

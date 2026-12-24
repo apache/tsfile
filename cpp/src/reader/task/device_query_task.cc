@@ -31,7 +31,8 @@ DeviceQueryTask* DeviceQueryTask::create_device_query_task(
         return nullptr;
     }
     DeviceQueryTask* task = new (buf) DeviceQueryTask(
-        device_id, column_names, column_mapping, index_root, table_schema);
+        std::move(device_id), std::move(column_names),
+        std::move(column_mapping), index_root, std::move(table_schema));
     return task;
 }
 

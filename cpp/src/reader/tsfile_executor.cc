@@ -22,7 +22,7 @@
 #include "expression.h"
 #include "qds_with_timegenerator.h"
 #include "qds_without_timegenerator.h"
-#include "reader/block/prepared_series_tsblock_reader.h"
+#include "reader/arrow/query_scan_executor.h"
 #include "reader/filter/time_operator.h"
 #include "reader/prepared_series.h"
 #include "reader/table_result_set.h"
@@ -33,7 +33,6 @@ namespace storage {
 
 TsFileExecutor::TsFileExecutor()
     : io_reader_(),
-      query_exprs_(nullptr),
       data_scan_iter_(),
       tsblocks_(),
       time_iters_(),
@@ -62,48 +61,47 @@ int TsFileExecutor::init(const std::string& file_path) {
     return ret;
 }
 
+namespace {
+
+template <typename DataSet, typename... Args>
+int init_query_result(TsFileIOReader* reader,
+                      std::unique_ptr<QueryExpression> query,
+                      ResultSet*& result, Args... args) {
+    std::unique_ptr<DataSet> data_set(new DataSet);
+    // Both result set implementations adopt the query at the start of init().
+    const int ret = data_set->init(reader, query.release(), args...);
+    result = ret == E_OK ? data_set.release() : nullptr;
+    return ret;
+}
+
+}  // namespace
+
 int TsFileExecutor::execute(QueryExpression* query_expr, ResultSet*& ret_qds) {
     ASSERT(is_inited_);
-    query_exprs_ = query_expr;
-    std::vector<Path> paths = query_exprs_->selected_series_;
-    Expression* origin_expr = query_exprs_->expression_;
-    Expression* regular_expr = nullptr;
-    if (query_exprs_->has_filter_) {
-        regular_expr = query_exprs_->optimize(origin_expr, paths);
-        if (regular_expr == nullptr) {
-            return E_INVALID_ARG;
-        }
-        query_exprs_->set_expression(regular_expr);
+    std::unique_ptr<QueryExpression> query(query_expr);
+    ret_qds = nullptr;
+    if (!query || !query->optimize()) {
+        return E_INVALID_ARG;
     }
-
-    if (regular_expr == nullptr || regular_expr->type_ == GLOBALTIME_EXPR) {
-#if DEBUG_SE
-        std::cout << "got into 1 path" << std::endl;
-#endif
-        return execute_may_with_global_timefilter(query_exprs_, ret_qds);
-    } else {
-#if DEBUG_SE
-        std::cout << "got into 2 path" << std::endl;
-#endif
-        // no filter or just global time filter
-        return execute_with_timegenerator(query_exprs_, ret_qds);
+    if (query->has_filter_ && query->expression_->type_ != GLOBALTIME_EXPR) {
+        return init_query_result<QDSWithTimeGenerator>(
+            &io_reader_, std::move(query), ret_qds);
     }
+    return init_query_result<QDSWithoutTimeGenerator>(
+        &io_reader_, std::move(query), ret_qds);
 }
 
 int TsFileExecutor::execute(QueryExpression* query_expr, ResultSet*& ret_qds,
                             int offset, int limit) {
     ASSERT(is_inited_);
-    query_exprs_ = query_expr;
-
-    int ret = E_OK;
-    QDSWithoutTimeGenerator* qds = new QDSWithoutTimeGenerator;
-    ret = qds->init(&io_reader_, query_expr, offset, limit);
-    if (ret != E_OK) {
-        delete qds;
-        qds = nullptr;
+    if (!query_expr || (query_expr->has_filter_ && !query_expr->expression_)) {
+        delete query_expr;
+        ret_qds = nullptr;
+        return E_INVALID_ARG;
     }
-    ret_qds = qds;
-    return ret;
+    return init_query_result<QDSWithoutTimeGenerator>(
+        &io_reader_, std::unique_ptr<QueryExpression>(query_expr), ret_qds,
+        offset, limit);
 }
 
 int TsFileExecutor::prepare_series(const FileGeneration& generation,
@@ -138,7 +136,8 @@ int TsFileExecutor::execute_prepared(
     std::unique_ptr<QueryScanExecutor> scan(new QueryScanExecutor(
         nullptr, &io_reader_, column_names, data_types,
         block_rows ? block_rows : 65536,
-        new TimeBetween(start_time, end_time, false), nullptr, offset, limit));
+        TimeFilter::Ptr(new TimeBetween(start_time, end_time, false)), nullptr,
+        offset, limit));
     int ret = scan->bind_prepared({prepared});
     if (ret != E_OK) return ret;
     ret_qds = new TableResultSet(std::move(scan), column_names, data_types,
@@ -167,38 +166,13 @@ int TsFileExecutor::execute_prepared_multi(
     std::unique_ptr<QueryScanExecutor> scan(new QueryScanExecutor(
         nullptr, &io_reader_, column_names, data_types,
         block_rows ? block_rows : 65536,
-        new TimeBetween(start_time, end_time, false), nullptr, offset, limit));
+        TimeFilter::Ptr(new TimeBetween(start_time, end_time, false)), nullptr,
+        offset, limit));
     int ret = scan->bind_prepared(prepared);
     if (ret != E_OK) return ret;
     ret_qds = new TableResultSet(std::move(scan), column_names, data_types,
                                  RETURN_BATCH);
     return E_OK;
-}
-
-int TsFileExecutor::execute_may_with_global_timefilter(QueryExpression* qe,
-                                                       ResultSet*& ret_qds) {
-    int ret = E_OK;
-    QDSWithoutTimeGenerator* qds = new QDSWithoutTimeGenerator;
-    ret = qds->init(&io_reader_, qe);
-    if (ret != E_OK) {
-        delete qds;
-        qds = nullptr;
-    }
-    ret_qds = qds;
-    return ret;
-}
-
-int TsFileExecutor::execute_with_timegenerator(QueryExpression* qe,
-                                               ResultSet*& ret_qds) {
-    int ret = E_OK;
-    QDSWithTimeGenerator* qds = new QDSWithTimeGenerator;
-    ret = qds->init(&io_reader_, qe);
-    if (ret != E_OK) {
-        delete qds;
-        qds = nullptr;
-    }
-    ret_qds = qds;
-    return ret;
 }
 
 void TsFileExecutor::destroy_query_data_set(ResultSet* qds) {

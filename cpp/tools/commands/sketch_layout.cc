@@ -24,6 +24,7 @@
 #include <limits>
 #include <sstream>
 
+#include "commands/layout_parse.h"
 #include "common/allocator/byte_stream.h"
 #include "common/device_id.h"
 #include "format/output_format.h"
@@ -35,6 +36,7 @@ namespace {
 constexpr int32_t kMinChunkHeaderSize = 7;
 constexpr int32_t kMaxHeaderProbeBytes = 1 << 20;
 constexpr int32_t kDeviceHeaderProbeBytes = 64 << 10;
+constexpr int kMaxIndexTreeDepth = 64;
 const char* const kMetadataMissing = "<metadata-missing>";
 
 std::string to_string_i64(int64_t v) {
@@ -174,23 +176,6 @@ std::string statistic_string(storage::Statistic* stat) {
     }
 }
 
-bool is_chunk_marker(unsigned char marker) {
-    const unsigned char marker_type = marker & 0x3F;
-    return marker == static_cast<unsigned char>(storage::CHUNK_HEADER_MARKER) ||
-           marker == static_cast<unsigned char>(
-                         storage::ONLY_ONE_PAGE_CHUNK_HEADER_MARKER) ||
-           marker_type ==
-               static_cast<unsigned char>(storage::CHUNK_HEADER_MARKER) ||
-           marker_type == static_cast<unsigned char>(
-                              storage::ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
-}
-
-bool is_one_page_chunk(char chunk_type) {
-    return (static_cast<unsigned char>(chunk_type) & 0x3F) ==
-           static_cast<unsigned char>(
-               storage::ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
-}
-
 int64_t read_i64_from_big_endian(char* buffer) {
     return static_cast<int64_t>(common::SerializationUtil::read_ui64(buffer));
 }
@@ -310,8 +295,15 @@ int SketchLayout::collect_metadata_layout() {
         }
         add_metadata_node(table, "", offset, end_offset, true,
                           root_entry.second);
+        std::unordered_set<int64_t> active_offsets;
+        auto physical = root_physical_offsets_by_table_.find(table);
+        if (physical != root_physical_offsets_by_table_.end() &&
+            physical->second >= 0) {
+            active_offsets.insert(physical->second);
+        }
         int ret = traverse_index_node(table, root_entry.second, true,
-                                      std::shared_ptr<storage::IDeviceID>());
+                                      std::shared_ptr<storage::IDeviceID>(), 0,
+                                      &active_offsets);
         if (ret != common::E_OK) {
             return ret;
         }
@@ -343,7 +335,13 @@ int SketchLayout::scan_data_area() {
             }
             groups_.push_back(group);
             current_group = &groups_.back();
-            pos += 1 + group.device_id_size;
+            const int64_t group_advance =
+                1 + static_cast<int64_t>(group.device_id_size);
+            if (group_advance <= 0 ||
+                group_advance > file_metadata_pos_ - pos) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            pos += group_advance;
             continue;
         }
         if (marker ==
@@ -367,7 +365,13 @@ int SketchLayout::scan_data_area() {
             if (ret != common::E_OK) {
                 return ret;
             }
-            pos += chunk.header_size + chunk.header.data_size_;
+            const int64_t advance =
+                static_cast<int64_t>(chunk.header_size) +
+                static_cast<int64_t>(chunk.header.data_size_);
+            if (advance <= 0 || advance > file_metadata_pos_ - pos) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            pos += advance;
             current_group->chunks.push_back(chunk);
             continue;
         }
@@ -472,6 +476,7 @@ int SketchLayout::trace_footer_layout() {
             root.node = node_it->second;
         }
         root_offsets_by_table_[root.table] = root.node_offset;
+        root_physical_offsets_by_table_[root.table] = actual_node_offset;
         root_ends_by_table_[root.table] = root.node_offset + root.node_size;
         footer_.roots.push_back(root);
     }
@@ -512,6 +517,11 @@ int SketchLayout::trace_footer_layout() {
     }
     java_pos += 8;
 
+    // As in TsFileMeta::deserialize_from, the metadata may end after
+    // metaOffset or after the Bloom filter.
+    if (bs.remaining_size() == 0) {
+        return common::E_OK;
+    }
     footer_.bloom_filter_size_offset = java_pos;
     if (RET_FAIL(common::SerializationUtil::read_var_uint(
             footer_.bloom_filter_data_size, bs))) {
@@ -533,12 +543,30 @@ int SketchLayout::trace_footer_layout() {
                 footer_.bloom_filter_hash_count, bs))) {
             return ret;
         }
+    } else if (bs.remaining_size() >= 2) {
+        // Older C++ writers followed an empty filter's zero length with a zero
+        // bit count and a zero hash function count.
+        const auto legacy_fields_pos = bs.read_pos();
+        uint32_t legacy_size = 0;
+        uint32_t legacy_hash_count = 0;
+        int probe = common::SerializationUtil::read_var_uint(legacy_size, bs);
+        if (probe == common::E_OK && legacy_size == 0) {
+            probe =
+                common::SerializationUtil::read_var_uint(legacy_hash_count, bs);
+        }
+        if (probe != common::E_OK || legacy_size != 0 ||
+            legacy_hash_count != 0) {
+            bs.set_read_pos(legacy_fields_pos);
+        }
     }
     footer_.bloom_filter_serialized_size =
         footer_.bloom_filter_data_size == 0
             ? 1
             : footer_.bloom_filter_data_size + 4;
 
+    if (bs.remaining_size() == 0) {
+        return common::E_OK;
+    }
     footer_.properties_offset = file_metadata_pos_ + bs.read_pos();
     if (RET_FAIL(common::SerializationUtil::read_var_int(
             footer_.properties_count, bs))) {
@@ -588,9 +616,14 @@ void SketchLayout::add_metadata_node(
 int SketchLayout::traverse_index_node(
     const std::string& table,
     const std::shared_ptr<storage::MetaIndexNode>& node, bool device_entries,
-    std::shared_ptr<storage::IDeviceID> device_id) {
+    std::shared_ptr<storage::IDeviceID> device_id, int depth,
+    std::unordered_set<int64_t>* active_offsets) {
+    (void)device_entries;
     if (node == nullptr) {
         return common::E_OK;
+    }
+    if (depth > kMaxIndexTreeDepth) {
+        return common::E_TSFILE_CORRUPTED;
     }
     if (node->node_type_ == storage::LEAF_MEASUREMENT) {
         return collect_timeseries_index(table, node, device_id);
@@ -599,9 +632,18 @@ int SketchLayout::traverse_index_node(
     for (size_t i = 0; i < node->children_.size(); ++i) {
         const std::shared_ptr<storage::IMetaIndexEntry>& child =
             node->children_[i];
+        const int64_t child_offset = child->get_offset();
         int64_t child_end = node->end_offset_;
         if (i + 1 < node->children_.size()) {
             child_end = node->children_[i + 1]->get_offset();
+        }
+        if (child_offset < 0 || child_end <= child_offset ||
+            child_end > file_size_) {
+            return common::E_TSFILE_CORRUPTED;
+        }
+        if (active_offsets != nullptr &&
+            active_offsets->find(child_offset) != active_offsets->end()) {
+            return common::E_TSFILE_CORRUPTED;
         }
         std::shared_ptr<storage::IDeviceID> next_device = device_id;
         bool child_device_entries = false;
@@ -617,17 +659,23 @@ int SketchLayout::traverse_index_node(
         }
 
         std::shared_ptr<storage::MetaIndexNode> child_node;
-        int ret = read_index_node(child->get_offset(), child_end,
-                                  child_device_entries, &child_node);
+        int ret = read_index_node(child_offset, child_end, child_device_entries,
+                                  &child_node);
         if (ret != common::E_OK) {
             return ret;
         }
         std::string device_name =
             next_device == nullptr ? "" : next_device->get_device_name();
-        add_metadata_node(table, device_name, child->get_offset(), child_end,
+        add_metadata_node(table, device_name, child_offset, child_end,
                           child_device_entries, child_node);
+        if (active_offsets != nullptr) {
+            active_offsets->insert(child_offset);
+        }
         ret = traverse_index_node(table, child_node, child_device_entries,
-                                  next_device);
+                                  next_device, depth + 1, active_offsets);
+        if (active_offsets != nullptr) {
+            active_offsets->erase(child_offset);
+        }
         if (ret != common::E_OK) {
             return ret;
         }
@@ -638,7 +686,7 @@ int SketchLayout::traverse_index_node(
 int SketchLayout::read_index_node(
     int64_t offset, int64_t end_offset, bool device_entries,
     std::shared_ptr<storage::MetaIndexNode>* out) {
-    if (end_offset <= offset) {
+    if (offset < 0 || end_offset <= offset || end_offset > file_size_) {
         return common::E_TSFILE_CORRUPTED;
     }
     std::vector<char> buf;
@@ -787,16 +835,13 @@ int SketchLayout::parse_chunk_group_header(int64_t marker_offset,
     if (ret != common::E_OK) {
         return ret;
     }
-    common::ByteStream bs;
-    bs.wrap_from(buf.data(), read_size);
-    std::shared_ptr<storage::IDeviceID> device_id =
-        std::make_shared<storage::StringArrayDeviceID>();
-    ret = device_id->deserialize(bs);
+    std::shared_ptr<storage::IDeviceID> device_id;
+    ret = decode_chunk_group_id(buf.data(), read_size, &device_id,
+                                &group->device_id_size);
     if (ret != common::E_OK) {
         return ret;
     }
     group->device = device_id->get_device_name();
-    group->device_id_size = bs.read_pos();
     if (group->device_id_size == 0) {
         return common::E_TSFILE_CORRUPTED;
     }
@@ -822,9 +867,12 @@ int SketchLayout::parse_chunk(int64_t chunk_offset, const std::string& device,
     if (ret != common::E_OK) {
         return ret;
     }
-    const int64_t data_offset = chunk_offset + chunk->header_size;
-    const int64_t total_end = data_offset + chunk->header.data_size_;
-    if (total_end > file_metadata_pos_) {
+    const int64_t data_offset =
+        chunk_offset + static_cast<int64_t>(chunk->header_size);
+    const int64_t total_end =
+        data_offset + static_cast<int64_t>(chunk->header.data_size_);
+    if (chunk->header_size == 0 || data_offset < chunk_offset ||
+        total_end < data_offset || total_end > file_metadata_pos_) {
         return common::E_TSFILE_CORRUPTED;
     }
     std::vector<char> data;
@@ -876,14 +924,13 @@ int SketchLayout::parse_chunk_header(int64_t chunk_offset, ChunkSketch* chunk) {
         if (ret != common::E_OK) {
             return ret;
         }
-        common::ByteStream bs;
-        bs.wrap_from(buf.data(), probe);
         storage::ChunkHeader header;
-        ret = header.deserialize_from(bs);
+        uint32_t header_size = 0;
+        ret = decode_chunk_header(buf.data(), probe, &header, &header_size);
         if (ret == common::E_OK) {
             chunk->offset = chunk_offset;
             chunk->header = header;
-            chunk->header_size = bs.read_pos();
+            chunk->header_size = header_size;
             return common::E_OK;
         }
         if (probe == max_probe) {

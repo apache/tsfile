@@ -19,6 +19,8 @@
 #ifndef READER_FILTER_BASIC_FILTER_H
 #define READER_FILTER_BASIC_FILTER_H
 
+#include <memory>
+#include <typeinfo>
 #include <vector>
 
 #include "common/allocator/my_string.h"
@@ -54,11 +56,8 @@ class Filter {
         ASSERT(false);
         return false;
     }
-    virtual bool satisfyRow(int time,
-                            std::vector<std::string*> segments) const {
-        ASSERT(false);
-        return false;
-    }
+    // Time filters return disjoint closed intervals in ascending order.
+    // The caller owns the vector and each interval.
     virtual std::vector<TimeRange*>* get_time_ranges() {
         ASSERT(false);
         return nullptr;
@@ -87,6 +86,39 @@ class Filter {
             if (mask[i]) ++pass;
         }
         return pass;
+    }
+
+    // Global time pushdown needs an independent copy for each series.
+    // Custom predicates must override clone() to participate. A null result
+    // makes pushdown fail with E_INVALID_ARG.
+    virtual std::unique_ptr<Filter> clone() const { return nullptr; }
+
+   protected:
+    template <typename T>
+    static std::unique_ptr<Filter> clone_leaf(const T& leaf) {
+        // An inherited clone must never discard a subclass's predicate.
+        if (typeid(leaf) != typeid(T)) {
+            return nullptr;
+        }
+        return std::unique_ptr<Filter>(new T(leaf));
+    }
+
+    struct TimeRangesDeleter {
+        void operator()(std::vector<TimeRange*>* ranges) const {
+            for (auto* range : *ranges) {
+                delete range;
+            }
+            delete ranges;
+        }
+    };
+    using OwnedTimeRanges =
+        std::unique_ptr<std::vector<TimeRange*>, TimeRangesDeleter>;
+
+    static void append_time_range(std::vector<TimeRange*>& ranges,
+                                  int64_t start, int64_t end) {
+        // Grow the owning vector before allocating the interval.
+        ranges.push_back(nullptr);
+        ranges.back() = new TimeRange(start, end);
     }
 };
 

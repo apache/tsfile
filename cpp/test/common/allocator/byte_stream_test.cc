@@ -303,6 +303,11 @@ TEST_F(SerializationUtilTest, WriteReadUI8) {
     EXPECT_EQ(SerializationUtil::read_ui8(value_read, *byte_stream_),
               common::E_OK);
     EXPECT_EQ(value_to_write, value_read);
+
+    value_read = 0xa5;
+    EXPECT_EQ(SerializationUtil::read_ui8(value_read, *byte_stream_),
+              common::E_PARTIAL_READ);
+    EXPECT_EQ(0xa5, value_read);
 }
 
 TEST_F(SerializationUtilTest, WriteReadUI16) {
@@ -400,6 +405,59 @@ TEST_F(SerializationUtilTest, WriteReadIntLEPaddedBitWidthBoundaryValue) {
                   common::E_OK);
         EXPECT_EQ(read_value, original_value)
             << "Mismatch with bit_width = " << bit_width;
+    }
+}
+
+TEST_F(SerializationUtilTest, VarUintBoundsAndMaxValue) {
+    // Max uint32_t (0xFFFFFFFF) uses 5 bytes with 0x0F in the final byte;
+    // must round-trip without signed left-shift UB in both overloads.
+    {
+        uint32_t value = 0;
+        ASSERT_EQ(SerializationUtil::write_var_uint(0xFFFFFFFFu, *byte_stream_),
+                  common::E_OK);
+        EXPECT_EQ(SerializationUtil::read_var_uint(value, *byte_stream_),
+                  common::E_OK);
+        EXPECT_EQ(value, 0xFFFFFFFFu);
+
+        char raw[5] = {'\xFF', '\xFF', '\xFF', '\xFF', '\x0F'};
+        int offset = 0;
+        value = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(value, raw, 5, &offset),
+                  common::E_OK);
+        EXPECT_EQ(value, 0xFFFFFFFFu);
+        EXPECT_EQ(offset, 5);
+    }
+    // 5th byte carrying bits above bit 31 (0x10) must be rejected.
+    {
+        uint8_t bad_fifth[5] = {0x80, 0x80, 0x80, 0x80, 0x10};
+        byte_stream_->reset();
+        ASSERT_EQ(byte_stream_->write_buf(bad_fifth, sizeof(bad_fifth)),
+                  common::E_OK);
+        uint32_t value = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(value, *byte_stream_),
+                  common::E_TSFILE_CORRUPTED);
+
+        int offset = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(
+                      value, reinterpret_cast<char*>(bad_fifth),
+                      sizeof(bad_fifth), &offset),
+                  common::E_TSFILE_CORRUPTED);
+    }
+    // More than 5 continuation bytes must be rejected without shift >= 32 UB.
+    {
+        uint8_t overlong[6] = {0x80, 0x80, 0x80, 0x80, 0x80, 0x00};
+        byte_stream_->reset();
+        ASSERT_EQ(byte_stream_->write_buf(overlong, sizeof(overlong)),
+                  common::E_OK);
+        uint32_t value = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(value, *byte_stream_),
+                  common::E_TSFILE_CORRUPTED);
+
+        int offset = 0;
+        EXPECT_EQ(SerializationUtil::read_var_uint(
+                      value, reinterpret_cast<char*>(overlong),
+                      sizeof(overlong), &offset),
+                  common::E_TSFILE_CORRUPTED);
     }
 }
 

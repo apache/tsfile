@@ -21,6 +21,8 @@
 
 #include "common/arrow_batch.h"
 #include "file/tsfile_io_reader.h"
+#include "reader/filter/field_filter.h"
+#include "reader/filter/time_filter.h"
 #include "reader/prepared_series.h"
 #include "reader/task/device_task_iterator.h"
 
@@ -32,8 +34,9 @@ class QueryScanExecutor {
     QueryScanExecutor(std::unique_ptr<DeviceTaskIterator> tasks,
                       TsFileIOReader* io, std::vector<std::string> names,
                       std::vector<common::TSDataType> types,
-                      uint32_t batch_size, Filter* time_filter,
-                      Filter* field_filter, int offset = 0, int limit = -1);
+                      uint32_t batch_size, TimeFilter::Ptr time_filter,
+                      FieldFilter::Ptr field_filter, int offset = 0,
+                      int limit = -1);
     ~QueryScanExecutor();
     int bind_prepared(
         const std::vector<std::shared_ptr<PreparedSeries>>& prepared);

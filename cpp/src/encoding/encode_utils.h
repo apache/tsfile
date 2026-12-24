@@ -19,9 +19,99 @@
 #ifndef ENCODING_ENCODE_UTILS_H
 #define ENCODING_ENCODE_UTILS_H
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <vector>
+
 #include "utils/util_define.h"
 
 namespace storage {
+
+// Truncate towards zero, saturating at the signed 64-bit limits. Check
+// against 2^63 before casting because INT64_MAX rounds up to 2^63 as a
+// double. NaN maps to zero, including zero scaled by an infinite factor.
+inline int64_t saturating_trunc_to_int64(double x) {
+    if (x >= 9223372036854775808.0) {  // 2^63
+        return std::numeric_limits<int64_t>::max();
+    }
+    if (x <= -9223372036854775808.0) {  // -2^63
+        return std::numeric_limits<int64_t>::min();
+    }
+    if (std::isnan(x)) return 0;
+    return static_cast<int64_t>(x);
+}
+
+// Round to the nearest integer with ties towards positive infinity
+// (1.5 -> 2, -1.5 -> -1). Use the significand directly because adding
+// 0.5 can lose information near a tie or change a large integral value.
+inline int64_t round_ties_up_to_int64(double x) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    const uint64_t kExpMask = UINT64_C(0x7FF0000000000000);
+    const uint64_t kSignifMask = UINT64_C(0x000FFFFFFFFFFFFF);
+    const uint64_t kSignBit = UINT64_C(0x8000000000000000);
+    const int kSignificandWidth = 53;
+    const int kExpBias = 1023;
+    const int64_t biased_exp =
+        static_cast<int64_t>((bits & kExpMask) >> (kSignificandWidth - 1));
+    const int64_t shift = (kSignificandWidth - 2 + kExpBias) - biased_exp;
+    if ((shift & -64) == 0) {  // 0 <= shift < 64
+        int64_t r =
+            static_cast<int64_t>((bits & kSignifMask) | (kSignifMask + 1));
+        if ((bits & kSignBit) != 0) {
+            r = -r;
+        }
+        return ((r >> shift) + 1) >> 1;
+    }
+    return saturating_trunc_to_int64(x);
+}
+
+template <typename Int>
+inline Int round_ties_up(double x) {
+    const int64_t r = round_ties_up_to_int64(x);
+    if (sizeof(Int) < 8) {
+        if (r > static_cast<int64_t>(std::numeric_limits<Int>::max())) {
+            return std::numeric_limits<Int>::max();
+        }
+    }
+    if (r < static_cast<int64_t>(std::numeric_limits<Int>::min())) {
+        return std::numeric_limits<Int>::min();
+    }
+    return static_cast<Int>(r);
+}
+
+// Reinterpret a ZigZag bit pattern as the signed residual it encodes without
+// relying on implementation-defined out-of-range narrowing: when the sign bit
+// is set, build the value as INT32_MIN + (bits - 2^31), which stays in range.
+FORCE_INLINE int32_t int32_from_bits(uint32_t bits) {
+    if (bits <= 0x7FFFFFFFU) {
+        return static_cast<int32_t>(bits);
+    }
+    return static_cast<int32_t>(INT32_MIN) +
+           static_cast<int32_t>(bits - 0x80000000U);
+}
+
+FORCE_INLINE int64_t int64_from_bits(uint64_t bits) {
+    if (bits <= 0x7FFFFFFFFFFFFFFFULL) {
+        return static_cast<int64_t>(bits);
+    }
+    return static_cast<int64_t>(INT64_MIN) +
+           static_cast<int64_t>(bits - 0x8000000000000000ULL);
+}
+
+// TS_2DIFF stores differences modulo the width of the input type.
+FORCE_INLINE int32_t wrapping_sub(int32_t value, int32_t base) {
+    return int32_from_bits(static_cast<uint32_t>(value) -
+                           static_cast<uint32_t>(base));
+}
+
+FORCE_INLINE int64_t wrapping_sub(int64_t value, int64_t base) {
+    return int64_from_bits(static_cast<uint64_t>(value) -
+                           static_cast<uint64_t>(base));
+}
 
 FORCE_INLINE int32_t number_of_leading_zeros(int32_t i) {
     if (i == 0) {

@@ -1,0 +1,125 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: bit views of Real and LReal. Serialize writes a value in the
+   S7 byte order (big-endian, the file order) into a byte array; the bits are assembled from the
+   bytes, so no arithmetic touches the value and NaN payloads survive. Deserialize is the way
+   back. The platform gate checks both; the fallback is an AT overlay in a non-optimised block.
+   Needs "TSF_Int64" (TSF_Int64.udt). *)
+
+(* The IEEE 754 bits of a Real. *)
+FUNCTION "TSF_RealToBits" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : Real;
+   END_VAR
+   VAR_TEMP
+      Buf : Array[0..3] of Byte;
+      Pos : DInt;
+      Ret : Int;
+   END_VAR
+
+BEGIN
+	#Pos := 0;
+	#Ret := Serialize(SRC_VARIABLE := #Value, DEST_ARRAY := #Buf, POS := #Pos);
+	#TSF_RealToBits := SHL(IN := BYTE_TO_DWORD(#Buf[0]), N := 24)
+	    OR SHL(IN := BYTE_TO_DWORD(#Buf[1]), N := 16)
+	    OR SHL(IN := BYTE_TO_DWORD(#Buf[2]), N := 8)
+	    OR BYTE_TO_DWORD(#Buf[3]);
+END_FUNCTION
+
+(* The Real with the given IEEE 754 bits. *)
+FUNCTION "TSF_BitsToReal" : Real
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Bits : DWord;
+   END_VAR
+   VAR_TEMP
+      Buf : Array[0..3] of Byte;
+      Pos : DInt;
+      Ret : Int;
+      Value : Real;
+   END_VAR
+
+BEGIN
+	#Buf[0] := DWORD_TO_BYTE(SHR(IN := #Bits, N := 24));
+	#Buf[1] := DWORD_TO_BYTE(SHR(IN := #Bits, N := 16));
+	#Buf[2] := DWORD_TO_BYTE(SHR(IN := #Bits, N := 8));
+	#Buf[3] := DWORD_TO_BYTE(#Bits);
+	#Pos := 0;
+	#Ret := Deserialize(SRC_ARRAY := #Buf, DEST_VARIABLE := #Value, POS := #Pos);
+	#TSF_BitsToReal := #Value;
+END_FUNCTION
+
+(* The IEEE 754 bits of an LReal. *)
+FUNCTION "TSF_LRealToBits" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : LReal;
+   END_VAR
+   VAR_TEMP
+      Buf : Array[0..7] of Byte;
+      Pos : DInt;
+      Ret : Int;
+      Res : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	#Pos := 0;
+	#Ret := Serialize(SRC_VARIABLE := #Value, DEST_ARRAY := #Buf, POS := #Pos);
+	#Res.Hi := SHL(IN := BYTE_TO_DWORD(#Buf[0]), N := 24)
+	    OR SHL(IN := BYTE_TO_DWORD(#Buf[1]), N := 16)
+	    OR SHL(IN := BYTE_TO_DWORD(#Buf[2]), N := 8)
+	    OR BYTE_TO_DWORD(#Buf[3]);
+	#Res.Lo := SHL(IN := BYTE_TO_DWORD(#Buf[4]), N := 24)
+	    OR SHL(IN := BYTE_TO_DWORD(#Buf[5]), N := 16)
+	    OR SHL(IN := BYTE_TO_DWORD(#Buf[6]), N := 8)
+	    OR BYTE_TO_DWORD(#Buf[7]);
+	#TSF_LRealToBits := #Res;
+END_FUNCTION
+
+(* The LReal with the given IEEE 754 bits. *)
+FUNCTION "TSF_BitsToLReal" : LReal
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Bits : "TSF_Int64";
+   END_VAR
+   VAR_TEMP
+      Buf : Array[0..7] of Byte;
+      Pos : DInt;
+      Ret : Int;
+      Value : LReal;
+   END_VAR
+
+BEGIN
+	#Buf[0] := DWORD_TO_BYTE(SHR(IN := #Bits.Hi, N := 24));
+	#Buf[1] := DWORD_TO_BYTE(SHR(IN := #Bits.Hi, N := 16));
+	#Buf[2] := DWORD_TO_BYTE(SHR(IN := #Bits.Hi, N := 8));
+	#Buf[3] := DWORD_TO_BYTE(#Bits.Hi);
+	#Buf[4] := DWORD_TO_BYTE(SHR(IN := #Bits.Lo, N := 24));
+	#Buf[5] := DWORD_TO_BYTE(SHR(IN := #Bits.Lo, N := 16));
+	#Buf[6] := DWORD_TO_BYTE(SHR(IN := #Bits.Lo, N := 8));
+	#Buf[7] := DWORD_TO_BYTE(#Bits.Lo);
+	#Pos := 0;
+	#Ret := Deserialize(SRC_ARRAY := #Buf, DEST_VARIABLE := #Value, POS := #Pos);
+	#TSF_BitsToLReal := #Value;
+END_FUNCTION

@@ -480,4 +480,14 @@ if (ENABLE_SIMD)
     add_library(TsFile::SIMDe ALIAS tsfile_simde)
 endif()
 
+if (TSFILE_S3_ENABLED)
+    # find_package(CURL) creates a directory-scoped imported target, which an
+    # ALIAS cannot name on the CMake 3.11 baseline. Wrap it like the bundled
+    # codecs so the static export can record the libcurl link requirement in
+    # TsFileStaticDependencies.cmake and pkg-config.
+    add_library(tsfile_curl INTERFACE)
+    target_link_libraries(tsfile_curl INTERFACE CURL::libcurl)
+    add_library(TsFile::CURL ALIAS tsfile_curl)
+endif ()
+
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)

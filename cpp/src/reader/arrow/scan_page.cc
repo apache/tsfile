@@ -102,9 +102,11 @@ struct PageBytes {
             return E_TSFILE_CORRUPTED;
         if (page.compression < UNCOMPRESSED || page.compression > LZMA2)
             return E_TSFILE_CORRUPTED;
-        compressor.reset(CompressorFactory::alloc_compressor(page.compression));
-        if (!compressor) return E_NOT_SUPPORT;
-        int ret = compressor->reset(false);
+        Compressor* raw = nullptr;
+        int ret = CompressorFactory::alloc_compressor(page.compression, raw);
+        if (ret != E_OK) return ret;
+        compressor.reset(raw);
+        ret = compressor->reset(false);
         if (ret != E_OK) return ret;
         if (page.input) {
             const auto& block = *page.input;
@@ -286,8 +288,9 @@ int plan_arrow_pages(RandomAccessReadFile& file, ChunkMeta& chunk,
             Statistic* source =
                 chunk.statistic_ ? chunk.statistic_ : single_chunk_stat;
             if (source) {
-                stat = StatisticFactory::alloc_statistic(header.data_type_);
-                if (!stat) return E_OOM;
+                ret =
+                    StatisticFactory::alloc_statistic(header.data_type_, stat);
+                if (ret != E_OK) return ret;
                 clone_statistic(source, stat, header.data_type_);
             }
         }
@@ -312,10 +315,12 @@ int decode_arrow_times(RandomAccessReadFile& file,
         in.wrap_from(bytes.data, bytes.size);
     else if ((ret = split_non_aligned(bytes, in, values)) != E_OK)
         return ret;
-    DecoderPtr decoder(
-        aligned ? DecoderFactory::alloc_value_decoder(page.encoding, INT64)
-                : DecoderFactory::alloc_time_decoder());
-    if (!decoder) return E_NOT_SUPPORT;
+    Decoder* raw = nullptr;
+    ret = aligned
+              ? DecoderFactory::alloc_value_decoder(page.encoding, INT64, raw)
+              : DecoderFactory::alloc_time_decoder(raw);
+    if (ret != E_OK) return ret;
+    DecoderPtr decoder(raw);
     int64_t buffer[1024];
     while (decoder->has_remaining(in)) {
         int actual = 0;
@@ -358,9 +363,11 @@ struct ArrowValueCursor::Impl {
                          bytes.size - 4 - bitmap_size);
         } else if ((ret = split_non_aligned(bytes, times, in)) != E_OK)
             return ret;
-        decoder.reset(
-            DecoderFactory::alloc_value_decoder(page.encoding, page.type));
-        if (!decoder) return E_NOT_SUPPORT;
+        Decoder* raw = nullptr;
+        ret =
+            DecoderFactory::alloc_value_decoder(page.encoding, page.type, raw);
+        if (ret != E_OK) return ret;
+        decoder.reset(raw);
         initialized = true;
         return E_OK;
     }

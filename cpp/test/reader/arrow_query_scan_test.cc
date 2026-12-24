@@ -38,7 +38,7 @@
 #include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/arrow/scan_page.h"
-#include "reader/filter/aligned_field_filter.h"
+#include "reader/filter/field_filter.h"
 #include "reader/filter/time_operator.h"
 #include "reader/table_query_executor.h"
 #include "writer/tsfile_table_writer.h"
@@ -46,6 +46,28 @@
 namespace {
 using namespace common;
 using namespace storage;
+int query_arrow(TableQueryExecutor& executor, int batch_size,
+                const std::vector<std::string>& columns, ResultSet*& result,
+                const Expression* filter = nullptr, int offset = 0,
+                int limit = -1, TimeFilter::Ptr time_filter = nullptr) {
+    TsFileMeta* metadata = nullptr;
+    int ret = executor.get_whole_file_metadata(metadata);
+    if (ret != E_OK) return ret;
+    std::shared_ptr<TableSchema> schema;
+    ret = metadata->get_table_schema("t", schema);
+    if (ret != E_OK) return ret;
+    MetaIndexNode* root = nullptr;
+    ret = metadata->get_table_metaindex_node("t", root);
+    if (ret != E_OK) return ret;
+    FieldFilter::Ptr bound;
+    if (filter) {
+        ret = FieldFilter::bind(*filter, *schema, bound);
+        if (ret != E_OK) return ret;
+    }
+    return executor.query(schema, root, columns, std::move(time_filter), offset,
+                          limit, result, nullptr, std::move(bound), batch_size);
+}
+
 TEST(ArrowBatchTest, ExportSharesBuffersAndOwnsData) {
     auto batch = std::make_shared<ArrowBatch>(
         std::vector<std::string>{"v", "flag", "text", "missing"},
@@ -148,10 +170,9 @@ class ArrowQueryScanTest : public ::testing::Test {
 TEST_F(ArrowQueryScanTest, ExactBatchesCrossDevicesAndRetainOwnership) {
     LocalRandomAccessReadFile file;
     ASSERT_EQ(file.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, 5);
+    TableQueryExecutor executor(&file);
     ResultSet* raw = nullptr;
-    ASSERT_EQ(executor.query("t", {"id", "v"}, nullptr, nullptr, nullptr, raw),
-              E_OK);
+    ASSERT_EQ(query_arrow(executor, 5, {"id", "v"}, raw), E_OK);
     std::unique_ptr<ResultSet> result(raw);
     auto* table = dynamic_cast<TableResultSet*>(raw);
     std::vector<std::shared_ptr<ArrowBatch>> held;
@@ -176,10 +197,9 @@ TEST_F(ArrowQueryScanTest, ExactBatchesCrossDevicesAndRetainOwnership) {
 TEST_F(ArrowQueryScanTest, DictionaryStringsPreserveEmptyValuesAndNulls) {
     LocalRandomAccessReadFile file;
     ASSERT_EQ(file.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, 4);
+    TableQueryExecutor executor(&file);
     ResultSet* raw = nullptr;
-    ASSERT_EQ(executor.query("t", {"label"}, nullptr, nullptr, nullptr, raw),
-              E_OK);
+    ASSERT_EQ(query_arrow(executor, 4, {"label"}, raw), E_OK);
     std::unique_ptr<ResultSet> result(raw);
     auto* table = dynamic_cast<TableResultSet*>(raw);
     unsigned rows = 0;
@@ -208,14 +228,11 @@ TEST_F(ArrowQueryScanTest,
        UnprojectedPredicateOffsetAndLimitCountSelectedRows) {
     LocalRandomAccessReadFile file;
     ASSERT_EQ(file.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, 3);
-    auto filter =
-        AlignedFieldFilter::compare("p", AlignedFieldFilter::CompareOp::EQ,
-                                    AlignedFieldFilter::Literal::int64(1));
+    TableQueryExecutor executor(&file);
+    auto filter = Expression::compare("p", Expression::CompareOp::EQ,
+                                      Expression::Literal::int64(1));
     ResultSet* raw = nullptr;
-    ASSERT_EQ(executor.query("t", {"v"}, nullptr, nullptr, filter.release(), 1,
-                             4, raw),
-              E_OK);
+    ASSERT_EQ(query_arrow(executor, 3, {"v"}, raw, filter.get(), 1, 4), E_OK);
     std::unique_ptr<ResultSet> result(raw);
     auto* table = dynamic_cast<TableResultSet*>(raw);
     std::shared_ptr<ArrowBatch> first, last;
@@ -296,11 +313,11 @@ TEST_F(ArrowQueryScanTest, ProjectedTimeFieldAndTsBlockSchema) {
     }
     LocalRandomAccessReadFile file;
     ASSERT_EQ(file.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, 1);
+    TableQueryExecutor executor(&file);
     ResultSet* raw = nullptr;
-    ASSERT_EQ(executor.query("t", {"id", "time", "time", "clock", "clock"},
-                             nullptr, nullptr, nullptr, raw),
-              E_OK);
+    ASSERT_EQ(
+        query_arrow(executor, 1, {"id", "time", "time", "clock", "clock"}, raw),
+        E_OK);
     std::unique_ptr<ResultSet> result(raw);
     TsBlock* block = nullptr;
     ASSERT_EQ(result->get_next_tsblock(block), E_OK);
@@ -338,10 +355,9 @@ TEST_F(ArrowQueryScanTest, LimitStopsBeforeNextDeviceMetadata) {
     file.forbidden.insert(root->children_[1]->get_offset());
 
     g_config_value_.parallel_read_enabled_ = true;
-    TableQueryExecutor executor(&file, 32);
+    TableQueryExecutor executor(&file);
     ResultSet* raw = nullptr;
-    ASSERT_EQ(executor.query("t", {"v"}, nullptr, nullptr, nullptr, 0, 1, raw),
-              E_OK);
+    ASSERT_EQ(query_arrow(executor, 32, {"v"}, raw, nullptr, 0, 1), E_OK);
     std::unique_ptr<ResultSet> result(raw);
     TsBlock* block = nullptr;
     ASSERT_EQ(result->get_next_tsblock(block), E_OK);
@@ -423,16 +439,17 @@ TEST_F(ArrowQueryScanTest, ColumnOrderedChunksPairAndPruneBySharedTime) {
     }
     ASSERT_EQ(time_offsets.size(), 2U);
     ASSERT_EQ(value_offsets.size(), 2U);
-    TableQueryExecutor executor(&file, 8);
+    TableQueryExecutor executor(&file);
     for (int64_t start : {0, 1, 2}) {
         if (start > 0) {
             file.forbidden.insert(time_offsets[start - 1]);
             file.forbidden.insert(value_offsets[start - 1]);
         }
         ResultSet* raw = nullptr;
-        ASSERT_EQ(executor.query("t", {"v"}, new TimeBetween(start, 10, false),
-                                 nullptr, nullptr, raw),
-                  E_OK);
+        ASSERT_EQ(
+            query_arrow(executor, 8, {"v"}, raw, nullptr, 0, -1,
+                        TimeFilter::Ptr(new TimeBetween(start, 10, false))),
+            E_OK);
         std::unique_ptr<ResultSet> result(raw);
         TsBlock* block = nullptr;
         if (start < 2) {
@@ -583,11 +600,9 @@ TEST_F(ArrowQueryScanTest, QueryParallelismIncludesFileReads) {
     ObservedReadFile file;
     ASSERT_EQ(file.source.open(filename_), E_OK);
     file.observe = true;
-    TableQueryExecutor executor(&file, 10);
+    TableQueryExecutor executor(&file);
     ResultSet* raw = nullptr;
-    ASSERT_EQ(
-        executor.query("t", {"id", "v", "p"}, nullptr, nullptr, nullptr, raw),
-        E_OK);
+    ASSERT_EQ(query_arrow(executor, 10, {"id", "v", "p"}, raw), E_OK);
     std::unique_ptr<ResultSet> result(raw);
     auto* table = dynamic_cast<TableResultSet*>(raw);
     std::shared_ptr<ArrowBatch> batch;
@@ -632,20 +647,18 @@ TEST_F(ArrowQueryScanTest,
         index->~AlignedTimeseriesIndex();
     }
     g_config_value_.parallel_read_enabled_ = true;
-    TableQueryExecutor executor(&file, 5);
+    TableQueryExecutor executor(&file);
     for (int64_t threshold : {99, 1, 0}) {
-        auto filter = AlignedFieldFilter::compare(
-            "p", AlignedFieldFilter::CompareOp::GT,
-            AlignedFieldFilter::Literal::int64(threshold == 1 ? 0 : threshold));
+        auto filter = Expression::compare(
+            "p", Expression::CompareOp::GT,
+            Expression::Literal::int64(threshold == 1 ? 0 : threshold));
         if (threshold == 1)
-            filter = AlignedFieldFilter::and_filter(
-                std::move(filter), AlignedFieldFilter::compare(
-                                       "p", AlignedFieldFilter::CompareOp::EQ,
-                                       AlignedFieldFilter::Literal::int64(0)));
+            filter = Expression::and_filter(
+                std::move(filter),
+                Expression::compare("p", Expression::CompareOp::EQ,
+                                    Expression::Literal::int64(0)));
         ResultSet* raw = nullptr;
-        ASSERT_EQ(
-            executor.query("t", {"v"}, nullptr, nullptr, filter.release(), raw),
-            E_OK);
+        ASSERT_EQ(query_arrow(executor, 5, {"v"}, raw, filter.get()), E_OK);
         std::unique_ptr<ResultSet> result(raw);
         auto* table = dynamic_cast<TableResultSet*>(raw);
         std::shared_ptr<ArrowBatch> batch;
@@ -666,10 +679,9 @@ TEST_F(ArrowQueryScanTest,
 TEST_F(ArrowQueryScanTest, SmallBatchesResumeEachPayloadWithoutRereading) {
     ObservedReadFile file;
     ASSERT_EQ(file.source.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, 1);
+    TableQueryExecutor executor(&file);
     ResultSet* raw = nullptr;
-    ASSERT_EQ(executor.query("t", {"v", "p"}, nullptr, nullptr, nullptr, raw),
-              E_OK);
+    ASSERT_EQ(query_arrow(executor, 1, {"v", "p"}, raw), E_OK);
     std::unique_ptr<ResultSet> result(raw);
     auto* table = dynamic_cast<TableResultSet*>(raw);
     for (int row = 0; row < 14; ++row) {
@@ -703,11 +715,9 @@ TEST_F(ArrowQueryScanTest, LimitReleasesUnfinishedPageBuffers) {
     g_config_value_.parallel_read_enabled_ = true;
     LocalRandomAccessReadFile file;
     ASSERT_EQ(file.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, 5);
+    TableQueryExecutor executor(&file);
     ResultSet* raw = nullptr;
-    ASSERT_EQ(
-        executor.query("t", {"v", "p"}, nullptr, nullptr, nullptr, 0, 1, raw),
-        E_OK);
+    ASSERT_EQ(query_arrow(executor, 5, {"v", "p"}, raw, nullptr, 0, 1), E_OK);
     std::unique_ptr<ResultSet> result(raw);
     auto* table = dynamic_cast<TableResultSet*>(raw);
     const int64_t baseline =
@@ -724,13 +734,11 @@ TEST_F(ArrowQueryScanTest, SparseBatchesReleaseCompletedPageBuffers) {
     g_config_value_.parallel_read_enabled_ = false;
     ObservedReadFile file;
     ASSERT_EQ(file.source.open(filename_), E_OK);
-    TableQueryExecutor executor(&file, 3);
-    auto filter =
-        AlignedFieldFilter::compare("p", AlignedFieldFilter::CompareOp::EQ,
-                                    AlignedFieldFilter::Literal::int64(0));
+    TableQueryExecutor executor(&file);
+    auto filter = Expression::compare("p", Expression::CompareOp::EQ,
+                                      Expression::Literal::int64(0));
     ResultSet* raw = nullptr;
-    ASSERT_EQ(executor.query("t", {"v", "v", "p"}, nullptr, nullptr,
-                             filter.release(), raw),
+    ASSERT_EQ(query_arrow(executor, 3, {"v", "v", "p"}, raw, filter.get()),
               E_OK);
     std::unique_ptr<ResultSet> result(raw);
     auto* table = dynamic_cast<TableResultSet*>(raw);

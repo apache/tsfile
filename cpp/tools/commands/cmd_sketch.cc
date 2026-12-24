@@ -178,7 +178,7 @@ class SketchPrinter {
             layout_.add_blocker("data area scan stopped: " +
                                 layout_.error_text(scan_ret));
         }
-        print(out);
+        print(out, metadata_ret == common::E_OK);
         layout_.close();
         if (metadata_ret != common::E_OK || scan_ret != common::E_OK ||
             !layout_.blockers_.empty()) {
@@ -194,7 +194,7 @@ class SketchPrinter {
             << " because the file has crashed.\n";
     }
 
-    void print(std::ostream& out) {
+    void print(std::ostream& out, bool metadata_complete) {
         out << "-------------------------------- TsFile Sketch "
                "--------------------------------\n";
         out << "file path: " << layout_.path_ << "\n";
@@ -205,7 +205,11 @@ class SketchPrinter {
         print_metadata_and_timeseries(out);
         print_tsfile_metadata(out);
         print_line(out, layout_.file_size_, "END of TsFile");
-        print_index_tree(out);
+        // Do not traverse partially collected metadata, which may contain
+        // the same cycle that caused collection to fail.
+        if (metadata_complete) {
+            print_index_tree(out);
+        }
         print_blockers(out);
         out << "---------------------------------- TsFile Sketch End "
                "----------------------------------\n";

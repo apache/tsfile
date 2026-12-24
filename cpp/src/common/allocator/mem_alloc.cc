@@ -36,8 +36,11 @@ namespace common {
 
 #ifdef ENABLE_TEST
 namespace {
+thread_local AllocModID g_fail_next_mem_alloc = __LAST_MOD_ID;
 std::atomic<bool> g_fail_next_mem_realloc(false);
-}
+}  // namespace
+
+void TEST_fail_next_mem_alloc(AllocModID mid) { g_fail_next_mem_alloc = mid; }
 
 void TEST_fail_next_mem_realloc() {
     g_fail_next_mem_realloc.store(true, std::memory_order_release);
@@ -90,6 +93,12 @@ constexpr size_t HEADER_PTR_SIZE = 8;
 constexpr size_t ALIGNMENT = 8;
 
 void* mem_alloc(uint32_t size, AllocModID mid) {
+#ifdef ENABLE_TEST
+    if (g_fail_next_mem_alloc == mid) {
+        g_fail_next_mem_alloc = __LAST_MOD_ID;
+        return nullptr;
+    }
+#endif
     // use 7bit at most
     ASSERT(mid <= 127);
     static_assert(HEADER_PTR_SIZE <= ALIGNMENT,
@@ -223,17 +232,16 @@ void ModStat::print_stat() {
         }
     }
 
-    std::cout << "=== Memory Statistics ===" << std::endl;
+    std::cout << "=== Memory Statistics ===" << '\n';
     for (int i = 0; i < count; i++) {
         std::cout << "  " << entries[i].name << ": " << entries[i].val
-                  << " bytes" << std::endl;
+                  << " bytes" << '\n';
     }
     double kb = total / 1024.0;
     double mb = kb / 1024.0;
     std::cout << " TOTAL: " << total << " bytes / " << std::fixed
-              << std::setprecision(2) << kb << " KB / " << mb << " MB"
-              << std::endl;
-    std::cout << "=========================" << std::endl;
+              << std::setprecision(2) << kb << " KB / " << mb << " MB" << '\n';
+    std::cout << "=========================" << '\n';
 }
 
 BaseAllocator g_base_allocator;

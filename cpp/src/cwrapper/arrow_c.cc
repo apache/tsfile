@@ -965,16 +965,26 @@ int ArrowStructToTablet(const char* table_name, const ArrowArray* in_array,
                 break;
             }
             case common::DATE: {
-                // Arrow stores date as int32 days-since-epoch; convert to
-                // YYYYMMDD
+                // Arrow stores date as int32 days-since-epoch; TsFile DATE
+                // accepts 1000-01-01 through 9999-12-31.
+                constexpr int32_t kMinDateDays = -354285;
+                constexpr int32_t kMaxDateDays = 2932896;
                 const int32_t* vals =
                     static_cast<const int32_t*>(col_arr->buffers[1]);
                 for (int64_t r = 0; r < n_rows; r++) {
                     if (!ArrowIsValid(col_arr, r)) continue;
-                    int32_t yyyymmdd =
-                        common::DaysSinceEpochToYYYYMMDD(vals[off + r]);
-                    tablet->add_value<int32_t>(static_cast<uint32_t>(r), tcol,
-                                               yyyymmdd);
+                    int32_t days = vals[off + r];
+                    if (days < kMinDateDays || days > kMaxDateDays) {
+                        delete tablet;
+                        return common::E_INVALID_ARG;
+                    }
+                    int32_t yyyymmdd = common::DaysSinceEpochToYYYYMMDD(days);
+                    int sret = tablet->add_value<int32_t>(
+                        static_cast<uint32_t>(r), tcol, yyyymmdd);
+                    if (sret != common::E_OK) {
+                        delete tablet;
+                        return sret;
+                    }
                 }
                 break;
             }

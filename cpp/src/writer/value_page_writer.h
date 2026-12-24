@@ -30,6 +30,8 @@
 
 namespace storage {
 
+struct MeasurementSchema;
+
 struct ValuePageData {
     uint32_t col_notnull_bitmap_buf_size_;
     uint32_t value_buf_size_;
@@ -100,6 +102,7 @@ class ValuePageWriter {
     ~ValuePageWriter() { destroy(); }
     int init(common::TSDataType data_type, common::TSEncoding encoding,
              common::CompressionType compression);
+    int init(const MeasurementSchema& schema);
     void reset();
     void destroy();
 

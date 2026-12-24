@@ -88,6 +88,9 @@ struct AlpTypeTraits<float> {
     }
 
     static bool BitwiseEqual(float lhs, float rhs) {
+        // Bitwise comparison is intentional here: ALP deduplicates
+        // identical bit patterns, including -0.0 vs 0.0 and NaNs.
+        // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison)
         return std::memcmp(&lhs, &rhs, sizeof(float)) == 0;
     }
 };
@@ -148,6 +151,8 @@ struct AlpTypeTraits<double> {
     }
 
     static bool BitwiseEqual(double lhs, double rhs) {
+        // See BitwiseEqual(float): bitwise comparison is intentional.
+        // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison)
         return std::memcmp(&lhs, &rhs, sizeof(double)) == 0;
     }
 };

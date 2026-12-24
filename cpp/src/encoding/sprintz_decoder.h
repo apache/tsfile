@@ -51,9 +51,12 @@ class SprintzDecoder : public Decoder {
     virtual int recalculate() = 0;
 
    protected:
+    // Values per packed block (the packers unpack exactly 8 at a time).
+    enum { kBlockSize = 8 };
+
     SprintzDecoder()
         : bit_width_(0),
-          block_size_(8),
+          block_size_(kBlockSize),
           is_block_read_(false),
           current_count_(0),
           decode_size_(0) {}
@@ -115,6 +118,43 @@ class SprintzDecoder : public Decoder {
             std::memcpy(out + actual, buffer + current_count_,
                         static_cast<size_t>(n) * sizeof(T));
             actual += n;
+            current_count_ += n;
+            if (current_count_ == decode_size_) {
+                is_block_read_ = false;
+                current_count_ = 0;
+            }
+        }
+        return common::E_OK;
+    }
+
+    // Advance through reconstructed blocks without issuing per-value reads.
+    // The thresholds mirror each subclass's has_remaining() so mixed reads
+    // and skips leave the same residual state as the scalar path.
+    int batch_skip(int count, int& skipped, common::ByteStream& in,
+                   bool gate_tail, uint64_t min_block_bytes) {
+        skipped = 0;
+        int ret = common::E_OK;
+        while (skipped < count) {
+            if (!is_block_read_) {
+                if (in.remaining_size() < min_block_bytes) {
+                    break;
+                }
+                if (RET_FAIL(decode_block(in))) {
+                    return ret;
+                }
+            }
+            int usable = decode_size_ - current_count_;
+            if (usable > 0 && current_count_ + usable > block_size_) {
+                usable = block_size_ - current_count_;
+                if (!gate_tail || in.remaining_size() >= min_block_bytes) {
+                    ++usable;
+                }
+            }
+            if (usable <= 0) {
+                break;
+            }
+            const int n = usable < count - skipped ? usable : count - skipped;
+            skipped += n;
             current_count_ += n;
             if (current_count_ == decode_size_) {
                 is_block_read_ = false;

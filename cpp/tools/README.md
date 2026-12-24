@@ -82,8 +82,17 @@ tsfile-cli <command> [options] <file.tsfile>
 tsfile-cli --help | --version | help
 ```
 
-Exit codes: `0` success, `1` usage/argument error, `2` file open/corrupt,
-`3` query/runtime error.
+Run `tsfile-cli <command> --help` to see the syntax, defaults, and result
+fields supported by the installed binary.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Complete success |
+| `1` | Usage or argument error, including invalid scope, projection, or TAG regex |
+| `2` | Input, query setup, or read error, including a missing or corrupt TsFile, failed row decoding, or invalid CSV data |
+| `3` | Runtime or output error, including a target conflict, write failure, or commit failure |
+
+Check the exit code before using output.
 
 ### Reading
 
@@ -93,14 +102,17 @@ Exit codes: `0` success, `1` usage/argument error, `2` file open/corrupt,
 | `schema` | List schema rows for devices or tables |
 | `meta` | File summary: `size_bytes`, `format_version`, and `model` |
 | `stats` | FIELD statistics with counts, null counts, time range, values, and source |
-| `count` | Object/column counts; no synthetic summary row |
+| `count` | Read-only per-column counts |
 | `sketch` | Print the physical file sketch, optionally to `-o` |
+| `analyze` | Explain where the bytes of one file went: payload sizes, compression, and chunk/page size distributions, optionally grouped with `--by` |
 | `head` | First N rows (default 10; use `-n`) |
-| `cat` | All matching rows, disk-staged before publishing |
+| `cat` | All matching rows, staged on disk before writing to stdout |
 | `export` | Export one object to `-o`, or multiple objects to `--output-dir`, using `--type` |
 
-Use `ls`, `schema`, and `meta` for metadata-only discovery. `stats` can scan
-when statistics are unavailable, and table-model `count` scans rows.
+`ls`, `schema`, and `meta` read metadata. `stats` can scan when statistics
+are unavailable, and table-model `count` scans rows. The Java
+[`tsfile-table-point-count` tool](../../java/tools/README.md) checks and can
+backfill persisted table-level point counts.
 
 Shared options:
 
@@ -108,23 +120,123 @@ Shared options:
 |---|---|
 | `-f, --format table\|ndjson\|csv` | Output format; defaults to `table` |
 | `-d, --device <id>` / `-t, --table <name>` | Scope to one device / table (mutually exclusive) |
-| `-m, --measurements <name>` | Column projection; repeat once per column. For `stats`, only FIELD columns are valid |
+| `-m, --measurements <name>` | Repeat once per column. Only FIELD columns are valid for `head`, `cat`, `export`, and `stats` |
 | `-n, --limit N` / `--offset N` | Max rows / rows to skip (`head`, `cat`, `export`) |
 | `--start <time>` / `--end <time>` | Inclusive raw int64 timestamp range (`head`, `cat`, `export`) |
 | `--tag-filter C OP [V]` | Table TAG predicate for row reads; `OP` is `eq`, `neq`, `regexp`, `is-null`, or `not-null` |
 | `--tag-match all\|any` | Required when more than one `--tag-filter` is supplied |
+| `--by column\|type\|encoding\|compression` | Group `analyze` output; valid for `analyze` only |
 
-`ndjson` output emits one JSON object per line; INT64/TIMESTAMP values are decimal
-strings, BOOLEAN/INT32/FLOAT/DOUBLE are bare values, nulls are `null`, and
-non-finite floats become `null`. CSV output follows RFC 4180.
+For `head` and `cat`, pass `-d` or `-t` when the selected model has multiple
+objects. Table results include `time`, all TAG columns, and the selected
+FIELD columns. A `regexp` TAG filter matches the entire UTF-8 byte string.
+For example, `--tag-filter device regexp 'dev_.*'` selects devices with TAG
+values starting with `dev_`. A single `.` matches `A` but cannot match the
+three bytes of `西`. Use `--tag-filter region eq '西'` for an exact match.
+
+`ndjson` emits one JSON object per line. INT64 and TIMESTAMP values are
+decimal strings. BOOLEAN, INT32, and finite FLOAT and DOUBLE values are bare.
+NULL and non-finite float values are JSON `null`. CSV follows RFC 4180.
 CSV nulls are unquoted `\N`; empty strings are quoted as `""`. Non-null STRING/TEXT
 values beginning with `\` gain one extra leading `\`, using the same encoding rule
-as CSV input described below. Timestamps are raw int64 values. Row commands use
-bounded output buffers: stdout is staged on disk until reading succeeds, then
-published in 64 KiB blocks. `export` streams directly to its atomic temporary
-target. Reserve temporary disk space for the result; aligned `table` output
-uses an additional spool. Row, time, and TAG bounds reduce the work required;
-piping to `head` does not stop the initial read. `sketch` does not accept `--format`.
+as CSV input described below. Timestamps are raw int64 values.
+
+`head` and `cat` stage all output formats on disk until reading succeeds.
+Aligned `table` output uses an additional spool. Reserve temporary disk space
+for the result. Use `-n` to limit the read, since piping to `head` only limits
+what the next process sees.
+
+`sketch` accepts physical-layout output only. With `-o`, `--force` permits
+replacing a regular file.
+
+### Analyzing storage
+
+`analyze` explains where the bytes of one standalone file went. It is read-only,
+needs no IoTDB instance, data directory, `.resource` or Mods file, and decodes no
+values. It walks the data area once from the front, reads only chunk-group,
+chunk and page headers, and seeks past every page payload. Chunk and page
+byte counts come from those headers. Point counts come from page statistics;
+the page of a single-page chunk carries none, so those counts come from the
+metadata index (the chunk statistics when present, otherwise the series
+statistics for a series that has a single chunk). A page header can be larger
+than the 4 KiB first read when it carries STRING or TEXT statistics; the read
+window then grows as needed, never past the end of the chunk.
+
+```bash
+tsfile-cli analyze data.tsfile                              # file layout summary
+tsfile-cli analyze --by column -f csv data.tsfile           # one row per column
+tsfile-cli analyze --by type data.tsfile                    # group by data type
+tsfile-cli analyze --by encoding data.tsfile
+tsfile-cli analyze --by compression -f ndjson data.tsfile
+```
+
+`analyze` accepts `-f/--format` and `--by` only. Scope and query flags
+(`-d`, `-t`, `-m`, `-n`, `--start`, ...) are rejected with exit code `1`
+instead of being ignored, as for `sketch`; the command always covers the whole
+file. Exit codes follow the table above. A truncated or damaged file exits `2`,
+reports the problem on stderr, and writes nothing to stdout: output is produced
+only after the whole file has been read and its layout has reconciled.
+
+Without `--by`, the result is one `metric,value` stream in every format:
+
+| Metric | Meaning |
+|---|---|
+| `file_bytes` | Size of the file |
+| `data_bytes` | From the first chunk-group marker up to the separator, headers included |
+| `metadata_bytes` | Indexes and footer after the separator, without the footer length and trailing magic |
+| `framing_bytes` | File header (magic and version), separator, footer length, trailing magic: always 18 |
+| `chunk_groups`, `chunks`, `pages` | Physical object counts. Empty pages count as pages |
+| `field_points` | Non-null values of FIELD columns. Time and TAGs are excluded |
+| `compressed_bytes` | Sum of page payload sizes in page headers, headers excluded |
+| `uncompressed_bytes` | Sum of encoded, pre-compression page payload sizes |
+| `compression_ratio` | `uncompressed_bytes / compressed_bytes` |
+| `file_bytes_per_field_point` | `file_bytes / field_points`; the whole file size, not only payload |
+| `chunk_bytes_min`, `chunk_bytes_median`, `chunk_bytes_max` | Serialized chunk sizes, chunk header included |
+| `page_bytes_min`, `page_bytes_median`, `page_bytes_max` | Serialized page sizes, page header included |
+
+`file_bytes = data_bytes + metadata_bytes + framing_bytes` always holds. The
+command also checks that the headers and payloads it walked add up to exactly
+`data_bytes` (chunk-group headers, chunk headers, page headers, payloads and the
+17-byte operation index range marker), and exits `2` if they do not. Page
+header lengths are the real unsigned var-int lengths on disk, which can differ
+from the Java-style lengths that `sketch` prints. The median of an even number
+of objects is the lower of the two middle sizes, so it is always a size that
+occurs in the file.
+
+With `--by`, each row carries these measures, rounded to two decimals where
+fractional:
+
+| Field | Meaning |
+|---|---|
+| `chunks`, `pages` | Chunks and pages in the group |
+| `points` | Non-null values for FIELD columns, timestamps for TIME columns |
+| `compressed_bytes`, `uncompressed_bytes` | Payload sizes as above |
+| `compression_ratio` | Ratio of the group totals |
+| `payload_pct` | `100 * compressed_bytes / total compressed_bytes` of the file |
+
+`--by column` keys rows by `object,column,category,data_type,encoding,compression`.
+The object is the table for a table-model file, merging all devices of the
+table, and the device for a tree-model file. Distinct physical types,
+encodings and compressions of one column stay separate rows. `category` is
+`FIELD` or `TIME`. The shared time chunk of an aligned series is written once per
+chunk group and reported as the column `time` (type `VECTOR`) with `points`
+counting each timestamp once, not once per value column. Non-aligned series
+keep their timestamps inside the value payload, so they have no `time` row and
+those bytes are part of the series. `--by type`, `--by encoding` and
+`--by compression` aggregate the same measures by `data_type`, `encoding` or
+`compression` alone; the `VECTOR` type is the shared time chunks. In every
+grouping the payload totals add up to the file totals. Rows are ordered by
+descending `compressed_bytes`, then by the key fields in text order, so output
+is deterministic.
+
+Ratios are computed from totals and are never `0.00` when undefined: a ratio
+with a zero denominator (for example an all-null column that stores no payload,
+or `file_bytes_per_field_point` of a file without values) is `NULL`. A point
+count that the index cannot supply for a single-page chunk is `NULL` too, as
+are the size distributions of a file without chunks. `NULL` is `\N` in CSV and
+JSON `null` in NDJSON; in `table` format it is written `n/a`. NDJSON writes
+INT64 values (byte and object counts) as decimal strings and ratios as bare
+numbers.
 
 Text output preserves well-formed UTF-8 and replaces malformed UTF-8 in names
 and text with U+FFFD (`�`). This also applies to sketch output and export
@@ -138,9 +250,19 @@ $BIN ls -f csv data.tsfile                          # list tables / devices
 $BIN meta data.tsfile                               # quick file overview
 $BIN count -t table1 -f csv data.tsfile             # exact row/column counts
 $BIN cat -t table1 --tag-filter device eq dev_1 -m temp -f csv data.tsfile
-$BIN cat -m temp -m humidity --start 1700000000000 -f csv data.tsfile | head
+$BIN cat -t table1 -m temp -m humidity --start 1700000000000 -n 10 -f csv data.tsfile
 $BIN export -t table1 --type csv -o table1.csv data.tsfile
 ```
+
+`export` requires `--type` and an explicit object scope. For a single object,
+use `-o` to commit the file atomically. The `--force` option permits replacing
+an existing regular file.
+
+For multiple objects, repeat `-d` or repeat `-t` and pass a new `--output-dir`.
+Each numbered file is committed separately. If a later object fails, earlier
+files can remain in the directory. Treat the export as complete only when the
+command exits with code 0 and `_manifest.json` contains `"complete": true`.
+Use a new directory for a retry.
 
 ### Writing (import)
 
@@ -172,10 +294,13 @@ Encoding overrides are validated against the SDK encoder/decoder factories,
 including ALP and GORILLA_V1 for FLOAT/DOUBLE, and RLE for BOOLEAN/FLOAT/DOUBLE.
 GORILLA_V1 reserves NaN as its end marker: CSV NaN values are rejected with the
 column and line number, without committing output; NULL and infinities remain valid.
-FLOAT/DOUBLE RLE follows the SDK's two-decimal scaling and may be lossy.
-`schema` and verbose write summaries report ALP by name. ALP is C++/Python-only;
-Java cannot query ALP series. Native build options control compression
-availability; LZMA2 is opt-in.
+For FLOAT and DOUBLE, `RLE` and `TS_2DIFF` use two-decimal scaling and may
+lose precision. For example, a DOUBLE value of `1.23456` reads back as `1.23`
+with either encoding.
+`schema` and verbose write summaries report ALP by name. Java readers with
+ALP v1 support can query these FLOAT and DOUBLE series. Java writers do not
+encode ALP. Native build options control compression availability. LZMA2 is
+opt-in.
 
 | Option | Meaning |
 |---|---|
@@ -229,30 +354,19 @@ tsfile-cli count -f csv out.tsfile          # -> model,object,column,category,..
 For tree-model writes, JSON input, or programmatic use, use the C++ SDK directly — see
 `cpp/examples/cpp_examples/demo_write.cpp` (`TsFileTableWriter` / `TsFileWriter` + `Tablet`).
 
-## Using the skill with an AI assistant
+## Using the skill with a coding agent
 
-`cpp/tools/skills/tsfile-cli/SKILL.md` is a machine-readable reference that teaches AI
-coding assistants (e.g. Claude Code) how to drive `tsfile-cli` correctly. Such assistants
-auto-discover skills from a `.claude/skills/` directory at session start, so "installing"
-the skill just means placing it there — either project-level or user-level:
+Point your agent at the [tsfile-cli skill](../../skills/tsfile-cli/SKILL.md)
+to use it directly from this checkout. If your agent discovers project skills
+in `.agents/skills/`, run these commands from the repository root.
 
 ```bash
-# project-level (this repository only)
-mkdir -p .claude/skills
-cp -R cpp/tools/skills/tsfile-cli .claude/skills/
-
-# or user-level (available in all your projects)
-mkdir -p ~/.claude/skills
-cp -R cpp/tools/skills/tsfile-cli ~/.claude/skills/
+mkdir -p .agents/skills/tsfile-cli
+cp skills/tsfile-cli/SKILL.md .agents/skills/tsfile-cli/SKILL.md
 ```
 
-Copy the entire directory: `SKILL.md` loads the bundled `references/` files.
-The current entrypoint already begins with YAML front-matter and keeps its
-Apache license as YAML comments; no header removal is needed.
-
-Start a new assistant session afterward. The skill then activates automatically when you
-ask to inspect or import a `.tsfile`; you can also invoke it explicitly (e.g. "use the
-tsfile-cli skill").
+In a new session, ask your agent to use the `tsfile-cli` skill to inspect,
+export, or import a `.tsfile`. Re-run the copy command to update an installed copy.
 
 ## Source layout
 
@@ -261,6 +375,5 @@ cpp/tools/
 ├── tools_main.cc          # main(): forwards argv to run_cli
 ├── cli/                   # argument parsing, top-level dispatch, exit codes
 ├── format/                # csv/ndjson/table output + CSV input parsing
-├── commands/              # one file per command + shared row-query / statistics helpers
-└── skills/tsfile-cli/     # model-facing skill reference (for AI assistants)
+└── commands/              # commands and shared row-query / statistics helpers
 ```

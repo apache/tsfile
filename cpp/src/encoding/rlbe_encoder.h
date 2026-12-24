@@ -128,7 +128,7 @@ class RLBEEncoder : public Encoder {
         return Traits::VALUE_BITS - number_of_leading_zeros(value);
     }
 
-    Unsigned java_rlbe_delta_bits(T value, int bit_width) const {
+    Unsigned delta_payload_bits(T value, int bit_width) const {
         Unsigned bits = static_cast<Unsigned>(value);
         if (bit_width == Traits::VALUE_BITS) {
             bits &= ~(static_cast<Unsigned>(1) << (Traits::VALUE_BITS - 1));
@@ -217,7 +217,7 @@ class RLBEEncoder : public Encoder {
         do {
             int diff_len = binary_length(diff_value_[j]);
             if (RET_FAIL(byte_writer_.write_bits(
-                    java_rlbe_delta_bits(diff_value_[j], diff_len), diff_len,
+                    delta_payload_bits(diff_value_[j], diff_len), diff_len,
                     out))) {
                 return ret;
             }

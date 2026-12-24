@@ -59,6 +59,20 @@ TEST_F(TimeChunkWriterTest, WriteLargeDataSet) {
     EXPECT_EQ(time_chunk_writer.get_chunk_statistic()->count_, 10000);
 }
 
+TEST_F(TimeChunkWriterTest, WriteBatchChecksOrderBeforeEncoding) {
+    const auto previous_page_limit = g_config_value_.page_writer_max_point_num_;
+    g_config_value_.page_writer_max_point_num_ = 8;
+    time_chunk_writer.set_enable_page_seal_if_full(false);
+    const int64_t disordered[] = {10, 12, 11};
+    EXPECT_EQ(time_chunk_writer.write_batch(disordered, 3), E_OUT_OF_ORDER);
+    EXPECT_FALSE(time_chunk_writer.hasData());
+
+    const int64_t ordered[] = {10, 11, 12};
+    EXPECT_EQ(time_chunk_writer.write_batch(ordered, 3), E_OK);
+    EXPECT_EQ(time_chunk_writer.get_last_time(), 12);
+    g_config_value_.page_writer_max_point_num_ = previous_page_limit;
+}
+
 TEST_F(TimeChunkWriterTest, EndEncodeChunk) {
     EXPECT_EQ(time_chunk_writer.write(1234567890), E_OK);
     EXPECT_EQ(time_chunk_writer.end_encode_chunk(), E_OK);

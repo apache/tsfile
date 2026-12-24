@@ -27,6 +27,17 @@ coverage:
     patch: no
     changes: no
 
+# Language workflows run independently. Retain the last report for skipped jobs.
+flags:
+  java:
+    carryforward: true
+  cpp:
+    carryforward: true
+  python:
+    carryforward: true
+  go:
+    carryforward: true
+
 parsers:
   jacoco:
     partials_as_hits: true #false by default

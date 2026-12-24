@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <fstream>
 
 using namespace storage;
@@ -143,6 +144,85 @@ TEST_F(WriteFileTest, TruncateFile) {
 }
 
 #include "file/tsfile_io_writer.h"
+
+namespace storage {
+class ChunkMetaAllocationTest : public ::testing::Test {
+   protected:
+    static PageArena& metadata(TsFileIOWriter& writer) {
+        return writer.meta_allocator_;
+    }
+
+    static bool& alignment(TsFileIOWriter& writer) {
+        return writer.is_aligned_;
+    }
+
+    static ByteStream& output(TsFileIOWriter& writer) {
+        return writer.write_stream_;
+    }
+};
+
+TEST_F(ChunkMetaAllocationTest, InitClearsAlignmentBeforeFirstChunkGroup) {
+    TsFileIOWriter writer;
+    EXPECT_FALSE(alignment(writer));
+    // A caller built with the old inline constructor may leave this flag set.
+    alignment(writer) = true;
+    ASSERT_EQ(writer.init(nullptr), E_OK);
+
+    ByteStream data(MOD_DEFAULT);
+    std::string name = "s";
+    ASSERT_EQ(
+        writer.start_flush_chunk(data, name, INT32, PLAIN, UNCOMPRESSED, 1),
+        E_OK);
+    ChunkHeader header;
+    ASSERT_EQ(header.deserialize_from(output(writer)), E_OK);
+    EXPECT_EQ(header.chunk_type_, ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
+}
+
+TEST_F(ChunkMetaAllocationTest, FailureAfterStringStatisticAllowsRetry) {
+    TsFileIOWriter writer;
+    ASSERT_EQ(writer.init(nullptr), E_OK);
+    auto& arena = metadata(writer);
+    // Reserve a page that can fit the statistic after alignment, but forces
+    // ChunkMeta to request a new page. Only that second allocation should fail.
+    constexpr size_t alignment = alignof(std::max_align_t);
+    arena.init(sizeof(StringStatistic) + 2 * alignment, MOD_TSFILE_WRITER_META);
+    ASSERT_NE(arena.alloc(1), nullptr);
+    const auto before = writer.get_meta_size();
+    ByteStream data(MOD_DEFAULT);
+    std::string name = "s";
+    TEST_fail_next_mem_alloc(MOD_TSFILE_WRITER_META);
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OOM);
+    EXPECT_GE(writer.get_meta_size() - before,
+              static_cast<int64_t>(sizeof(StringStatistic)));
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OK);
+    ChunkHeader header;
+    ASSERT_EQ(header.deserialize_from(output(writer)), E_OK);
+    EXPECT_EQ(header.chunk_type_, ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
+}
+}  // namespace storage
+
+TEST(TsFileIOWriterLifecycle, FailedChunkStatisticCanBeRetried) {
+    TsFileIOWriter writer;
+    ASSERT_EQ(writer.init(nullptr), E_OK);
+    ByteStream data(MOD_DEFAULT);
+    std::string name = "s";
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, UNKNOWN, PLAIN, UNCOMPRESSED, 1),
+        E_TYPE_NOT_SUPPORTED);
+    EXPECT_EQ(writer.get_meta_size(), 0);
+    TEST_fail_next_mem_alloc(MOD_TSFILE_WRITER_META);
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OOM);
+    EXPECT_EQ(writer.get_meta_size(), 0);
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OK);
+}
 
 // Regression: TsFileIOWriter::init() used to leave destroyed_=true after a
 // previous destroy(), so the second destroy() (during ~TsFileIOWriter())

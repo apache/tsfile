@@ -69,6 +69,15 @@ inline int open_utf8(const std::string& path, int flags, int mode = 0) {
     if (!utf8_to_wide(path, wide_path)) {
         return -1;
     }
+    // _wopen() drops a trailing separator, so "name/" would create a regular
+    // file "name". POSIX open() rejects such a request; fail it with EISDIR, as
+    // Linux does, whenever the open could create or modify the file.
+    const wchar_t last = wide_path.back();
+    if ((last == L'/' || last == L'\\') &&
+        (flags & (_O_WRONLY | _O_RDWR | _O_CREAT | _O_TRUNC | _O_APPEND))) {
+        errno = EISDIR;
+        return -1;
+    }
     return ::_wopen(wide_path.c_str(), flags, mode);
 #else
     return ::open(path.c_str(), flags, mode);

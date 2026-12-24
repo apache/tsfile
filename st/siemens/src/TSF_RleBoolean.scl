@@ -1,0 +1,168 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: BOOLEAN stream (as the Codesys TSF_RleBoolean.st): uvarint3 stream length, bit width 01, then bit-packed runs
+   only. A run is a header byte ((groups << 1) | 1), the number of values in its last group
+   (1-8), and up to 63 groups of 8 values, first value in bit 7. The two run header bytes are
+   reserved when the run starts and written when it ends.
+   Needs TSF_Types.udt, TSF_Bytes.scl. *)
+
+FUNCTION "TSF_RReset" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_RleState";
+   END_VAR
+   VAR_TEMP
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#O := "TSF_PutUvarint3"(Off := #Stream.Start, Value := 0, Block := #Block);
+	#O := "TSF_PutByte"(Off := #Stream.Start + 3, Value := 16#01, Block := #Block);
+	#Stream.Write := #Stream.Start + 4;
+	#Stream.RunStart := -1;
+	#Stream.Groups := 0;
+	#Stream.BitsInGroup := 0;
+END_FUNCTION
+
+(* Writes the stream header and sets up an empty stream in [Start, LimitPos). *)
+FUNCTION "TSF_RInit" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Start : DInt;
+      LimitPos : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_RleState";
+   END_VAR
+
+BEGIN
+	#Stream.Start := #Start;
+	#Stream.LimitPos := #LimitPos;
+	"TSF_RReset"(Block := #Block, Stream := #Stream);
+END_FUNCTION
+
+FUNCTION "TSF_RFits" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Stream : "TSF_RleState";
+   END_VAR
+
+BEGIN
+	// TSF_RNeedsNewRun inline (an FC call costs several microseconds on an S7-1200)
+	IF #Stream.RunStart < 0 OR (#Stream.Groups = 63 AND #Stream.BitsInGroup = 8) THEN
+	    #TSF_RFits := #Stream.Write + 3 <= #Stream.LimitPos;
+	ELSIF #Stream.BitsInGroup = 8 THEN
+	    #TSF_RFits := #Stream.Write + 1 <= #Stream.LimitPos;
+	ELSE
+	    #TSF_RFits := TRUE;
+	END_IF;
+END_FUNCTION
+
+FUNCTION "TSF_RCloseRun" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_RleState";
+   END_VAR
+   VAR_TEMP
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#O := "TSF_PutByte"(Off := #Stream.RunStart, Value := USINT_TO_BYTE(#Stream.Groups * 2 + 1), Block := #Block);
+	#O := "TSF_PutByte"(Off := #Stream.RunStart + 1, Value := USINT_TO_BYTE(#Stream.BitsInGroup), Block := #Block);
+END_FUNCTION
+
+FUNCTION "TSF_RAppend" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : Bool;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_RleState";
+   END_VAR
+   VAR_TEMP
+      Lb : DInt;
+   END_VAR
+
+BEGIN
+	// without calls (an FC call costs several microseconds on an S7-1200); a new group byte
+	// starts as 0, so a TRUE value only sets its bit
+	#Lb := LOWER_BOUND(ARR := #Block, DIM := 1);
+	IF #Stream.RunStart < 0 OR (#Stream.Groups = 63 AND #Stream.BitsInGroup = 8) THEN
+	    IF #Stream.RunStart >= 0 THEN
+	        // close the run: header byte and the values in its last group
+	        #Block[#Lb + #Stream.RunStart] := USINT_TO_BYTE(#Stream.Groups * 2 + 1);
+	        #Block[#Lb + #Stream.RunStart + 1] := USINT_TO_BYTE(#Stream.BitsInGroup);
+	    END_IF;
+	    #Stream.RunStart := #Stream.Write;
+	    #Stream.Write := #Stream.Write + 2;
+	    #Stream.Groups := 0;
+	    #Stream.BitsInGroup := 8;
+	END_IF;
+	IF #Stream.BitsInGroup = 8 THEN
+	    #Block[#Lb + #Stream.Write] := 0;
+	    #Stream.Write := #Stream.Write + 1;
+	    #Stream.Groups := #Stream.Groups + 1;
+	    #Stream.BitsInGroup := 0;
+	END_IF;
+	IF #Value THEN
+	    #Block[#Lb + #Stream.Write - 1] := #Block[#Lb + #Stream.Write - 1] OR SHR(IN := BYTE#16#80, N := #Stream.BitsInGroup);
+	END_IF;
+	#Stream.BitsInGroup := #Stream.BitsInGroup + 1;
+END_FUNCTION
+
+(* Closes the open run and fills in the stream length; returns the end of the stream. *)
+FUNCTION "TSF_RFinish" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_RleState";
+   END_VAR
+   VAR_TEMP
+      O : DInt;
+   END_VAR
+
+BEGIN
+	IF #Stream.RunStart >= 0 THEN
+	    "TSF_RCloseRun"(Block := #Block, Stream := #Stream);
+	END_IF;
+	#O := "TSF_PutUvarint3"(Off := #Stream.Start, Value := #Stream.Write - (#Stream.Start + 3), Block := #Block);
+	#TSF_RFinish := #Stream.Write;
+END_FUNCTION
+
+FUNCTION "TSF_RUsed" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Stream : "TSF_RleState";
+   END_VAR
+
+BEGIN
+	#TSF_RUsed := #Stream.Write;
+END_FUNCTION

@@ -32,8 +32,8 @@
 
 namespace storage {
 
-static constexpr int8_t CHIMP_LEADING_DECODING[8] = {0,  8,  12, 16,
-                                                     18, 20, 22, 24};
+static constexpr uint8_t CHIMP_LEADING_DECODING[8] = {0,  8,  12, 16,
+                                                      18, 20, 22, 24};
 
 template <typename T>
 class ChimpDecoder : public Decoder {
@@ -144,6 +144,11 @@ class ChimpDecoder : public Decoder {
                 return common::E_OK;
             }
             case 2: {
+                if (stored_leading_zeros_ < 0 ||
+                    stored_leading_zeros_ >= Traits::VALUE_BITS) {
+                    has_next_ = false;
+                    return common::E_TSFILE_CORRUPTED;
+                }
                 int meaningful_bits =
                     Traits::VALUE_BITS - stored_leading_zeros_;
                 if (RET_FAIL(reader_.read_bits(bits, meaningful_bits, in))) {
@@ -163,18 +168,25 @@ class ChimpDecoder : public Decoder {
                 int index = static_cast<int>(
                     (bits >> (fill -= Traits::PREVIOUS_VALUES_LOG2)) &
                     ((1 << Traits::PREVIOUS_VALUES_LOG2) - 1));
-                stored_leading_zeros_ =
+                int leading_zeros =
                     CHIMP_LEADING_DECODING[(bits >> (fill -= 3)) & 0x07];
                 int significant_bits_width = Traits::VALUE_BITS == 32 ? 5 : 6;
                 int significant_bits = static_cast<int>(
                     (bits >> (fill -= significant_bits_width)) &
                     ((1 << significant_bits_width) - 1));
-                stored_value_ = stored_values_[index];
                 if (significant_bits == 0) {
                     significant_bits = Traits::VALUE_BITS;
                 }
-                stored_trailing_zeros_ = Traits::VALUE_BITS - significant_bits -
-                                         stored_leading_zeros_;
+                int trailing_zeros =
+                    Traits::VALUE_BITS - significant_bits - leading_zeros;
+                if (trailing_zeros < 0 ||
+                    trailing_zeros >= Traits::VALUE_BITS) {
+                    has_next_ = false;
+                    return common::E_TSFILE_CORRUPTED;
+                }
+                stored_leading_zeros_ = leading_zeros;
+                stored_trailing_zeros_ = trailing_zeros;
+                stored_value_ = stored_values_[index];
                 if (RET_FAIL(reader_.read_bits(bits, significant_bits, in))) {
                     return ret;
                 }

@@ -27,16 +27,16 @@
 
 #include "common/allocator/byte_stream.h"
 #include "encoder.h"
+#include "encoding/encode_utils.h"
 #include "encoding/int32_rle_encoder.h"
 #include "encoding/int64_rle_encoder.h"
-#include "encoding/ts2diff_encoder.h"      // java_round
 #include "encoding/ts2diff_wire_format.h"  // overflow markers
 
 namespace storage {
 
-// FLOAT/DOUBLE RLE is the Java FloatEncoder wrapper: values are converted to
-// scaled integers (with raw-bit fallbacks) and stored with the 32/64-bit RLE
-// codec.  The page layout is the same as the TS_2DIFF float wrapper:
+// FLOAT/DOUBLE RLE converts values to
+// scaled integers (with raw-bit fallbacks) and stores them with the 32/64-bit
+// RLE codec.  The page layout is the same as the TS_2DIFF float wrapper:
 //   no overflow: [maxPointNumber varint][RLE stream]
 //   overflow:    [marker varint][valueCount varint][scaled bitmap]
 //                [raw bitmap?][maxPointNumber varint][RLE stream]
@@ -100,8 +100,8 @@ class FloatRLEEncoder : public Encoder {
             }
             if (RET_FAIL(common::SerializationUtil::write_var_uint(
                     has_raw_bits
-                        ? ts2diff_java_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
-                        : ts2diff_java_detail::FLAG_SCALED_VALUE_OVERFLOW,
+                        ? float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
+                        : float_page_detail::FLAG_SCALED_VALUE_OVERFLOW,
                     out_stream))) {
                 return ret;
             }
@@ -148,14 +148,14 @@ class FloatRLEEncoder : public Encoder {
                 return common::float_to_int(value);
             }
             underflow_flags_.push_back(0);
-            return java_round<int32_t>(value);
+            return round_ties_up<int32_t>(value);
         }
         if (std::isnan(value)) {
             underflow_flags_.push_back(-1);
             return common::float_to_int(value);
         }
         underflow_flags_.push_back(1);
-        return java_round<int32_t>(scaled);
+        return round_ties_up<int32_t>(scaled);
     }
 
     bool has_overflow() const {
@@ -169,7 +169,6 @@ class FloatRLEEncoder : public Encoder {
 
     Int32RleEncoder int_encoder_;
     std::vector<int8_t> underflow_flags_;
-    // Java Rle builder default: TSFileConfig.floatPrecision, currently 2.
     int max_point_number_ = 2;
     double max_point_value_ = 100.0;
 };
@@ -234,8 +233,8 @@ class DoubleRLEEncoder : public Encoder {
             }
             if (RET_FAIL(common::SerializationUtil::write_var_uint(
                     has_raw_bits
-                        ? ts2diff_java_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
-                        : ts2diff_java_detail::FLAG_SCALED_VALUE_OVERFLOW,
+                        ? float_page_detail::FLAG_ORIGINAL_VALUE_OVERFLOW
+                        : float_page_detail::FLAG_SCALED_VALUE_OVERFLOW,
                     out_stream))) {
                 return ret;
             }
@@ -282,14 +281,14 @@ class DoubleRLEEncoder : public Encoder {
                 return common::double_to_long(value);
             }
             underflow_flags_.push_back(0);
-            return java_round<int64_t>(value);
+            return round_ties_up<int64_t>(value);
         }
         if (std::isnan(value)) {
             underflow_flags_.push_back(-1);
             return common::double_to_long(value);
         }
         underflow_flags_.push_back(1);
-        return java_round<int64_t>(scaled);
+        return round_ties_up<int64_t>(scaled);
     }
 
     bool has_overflow() const {

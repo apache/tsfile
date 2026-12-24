@@ -20,6 +20,7 @@
 #include "chunk_writer.h"
 
 #include "common/logger/elog.h"
+#include "common/schema.h"
 
 using namespace common;
 
@@ -32,23 +33,27 @@ int ChunkWriter::init(const ColumnSchema& col_schema) {
 
 int ChunkWriter::init(const std::string& measurement_name, TSDataType data_type,
                       TSEncoding encoding, CompressionType compression_type) {
-    int ret = E_OK;
-    chunk_statistic_ = StatisticFactory::alloc_statistic(data_type);
-    if (chunk_statistic_ == nullptr) {
-        return E_OOM;
-    } else if (RET_FAIL(
-                   page_writer_.init(data_type, encoding, compression_type))) {
-    } else if (IS_NULL((first_page_statistic_ =
-                            StatisticFactory::alloc_statistic(data_type)))) {
-        ret = E_OOM;
-    } else {
-        data_type_ = data_type;
-        chunk_header_.measurement_name_ = measurement_name;
-        chunk_header_.data_type_ = data_type;
-        chunk_header_.compression_type_ = compression_type;
-        chunk_header_.encoding_type_ = encoding;
+    return init(MeasurementSchema(measurement_name, data_type, encoding,
+                                  compression_type));
+}
+
+int ChunkWriter::init(const MeasurementSchema& schema) {
+    int ret =
+        StatisticFactory::alloc_statistic(schema.data_type_, chunk_statistic_);
+    if (ret != E_OK) return ret;
+    if (RET_FAIL(page_writer_.init(schema)) ||
+        RET_FAIL(StatisticFactory::alloc_statistic(schema.data_type_,
+                                                   first_page_statistic_))) {
+        destroy();
+        return ret;
     }
-    return ret;
+    has_last_timestamp_ = false;
+    data_type_ = schema.data_type_;
+    chunk_header_.measurement_name_ = schema.measurement_name_;
+    chunk_header_.data_type_ = schema.data_type_;
+    chunk_header_.compression_type_ = schema.compression_type_;
+    chunk_header_.encoding_type_ = schema.encoding_;
+    return E_OK;
 }
 
 void ChunkWriter::destroy() {

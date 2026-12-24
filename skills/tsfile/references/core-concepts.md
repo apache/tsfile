@@ -69,6 +69,45 @@ reference separately only after selecting the binding.
 5. Consume rows or columnar batches incrementally.
 6. Close the result set before closing the reader.
 
+## Result-Column Semantics (Tree Model)
+
+For tree-model time-range queries using C++ `TsFileReader::query(paths,
+start_time, end_time, result_set)` or Python `query_timeseries()`, the result
+starts with `time` and lists the selected measurements found in the file in
+selection order. Measurements that share a timestamp contribute their values to
+the same row. A measurement with no data in the range keeps its declared
+type and has a NULL value in every returned row. If time statistics rule out the
+requested range for every selected series, the result keeps the columns and
+returns zero rows. On an aligned device, the shared time axis can also supply a
+timestamp at which only unselected measurements have values. The query may
+return that timestamp with NULL in every selected measurement column.
+Missing measurements are omitted, so use the result metadata to locate columns.
+Java tree queries with a global time filter also retain selected measurements
+whose data all fall outside the requested range.
+
+For C++ `TsFileReader::query(QueryExpression*, ResultSet*&)` with a series
+predicate, selecting a missing measurement makes the query fail. A missing
+measurement used only in the predicate contributes no matching timestamps.
+Global time predicates combined with `AND` or `OR` select rows by timestamp
+for both numeric and string measurements. Pass a heap-allocated query from
+`QueryExpression::create` once. The reader takes ownership even on failure.
+If you call `query.optimize()` yourself and it fails, supply a new predicate
+with `set_expression()` before retrying. Changing the selected paths alone
+cannot restore the consumed predicate.
+If a global time predicate must be copied to a series, its `clone()` must
+return an independent copy. Otherwise the query returns `E_INVALID_ARG` and
+sets the result to `nullptr`. Keep a successful result open while reading
+rows and release it with `reader.destroy_query_data_set(result)`.
+
+C++ time filters enumerate closed intervals in ascending order with
+`get_time_ranges()`. `IN` returns one point per distinct timestamp. `NOT IN`
+returns the gaps between excluded timestamps, including any leading or trailing
+interval within the signed 64-bit time domain. An empty `IN` list matches
+nothing, and an empty `NOT IN` list matches the entire time domain.
+`AndFilter` intersects its operands' intervals and `OrFilter` merges overlapping
+intervals. Two empty operands yield an empty list for either operator. The
+caller owns the returned vector and each `TimeRange` in it.
+
 ## Cross-Language Files
 
 - Write with one binding and read with every binding required by the target

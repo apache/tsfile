@@ -26,10 +26,10 @@ skill_baseline:
   scope: current-source
   source_ref: develop
   source_commit: "b16df6b087d8a68f5921a3bcd3714abe3cf00a1e"
-  maven_project_version: "2.5.1-SNAPSHOT"
+  maven_project_version: "2.6.0-SNAPSHOT"
   java_release: "17"
-  cpp_sdk_version: "2.5.1.dev"
-  python_package_version: "2.5.1.dev"
+  cpp_sdk_version: "2.6.0.dev"
+  python_package_version: "2.6.0.dev"
 
 official_url_prefixes:
   - https://tsfile.apache.org/

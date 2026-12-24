@@ -114,6 +114,24 @@ TEST_F(CWrapperTest, ParallelTogglesAndThreadCountValidate) {
     EXPECT_EQ(tsfile_set_parallel_write_enabled(write_enabled), RET_OK);
 }
 
+TEST_F(CWrapperTest, RestartResetsPageLimitOnlyWhenReinitialized) {
+    ASSERT_EQ(storage::libtsfile_init(), common::E_OK);
+    const auto saved = common::g_config_value_;
+    common::g_config_value_.page_writer_max_point_num_ = 777;
+    EXPECT_EQ(storage::libtsfile_init(), common::E_OK);
+    EXPECT_EQ(common::g_config_value_.page_writer_max_point_num_, 777u);
+
+    storage::libtsfile_destroy();
+    EXPECT_EQ(common::g_config_value_.page_writer_max_point_num_, 777u);
+    common::g_config_value_.page_writer_max_point_num_ = 333;
+    storage::libtsfile_destroy();
+    EXPECT_EQ(common::g_config_value_.page_writer_max_point_num_, 333u);
+    EXPECT_EQ(storage::libtsfile_init(), common::E_OK);
+    EXPECT_EQ(common::g_config_value_.page_writer_max_point_num_,
+              common::ConfigValue{}.page_writer_max_point_num_);
+    common::g_config_value_ = saved;
+}
+
 // The switches are read by the library's lazy initialization.  Setting them
 // before the first reader/writer used to be undone: init_config_value()
 // assigned both flags true, silently re-enabling the parallel paths.
@@ -720,6 +738,19 @@ TEST(TagFilterCApiTest, RejectsNullInputs) {
     EXPECT_EQ(tsfile_tag_filter_create(reinterpret_cast<TsFileReader>(1), table,
                                        col, val, TAG_FILTER_EQ, nullptr),
               nullptr);
+}
+
+TEST(CApiCompatibilityTest, LegacyTagOperatorsKeepTheirNumericValues) {
+    const TagFilterOp legacy[] = {TAG_FILTER_EQ,      TAG_FILTER_NEQ,
+                                  TAG_FILTER_LT,      TAG_FILTER_LTEQ,
+                                  TAG_FILTER_GT,      TAG_FILTER_GTEQ,
+                                  TAG_FILTER_REGEXP,  TAG_FILTER_NOT_REGEXP,
+                                  TAG_FILTER_IS_NULL, TAG_FILTER_IS_NOT_NULL};
+    int expected = 0;
+    for (ExpressionOp op : legacy) {
+        EXPECT_EQ(expected, static_cast<int>(op));
+        ++expected;
+    }
 }
 
 TEST(CApiCompatibilityTest, KeepsLegacySchemaAndTagFilterEntryPoints) {

@@ -74,6 +74,10 @@ class FloatSprintzDecoder : public SprintzDecoder {
         return common::E_TYPE_NOT_MATCH;
     }
 
+    int skip_float(int count, int& skipped, common::ByteStream& in) override {
+        return batch_skip(count, skipped, in, false, sizeof(uint32_t) + 1);
+    }
+
     void reset() override {
         SprintzDecoder::reset();
         pre_value_ = 0;
@@ -174,70 +178,52 @@ class FloatSprintzDecoder : public SprintzDecoder {
     }
 
     int recalculate() override {
-        int ret = common::E_OK;
+        const bool delta = predict_scheme_ == "delta";
+        if (!delta && predict_scheme_ != "fire") {
+            return common::E_DECODE_ERR;
+        }
         for (int i = 0; i < block_size_; ++i) {
-            int32_t v = convert_buffer_[i];
-            convert_buffer_[i] = (v % 2 == 0) ? -v / 2 : (v + 1) / 2;
+            // Mapped residuals use the full unsigned range; undo the
+            // mapping without signed overflow.
+            uint32_t v = static_cast<uint32_t>(convert_buffer_[i]);
+            convert_buffer_[i] = (v % 2 == 0)
+                                     ? static_cast<int32_t>(uint32_t(0) - v / 2)
+                                     : static_cast<int32_t>(v / 2 + 1);
         }
 
-        if (predict_scheme_ == "delta") {
-            uint32_t prev_bits;
-            std::memcpy(&prev_bits, &current_buffer_[0], sizeof(prev_bits));
-            // Java: convertBuffer[0] = convertBuffer[0] +
-            // Float.floatToIntBits(preValue);
-            int32_t corrected0 =
-                convert_buffer_[0] + static_cast<int32_t>(prev_bits);
-            convert_buffer_[0] = corrected0;
-            // Java: currentBuffer[1] = Float.intBitsToFloat(convertBuffer[0]);
-            float f0;
-            std::memcpy(&f0, &corrected0, sizeof(corrected0));
-            current_buffer_[1] = f0;
-
-            for (int i = 1; i < block_size_; ++i) {
+        // The delta and FIRE arithmetic runs entirely on the int32_t bit
+        // patterns. Reconstruct them into a local block (updating
+        // convert_buffer_ and the member predictor in place would keep the
+        // running value and predictor state in memory, putting a store-to-load
+        // forward on the loop-carried dependency chain) and reinterpret them
+        // as float once, when the block is copied into current_buffer_.
+        static_assert(sizeof(float) == sizeof(int32_t), "bit pattern size");
+        int32_t block[kBlockSize];
+        // Java: Float.floatToIntBits(preValue)
+        int32_t prev = common::float_to_int_canonical(current_buffer_[0]);
+        if (delta) {
+            for (int i = 0; i < block_size_; ++i) {
                 // Java: convertBuffer[i] += convertBuffer[i - 1];
-                convert_buffer_[i] += convert_buffer_[i - 1];
-                int32_t bits = convert_buffer_[i];
-                float fi;
-                std::memcpy(&fi, &bits, sizeof(bits));
-                current_buffer_[i + 1] = fi;
+                prev = static_cast<int32_t>(
+                    static_cast<uint32_t>(convert_buffer_[i]) +
+                    static_cast<uint32_t>(prev));
+                block[i] = prev;
             }
-
-        } else if (predict_scheme_ == "fire") {
-            fire_pred_.reset();
-            uint32_t prev_bits;
-            std::memcpy(&prev_bits, &current_buffer_[0], sizeof(prev_bits));
-            // Java: int p = firePred.predict(Float.floatToIntBits(preValue));
-            int32_t p = fire_pred_.predict(prev_bits);
-            int32_t e0 = convert_buffer_[0];
-            int32_t corrected0 = p + e0;
-            convert_buffer_[0] = corrected0;
-            float f0;
-            std::memcpy(&f0, &corrected0, sizeof(corrected0));
-            current_buffer_[1] = f0;
-            // Java: firePred.train(Float.floatToIntBits(preValue),
-            // convertBuffer[0], e);
-            fire_pred_.train(prev_bits, corrected0, e0);
-
-            for (int i = 1; i < block_size_; ++i) {
-                uint32_t prev_bits_i;
-                std::memcpy(&prev_bits_i, &current_buffer_[i],
-                            sizeof(prev_bits_i));
-                int32_t err = convert_buffer_[i];
-                int32_t pred = fire_pred_.predict(prev_bits_i);
-                int32_t corrected = pred + err;
-                convert_buffer_[i] = corrected;
-                float fi;
-                std::memcpy(&fi, &corrected, sizeof(corrected));
-                current_buffer_[i + 1] = fi;
-                // Java: firePred.train(convertBuffer[i - 1], convertBuffer[i],
-                // err);
-                fire_pred_.train(prev_bits_i, corrected, err);
-            }
-
         } else {
-            ret = common::E_DECODE_ERR;
+            IntFire fire = fire_pred_;
+            fire.reset();
+            for (int i = 0; i < block_size_; ++i) {
+                int32_t err = convert_buffer_[i];
+                int32_t cur = static_cast<int32_t>(
+                    static_cast<uint32_t>(fire.predict(prev)) +
+                    static_cast<uint32_t>(err));
+                fire.train(prev, cur, err);
+                block[i] = cur;
+                prev = cur;
+            }
         }
-        return ret;
+        std::memcpy(current_buffer_.data() + 1, block, sizeof(block));
+        return common::E_OK;
     }
 
    private:

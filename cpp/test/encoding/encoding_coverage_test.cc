@@ -30,6 +30,7 @@
 #include "encoding/decoder_factory.h"
 #include "encoding/dictionary_decoder.h"
 #include "encoding/dictionary_encoder.h"
+#include "encoding/encoder_factory.h"
 #include "encoding/gorilla_decoder.h"
 #include "encoding/gorilla_encoder.h"
 #include "encoding/int32_rle_decoder.h"
@@ -46,9 +47,67 @@
 
 namespace storage {
 
+TEST(EncodingCoverage, FactoryErrorsClearOutput) {
+    PlainEncoder sentinel_encoder;
+    PlainDecoder sentinel_decoder;
+    Encoder* encoder = &sentinel_encoder;
+    Decoder* decoder = &sentinel_decoder;
+    EXPECT_EQ(common::E_TYPE_NOT_SUPPORTED,
+              EncoderFactory::alloc_value_encoder(common::PLAIN,
+                                                  common::UNKNOWN, encoder));
+    EXPECT_EQ(common::E_TYPE_NOT_SUPPORTED,
+              DecoderFactory::alloc_value_decoder(common::PLAIN,
+                                                  common::UNKNOWN, decoder));
+    EXPECT_EQ(nullptr, encoder);
+    EXPECT_EQ(nullptr, decoder);
+    EXPECT_EQ(common::E_NOT_SUPPORT, EncoderFactory::alloc_value_encoder(
+                                         common::DIFF, common::INT64, encoder));
+    EXPECT_EQ(common::E_NOT_SUPPORT, DecoderFactory::alloc_value_decoder(
+                                         common::DIFF, common::INT64, decoder));
+    EXPECT_EQ(common::E_INVALID_ARG,
+              EncoderFactory::alloc_time_encoder(common::ALP, encoder));
+    EXPECT_EQ(common::E_INVALID_ARG,
+              DecoderFactory::alloc_time_decoder(common::ALP, decoder));
+    EXPECT_EQ(nullptr, encoder);
+    EXPECT_EQ(nullptr, decoder);
+}
+
+TEST(EncodingCoverage, InvalidValueEncodingClearsBothOutputs) {
+    PlainEncoder sentinel_encoder;
+    PlainDecoder sentinel_decoder;
+    Encoder* encoder = &sentinel_encoder;
+    Decoder* decoder = &sentinel_decoder;
+    EXPECT_EQ(common::E_INVALID_ARG,
+              EncoderFactory::alloc_value_encoder(common::INVALID_ENCODING,
+                                                  common::INT64, encoder));
+    EXPECT_EQ(common::E_INVALID_ARG,
+              DecoderFactory::alloc_value_decoder(common::INVALID_ENCODING,
+                                                  common::INT64, decoder));
+    EXPECT_EQ(nullptr, encoder);
+    EXPECT_EQ(nullptr, decoder);
+}
+
+TEST(EncodingCoverage, FactoryDistinguishesInvalidPairFromAllocationFailure) {
+    Encoder* encoder = nullptr;
+    Decoder* decoder = nullptr;
+    common::TEST_fail_next_mem_alloc(common::MOD_ENCODER_OBJ);
+    EXPECT_EQ(common::E_INVALID_ARG, EncoderFactory::alloc_value_encoder(
+                                         common::ALP, common::INT64, encoder));
+    EXPECT_EQ(common::E_OOM, EncoderFactory::alloc_value_encoder(
+                                 common::ALP, common::DOUBLE, encoder));
+    EXPECT_EQ(nullptr, encoder);
+    common::TEST_fail_next_mem_alloc(common::MOD_DECODER_OBJ);
+    EXPECT_EQ(common::E_INVALID_ARG, DecoderFactory::alloc_value_decoder(
+                                         common::ALP, common::INT64, decoder));
+    EXPECT_EQ(common::E_OOM, DecoderFactory::alloc_value_decoder(
+                                 common::ALP, common::DOUBLE, decoder));
+    EXPECT_EQ(nullptr, decoder);
+}
+
 TEST(EncodingCoverage, BooleanRleDecoderFactory) {
-    Decoder* decoder =
-        DecoderFactory::alloc_value_decoder(common::RLE, common::BOOLEAN);
+    Decoder* decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::RLE, common::BOOLEAN, decoder));
     ASSERT_NE(nullptr, decoder);
     DecoderFactory::free(decoder);
 }

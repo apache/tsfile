@@ -99,7 +99,7 @@ class ResultSetIterator;
  * it should be QDSWithTimeGenerator.
  * @note If the query uses the table model, the cast should be TableResultSet
  */
-class ResultSet : std::enable_shared_from_this<ResultSet> {
+class ResultSet : public std::enable_shared_from_this<ResultSet> {
    public:
     ResultSet() {}
     virtual ~ResultSet() {}
@@ -361,19 +361,19 @@ inline ResultSetIterator ResultSet::iterator() {
 MAYBE_UNUSED static void print_table_result_set(
     storage::ResultSet* table_result_set) {
     if (table_result_set == nullptr) {
-        std::cout << "TableResultSet is nullptr" << std::endl;
+        std::cout << "TableResultSet is nullptr" << '\n';
         return;
     }
 
     auto metadata = table_result_set->get_metadata();
     if (metadata == nullptr) {
-        std::cout << "Metadata is nullptr" << std::endl;
+        std::cout << "Metadata is nullptr" << '\n';
         return;
     }
 
     uint32_t column_count = metadata->get_column_count();
     if (column_count == 0) {
-        std::cout << "No columns in result set" << std::endl;
+        std::cout << "No columns in result set" << '\n';
         return;
     }
 
@@ -383,7 +383,7 @@ MAYBE_UNUSED static void print_table_result_set(
             std::cout << "\t";
         }
     }
-    std::cout << std::endl;
+    std::cout << '\n';
 
     bool has_next = false;
     int row_count = 0;
@@ -440,10 +440,10 @@ MAYBE_UNUSED static void print_table_result_set(
                 std::cout << "\t";
             }
         }
-        std::cout << std::endl;
+        std::cout << '\n';
         row_count++;
     }
-    std::cout << "Total rows: " << row_count << std::endl;
+    std::cout << "Total rows: " << row_count << '\n';
 }
 
 }  // namespace storage

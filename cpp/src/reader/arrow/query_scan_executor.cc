@@ -19,7 +19,6 @@
 #include "reader/arrow/query_scan_executor.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <functional>
 #include <future>
@@ -29,7 +28,6 @@
 
 #include "common/thread_pool.h"
 #include "reader/arrow/scan_page.h"
-#include "reader/filter/table_field_filter.h"
 
 namespace storage {
 using namespace common;
@@ -109,9 +107,8 @@ struct QueryScanExecutor::Impl {
     std::vector<std::string> names;
     std::vector<TSDataType> types;
     uint32_t batch_size;
-    std::unique_ptr<Filter> time_filter;
-    std::unique_ptr<Filter> field_filter;
-    AlignedFieldFilter* predicate;
+    TimeFilter::Ptr time_filter;
+    FieldFilter::Ptr field_filter;
     int64_t offset;
     int64_t limit;
     int error = E_OK;
@@ -185,16 +182,15 @@ struct QueryScanExecutor::Impl {
 
     Impl(std::unique_ptr<DeviceTaskIterator> t, TsFileIOReader* reader,
          std::vector<std::string> n, std::vector<TSDataType> ty, uint32_t size,
-         Filter* tf, Filter* ff, int off, int lim)
+         TimeFilter::Ptr tf, FieldFilter::Ptr ff, int off, int lim)
         : tasks(std::move(t)),
           io(reader),
           file(reader->get_read_file()),
           names(std::move(n)),
           types(std::move(ty)),
           batch_size(size),
-          time_filter(tf),
-          field_filter(ff),
-          predicate(dynamic_cast<AlignedFieldFilter*>(ff)),
+          time_filter(std::move(tf)),
+          field_filter(std::move(ff)),
           offset(off),
           limit(lim) {
         if (time_filter && time_filter->is_unbounded_time_filter()) {
@@ -214,8 +210,8 @@ struct QueryScanExecutor::Impl {
             output_sources.push_back(found.first->second);
             if (found.second) distinct_outputs.push_back(c);
         }
-        if (predicate)
-            for (const auto& name : predicate->referenced_columns())
+        if (field_filter)
+            for (const auto& name : field_filter->referenced_columns())
                 predicate_columns.insert(name);
     }
     int bind_device(const std::shared_ptr<ScanDevice>& d) {
@@ -330,6 +326,54 @@ struct QueryScanExecutor::Impl {
                 if (index) select(index, false);
         }
     }
+    // Complete value lists pair by ordinal, including empty chunks. In
+    // older sparse layouts a missing chunk is omitted from the value list.
+    static size_t aligned_group(const ScanDevice& d, size_t count,
+                                size_t ordinal, int64_t offset) {
+        const auto& times = d.time_chunk_offsets;
+        if (count == times.size()) return ordinal;
+        auto next = std::upper_bound(times.begin(), times.end(), offset);
+        if (next == times.begin()) return times.size();
+        return next - times.begin() - 1;
+    }
+    int prune_field_chunks(ScanDevice& d) const {
+        if (!field_filter || !d.aligned || d.time_chunk_offsets.empty())
+            return E_OK;
+        std::vector<FieldFilter::Statistics> stats(d.time_chunk_offsets.size());
+        for (size_t c = 0; c < d.columns.size(); ++c) {
+            const auto& name = d.columns[c].name;
+            auto* index = d.indexes[c];
+            if (!index || !predicate_columns.count(name)) continue;
+            auto* chunks = index->get_value_chunk_meta_list();
+            if (!chunks) continue;
+            size_t ordinal = 0;
+            for (auto it = chunks->begin(); it != chunks->end();
+                 it++, ++ordinal) {
+                auto* chunk = it.get();
+                const size_t group = aligned_group(
+                    d, chunks->size(), ordinal, chunk->offset_of_chunk_header_);
+                if (group >= stats.size()) return E_TSFILE_CORRUPTED;
+                auto* stat = chunk->statistic_;
+                if (!stat && chunks->size() == 1) stat = index->get_statistic();
+                // Chunk metadata may omit the encoding. Only page planning
+                // can then establish exact floating-point bounds.
+                stats[group][name] = {stat, chunk->encoding_};
+            }
+        }
+        auto* times = d.time_index->get_chunk_meta_list();
+        size_t group = 0;
+        for (auto it = times->begin(); it != times->end(); it++, ++group) {
+            const auto offset = d.time_chunk_offsets[group];
+            if (d.excluded_chunks.count(offset)) continue;
+            auto* stat = it.get()->statistic_;
+            if (!stat && times->size() == 1)
+                stat = d.time_index->get_statistic();
+            if (field_filter->classify(stats[group], stat ? stat->count_ : 0) ==
+                FieldFilter::StatisticsMatch::None)
+                d.excluded_chunks.insert(offset);
+        }
+        return E_OK;
+    }
     int plan_column(ScanDevice& d, size_t c) {
         const bool clock = c == d.columns.size();
         auto* index = clock ? d.time_index : d.indexes[c];
@@ -348,16 +392,9 @@ struct QueryScanExecutor::Impl {
             if (clock) {
                 d.time_page_starts.push_back(pages.size());
             } else if (d.aligned) {
-                // Complete value lists pair by ordinal, including empty chunks.
-                // Older sparse layouts omit a value chunk in some chunk groups.
-                if (chunks->size() != d.time_chunk_offsets.size()) {
-                    auto next =
-                        std::upper_bound(d.time_chunk_offsets.begin(),
-                                         d.time_chunk_offsets.end(), offset);
-                    if (next == d.time_chunk_offsets.begin())
-                        return E_TSFILE_CORRUPTED;
-                    group = next - d.time_chunk_offsets.begin() - 1;
-                }
+                group = aligned_group(d, chunks->size(), ordinal, offset);
+                if (group >= d.time_chunk_offsets.size())
+                    return E_TSFILE_CORRUPTED;
                 offset = d.time_chunk_offsets[group];
             }
             if (d.excluded_chunks.count(offset)) continue;
@@ -394,6 +431,8 @@ struct QueryScanExecutor::Impl {
         if (ret != E_OK) return ret;
         for (const auto& d : devices) {
             select_chunks(*d);
+            ret = prune_field_chunks(*d);
+            if (ret != E_OK) return ret;
             ret = prefetch_dense_device(*d);
             if (ret != E_OK) return ret;
         }
@@ -454,17 +493,18 @@ struct QueryScanExecutor::Impl {
     int filter_page(SelectedPage& page, bool all_match = false) {
         SelectionMask mask(page.times.size());
         mask.set_all();
-        if (predicate && !all_match) {
-            std::vector<AlignedFieldFilter::ColumnView> views;
+        if (field_filter && !all_match) {
+            std::vector<FieldFilter::ColumnView> views;
             for (size_t c = 0; c < page.device->columns.size(); ++c) {
-                AlignedFieldFilter::ColumnView view;
+                if (!page.cached[c]) continue;
+                FieldFilter::ColumnView view;
                 view.name = page.device->columns[c].name;
                 view.type = page.device->columns[c].type;
                 view.arrow_column = page.cached[c].get();
                 views.push_back(view);
             }
             int ret =
-                predicate->evaluate_columns(views, page.times.size(), mask);
+                field_filter->evaluate_columns(views, page.times.size(), mask);
             if (ret != E_OK) return ret;
         }
         for (uint32_t r = 0; r < page.times.size(); ++r) {
@@ -472,23 +512,6 @@ struct QueryScanExecutor::Impl {
                 (time_filter && !time_filter->satisfy_start_end_time(
                                     page.times[r], page.times[r])))
                 continue;
-            if (field_filter && !predicate) {
-                std::vector<TableFieldValue> values;
-                std::vector<std::array<char, 8>> scratch(page.cached.size());
-                for (size_t c = 0; c < page.cached.size(); ++c) {
-                    uint32_t size;
-                    const char* data = page.cached[c]->native_value(
-                        r, scratch[c].data(), size);
-                    values.push_back({page.device->columns[c].name,
-                                      page.device->columns[c].type, data,
-                                      size});
-                }
-                bool matched = false;
-                int ret = evaluate_table_field_filter(
-                    *field_filter, {page.times[r], values}, matched);
-                if (ret != E_OK) return ret;
-                if (!matched) continue;
-            }
             page.selected.push_back(r);
         }
         page.logical_rows = page.times.size();
@@ -527,18 +550,22 @@ struct QueryScanExecutor::Impl {
         const auto& time = device->times[page->time_page];
         if (!time_range_matches(time.statistic.get())) return E_OK;
         bool all_match = false;
-        if (predicate) {
-            std::map<std::string, Statistic*> stats;
+        if (field_filter) {
+            FieldFilter::Statistics stats;
             for (size_t c = 0; c < device->columns.size(); ++c) {
                 if (!predicate_columns.count(device->columns[c].name)) continue;
                 int p = device->value_pages[page->time_page][c];
-                stats[device->columns[c].name] =
-                    p < 0 ? nullptr
-                          : device->columns[c].pages[p].statistic.get();
+                if (p >= 0) {
+                    const auto& value = device->columns[c].pages[p];
+                    stats.emplace(device->columns[c].name,
+                                  FieldFilter::ColumnStatistics{
+                                      value.statistic.get(), value.encoding});
+                }
             }
             int64_t rows = time.statistic ? time.statistic->count_ : 0;
-            if (!predicate->may_match(stats, rows)) return E_OK;
-            all_match = predicate->all_match(stats, rows);
+            auto match = field_filter->classify(stats, rows);
+            if (match == FieldFilter::StatisticsMatch::None) return E_OK;
+            all_match = match == FieldFilter::StatisticsMatch::All;
         }
         int ret = decode_arrow_times(*file, time, true, page->times);
         if (ret != E_OK) return ret;
@@ -546,8 +573,7 @@ struct QueryScanExecutor::Impl {
         page->cursors.resize(device->columns.size());
         if (field_filter && !all_match) {
             ret = run_tasks(device->columns.size(), [&](size_t c) {
-                if (predicate &&
-                    !predicate_columns.count(device->columns[c].name))
+                if (!predicate_columns.count(device->columns[c].name))
                     return E_OK;
                 return decode_cached(*page, c);
             });
@@ -646,7 +672,8 @@ struct QueryScanExecutor::Impl {
         std::vector<int64_t> read_ends(slices.size(), 0);
         const ArrowPageLocation* next_page = nullptr;
         // Coalesce only adjacent payloads needed by this output batch. Stop at
-        // skipped pages, cached predicate values and device/chunk boundaries.
+        // skipped pages, cached field_filter values and device/chunk
+        // boundaries.
         for (size_t i = slices.size(); i-- > 0;) {
             auto& page = *slices[i].page;
             auto& d = *page.device;
@@ -762,15 +789,14 @@ struct QueryScanExecutor::Impl {
         return E_OK;
     }
 };
-QueryScanExecutor::QueryScanExecutor(std::unique_ptr<DeviceTaskIterator> tasks,
-                                     TsFileIOReader* io,
-                                     std::vector<std::string> names,
-                                     std::vector<TSDataType> types,
-                                     uint32_t batch_size, Filter* time_filter,
-                                     Filter* field_filter, int offset,
-                                     int limit)
+QueryScanExecutor::QueryScanExecutor(
+    std::unique_ptr<DeviceTaskIterator> tasks, TsFileIOReader* io,
+    std::vector<std::string> names, std::vector<TSDataType> types,
+    uint32_t batch_size, TimeFilter::Ptr time_filter,
+    FieldFilter::Ptr field_filter, int offset, int limit)
     : impl_(new Impl(std::move(tasks), io, std::move(names), std::move(types),
-                     batch_size, time_filter, field_filter, offset, limit)) {}
+                     batch_size, std::move(time_filter),
+                     std::move(field_filter), offset, limit)) {}
 QueryScanExecutor::~QueryScanExecutor() = default;
 int QueryScanExecutor::bind_prepared(
     const std::vector<std::shared_ptr<PreparedSeries>>& prepared) {
@@ -841,5 +867,7 @@ void QueryScanExecutor::close() {
     impl_->device.reset();
     impl_->ready_devices.clear();
     impl_->tasks.reset();
+    impl_->time_filter.reset();
+    impl_->field_filter.reset();
 }
 }  // namespace storage

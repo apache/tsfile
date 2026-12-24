@@ -15,6 +15,7 @@ on:
       - 'mvnw'
       - 'mvnw.cmd'
       - 'pom.xml'
+      - 'codecov.yml'
       - 'python/**'
       - 'cpp/**'
       - '!cpp/docs/**'
@@ -31,6 +32,7 @@ on:
       - 'mvnw'
       - 'mvnw.cmd'
       - 'pom.xml'
+      - 'codecov.yml'
       - 'python/**'
       - 'cpp/**'
       - '!cpp/docs/**'
@@ -73,15 +75,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6.1.0
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: corretto
           java-version: 17
 
       # Setup caching of the artifacts in the .m2 directory, so they don't have to
       # all be downloaded again for every build.
-      - name: Cache Maven packages
-        uses: actions/cache@v6
+      - name: Restore Maven packages
+        id: m2-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
@@ -112,7 +115,7 @@ jobs:
             "$RUNNER_TEMP/clang-format/bin/clang-format" --version
             echo "$RUNNER_TEMP/clang-format/bin" >> "$GITHUB_PATH"
             sudo apt-get update
-            sudo apt-get install -y uuid-dev
+            sudo apt-get install -y uuid-dev libcurl4-openssl-dev
           elif [[ "$RUNNER_OS" == "Windows" ]]; then
             choco install llvm --version 17.0.6 --force
           else
@@ -136,12 +139,44 @@ jobs:
           fi
           ./mvnw${{ steps.platform_suffix.outputs.platform_suffix }} -P with-python -Denable.asan=OFF -Dbuild.type=Release clean verify ${BLACK_VER_PROP}
 
+      - name: Save Maven packages
+        if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
+
       - name: Upload whl Artifact
         uses: actions/upload-artifact@v7
         with:
           name: tsfile-${{ runner.os }}-py${{ matrix.python-version }}-whl
           path: python/dist/tsfile-*.whl
           retention-days: 1
+
+      # Rebuild only after packaging so the published wheel never enables tracing.
+      - name: Measure Python and Cython coverage
+        if: >-
+          runner.os == 'Linux' && matrix.python-version == '3.11' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == 'apache/tsfile')
+        working-directory: python
+        run: |
+          venv/bin/python -m pip install coverage==7.10.7
+          TSFILE_CYTHON_COVERAGE=1 venv/bin/python setup.py build_ext --inplace --force
+          venv/bin/python -m coverage run -m pytest tests
+          venv/bin/python -m coverage xml
+          grep -q 'filename="[^"]*tsfile_reader.pyx"' coverage.xml
+
+      - name: Upload Python and Cython coverage to Codecov
+        if: >-
+          runner.os == 'Linux' && matrix.python-version == '3.11' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == 'apache/tsfile')
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: python
+          files: python/coverage.xml
+          disable_search: true
+          fail_ci_if_error: true
 
   # AddressSanitizer/LeakSanitizer coverage for the complete Python -> Cython
   # -> C wrapper -> C++ chain. The build instruments libtsfile and every
@@ -160,13 +195,14 @@ jobs:
           python-version: "3.11"
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6.0.1
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: corretto
           java-version: 17
 
-      - name: Cache Maven packages
-        uses: actions/cache@v6
+      - name: Restore Maven packages
+        id: m2-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
@@ -176,7 +212,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y uuid-dev binutils
+          sudo apt-get install -y uuid-dev libcurl4-openssl-dev binutils
 
       - name: Build with ASan/LSan
         shell: bash
@@ -190,6 +226,13 @@ jobs:
             -Dbuild.test=OFF \
             -Dspotless.skip=true \
             clean test-compile
+
+      - name: Save Maven packages
+        if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
 
       - name: Verify sanitizer instrumentation
         shell: bash
