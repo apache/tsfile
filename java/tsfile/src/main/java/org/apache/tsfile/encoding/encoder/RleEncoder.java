@@ -249,7 +249,9 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
         repeatCount = TSFileConfig.RLE_MAX_REPEATED_NUM;
         try {
           writeRleRun();
-          logger.debug(Messages.get("log.encoding.rle_write_full_rle_run"));
+          if (logger.isDebugEnabled()) {
+            logger.debug(Messages.get("log.encoding.rle_write_full_rle_run"));
+          }
         } catch (IOException e) {
           logger.error(
               Messages.get("log.encoding.rle_full_rle_run_error"),

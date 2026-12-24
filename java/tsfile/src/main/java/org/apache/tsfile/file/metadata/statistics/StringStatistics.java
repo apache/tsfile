@@ -171,10 +171,24 @@ public class StringStatistics extends Statistics<Binary> {
 
   @Override
   void updateStats(Binary value) {
+    updateStringStats(value);
+  }
+
+  /**
+   * Fast path for scalar writes. It avoids the generic {@code update(time, value)} dispatch and the
+   * virtual {@code updateStats} call that the base implementation performs for every string value.
+   */
+  @Override
+  public void update(long time, Binary value) {
+    super.update(time);
+    updateStringStats(value);
+  }
+
+  private void updateStringStats(Binary value) {
     if (isEmpty) {
       initializeStats(value, value, value, value);
       isEmpty = false;
-    } else {
+    } else if (value != lastValue) {
       updateStats(value, value, value);
     }
   }

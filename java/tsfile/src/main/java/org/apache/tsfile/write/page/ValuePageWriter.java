@@ -857,9 +857,15 @@ public class ValuePageWriter {
       statistics.serialize(pageBuffer);
     }
     // write page content to temp PBAOS
-    logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
+    if (logger.isTraceEnabled()) {
+      logger.trace(
+          "start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
+    }
     pageBuffer.write(pageBody.array(), pageBody.arrayOffset() + pageBody.position(), pageBodySize);
-    logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
+    if (logger.isTraceEnabled()) {
+      logger.trace(
+          "start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
+    }
     return sizeWithoutStatistic;
   }
 

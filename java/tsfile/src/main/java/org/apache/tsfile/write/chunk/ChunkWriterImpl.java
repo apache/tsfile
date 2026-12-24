@@ -321,27 +321,31 @@ public class ChunkWriterImpl implements IChunkWriter {
    * to pageBuffer
    */
   private void checkPageSizeAndMayOpenANewPage() {
-    if (pageWriter.getPointNumber() == maxNumberOfPointsInPage) {
-      logger.debug(Messages.get("log.write.chunk_writer_write_page"), measurementSchema);
+    long pointNumber = pageWriter.getPointNumber();
+    if (pointNumber == maxNumberOfPointsInPage) {
+      if (logger.isDebugEnabled()) {
+        logger.debug(Messages.get("log.write.chunk_writer_write_page"), measurementSchema);
+      }
       writePageToPageBuffer();
-    } else if (pageWriter.getPointNumber()
-        >= valueCountInOnePageForNextCheck) { // need to check memory size
+    } else if (pointNumber >= valueCountInOnePageForNextCheck) { // need to check memory size
       // not checking the memory used for every value
       long currentPageSize = pageWriter.estimateMaxMemSize();
       if (currentPageSize > pageSizeThreshold) { // memory size exceeds threshold
         // we will write the current page
-        logger.debug(
-            Messages.get("log.write.page_enough_size"),
-            measurementSchema.getMeasurementName(),
-            pageSizeThreshold,
-            currentPageSize,
-            pageWriter.getPointNumber());
+        if (logger.isDebugEnabled()) {
+          logger.debug(
+              Messages.get("log.write.page_enough_size"),
+              measurementSchema.getMeasurementName(),
+              pageSizeThreshold,
+              currentPageSize,
+              pointNumber);
+        }
         writePageToPageBuffer();
         valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
       } else {
         // reset the valueCountInOnePageForNextCheck for the next page
         valueCountInOnePageForNextCheck =
-            (int) (((float) pageSizeThreshold / currentPageSize) * pageWriter.getPointNumber());
+            (int) (((float) pageSizeThreshold / currentPageSize) * pointNumber);
       }
     }
   }
@@ -563,7 +567,9 @@ public class ChunkWriterImpl implements IChunkWriter {
     pageBuffer.beginPage();
     // write the page header to pageBuffer
     try {
-      logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
+      if (logger.isDebugEnabled()) {
+        logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
+      }
       // serialize pageHeader  see writePageToPageBuffer method
       if (numOfPages == 0) { // record the firstPageStatistics
         this.firstPageStatistics = header.getStatistics();
@@ -584,11 +590,13 @@ public class ChunkWriterImpl implements IChunkWriter {
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
         header.getStatistics().serialize(pageBuffer);
       }
-      logger.debug(
-          Messages.get("log.write.page_header_flush_done"),
-          header,
-          measurementSchema.getMeasurementName(),
-          pageBuffer.size());
+      if (logger.isDebugEnabled()) {
+        logger.debug(
+            Messages.get("log.write.page_header_flush_done"),
+            header,
+            measurementSchema.getMeasurementName(),
+            pageBuffer.size());
+      }
 
       statistics.mergeStatistics(header.getStatistics());
 

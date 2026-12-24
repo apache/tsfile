@@ -174,27 +174,31 @@ public class TimeChunkWriter {
    * to pageBuffer
    */
   public boolean checkPageSizeAndMayOpenANewPage() {
-    if (pageWriter.getPointNumber() >= maxNumberOfPointsInPage) {
-      logger.debug(Messages.get("log.write.chunk_writer_write_page"), measurementId);
+    long pointNumber = pageWriter.getPointNumber();
+    if (pointNumber >= maxNumberOfPointsInPage) {
+      if (logger.isDebugEnabled()) {
+        logger.debug(Messages.get("log.write.chunk_writer_write_page"), measurementId);
+      }
       return true;
-    } else if (pageWriter.getPointNumber()
-        >= valueCountInOnePageForNextCheck) { // need to check memory size
+    } else if (pointNumber >= valueCountInOnePageForNextCheck) { // need to check memory size
       // not checking the memory used for every value
       long currentPageSize = pageWriter.estimateMaxMemSize();
       if (currentPageSize > pageSizeThreshold) { // memory size exceeds threshold
         // we will write the current page
-        logger.debug(
-            Messages.get("log.write.page_enough_size"),
-            measurementId,
-            pageSizeThreshold,
-            currentPageSize,
-            pageWriter.getPointNumber());
+        if (logger.isDebugEnabled()) {
+          logger.debug(
+              Messages.get("log.write.page_enough_size"),
+              measurementId,
+              pageSizeThreshold,
+              currentPageSize,
+              pointNumber);
+        }
         valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
         return true;
       } else {
         // reset the valueCountInOnePageForNextCheck for the next page
         valueCountInOnePageForNextCheck =
-            (int) (((float) pageSizeThreshold / currentPageSize) * pageWriter.getPointNumber());
+            (int) (((float) pageSizeThreshold / currentPageSize) * pointNumber);
       }
     }
     return false;
@@ -282,7 +286,9 @@ public class TimeChunkWriter {
     pageBuffer.beginPage();
     // write the page header to pageBuffer
     try {
-      logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
+      if (logger.isDebugEnabled()) {
+        logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
+      }
       // serialize pageHeader  see writePageToPageBuffer method
       if (numOfPages == 0) { // record the firstPageStatistics
         this.firstPageStatistics = header.getStatistics();
@@ -303,8 +309,10 @@ public class TimeChunkWriter {
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
         header.getStatistics().serialize(pageBuffer);
       }
-      logger.debug(
-          Messages.get("log.write.page_header_flush_done_time"), header, pageBuffer.size());
+      if (logger.isDebugEnabled()) {
+        logger.debug(
+            Messages.get("log.write.page_header_flush_done_time"), header, pageBuffer.size());
+      }
 
       statistics.mergeStatistics(header.getStatistics());
 

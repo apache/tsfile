@@ -194,11 +194,15 @@ public class TimePageWriter {
     }
 
     // write page content to temp PBAOS
-    logger.trace(
-        "start to flush a time page data into buffer, buffer position {} ", pageBuffer.size());
+    if (logger.isTraceEnabled()) {
+      logger.trace(
+          "start to flush a time page data into buffer, buffer position {} ", pageBuffer.size());
+    }
     pageBuffer.write(pageBody.array(), pageBody.arrayOffset() + pageBody.position(), pageBodySize);
-    logger.trace(
-        "finish flushing a time page data into buffer, buffer position {} ", pageBuffer.size());
+    if (logger.isTraceEnabled()) {
+      logger.trace(
+          "finish flushing a time page data into buffer, buffer position {} ", pageBuffer.size());
+    }
     return sizeWithoutStatistic;
   }
 
