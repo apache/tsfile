@@ -65,7 +65,10 @@ public class ValueChunkWriter {
   private long chunkOrdinal = -1;
 
   /** all pages of this chunk. */
-  private final PublicBAOS pageBuffer;
+  private ChunkPageBuffer pageBuffer;
+
+  /** First-page statistics layout state; the page-count hint does not size any buffer. */
+  private final FirstPageLayoutState firstPage = new FirstPageLayoutState();
 
   private int numOfPages;
 
@@ -87,11 +90,6 @@ public class ValueChunkWriter {
 
   /** statistic of this chunk. */
   private Statistics<? extends Serializable> statistics;
-
-  /** first page info */
-  private int sizeWithoutStatistic;
-
-  private Statistics<?> firstPageStatistics;
 
   public ValueChunkWriter(
       String measurementId,
@@ -133,7 +131,7 @@ public class ValueChunkWriter {
     this.compressionType = compressionType;
     this.encryptParam = encryptParam;
     this.chunkOrdinal = nextChunkOrdinal();
-    this.pageBuffer = new PublicBAOS();
+    this.pageBuffer = new ChunkPageBuffer();
     this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
     this.maxNumberOfPointsInPage =
         TSFileDescriptor.getInstance().getConfig().getMaxNumberOfPointsInPage();
@@ -218,43 +216,56 @@ public class ValueChunkWriter {
   }
 
   public void writeEmptyPageToPageBuffer() throws IOException {
-    if (numOfPages == 1 && firstPageStatistics != null) {
+    pageBuffer.beginPage();
+    if (!firstPage.isStatisticsWritten()
+        && numOfPages == 1
+        && firstPage.getPendingStatistics() != null) {
       // if the first page is not an empty page
-      byte[] b = pageBuffer.toByteArray();
-      pageBuffer.reset();
-      pageBuffer.write(b, 0, this.sizeWithoutStatistic);
-      firstPageStatistics.serialize(pageBuffer);
-      pageBuffer.write(b, this.sizeWithoutStatistic, b.length - this.sizeWithoutStatistic);
-      firstPageStatistics = null;
+      insertFirstPageStatistics();
+      firstPage.clearPendingStatistics();
     }
     pageWriter.writeEmptyPageIntoBuff(pageBuffer);
+    pageBuffer.endPage();
     numOfPages++;
+  }
+
+  /** Inserts the first page statistics between the first page header and its data. */
+  private void insertFirstPageStatistics() throws IOException {
+    firstPage.insertFirstPageStatistics(pageBuffer);
   }
 
   public void writePageToPageBuffer() {
     try {
+      pageBuffer.beginPage();
       if (numOfPages == 0) {
+        boolean includeFirstPageStatistics = firstPage.includeStatisticsInFirstPage();
         if (pageWriter.getStatistics().getCount() != 0) {
           // record the firstPageStatistics if it is not empty page
-          this.firstPageStatistics = pageWriter.getStatistics();
+          firstPage.setPendingStatistics(pageWriter.getStatistics());
+          firstPage.setStatisticsSize(
+              includeFirstPageStatistics ? pageWriter.getStatistics().getSerializedSize() : 0);
         }
-        this.sizeWithoutStatistic =
-            pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, true, numOfPages);
+        firstPage.setSizeWithoutStatistic(
+            pageWriter.writePageHeaderAndDataIntoBuff(
+                pageBuffer, true, numOfPages, includeFirstPageStatistics));
+        firstPage.setStatisticsWritten(
+            includeFirstPageStatistics && firstPage.getStatisticsSize() > 0);
+        if (firstPage.isStatisticsWritten()) {
+          firstPage.clearPendingStatistics();
+        }
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        if (firstPageStatistics != null) { // Consider previous page is an empty page
-          byte[] b = pageBuffer.toByteArray();
-          pageBuffer.reset();
-          pageBuffer.write(b, 0, this.sizeWithoutStatistic);
-          firstPageStatistics.serialize(pageBuffer);
-          pageBuffer.write(b, this.sizeWithoutStatistic, b.length - this.sizeWithoutStatistic);
+        if (!firstPage.isStatisticsWritten() && firstPage.getPendingStatistics() != null) {
+          // Fallback when the chunk turned out to have a second page but no page count was known.
+          insertFirstPageStatistics();
         }
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
-        firstPageStatistics = null;
+        firstPage.clearPendingStatistics();
       } else {
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
       }
       pageDataSize += pageWriter.getLastPageDataSize();
 
+      pageBuffer.endPage();
       // update statistics of this chunk
       numOfPages++;
       this.statistics.mergeStatistics(pageWriter.getStatistics());
@@ -308,29 +319,28 @@ public class ValueChunkWriter {
   /** Page serialization hook for subclasses that need to track the written page layout. */
   protected void writePageHeaderAndDataIntoBuffInternal(ByteBuffer data, PageHeader header)
       throws PageException {
+    pageBuffer.beginPage();
     // write the page header to pageBuffer
     try {
-      logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
+      if (logger.isDebugEnabled()) {
+        logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
+      }
       // serialize pageHeader  see writePageToPageBuffer method
       if (numOfPages == 0) { // record the firstPageStatistics
-
-        this.sizeWithoutStatistic +=
-            ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
-
+        firstPage.addSizeWithoutStatistic(
+            ReadWriteForEncodingUtils.writeUnsignedVarInt(
+                header.getUncompressedSize(), pageBuffer));
         if (header.getStatistics() == null) {
-          this.firstPageStatistics = null;
+          firstPage.clearPendingStatistics();
         } else {
-          this.firstPageStatistics = header.getStatistics();
-          this.sizeWithoutStatistic +=
-              ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
+          firstPage.setPendingStatistics(header.getStatistics());
+          firstPage.addSizeWithoutStatistic(
+              ReadWriteForEncodingUtils.writeUnsignedVarInt(
+                  header.getCompressedSize(), pageBuffer));
         }
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        if (firstPageStatistics != null) {
-          byte[] b = pageBuffer.toByteArray();
-          pageBuffer.reset();
-          pageBuffer.write(b, 0, this.sizeWithoutStatistic);
-          firstPageStatistics.serialize(pageBuffer);
-          pageBuffer.write(b, this.sizeWithoutStatistic, b.length - this.sizeWithoutStatistic);
+        if (firstPage.getPendingStatistics() != null) {
+          insertFirstPageStatistics();
         }
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         if (header.getUncompressedSize() != 0) {
@@ -338,7 +348,7 @@ public class ValueChunkWriter {
           header.getStatistics().serialize(pageBuffer);
         }
 
-        firstPageStatistics = null;
+        firstPage.clearPendingStatistics();
       } else {
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         if (header.getUncompressedSize() != 0) {
@@ -346,8 +356,10 @@ public class ValueChunkWriter {
           header.getStatistics().serialize(pageBuffer);
         }
       }
-      logger.debug(
-          Messages.get("log.write.page_header_flush_done_time"), header, pageBuffer.size());
+      if (logger.isDebugEnabled()) {
+        logger.debug(
+            Messages.get("log.write.page_header_flush_done_time"), header, pageBuffer.size());
+      }
 
       if (header.getStatistics() != null) {
         statistics.mergeStatistics(header.getStatistics());
@@ -363,6 +375,7 @@ public class ValueChunkWriter {
     } catch (IOException e) {
       throw new PageException(e);
     }
+    pageBuffer.endPage();
   }
 
   public void writeToFileWriter(TsFileIOWriter tsfileWriter) throws IOException {
@@ -373,14 +386,17 @@ public class ValueChunkWriter {
       TsFileIOWriter tsfileWriter, Function<String, String> measurementNameRemapper)
       throws IOException {
     sealCurrentPage();
+    compactPreWrittenFirstPageStatistics();
     writeAllPagesOfChunkToTsFile(tsfileWriter, measurementNameRemapper);
 
-    // reinit this chunk writer
+    // reinit this chunk writer so that a recycled writer behaves like a fresh one: reset the page
+    // size check heuristic (and SDT last point), otherwise the first page of the next chunk could
+    // be sized differently.
     pageBuffer.reset();
     pageDataSize = 0;
+    firstPage.reset();
+    this.valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
     numOfPages = 0;
-    sizeWithoutStatistic = 0;
-    firstPageStatistics = null;
     this.statistics = Statistics.getStatsByType(dataType);
     this.chunkOrdinal = nextChunkOrdinal();
     if (pageWriter != null) {
@@ -400,7 +416,8 @@ public class ValueChunkWriter {
      * It may happen if subsequent write operations are all out of order, then count of statistics
      * in this chunk will be 0 and this chunk will not be flushed.
      */
-    if (pageBuffer.size() == 0) {
+    int pageBufferSize = getSerializedPageBufferSize();
+    if (pageBufferSize == 0) {
       return 0;
     }
 
@@ -414,27 +431,31 @@ public class ValueChunkWriter {
     // return the serialized size of the chunk header + all pages
     return ChunkHeader.getSerializedSize(
             measurementId,
-            pageBuffer.size(),
+            pageBufferSize,
             chunkOrdinal >= 0 ? encryptParam.getChunkAuthenticationSize() : 0)
-        + (long) pageBuffer.size();
+        + (long) pageBufferSize;
   }
 
   public boolean checkPageSizeAndMayOpenANewPage() {
-    if (pageWriter.getPointNumber() == maxNumberOfPointsInPage) {
-      logger.debug(Messages.get("log.write.chunk_writer_write_page"), measurementId);
+    long pointNumber = pageWriter.getPointNumber();
+    if (pointNumber == maxNumberOfPointsInPage) {
+      if (logger.isDebugEnabled()) {
+        logger.debug(Messages.get("log.write.chunk_writer_write_page"), measurementId);
+      }
       return true;
-    } else if (pageWriter.getPointNumber()
-        >= valueCountInOnePageForNextCheck) { // need to check memory size
+    } else if (pointNumber >= valueCountInOnePageForNextCheck) { // need to check memory size
       // not checking the memory used for every value
       long currentPageSize = pageWriter.estimateMaxMemSize();
       if (currentPageSize > pageSizeThreshold) { // memory size exceeds threshold
         // we will write the current page
-        logger.debug(
-            Messages.get("log.write.page_enough_size_value"),
-            measurementId,
-            pageSizeThreshold,
-            currentPageSize,
-            pageWriter.getPointNumber());
+        if (logger.isDebugEnabled()) {
+          logger.debug(
+              Messages.get("log.write.page_enough_size_value"),
+              measurementId,
+              pageSizeThreshold,
+              currentPageSize,
+              pointNumber);
+        }
         valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
         return true;
       } else {
@@ -455,6 +476,30 @@ public class ValueChunkWriter {
 
   public void clearPageWriter() {
     pageWriter = null;
+  }
+
+  public void setExpectedPageCount(int expectedPageCount) {
+    firstPage.setExpectedPageCount(expectedPageCount);
+  }
+
+  /**
+   * Removes the first page statistics that were written up front when the chunk ends up with a
+   * single page. Shifts the page data in place, so no new array is allocated.
+   */
+  private void compactPreWrittenFirstPageStatistics() {
+    firstPage.compactIfSinglePage(pageBuffer, numOfPages);
+  }
+
+  private int getSerializedPageBufferSize() {
+    return firstPage.serializedPageBufferSize(pageBuffer, numOfPages);
+  }
+
+  private byte[] getSerializedPageBufferBytes() {
+    return firstPage.serializedPageBufferBytes(pageBuffer, numOfPages);
+  }
+
+  public long getRetainedMemSize() {
+    return pageBuffer.retainedBytes() + pageWriter.retainedBufferBytes();
   }
 
   public int getNumOfPages() {
@@ -481,6 +526,7 @@ public class ValueChunkWriter {
    */
   public void writeAllPagesOfChunkToTsFile(
       TsFileIOWriter writer, Function<String, String> measurementNameRemapper) throws IOException {
+    compactPreWrittenFirstPageStatistics();
     String finalMeasurementId =
         measurementNameRemapper == null
             ? measurementId
@@ -509,13 +555,14 @@ public class ValueChunkWriter {
     }
 
     // start to write this column chunk
+    int pageBufferSize = getSerializedPageBufferSize();
     writer.startFlushChunk(
         finalMeasurementId,
         compressionType,
         dataType,
         encodingType,
         statistics,
-        pageBuffer.size(),
+        pageBufferSize,
         numOfPages,
         TsFileConstant.VALUE_COLUMN_MASK,
         chunkOrdinal,
@@ -527,9 +574,9 @@ public class ValueChunkWriter {
     writer.writeBytesToStream(pageBuffer, pageDataSize);
 
     int dataSize = (int) (writer.getPos() - dataOffset);
-    if (dataSize != pageBuffer.size()) {
+    if (dataSize != pageBufferSize) {
       throw new IOException(
-          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, pageBuffer.size()));
+          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, pageBufferSize));
     }
 
     writer.endCurrentChunk();
@@ -547,9 +594,16 @@ public class ValueChunkWriter {
     return compressionType;
   }
 
-  /** only used for test */
+  /**
+   * @deprecated test-only snapshot of the page bytes; the returned buffer is not live. Use {@link
+   *     #getByteBuffer()} when possible.
+   */
+  @Deprecated
   public PublicBAOS getPageBuffer() {
-    return pageBuffer;
+    PublicBAOS copy = new PublicBAOS();
+    byte[] bytes = getSerializedPageBufferBytes();
+    copy.write(bytes, 0, bytes.length);
+    return copy;
   }
 
   public boolean checkIsUnsealedPageOverThreshold(long size) {
@@ -561,7 +615,7 @@ public class ValueChunkWriter {
   }
 
   public ByteBuffer getByteBuffer() {
-    return ByteBuffer.wrap(pageBuffer.toByteArray());
+    return ByteBuffer.wrap(getSerializedPageBufferBytes());
   }
 
   public Statistics getStatistics() {
