@@ -69,6 +69,9 @@ public abstract class Statistics<T extends Serializable> {
   // Scoped to mergeStatisticsValue so value ordering can change without altering timestamp bounds.
   private boolean ignoreTimeForFirstLastValue;
 
+  // Kept in memory so metadata aggregation can preserve the writer's first/last policy.
+  private boolean firstLastValueInWriteOrder;
+
   static final String STATS_UNSUPPORTED_MSG = "%s statistics does not support: %s";
 
   private static final Set<Pair<TSDataType, TSDataType>> CAN_NOT_MERGE_PAIRS;
@@ -230,6 +233,7 @@ public abstract class Statistics<T extends Serializable> {
         this.ignoreTimeForFirstLastValue = ignoreTimeForFirstLastValue;
         try {
           mergeStatisticsValue(stats);
+          firstLastValueInWriteOrder |= ignoreTimeForFirstLastValue;
         } finally {
           this.ignoreTimeForFirstLastValue = previousIgnoreTimeForFirstLastValue;
         }

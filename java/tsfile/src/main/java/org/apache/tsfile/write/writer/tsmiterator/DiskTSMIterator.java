@@ -119,8 +119,10 @@ public class DiskTSMIterator extends TSMIterator {
     // deserialize chunk metadata from chunk buffer
     List<IChunkMetadata> chunkMetadataList = new ArrayList<>();
     while (chunkBuffer.hasRemaining()) {
+      boolean firstLastValueInWriteOrder = ReadWriteIOUtils.readByte(chunkBuffer) != 0;
       ChunkMetadata chunkMetadata = ChunkMetadata.deserializeFrom(chunkBuffer, dataType);
       chunkMetadata.setMask(mask);
+      chunkMetadata.getStatistics().setFirstLastValueInWriteOrder(firstLastValueInWriteOrder);
       chunkMetadataList.add(chunkMetadata);
     }
     updateCurrentPos();
