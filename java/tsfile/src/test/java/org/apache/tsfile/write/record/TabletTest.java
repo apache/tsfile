@@ -1113,6 +1113,29 @@ public class TabletTest {
   }
 
   @Test
+  public void testNullTrackingDisabledRejectsNullValuesAcrossOverloads() {
+    Tablet tablet =
+        new Tablet(
+            "table1", colNamesForAppendTest, dataTypesForAppendTest, categoriesForAppendTest, 2);
+    tablet.setTrackNull(false);
+
+    Assert.assertThrows(
+        IllegalArgumentException.class, () -> tablet.addValue(TSDataType.INT32.name(), 0, null));
+    Assert.assertThrows(
+        IllegalArgumentException.class,
+        () -> tablet.addValue(0, colNamesForAppendTest.get(6), (Binary) null));
+    Assert.assertThrows(
+        IllegalArgumentException.class,
+        () -> tablet.addValue(0, colNamesForAppendTest.get(7), (String) null));
+    Assert.assertThrows(
+        IllegalArgumentException.class,
+        () -> tablet.addValue(0, colNamesForAppendTest.get(8), (byte[]) null));
+    Assert.assertThrows(
+        IllegalArgumentException.class,
+        () -> tablet.addValue(0, colNamesForAppendTest.get(10), (LocalDate) null));
+  }
+
+  @Test
   public void testAppendNullBitMapColumn() {
     int nullBitMapNum = 5;
     Random random = new Random();

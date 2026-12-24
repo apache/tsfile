@@ -326,12 +326,23 @@ public class Tablet implements Accountable {
   private void addValueOfDataType(
       final TSDataType dataType, final int rowIndex, final int indexOfSchema, final Object value) {
 
-    if (!trackNull && value == null) {
-      throw new IllegalArgumentException(Messages.get("error.write.tablet_null_tracking_disabled"));
+    if (value == null) {
+      checkNullTrackingEnabled();
     }
     // Mark the null value position
     updateBitMap(rowIndex, indexOfSchema, value == null);
     Type.fromTsDataType(dataType).addValue(rowIndex, value, values[indexOfSchema]);
+  }
+
+  /**
+   * Rejects null values when null bitmap tracking is disabled. Callers that historically treated a
+   * null argument as a no-op still call this before returning, so the public overloads share the
+   * same validation as {@link #addValue(int, int, Object)}.
+   */
+  private void checkNullTrackingEnabled() {
+    if (!trackNull) {
+      throw new IllegalArgumentException(Messages.get("error.write.tablet_null_tracking_disabled"));
+    }
   }
 
   @TsFileApi
@@ -446,6 +457,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
     }
     if (val == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final Binary[] sensor = (Binary[]) values[columnIndex];
@@ -461,6 +473,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
     }
     if (val == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final Binary[] sensor = (Binary[]) values[columnIndex];
@@ -483,6 +496,7 @@ public class Tablet implements Accountable {
   @TsFileApi
   public void addObjectPathValue(int rowIndex, int columnIndex, String objectPath) {
     if (objectPath == null) {
+      checkNullTrackingEnabled();
       return;
     }
     addObjectPathValue(rowIndex, columnIndex, objectPath.getBytes(TSFileConfig.STRING_CHARSET));
@@ -502,6 +516,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "OBJECT"));
     }
     if (objectPath == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final Binary[] sensor = (Binary[]) values[columnIndex];
@@ -517,6 +532,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
     }
     if (val == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final Binary[] sensor = (Binary[]) values[columnIndex];
@@ -537,6 +553,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "DATE"));
     }
     if (val == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final LocalDate[] sensor = (LocalDate[]) values[columnIndex];
