@@ -241,8 +241,7 @@ public class ValueChunkWriter {
 
   /** Inserts the first page statistics between the first page header and its data. */
   private void insertFirstPageStatistics() throws IOException {
-    ChunkWriterUtils.insertFirstPageStatistics(
-        pageBuffer, firstPageStatistics, sizeWithoutStatistic);
+    pageBuffer.insertFirstPageStatistics(firstPageStatistics, sizeWithoutStatistic);
   }
 
   public void writePageToPageBuffer() {
@@ -495,8 +494,7 @@ public class ValueChunkWriter {
     if (!firstPageStatisticsWritten || numOfPages != 1) {
       return;
     }
-    byte[] compacted = getSerializedPageBufferBytes();
-    pageBuffer.replaceFirstPage(compacted);
+    pageBuffer.removeFirstPageRange(sizeWithoutStatistic, firstPageStatisticsSize);
     firstPageStatisticsWritten = false;
   }
 

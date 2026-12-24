@@ -33,10 +33,24 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
 
   public BlockByteArrayOutputStream() {
     super();
+    addInheritedBufferAsFirstBlock();
   }
 
+  /**
+   * Reserves the requested capacity as the first block. The inherited buffer is reused instead of
+   * being left as an unused second allocation, so the retained memory never exceeds the requested
+   * capacity plus the blocks actually needed by the written data.
+   */
   public BlockByteArrayOutputStream(int initialCapacity) {
     super(initialCapacity);
+    addInheritedBufferAsFirstBlock();
+  }
+
+  private void addInheritedBufferAsFirstBlock() {
+    if (getBuf().length > 0) {
+      blocks.add(getBuf());
+      currentBlock = getBuf();
+    }
   }
 
   private byte[] currentBlock;
@@ -46,8 +60,12 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
 
   private void allocateFirstBlock() {
     if (currentBlock == null) {
-      currentBlock = new byte[BLOCK_SIZE];
-      blocks.add(currentBlock);
+      if (blocks.isEmpty()) {
+        currentBlock = new byte[BLOCK_SIZE];
+        blocks.add(currentBlock);
+      } else {
+        currentBlock = blocks.get(0);
+      }
     }
   }
 
@@ -65,7 +83,7 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
   @Override
   public void write(int b) {
     allocateFirstBlock();
-    if (blockPos == BLOCK_SIZE) {
+    if (blockPos == currentBlock.length) {
       advanceBlock();
     }
     currentBlock[blockPos++] = (byte) b;
@@ -79,7 +97,7 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
     }
     byte[] block = currentBlock;
     if (block != null) {
-      int remaining = BLOCK_SIZE - blockPos;
+      int remaining = block.length - blockPos;
       if (len <= remaining) {
         System.arraycopy(b, off, block, blockPos, len);
         blockPos += len;
@@ -106,10 +124,10 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
   private void writeSlow(byte[] b, int off, int len) {
     allocateFirstBlock();
     while (len > 0) {
-      if (blockPos == BLOCK_SIZE) {
+      if (blockPos == currentBlock.length) {
         advanceBlock();
       }
-      int copy = Math.min(len, BLOCK_SIZE - blockPos);
+      int copy = Math.min(len, currentBlock.length - blockPos);
       System.arraycopy(b, off, currentBlock, blockPos, copy);
       blockPos += copy;
       off += copy;
@@ -122,7 +140,7 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
   public boolean writePlainValue1(int header, byte[] bytes) {
     byte[] block = currentBlock;
     int total = 1 + bytes.length;
-    if (block == null || blockPos + total > BLOCK_SIZE) {
+    if (block == null || blockPos + total > block.length) {
       return false;
     }
     int pos = blockPos;
@@ -152,7 +170,7 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
       headerLen = 5;
     }
     int total = headerLen + bytes.length;
-    if (blockPos + total <= BLOCK_SIZE) {
+    if (blockPos + total <= currentBlock.length) {
       int pos = blockPos;
       int v = unsignedLength;
       while ((v & ~0x7F) != 0) {
@@ -174,10 +192,10 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
     int off = 0;
     int len = bytes.length;
     while (len > 0) {
-      if (blockPos == BLOCK_SIZE) {
+      if (blockPos == currentBlock.length) {
         advanceBlock();
       }
-      int copy = Math.min(len, BLOCK_SIZE - blockPos);
+      int copy = Math.min(len, currentBlock.length - blockPos);
       System.arraycopy(bytes, off, currentBlock, blockPos, copy);
       blockPos += copy;
       totalSize += copy;
@@ -187,7 +205,7 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
   }
 
   private void writeByteAcross(byte value) {
-    if (blockPos == BLOCK_SIZE) {
+    if (blockPos == currentBlock.length) {
       advanceBlock();
     }
     currentBlock[blockPos++] = value;
@@ -200,7 +218,7 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
       if (remaining <= 0) {
         return;
       }
-      int n = Math.min(BLOCK_SIZE, remaining);
+      int n = Math.min(block.length, remaining);
       target.put(block, 0, n);
       remaining -= n;
     }
@@ -213,7 +231,7 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
       if (remaining <= 0) {
         return;
       }
-      int n = Math.min(BLOCK_SIZE, remaining);
+      int n = Math.min(block.length, remaining);
       out.write(block, 0, n);
       remaining -= n;
     }
@@ -228,7 +246,7 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
       if (remaining <= 0) {
         break;
       }
-      int n = Math.min(BLOCK_SIZE, remaining);
+      int n = Math.min(block.length, remaining);
       System.arraycopy(block, 0, result, pos, n);
       pos += n;
       remaining -= n;
@@ -246,7 +264,11 @@ public final class BlockByteArrayOutputStream extends PublicBAOS {
 
   /** Retained backing array bytes, for the global flush memory estimate. */
   public long retainedBytes() {
-    return (long) blocks.size() * BLOCK_SIZE;
+    long retained = 0;
+    for (byte[] block : blocks) {
+      retained += block.length;
+    }
+    return retained;
   }
 
   @Override

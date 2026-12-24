@@ -19,14 +19,18 @@
 package org.apache.tsfile.write.chunk;
 
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.write.schema.MeasurementSchema;
+import org.apache.tsfile.write.writer.TsFileIOWriter;
 
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 
 public class ChunkWriterFirstPageStatisticsTest {
 
@@ -67,6 +71,34 @@ public class ChunkWriterFirstPageStatisticsTest {
     Assert.assertEquals(expected.getNumOfPages(), hinted.getNumOfPages());
     Assert.assertArrayEquals(toBytes(expected.getByteBuffer()), toBytes(hinted.getByteBuffer()));
     Assert.assertEquals(expected.getSerializedChunkSize(), hinted.getSerializedChunkSize());
+  }
+
+  @Test
+  public void testSinglePageFileOutputIsIndependentOfExpectedPageCount() throws Exception {
+    Assert.assertArrayEquals(writeChunkToFile(false), writeChunkToFile(true));
+  }
+
+  private static byte[] writeChunkToFile(boolean hinted) throws Exception {
+    ChunkWriterImpl writer = new ChunkWriterImpl(SCHEMA);
+    if (hinted) {
+      writer.setExpectedPageCount(2);
+    }
+    for (int i = 0; i < 10; i++) {
+      writer.write(i, i);
+    }
+    writer.sealCurrentPage();
+
+    File file = File.createTempFile("chunk-first-page-", ".tsfile");
+    try {
+      try (TsFileIOWriter fileWriter = new TsFileIOWriter(file)) {
+        fileWriter.startChunkGroup(IDeviceID.Factory.DEFAULT_FACTORY.create("root.sg.d1"));
+        writer.writeToFileWriter(fileWriter);
+        fileWriter.endChunkGroup();
+      }
+      return Files.readAllBytes(file.toPath());
+    } finally {
+      file.delete();
+    }
   }
 
   private static byte[] toBytes(ByteBuffer buffer) {

@@ -18,38 +18,10 @@
  */
 package org.apache.tsfile.write.chunk;
 
-import org.apache.tsfile.file.metadata.statistics.Statistics;
-import org.apache.tsfile.utils.PublicBAOS;
-
-import java.io.IOException;
-
 /** Shared helpers for the aligned and non-aligned chunk writers. */
 final class ChunkWriterUtils {
 
   private ChunkWriterUtils() {}
-
-  /**
-   * Inserts the serialized first-page statistics after the page header, before the page body. The
-   * caller owns the page buffer and the statistics lifecycle.
-   */
-  static void insertFirstPageStatistics(
-      ChunkPageBuffer pageBuffer, Statistics<?> firstPageStatistics, int sizeWithoutStatistic)
-      throws IOException {
-    byte[] firstPage = pageBuffer.getFirstPage();
-    PublicBAOS statisticsBuffer = new PublicBAOS();
-    firstPageStatistics.serialize(statisticsBuffer);
-    byte[] statisticsBytes = statisticsBuffer.toByteArray();
-    byte[] newPage = new byte[firstPage.length + statisticsBytes.length];
-    System.arraycopy(firstPage, 0, newPage, 0, sizeWithoutStatistic);
-    System.arraycopy(statisticsBytes, 0, newPage, sizeWithoutStatistic, statisticsBytes.length);
-    System.arraycopy(
-        firstPage,
-        sizeWithoutStatistic,
-        newPage,
-        sizeWithoutStatistic + statisticsBytes.length,
-        firstPage.length - sizeWithoutStatistic);
-    pageBuffer.replaceFirstPage(newPage);
-  }
 
   /**
    * Returns the page-buffer size that would actually be serialized. A single-page chunk must not

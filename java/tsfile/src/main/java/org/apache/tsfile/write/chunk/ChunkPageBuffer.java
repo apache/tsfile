@@ -18,6 +18,7 @@
  */
 package org.apache.tsfile.write.chunk;
 
+import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.PublicBAOS;
 
@@ -113,6 +114,33 @@ final class ChunkPageBuffer extends PublicBAOS {
     appendToSlabs(firstPage.getBuf(), 0, firstPageLength);
     firstPage.reset();
     firstPageFlushed = true;
+  }
+
+  /**
+   * Inserts the first page statistics between the page header and body while the page is still in
+   * the first-page scratch buffer, then moves the three segments directly into the slab stream.
+   * This avoids materializing a replacement page and copying it back into the scratch buffer.
+   */
+  void insertFirstPageStatistics(Statistics<?> statistics, int sizeWithoutStatistic)
+      throws IOException {
+    if (firstPageFlushed) {
+      throw new IllegalStateException(Messages.get("error.write.chunk_first_page_flushed"));
+    }
+    PublicBAOS statisticsBuffer = new PublicBAOS();
+    statistics.serialize(statisticsBuffer);
+
+    int firstPageBytes = firstPage.size();
+    int statisticsBytes = statisticsBuffer.size();
+    slabSize = clampSlabSize(nextPowerOfTwo(firstPageBytes + statisticsBytes));
+    appendToSlabs(firstPage.getBuf(), 0, sizeWithoutStatistic);
+    appendToSlabs(statisticsBuffer.getBuf(), 0, statisticsBytes);
+    if (firstPageBytes > sizeWithoutStatistic) {
+      appendToSlabs(
+          firstPage.getBuf(), sizeWithoutStatistic, firstPageBytes - sizeWithoutStatistic);
+    }
+    firstPage.reset();
+    firstPageFlushed = true;
+    firstPageLength = firstPageBytes + statisticsBytes;
   }
 
   private void appendToSlabs(byte[] b, int off, int len) {
@@ -220,13 +248,22 @@ final class ChunkPageBuffer extends PublicBAOS {
     if (firstPageFlushed) {
       throw new IllegalStateException(Messages.get("error.write.chunk_first_page_flushed"));
     }
-    byte[] page = firstPage.toByteArray();
-    if (newSize < 0 || newSize > page.length) {
+    int currentSize = firstPage.size();
+    if (newSize < 0 || newSize > currentSize) {
       throw new IllegalArgumentException(
-          Messages.format("error.write.chunk_page_buffer_invalid_size", newSize, page.length));
+          Messages.format("error.write.chunk_page_buffer_invalid_size", newSize, currentSize));
     }
-    firstPage.reset();
-    firstPage.write(page, 0, newSize);
+    firstPage.removeRange(newSize, currentSize - newSize);
+    firstPageLength = newSize;
+  }
+
+  /** Removes a range from the first page without replacing or reallocating its backing buffer. */
+  void removeFirstPageRange(int offset, int length) {
+    if (firstPageFlushed) {
+      throw new IllegalStateException(Messages.get("error.write.chunk_first_page_flushed"));
+    }
+    firstPage.removeRange(offset, length);
+    firstPageLength = firstPage.size();
   }
 
   @Override

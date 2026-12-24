@@ -18,6 +18,9 @@
  */
 package org.apache.tsfile.write.chunk;
 
+import org.apache.tsfile.file.metadata.statistics.IntegerStatistics;
+import org.apache.tsfile.utils.PublicBAOS;
+
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -55,6 +58,73 @@ public class ChunkPageBufferTest {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     buffer.writeTo(out);
     Assert.assertArrayEquals(expected, out.toByteArray());
+  }
+
+  @Test
+  public void testInsertFirstPageStatisticsWritesSegmentsDirectlyToSlabs() throws Exception {
+    byte[] header = {10, 20};
+    byte[] body = {30, 40, 50};
+    byte[] page2 = {60, 70};
+    ChunkPageBuffer buffer = new ChunkPageBuffer();
+    buffer.beginPage();
+    buffer.write(header, 0, header.length);
+    buffer.write(body, 0, body.length);
+    buffer.endPage();
+
+    IntegerStatistics statistics = new IntegerStatistics();
+    statistics.update(1, 42);
+    byte[] statisticsBytes = serialize(statistics);
+
+    buffer.beginPage();
+    buffer.insertFirstPageStatistics(statistics, header.length);
+    buffer.write(page2, 0, page2.length);
+    buffer.endPage();
+
+    byte[] expected = concat(header, statisticsBytes, body, page2);
+    Assert.assertArrayEquals(expected, buffer.toByteArray());
+    Assert.assertArrayEquals(concat(header, statisticsBytes, body), buffer.getFirstPage());
+    Assert.assertEquals(expected.length, buffer.size());
+  }
+
+  @Test
+  public void testRemoveFirstPageRangeKeepsThePageBufferInPlace() throws Exception {
+    byte[] header = {10, 20};
+    byte[] body = {30, 40, 50};
+    IntegerStatistics statistics = new IntegerStatistics();
+    statistics.update(1, 42);
+    byte[] statisticsBytes = serialize(statistics);
+    ChunkPageBuffer buffer = new ChunkPageBuffer();
+    buffer.beginPage();
+    buffer.write(
+        concat(header, statisticsBytes, body),
+        0,
+        header.length + statisticsBytes.length + body.length);
+    buffer.endPage();
+
+    buffer.removeFirstPageRange(header.length, statisticsBytes.length);
+
+    Assert.assertArrayEquals(concat(header, body), buffer.getFirstPage());
+    Assert.assertArrayEquals(concat(header, body), buffer.toByteArray());
+  }
+
+  private static byte[] serialize(IntegerStatistics statistics) throws Exception {
+    PublicBAOS out = new PublicBAOS();
+    statistics.serialize(out);
+    return Arrays.copyOf(out.getBuf(), out.size());
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    int length = 0;
+    for (byte[] part : parts) {
+      length += part.length;
+    }
+    byte[] result = new byte[length];
+    int position = 0;
+    for (byte[] part : parts) {
+      System.arraycopy(part, 0, result, position, part.length);
+      position += part.length;
+    }
+    return result;
   }
 
   @Test
