@@ -440,18 +440,20 @@ public class TimeChunkWriter {
    * @throws IOException exception in IO
    */
   public void writeAllPagesOfChunkToTsFile(TsFileIOWriter writer) throws IOException {
+    compactPreWrittenFirstPageStatistics();
     if (statistics.getCount() == 0) {
       return;
     }
 
     // start to write this column chunk
+    int pageBufferSize = getSerializedPageBufferSize();
     writer.startFlushChunk(
         measurementId,
         compressionType,
         TSDataType.VECTOR,
         encodingType,
         statistics,
-        pageBuffer.size(),
+        pageBufferSize,
         numOfPages,
         TsFileConstant.TIME_COLUMN_MASK,
         chunkOrdinal,
@@ -463,9 +465,9 @@ public class TimeChunkWriter {
     writer.writeBytesToStream(pageBuffer, pageDataSize);
 
     int dataSize = (int) (writer.getPos() - dataOffset);
-    if (dataSize != pageBuffer.size()) {
+    if (dataSize != pageBufferSize) {
       throw new IOException(
-          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, pageBuffer.size()));
+          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, pageBufferSize));
     }
 
     writer.endCurrentChunk();
@@ -478,7 +480,7 @@ public class TimeChunkWriter {
   @Deprecated
   public PublicBAOS getPageBuffer() {
     PublicBAOS copy = new PublicBAOS();
-    byte[] bytes = pageBuffer.toByteArray();
+    byte[] bytes = getSerializedPageBufferBytes();
     copy.write(bytes, 0, bytes.length);
     return copy;
   }

@@ -25,7 +25,6 @@ import org.apache.tsfile.utils.BitMap;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Arrays;
 
 /** High-throughput primitive long RLE/bit-packing encoder with single-buffer zero-copy flush. */
@@ -43,7 +42,6 @@ public class LongRleEncoder extends RleEncoder<Long> {
 
   public LongRleEncoder() {
     super();
-    values = new ArrayList<>();
   }
 
   /** Compatibility constructor for callers that pre-size the batch buffer. */

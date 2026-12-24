@@ -547,6 +547,7 @@ public class ValueChunkWriter {
    */
   public void writeAllPagesOfChunkToTsFile(
       TsFileIOWriter writer, Function<String, String> measurementNameRemapper) throws IOException {
+    compactPreWrittenFirstPageStatistics();
     String finalMeasurementId =
         measurementNameRemapper == null
             ? measurementId
@@ -575,13 +576,14 @@ public class ValueChunkWriter {
     }
 
     // start to write this column chunk
+    int pageBufferSize = getSerializedPageBufferSize();
     writer.startFlushChunk(
         finalMeasurementId,
         compressionType,
         dataType,
         encodingType,
         statistics,
-        pageBuffer.size(),
+        pageBufferSize,
         numOfPages,
         TsFileConstant.VALUE_COLUMN_MASK,
         chunkOrdinal,
@@ -593,9 +595,9 @@ public class ValueChunkWriter {
     writer.writeBytesToStream(pageBuffer, pageDataSize);
 
     int dataSize = (int) (writer.getPos() - dataOffset);
-    if (dataSize != pageBuffer.size()) {
+    if (dataSize != pageBufferSize) {
       throw new IOException(
-          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, pageBuffer.size()));
+          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, pageBufferSize));
     }
 
     writer.endCurrentChunk();
@@ -620,7 +622,7 @@ public class ValueChunkWriter {
   @Deprecated
   public PublicBAOS getPageBuffer() {
     PublicBAOS copy = new PublicBAOS();
-    byte[] bytes = pageBuffer.toByteArray();
+    byte[] bytes = getSerializedPageBufferBytes();
     copy.write(bytes, 0, bytes.length);
     return copy;
   }

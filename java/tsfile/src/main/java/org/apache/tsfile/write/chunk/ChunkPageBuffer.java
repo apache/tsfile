@@ -73,6 +73,9 @@ final class ChunkPageBuffer extends PublicBAOS {
   void beginPage() {
     pageIndex++;
     if (pageIndex == 0) {
+      if (firstPage == null) {
+        firstPage = new PublicBAOS();
+      }
       firstPage.reset();
       firstPageFlushed = false;
       firstPageLength = 0;
@@ -109,10 +112,11 @@ final class ChunkPageBuffer extends PublicBAOS {
     if (firstPageFlushed) {
       return;
     }
-    firstPageLength = firstPage.size();
+    PublicBAOS page = firstPage;
+    firstPageLength = page.size();
     slabSize = clampSlabSize(nextPowerOfTwo(firstPageLength));
-    appendToSlabs(firstPage.getBuf(), 0, firstPageLength);
-    firstPage.reset();
+    appendToSlabs(page.getBuf(), 0, firstPageLength);
+    firstPage = null;
     firstPageFlushed = true;
   }
 
@@ -129,16 +133,16 @@ final class ChunkPageBuffer extends PublicBAOS {
     PublicBAOS statisticsBuffer = new PublicBAOS();
     statistics.serialize(statisticsBuffer);
 
-    int firstPageBytes = firstPage.size();
+    PublicBAOS page = firstPage;
+    int firstPageBytes = page.size();
     int statisticsBytes = statisticsBuffer.size();
     slabSize = clampSlabSize(nextPowerOfTwo(firstPageBytes + statisticsBytes));
-    appendToSlabs(firstPage.getBuf(), 0, sizeWithoutStatistic);
+    appendToSlabs(page.getBuf(), 0, sizeWithoutStatistic);
     appendToSlabs(statisticsBuffer.getBuf(), 0, statisticsBytes);
     if (firstPageBytes > sizeWithoutStatistic) {
-      appendToSlabs(
-          firstPage.getBuf(), sizeWithoutStatistic, firstPageBytes - sizeWithoutStatistic);
+      appendToSlabs(page.getBuf(), sizeWithoutStatistic, firstPageBytes - sizeWithoutStatistic);
     }
-    firstPage.reset();
+    firstPage = null;
     firstPageFlushed = true;
     firstPageLength = firstPageBytes + statisticsBytes;
   }
@@ -317,7 +321,7 @@ final class ChunkPageBuffer extends PublicBAOS {
   }
 
   long retainedBytes() {
-    return activeCapacity + poolBytes + firstPage.getBuf().length;
+    return activeCapacity + poolBytes + (firstPage == null ? 0 : firstPage.getBuf().length);
   }
 
   void release() {
@@ -335,7 +339,11 @@ final class ChunkPageBuffer extends PublicBAOS {
     slabPosition = 0;
     totalBytes = 0;
     activeCapacity = 0;
-    firstPage.reset();
+    if (firstPage != null) {
+      firstPage.reset();
+    } else {
+      firstPage = new PublicBAOS();
+    }
     firstPageFlushed = false;
     firstPageLength = 0;
     slabSize = MIN_SLAB;

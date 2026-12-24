@@ -820,6 +820,7 @@ public class ValuePageWriter {
   public int writePageHeaderAndDataIntoBuff(
       PublicBAOS pageBuffer, boolean first, int pageIndex, boolean includeFirstPageStatistics)
       throws IOException {
+    lastPageDataSize = 0;
     if (size == 0) {
       return 0;
     } else if (statistics.getCount() == 0) {

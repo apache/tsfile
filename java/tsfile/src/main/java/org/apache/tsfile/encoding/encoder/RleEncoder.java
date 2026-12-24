@@ -34,7 +34,6 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.util.List;
 
 /**
  * Encodes values using a combination of run length encoding and bit packing, according to the
@@ -61,9 +60,6 @@ import java.util.List;
 public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
 
   private static final Logger logger = LoggerFactory.getLogger(RleEncoder.class);
-
-  /** we save all value in a list and calculate its bitwidth. */
-  protected List<T> values;
 
   /** the bit width used for bit-packing and rle. */
   protected int bitWidth;
@@ -119,7 +115,6 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
     isBitPackRun = false;
     isBitWidthSaved = false;
     byteCache.reset();
-    values.clear();
   }
 
   /**

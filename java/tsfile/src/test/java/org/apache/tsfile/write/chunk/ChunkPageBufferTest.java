@@ -207,4 +207,21 @@ public class ChunkPageBufferTest {
     Assert.assertEquals(400, buffer.size());
     Assert.assertTrue(Arrays.equals(buffer.toByteArray(), buffer.toByteArray()));
   }
+
+  @Test
+  public void testFirstPageScratchIsReleasedWhenSlabStreamStarts() {
+    ChunkPageBuffer buffer = new ChunkPageBuffer();
+    buffer.beginPage();
+    buffer.write(new byte[4096], 0, 4096);
+    buffer.endPage();
+    long retainedWithScratch = buffer.retainedBytes();
+
+    buffer.beginPage();
+    buffer.write(new byte[4096], 0, 4096);
+    buffer.endPage();
+
+    Assert.assertEquals(8192, buffer.size());
+    // The first-page scratch is released once its bytes have moved into the slab stream.
+    Assert.assertTrue(buffer.retainedBytes() <= retainedWithScratch + 4096);
+  }
 }

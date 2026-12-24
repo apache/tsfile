@@ -374,10 +374,11 @@ public class PageWriter {
   }
 
   /**
-   * calculate max possible memory size it occupies, including time outputStream and value
-   * outputStream, because size outputStream is never used until flushing.
+   * Logical page size used for page splitting, including the current time/value outputs and
+   * encoder-buffered bytes. Retained scratch capacities are tracked separately by {@link
+   * #retainedBufferBytes()} for the global flush threshold, so page boundaries stay unchanged.
    *
-   * @return allocated size in time, value and outputStream
+   * @return logical size in time, value and encoded outputs
    */
   public long estimateMaxMemSize() {
     return timeOut.size()
