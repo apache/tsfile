@@ -27,7 +27,30 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 
-/** High-throughput primitive int RLE/bit-packing encoder with single-buffer zero-copy flush. */
+/**
+ * High-throughput primitive int RLE/bit-packing encoder.
+ *
+ * <p>This implementation keeps the exact byte format of the generic {@link RleEncoder} path but
+ * removes the per-value boxing and list/packer work from that path:
+ *
+ * <ul>
+ *   <li>Page values are appended to a primitive {@code int[]} instead of a {@code List<Integer>},
+ *       so encoding a page does not allocate one {@link Integer} per value.
+ *   <li>The RLE stream has one bit width for the whole page. At flush time {@link #computeBitWidth}
+ *       scans the buffered {@code int[]} once, OR-ing all values. The bit length of that OR equals
+ *       the maximum bit length of any value, so one scan and one {@code numberOfLeadingZeros} call
+ *       produce the same width as the old per-value width scan. All-zero pages use width 1.
+ *   <li>BOOLEAN pages contain only 0 and 1, so their width is always 1. The boolean encode
+ *       overloads leave {@link #booleanOnly} true and flush skips the full-page width scan; any
+ *       general int encode clears the flag. {@link #reset()} restores it for the next page.
+ *   <li>{@link #flush(ByteArrayOutputStream)} writes the length prefix and the RLE/bit-packed body
+ *       directly from the primitive buffer. It no longer builds the old boxed list, creates an
+ *       {@code IntPacker}, or re-encodes values through the generic RLE helper.
+ * </ul>
+ *
+ * <p>Only the BOOLEAN case may skip the width scan; integer pages still perform it so their page
+ * boundaries and bytes remain unchanged.
+ */
 public class IntRleEncoder extends RleEncoder<Integer> {
 
   private static final int GROUP_SIZE = TSFileConfig.RLE_MIN_REPEATED_NUM;
@@ -40,7 +63,11 @@ public class IntRleEncoder extends RleEncoder<Integer> {
   private byte[] outBuf = new byte[512];
   private final byte[] lengthHeader = new byte[5];
 
-  // BOOLEAN pages always have bit width 1, so the full-page width scan can be skipped.
+  /**
+   * True while every value appended since the last reset came through a boolean encode path.
+   * Boolean pages only contain 0/1, so flush uses bit width 1 without scanning the page for its
+   * maximum width. Any int encode path clears this flag; reset restores it for the next page.
+   */
   private boolean booleanOnly = true;
 
   public IntRleEncoder() {
@@ -268,6 +295,9 @@ public class IntRleEncoder extends RleEncoder<Integer> {
     }
 
     int[] src = intValues;
+    // Boolean pages are known to use width 1 (only 0/1 values), so they can skip the full-page
+    // scan. General int pages still need the single-pass OR scan to preserve the exact bit width
+    // that the old encoder stored in the page header.
     int width = booleanOnly ? 1 : computeBitWidth(src, count);
     this.bitWidth = width;
 
@@ -347,6 +377,12 @@ public class IntRleEncoder extends RleEncoder<Integer> {
     reset();
   }
 
+  /**
+   * Computes the page RLE bit width in one pass over the primitive values. The bit length of the OR
+   * of all values is the maximum bit length of any value, so this is equivalent to the old
+   * per-value {@code getIntMaxBitWidth} scan but performs one {@code numberOfLeadingZeros} at the
+   * end. An all-zero page still uses width 1, matching the original encoding.
+   */
   private static int computeBitWidth(int[] values, int count) {
     int orAll = 0;
     for (int i = 0; i < count; i++) {

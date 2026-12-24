@@ -277,10 +277,10 @@ public class PageWriter {
   public long retainedBufferBytes() {
     long encoderBytes = 0;
     if (timeEncoder != null) {
-      encoderBytes += (long) timeEncoder.getPendingByteCount() + timeEncoder.getMaxByteSize();
+      encoderBytes += timeEncoder.getRetainedByteSize();
     }
     if (valueEncoder != null) {
-      encoderBytes += (long) valueEncoder.getPendingByteCount() + valueEncoder.getMaxByteSize();
+      encoderBytes += valueEncoder.getRetainedByteSize();
     }
     return (long) timeOut.getBuf().length
         + valueOut.getBuf().length

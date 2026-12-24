@@ -112,6 +112,15 @@ public abstract class Encoder {
     return 0;
   }
 
+  /**
+   * Returns retained heap bytes owned by this encoder for the global flush threshold. The default
+   * combines pending output bytes and the current worst-case working set; encoders with reusable
+   * scratch arrays can override this to report the actual retained capacity.
+   */
+  public long getRetainedByteSize() {
+    return (long) getPendingByteCount() + getMaxByteSize();
+  }
+
   public int getOneItemMaxSize() {
     throw new UnsupportedOperationException();
   }

@@ -59,6 +59,16 @@ public class LongSprintzEncoder extends SprintzEncoder {
     return 1 + (1L + valueCount) * Long.BYTES;
   }
 
+  @Override
+  public int getPendingByteCount() {
+    return super.getPendingByteCount() + rleEncoder.getPendingByteCount();
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return super.getRetainedByteSize() + rleEncoder.getRetainedByteSize();
+  }
+
   protected Long predict(Long value, Long preValue) throws TsFileEncodingException {
     int scheme = resolvePredictScheme();
     long err = scheme == PREDICT_DELTA ? (value - preValue) : fireLong(value, preValue);

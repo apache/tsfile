@@ -59,6 +59,16 @@ public class IntSprintzEncoder extends SprintzEncoder {
     return 1 + (long) (valueCount + 1) * Integer.BYTES;
   }
 
+  @Override
+  public int getPendingByteCount() {
+    return super.getPendingByteCount() + rleEncoder.getPendingByteCount();
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return super.getRetainedByteSize() + rleEncoder.getRetainedByteSize();
+  }
+
   protected Integer predict(Integer value, Integer preValue) throws TsFileEncodingException {
     int scheme = resolvePredictScheme();
     int err = scheme == PREDICT_DELTA ? (value - preValue) : fireInt(value, preValue);

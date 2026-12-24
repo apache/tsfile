@@ -27,7 +27,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 
-/** High-throughput primitive long RLE/bit-packing encoder with single-buffer zero-copy flush. */
+/**
+ * High-throughput primitive long RLE/bit-packing encoder.
+ *
+ * <p>Values are appended to a primitive {@code long[]} instead of a boxed list. At flush time
+ * {@link #computeBitWidth} performs one OR scan over the page: the bit length of the OR is the
+ * maximum bit length of any value, which is exactly the single RLE bit width written to the page
+ * header. The body is then written directly from the primitive buffer, without the old {@code
+ * LongPacker}/generic RLE re-encoding pass. All-zero pages use width 1.
+ */
 public class LongRleEncoder extends RleEncoder<Long> {
 
   private static final int GROUP_SIZE = TSFileConfig.RLE_MIN_REPEATED_NUM;
@@ -140,6 +148,8 @@ public class LongRleEncoder extends RleEncoder<Long> {
     }
 
     long[] src = longValues;
+    // One OR scan replaces the old per-value width scan; the width is needed before the body can
+    // be written and must remain identical to the generic RLE format.
     int width = computeBitWidth(src, count);
     this.bitWidth = width;
 
@@ -219,6 +229,12 @@ public class LongRleEncoder extends RleEncoder<Long> {
     reset();
   }
 
+  /**
+   * Computes the page RLE bit width in one pass over the primitive values. The bit length of the OR
+   * of all values is the maximum bit length of any value, so one OR scan and one {@code
+   * numberOfLeadingZeros} call replace the old per-value maximum calculation. All-zero pages use
+   * width 1, matching the original encoding.
+   */
   private static int computeBitWidth(long[] values, int count) {
     long orAll = 0L;
     for (int i = 0; i < count; i++) {

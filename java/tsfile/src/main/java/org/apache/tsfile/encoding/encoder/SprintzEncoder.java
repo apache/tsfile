@@ -73,6 +73,24 @@ public abstract class SprintzEncoder extends Encoder {
     groupNum = 0;
   }
 
+  /**
+   * Bytes staged in {@link #rawBuf} are not in the page output stream yet, so page sizing must
+   * include them. Subclasses add the pending bytes of their nested RLE tail encoder.
+   */
+  @Override
+  public int getPendingByteCount() {
+    return rawPos;
+  }
+
+  /**
+   * The full {@link #rawBuf} capacity is retained and reused across pages, so it must be counted
+   * even when only part of it is currently filled. Subclasses add their nested encoder footprint.
+   */
+  @Override
+  public long getRetainedByteSize() {
+    return getMaxByteSize() + rawBuf.length + byteCache.getBuf().length;
+  }
+
   /** Resolves {@link #predictMethod} with a fast identity-cache hit per 8-element block. */
   protected final int resolvePredictScheme() {
     String method = predictMethod;

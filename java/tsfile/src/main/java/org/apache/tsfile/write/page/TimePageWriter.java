@@ -121,10 +121,7 @@ public class TimePageWriter {
 
   /** Retained heap bytes of this page writer's buffers, for the global flush threshold. */
   public long retainedBufferBytes() {
-    long encoderBytes =
-        timeEncoder == null
-            ? 0
-            : (long) timeEncoder.getPendingByteCount() + timeEncoder.getMaxByteSize();
+    long encoderBytes = timeEncoder == null ? 0 : timeEncoder.getRetainedByteSize();
     return (long) timeOut.getBuf().length + pageBodyBuffer.retainedBytes() + encoderBytes;
   }
 

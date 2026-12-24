@@ -61,6 +61,16 @@ public class FloatSprintzEncoder extends SprintzEncoder {
     return 1 + (long) (valueCount + 1) * Integer.BYTES;
   }
 
+  @Override
+  public int getPendingByteCount() {
+    return super.getPendingByteCount() + rleEncoder.getPendingByteCount();
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return super.getRetainedByteSize() + rleEncoder.getRetainedByteSize();
+  }
+
   protected int predict(Float value, Float preValue) throws TsFileEncodingException {
     int scheme = resolvePredictScheme();
     int curBits = Float.floatToIntBits(value);

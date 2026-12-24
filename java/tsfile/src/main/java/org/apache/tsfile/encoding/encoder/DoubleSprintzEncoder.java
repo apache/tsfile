@@ -61,6 +61,16 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
     return 1 + (long) (valueCount + 1) * Double.BYTES;
   }
 
+  @Override
+  public int getPendingByteCount() {
+    return super.getPendingByteCount() + rleEncoder.getPendingByteCount();
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return super.getRetainedByteSize() + rleEncoder.getRetainedByteSize();
+  }
+
   protected long predict(Double value, Double preValue) throws TsFileEncodingException {
     int scheme = resolvePredictScheme();
     long curBits = Double.doubleToLongBits(value);
