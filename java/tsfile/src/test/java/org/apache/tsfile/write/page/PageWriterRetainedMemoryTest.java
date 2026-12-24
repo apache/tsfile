@@ -43,5 +43,8 @@ public class PageWriterRetainedMemoryTest {
     long retainedAfterPageBody = pageWriter.retainedBufferBytes();
     Assert.assertTrue(retainedAfterPageBody > retainedBeforePageBody);
     Assert.assertTrue(retainedAfterPageBody >= pageWriter.estimateMaxMemSize());
+
+    pageWriter.reset(schema);
+    Assert.assertTrue(pageWriter.retainedBufferBytes() >= retainedAfterPageBody);
   }
 }
