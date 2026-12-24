@@ -82,7 +82,7 @@ class BitMapArrayImpl extends BitMapImpl {
 
   @Override
   boolean isMarked(int position) {
-    return (bits[position / Byte.SIZE] & BIT_UTIL[position % Byte.SIZE]) != 0;
+    return (bits[position >>> 3] & (1 << (position & 7))) != 0;
   }
 
   @Override
@@ -133,7 +133,7 @@ class BitMapArrayImpl extends BitMapImpl {
 
   @Override
   void mark(int position) {
-    bits[position / Byte.SIZE] |= BIT_UTIL[position % Byte.SIZE];
+    bits[position >>> 3] |= (byte) (1 << (position & 7));
   }
 
   @Override
@@ -169,7 +169,7 @@ class BitMapArrayImpl extends BitMapImpl {
 
   @Override
   void unmark(int position) {
-    bits[position / Byte.SIZE] &= UNMARK_BIT_UTIL[position % Byte.SIZE];
+    bits[position >>> 3] &= (byte) ~(1 << (position & 7));
   }
 
   @Override

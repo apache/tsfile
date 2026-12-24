@@ -49,24 +49,33 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
 
   @Override
   public int compareTo(Binary other) {
+    if (this == other) {
+      return 0;
+    }
     if (other == null) {
-      if (this.values == null) {
-        return 0;
-      } else {
-        return 1;
-      }
+      return this.values == null ? 0 : 1;
     }
 
-    // copied from StringLatin1.compareT0
-    int len1 = getLength();
-    int len2 = other.getLength();
-    int lim = Math.min(len1, len2);
-    for (int k = 0; k < lim; k++) {
-      if (this.values[k] != other.values[k]) {
-        return getChar(values, k) - getChar(other.values, k);
+    byte[] thisValues = this.values;
+    byte[] otherValues = other.values;
+    if (thisValues == otherValues) {
+      return 0;
+    }
+    if (thisValues == null || otherValues == null) {
+      int len1 = thisValues == null ? -1 : thisValues.length;
+      int len2 = otherValues == null ? -1 : otherValues.length;
+      return len1 - len2;
+    }
+    // Most short values differ in their first byte. Avoid the vectorized mismatch setup in that
+    // common case, while preserving the exact unsigned lexicographic order.
+    if (thisValues.length > 0 && otherValues.length > 0) {
+      int first = thisValues[0] & 0xFF;
+      int second = otherValues[0] & 0xFF;
+      if (first != second) {
+        return first - second;
       }
     }
-    return len1 - len2;
+    return Arrays.compareUnsigned(thisValues, otherValues);
   }
 
   // avoid overflow
