@@ -56,6 +56,10 @@ public class PageWriter {
   private Encoder valueEncoder;
   private PublicBAOS valueOut;
 
+  // Reused across the pages of a chunk so that encoding and compression do not allocate the page
+  // body buffers for every page.
+  private final PageBodyBuffer pageBodyBuffer = new PageBodyBuffer();
+
   /**
    * statistic of current page. It will be reset after calling {@code
    * writePageHeaderAndDataIntoBuff()}
@@ -195,55 +199,43 @@ public class PageWriter {
 
   /** write time series into encoder */
   public void write(long[] timestamps, boolean[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, int[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, long[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, float[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, double[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, Binary[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
@@ -269,6 +261,34 @@ public class PageWriter {
     return buffer;
   }
 
+  /** Retained heap bytes of this page writer's buffers, for the global flush threshold. */
+  public long retainedBufferBytes() {
+    long encoderBytes = 0;
+    if (timeEncoder != null) {
+      encoderBytes += timeEncoder.getRetainedByteSize();
+    }
+    if (valueEncoder != null) {
+      encoderBytes += valueEncoder.getRetainedByteSize();
+    }
+    return (long) timeOut.getBuf().length
+        + valueOut.getBuf().length
+        + pageBodyBuffer.retainedBytes()
+        + encoderBytes;
+  }
+
+  /** Same as {@link #getUncompressedBytes()} but reuses the writer's scratch buffer. */
+  private ByteBuffer getUncompressedBytesForWriting() throws IOException {
+    prepareEndWriteOnePage();
+    int timeSize = timeOut.size();
+    int valueSize = valueOut.size();
+    ByteBuffer buffer = pageBodyBuffer.uncompressed(timeSize + valueSize + 4);
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(timeSize, buffer);
+    buffer.put(timeOut.getBuf(), 0, timeSize);
+    buffer.put(valueOut.getBuf(), 0, valueSize);
+    buffer.flip();
+    return buffer;
+  }
+
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first)
       throws IOException {
@@ -278,16 +298,33 @@ public class PageWriter {
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first, int pageIndex)
       throws IOException {
+    return writePageHeaderAndDataIntoBuff(pageBuffer, first, pageIndex, false);
+  }
+
+  /**
+   * @param includeFirstPageStatistics when {@code first} is true, serialize the first page
+   *     statistics after the page header. Multi-page chunks need them; writing them up front avoids
+   *     copying the whole chunk buffer when the second page arrives.
+   */
+  public int writePageHeaderAndDataIntoBuff(
+      PublicBAOS pageBuffer, boolean first, int pageIndex, boolean includeFirstPageStatistics)
+      throws IOException {
     lastPageDataSize = 0;
     if (statistics.getCount() == 0) {
       return 0;
     }
 
-    ByteBuffer pageData = getUncompressedBytes();
+    ByteBuffer pageData = getUncompressedBytesForWriting();
     int uncompressedSize = pageData.remaining();
     ByteBuffer pageBody =
         PageBodyEncoder.encode(
-            pageData, uncompressedSize, compressor, encryptParam, pageIndex, chunkOrdinal);
+            pageData,
+            uncompressedSize,
+            compressor,
+            encryptParam,
+            pageIndex,
+            chunkOrdinal,
+            pageBodyBuffer);
     int pageBodySize = pageBody.remaining();
     lastPageDataSize = pageBodySize;
 
@@ -298,6 +335,9 @@ public class PageWriter {
           ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
       sizeWithoutStatistic +=
           ReadWriteForEncodingUtils.writeUnsignedVarInt(pageBodySize, pageBuffer);
+      if (includeFirstPageStatistics) {
+        statistics.serialize(pageBuffer);
+      }
     } else {
       ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
       ReadWriteForEncodingUtils.writeUnsignedVarInt(pageBodySize, pageBuffer);
@@ -305,9 +345,15 @@ public class PageWriter {
     }
 
     // write page content to temp PBAOS
-    logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
+    if (logger.isTraceEnabled()) {
+      logger.trace(
+          "start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
+    }
     pageBuffer.write(pageBody.array(), pageBody.arrayOffset() + pageBody.position(), pageBodySize);
-    logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
+    if (logger.isTraceEnabled()) {
+      logger.trace(
+          "start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
+    }
     return sizeWithoutStatistic;
   }
 
@@ -316,14 +362,17 @@ public class PageWriter {
   }
 
   /**
-   * calculate max possible memory size it occupies, including time outputStream and value
-   * outputStream, because size outputStream is never used until flushing.
+   * Logical page size used for page splitting, including the current time/value outputs and
+   * encoder-buffered bytes. Retained scratch capacities are tracked separately by {@link
+   * #retainedBufferBytes()} for the global flush threshold, so page boundaries stay unchanged.
    *
-   * @return allocated size in time, value and outputStream
+   * @return logical size in time, value and encoded outputs
    */
   public long estimateMaxMemSize() {
     return timeOut.size()
         + valueOut.size()
+        + timeEncoder.getPendingByteCount()
+        + valueEncoder.getPendingByteCount()
         + timeEncoder.getMaxByteSize()
         + valueEncoder.getMaxByteSize();
   }

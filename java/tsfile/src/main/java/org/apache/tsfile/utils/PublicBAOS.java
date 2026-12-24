@@ -92,6 +92,22 @@ public class PublicBAOS extends ByteArrayOutputStream {
     count += len;
   }
 
+  /**
+   * Removes {@code length} bytes starting at {@code offset} in place. The backing array is kept, so
+   * this operation does not allocate a replacement buffer.
+   */
+  public void removeRange(int offset, int length) {
+    if (offset < 0 || length < 0 || offset > count - length) {
+      throw new IndexOutOfBoundsException(
+          "offset=" + offset + ", length=" + length + ", size=" + count);
+    }
+    if (length == 0) {
+      return;
+    }
+    System.arraycopy(buf, offset + length, buf, offset, count - offset - length);
+    count -= length;
+  }
+
   @Override
   public byte[] toByteArray() {
     return Arrays.copyOf(buf, count);
