@@ -46,6 +46,15 @@ public class BitMap implements Accountable {
     return implementation.getByteArray();
   }
 
+  /**
+   * Returns whether {@link #getByteArray()} exposes the live backing array, so mutating the
+   * returned array updates this bitmap. Implementations that pack bits into a field return a copy
+   * and must be updated through the bit-level methods instead.
+   */
+  public boolean isByteArrayBacked() {
+    return implementation instanceof BitMapArrayImpl;
+  }
+
   public int getSize() {
     return implementation.getSize();
   }
