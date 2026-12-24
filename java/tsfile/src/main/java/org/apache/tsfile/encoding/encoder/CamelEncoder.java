@@ -117,6 +117,11 @@ public class CamelEncoder extends Encoder {
   }
 
   @Override
+  public long getRetainedByteSize() {
+    return (long) baos.getBuf().length + out.retainedBytes() + headerScratch.length;
+  }
+
+  @Override
   public int getPendingByteCount() {
     return out.getPendingByteCount();
   }

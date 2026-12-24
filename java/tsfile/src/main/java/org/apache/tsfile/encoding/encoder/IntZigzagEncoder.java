@@ -78,4 +78,9 @@ public class IntZigzagEncoder extends Encoder {
   public long getMaxByteSize() {
     return 8L + (long) valueCount * 4L;
   }
+
+  @Override
+  public long getRetainedByteSize() {
+    return dataBuf.length + headerScratch.length;
+  }
 }

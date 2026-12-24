@@ -26,8 +26,8 @@ import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
 
 /**
- * High-throughput MSB-first bit output stream backed by a 64-bit accumulator, 1 KiB block buffer,
- * and big-endian VarHandle word stores.
+ * High-throughput MSB-first bit output stream backed by a 64-bit accumulator, 256-byte block
+ * buffer, and big-endian VarHandle word stores.
  */
 public class BitOutputStream extends BitStream {
 
@@ -45,6 +45,11 @@ public class BitOutputStream extends BitStream {
 
   public BitOutputStream(OutputStream out) {
     this.out = out;
+  }
+
+  /** Retained block buffer capacity for flush memory accounting. */
+  public int retainedBytes() {
+    return blockBuf.length;
   }
 
   public void reset(OutputStream out) {
@@ -70,6 +75,11 @@ public class BitOutputStream extends BitStream {
    */
   public final void writeCleanBits(long value, int numBits) throws IOException {
     bitsWritten += numBits;
+    if (numBits == Long.SIZE && bufferBitCount == 0) {
+      // Do not rely on the Java shift modulo behavior for (bitBuffer << 64).
+      emitWord(value);
+      return;
+    }
     int free = Long.SIZE - bufferBitCount;
     if (numBits < free) {
       bitBuffer = (bitBuffer << numBits) | value;

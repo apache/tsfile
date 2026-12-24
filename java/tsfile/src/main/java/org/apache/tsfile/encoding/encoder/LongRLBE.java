@@ -27,7 +27,6 @@ import java.io.ByteArrayOutputStream;
  */
 public class LongRLBE extends RLBE {
 
-  private static final int BLOCK_BUF_SIZE = 256;
   private static final int FIB_LUT_MAX = 4096;
 
   private static final long[] FIB = new long[47];
@@ -52,14 +51,16 @@ public class LongRLBE extends RLBE {
   private final long[] diffValue = new long[blockSize + 1];
   private long previousValue;
 
-  private long bitBuffer;
-  private int bitsUsed;
-  private final byte[] blockBuf = new byte[BLOCK_BUF_SIZE + Long.BYTES];
-  private int blockPos;
+  private final BufferedBitWriter bitWriter = new BufferedBitWriter();
 
   public LongRLBE() {
     super();
     reset();
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return (long) diffValue.length * Long.BYTES + bitWriter.retainedBytes();
   }
 
   protected void reset() {
@@ -67,9 +68,7 @@ public class LongRLBE extends RLBE {
     if (LengthCode == null || LengthCode.length != blockSize + 1) {
       LengthCode = new int[blockSize + 1];
     }
-    bitBuffer = 0L;
-    bitsUsed = 0;
-    blockPos = 0;
+    bitWriter.reset();
     byteBuffer = 0;
     numberLeftInBuffer = 0;
   }
@@ -156,6 +155,9 @@ public class LongRLBE extends RLBE {
       writeCleanBits(((long) len << fibBits) | fibCode, 7 + fibBits, out);
 
       if (len == Long.SIZE) {
+        // Legacy wire format: a full-width difference has its sign bit masked off before being
+        // written as an unsigned payload. This is historical encoder behavior required for
+        // byte-for-byte compatibility; do not replace it with the raw value.
         for (int j = i; j < end; j++) {
           writeCleanBits(diffs[j] & Long.MAX_VALUE, Long.SIZE, out);
         }
@@ -182,57 +184,18 @@ public class LongRLBE extends RLBE {
   }
 
   protected void writeBit(boolean b, ByteArrayOutputStream out) {
-    bitBuffer = (bitBuffer << 1) | (b ? 1L : 0L);
-    if (++bitsUsed == Long.SIZE) {
-      emitWord(bitBuffer, out);
-      bitBuffer = 0L;
-      bitsUsed = 0;
-    }
+    bitWriter.writeBit(b, out);
   }
 
   protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
-    if (bits <= 0) {
-      return;
-    }
-    long clean = bits == Long.SIZE ? value : (value & ((1L << bits) - 1L));
-    writeCleanBits(clean, bits, out);
+    bitWriter.writeBits(value, bits, out);
   }
 
   private void writeCleanBits(long value, int bits, ByteArrayOutputStream out) {
-    int free = Long.SIZE - bitsUsed;
-    if (bits < free) {
-      bitBuffer = (bitBuffer << bits) | value;
-      bitsUsed += bits;
-      return;
-    }
-    int rem = bits - free;
-    long word = (bitBuffer << free) | (value >>> rem);
-    emitWord(word, out);
-    bitBuffer = value & ((1L << rem) - 1L);
-    bitsUsed = rem;
-  }
-
-  private void emitWord(long word, ByteArrayOutputStream out) {
-    EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, word);
-    blockPos += Long.BYTES;
-    if (blockPos == BLOCK_BUF_SIZE) {
-      out.write(blockBuf, 0, BLOCK_BUF_SIZE);
-      blockPos = 0;
-    }
+    bitWriter.writeCleanBits(value, bits, out);
   }
 
   protected void clearBuffer(ByteArrayOutputStream out) {
-    int extraBytes = (bitsUsed + 7) >>> 3;
-    if (extraBytes > 0) {
-      long aligned = bitBuffer << (Long.SIZE - bitsUsed);
-      EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, aligned);
-      blockPos += extraBytes;
-      bitBuffer = 0L;
-      bitsUsed = 0;
-    }
-    if (blockPos > 0) {
-      out.write(blockBuf, 0, blockPos);
-      blockPos = 0;
-    }
+    bitWriter.clearBuffer(out);
   }
 }

@@ -79,6 +79,11 @@ public class LongZigzagEncoder extends Encoder {
     return 8L + (long) valueCount * 4L;
   }
 
+  @Override
+  public long getRetainedByteSize() {
+    return dataBuf.length + headerScratch.length;
+  }
+
   public static String print(byte[] bytes) {
     StringBuilder sb = new StringBuilder(bytes.length * 5 + 4);
     sb.append("[ ");

@@ -24,7 +24,6 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.PublicBAOS;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,11 +44,6 @@ public abstract class SprintzEncoder extends Encoder {
   protected int groupNum;
   protected int bitWidth;
 
-  /** Retained for subclass compatibility; concrete encoders stage directly into {@link #rawBuf}. */
-  protected PublicBAOS byteCache;
-
-  protected final byte[] headerScratch = new byte[Long.BYTES];
-
   protected String predictMethod =
       TSFileDescriptor.getInstance().getConfig().getSprintzPredictScheme();
   private String cachedPredictMethod;
@@ -63,11 +57,9 @@ public abstract class SprintzEncoder extends Encoder {
 
   protected SprintzEncoder() {
     super(TSEncoding.SPRINTZ);
-    byteCache = new PublicBAOS();
   }
 
   protected void reset() {
-    byteCache.reset();
     rawPos = 0;
     isFirstCached = false;
     groupNum = 0;
@@ -88,7 +80,7 @@ public abstract class SprintzEncoder extends Encoder {
    */
   @Override
   public long getRetainedByteSize() {
-    return getMaxByteSize() + rawBuf.length + byteCache.getBuf().length;
+    return getMaxByteSize() + rawBuf.length;
   }
 
   /** Resolves {@link #predictMethod} with a fast identity-cache hit per 8-element block. */
@@ -116,24 +108,6 @@ public abstract class SprintzEncoder extends Encoder {
     if (required > rawBuf.length) {
       rawBuf = EncodingBitUtils.grow(rawBuf, required);
     }
-  }
-
-  protected final void writeIntToCache(int value) {
-    EncodingBitUtils.INT_BE.set(headerScratch, 0, value);
-    byteCache.write(headerScratch, 0, Integer.BYTES);
-  }
-
-  protected final void writeLongToCache(long value) {
-    EncodingBitUtils.LONG_BE.set(headerScratch, 0, value);
-    byteCache.write(headerScratch, 0, Long.BYTES);
-  }
-
-  protected final void writeFloatToCache(float value) {
-    writeIntToCache(Float.floatToIntBits(value));
-  }
-
-  protected final void writeDoubleToCache(double value) {
-    writeLongToCache(Double.doubleToLongBits(value));
   }
 
   protected abstract void bitPack() throws IOException;

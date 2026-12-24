@@ -23,20 +23,14 @@ import org.apache.tsfile.file.metadata.enums.TSEncoding;
 
 import java.io.ByteArrayOutputStream;
 
-/** Base Gorilla V1 encoder backed by a 64-bit bit accumulator and a 1 KiB staging buffer. */
+/** Base Gorilla V1 encoder backed by a 64-bit bit accumulator and a 256-byte staging buffer. */
 public abstract class GorillaEncoderV1 extends Encoder {
-
-  private static final int BLOCK_BUF_SIZE = 256;
 
   protected boolean flag;
   protected int leadingZeroNum;
   protected int tailingZeroNum;
 
-  private long bitBuffer;
-  private int bitsUsed;
-  // Extra 8-byte slack enables branchless word stores during tail flush.
-  private final byte[] blockBuf = new byte[BLOCK_BUF_SIZE + Long.BYTES];
-  private int blockPos;
+  private final BufferedBitWriter bitWriter = new BufferedBitWriter();
 
   protected GorillaEncoderV1() {
     super(TSEncoding.GORILLA_V1);
@@ -45,26 +39,19 @@ public abstract class GorillaEncoderV1 extends Encoder {
 
   @Override
   public int getPendingByteCount() {
-    return blockPos + (bitsUsed >>> 3);
+    return bitWriter.pendingBytes();
   }
 
   protected final void writeFirstIntLE(int value) {
-    EncodingBitUtils.INT_LE.set(blockBuf, blockPos, value);
-    blockPos += Integer.BYTES;
+    bitWriter.writeFirstIntLE(value);
   }
 
   protected final void writeFirstLongLE(long value) {
-    EncodingBitUtils.LONG_LE.set(blockBuf, blockPos, value);
-    blockPos += Long.BYTES;
+    bitWriter.writeFirstLongLE(value);
   }
 
   protected final void writeBit(boolean b, ByteArrayOutputStream out) {
-    bitBuffer = (bitBuffer << 1) | (b ? 1L : 0L);
-    if (++bitsUsed == Long.SIZE) {
-      emitWord(bitBuffer, out);
-      bitBuffer = 0L;
-      bitsUsed = 0;
-    }
+    bitWriter.writeBit(b, out);
   }
 
   /**
@@ -72,39 +59,16 @@ public abstract class GorillaEncoderV1 extends Encoder {
    * above {@code bits - 1} are zero.
    */
   protected final void writeCleanBits(long value, int bits, ByteArrayOutputStream out) {
-    int free = Long.SIZE - bitsUsed;
-    if (bits < free) {
-      bitBuffer = (bitBuffer << bits) | value;
-      bitsUsed += bits;
-      return;
-    }
-    int rem = bits - free;
-    long word = (bitBuffer << free) | (value >>> rem);
-    emitWord(word, out);
-    bitBuffer = value & ((1L << rem) - 1L);
-    bitsUsed = rem;
+    bitWriter.writeCleanBits(value, bits, out);
   }
 
   protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
-    if (bits <= 0) {
-      return;
-    }
-    long clean = bits == Long.SIZE ? value : (value & ((1L << bits) - 1L));
-    writeCleanBits(clean, bits, out);
+    bitWriter.writeBits(value, bits, out);
   }
 
   protected void writeBits(
       long value, int fromInclusive, int toInclusive, ByteArrayOutputStream out) {
     writeBits(value >>> toInclusive, fromInclusive - toInclusive + 1, out);
-  }
-
-  private void emitWord(long word, ByteArrayOutputStream out) {
-    EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, word);
-    blockPos += Long.BYTES;
-    if (blockPos >= BLOCK_BUF_SIZE) {
-      out.write(blockBuf, 0, blockPos);
-      blockPos = 0;
-    }
   }
 
   protected void writeBit(int i, ByteArrayOutputStream out) {
@@ -116,24 +80,16 @@ public abstract class GorillaEncoderV1 extends Encoder {
   }
 
   protected void clearBuffer(ByteArrayOutputStream out) {
-    int extraBytes = (bitsUsed + 7) >>> 3;
-    if (extraBytes > 0) {
-      long aligned = bitBuffer << (Long.SIZE - bitsUsed);
-      EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, aligned);
-      blockPos += extraBytes;
-      bitBuffer = 0L;
-      bitsUsed = 0;
-    }
-    if (blockPos > 0) {
-      out.write(blockBuf, 0, blockPos);
-      blockPos = 0;
-    }
+    bitWriter.clearBuffer(out);
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return bitWriter.retainedBytes();
   }
 
   protected void reset() {
     this.flag = false;
-    this.bitBuffer = 0L;
-    this.bitsUsed = 0;
-    this.blockPos = 0;
+    bitWriter.reset();
   }
 }

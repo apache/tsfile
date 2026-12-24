@@ -74,13 +74,14 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
   protected int numBufferedValues;
 
   /**
-   * Buffers the packed bytes of the current bit-packing run. It is reused across pages so that
-   * packing a group does not allocate a new byte array per group.
+   * Buffers the packed bytes of the current bit-packing run. It is allocated lazily so the
+   * primitive IntRleEncoder/LongRleEncoder fast paths do not pay for the generic RleEncoder scratch
+   * buffers they never use.
    */
   protected PublicBAOS bitPackedBuffer;
 
-  /** Scratch array for packing one group of {@code RLE_MIN_REPEATED_NUM} values. */
-  private byte[] packScratch = new byte[32];
+  /** Lazy scratch array for packing one group of {@code RLE_MIN_REPEATED_NUM} values. */
+  private byte[] packScratch;
 
   /** flag which indicate encoding mode false -- rle true -- bit-packing. */
   protected boolean isBitPackRun;
@@ -101,13 +102,21 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
   /** constructor. */
   protected RleEncoder() {
     super(TSEncoding.RLE);
-    bitPackedBuffer = new PublicBAOS();
     isBitPackRun = false;
     isBitWidthSaved = false;
-    byteCache = new PublicBAOS();
+  }
+
+  private void ensureSharedBuffers() {
+    if (bitPackedBuffer == null) {
+      bitPackedBuffer = new PublicBAOS();
+    }
+    if (byteCache == null) {
+      byteCache = new PublicBAOS();
+    }
   }
 
   protected void reset() {
+    ensureSharedBuffers();
     numBufferedValues = 0;
     repeatCount = 0;
     bitPackedGroupCount = 0;
@@ -125,6 +134,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
    */
   @Override
   public void flush(ByteArrayOutputStream out) throws IOException {
+    ensureSharedBuffers();
     int lastBitPackedNum = numBufferedValues;
     if (repeatCount >= TSFileConfig.RLE_MIN_REPEATED_NUM) {
       try {
@@ -163,6 +173,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
 
   /** Start a bit-packing run transform values to bytes and buffer them in cache. */
   public void writeOrAppendBitPackedRun() {
+    ensureSharedBuffers();
     if (bitPackedGroupCount >= TSFileConfig.RLE_MAX_BIT_PACKED_NUM) {
       // we've packed as many values as we can for this run,
       // end it and start a new one
@@ -191,6 +202,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
     if (!isBitPackRun) {
       return;
     }
+    ensureSharedBuffers();
     byte bitPackHeader = (byte) ((bitPackedGroupCount << 1) | 1);
     byteCache.write(bitPackHeader);
     byteCache.write(lastBitPackedNum);
@@ -205,7 +217,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
    * the packed bytes to the current bit-packing run.
    */
   protected byte[] packScratch(int length) {
-    if (packScratch.length < length) {
+    if (packScratch == null || packScratch.length < length) {
       packScratch = new byte[length];
     }
     return packScratch;
@@ -213,6 +225,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
 
   /** Appends one packed group to the current bit-packing run. */
   protected void appendBitPackedGroup(byte[] bytes, int length) {
+    ensureSharedBuffers();
     bitPackedBuffer.write(bytes, 0, length);
   }
 
@@ -223,6 +236,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
    */
   @SuppressWarnings("squid:S3776") // Suppress high Cognitive Complexity warning
   protected void encodeValue(T value) {
+    ensureSharedBuffers();
     if (!isBitWidthSaved) {
       // save bit width in header,
       // prepare for read

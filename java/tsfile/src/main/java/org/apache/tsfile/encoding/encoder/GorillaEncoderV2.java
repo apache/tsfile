@@ -24,21 +24,16 @@ import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import java.io.ByteArrayOutputStream;
 
 /**
- * Base Gorilla V2 / Chimp bit-stream encoder backed by a 64-bit accumulator and 1 KiB block buffer.
+ * Base Gorilla V2 / Chimp bit-stream encoder backed by a 64-bit accumulator and 256-byte block
+ * buffer.
  */
 public abstract class GorillaEncoderV2 extends Encoder {
-
-  private static final int BLOCK_BUF_SIZE = 256;
 
   protected boolean firstValueWasWritten = false;
   protected int storedLeadingZeros = Integer.MAX_VALUE;
   protected int storedTrailingZeros = 0;
 
-  private long bitBuffer;
-  private int bitsUsed;
-  // Extra 8-byte slack allows single-instruction tail flush without bounds checks.
-  private final byte[] blockBuf = new byte[BLOCK_BUF_SIZE + Long.BYTES];
-  private int blockPos;
+  private final BufferedBitWriter bitWriter = new BufferedBitWriter();
 
   protected GorillaEncoderV2() {
     super(TSEncoding.GORILLA);
@@ -51,36 +46,29 @@ public abstract class GorillaEncoderV2 extends Encoder {
 
   @Override
   public int getPendingByteCount() {
-    return blockPos + (bitsUsed >>> 3);
+    return bitWriter.pendingBytes();
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return bitWriter.retainedBytes();
   }
 
   protected void reset() {
     firstValueWasWritten = false;
     storedLeadingZeros = Integer.MAX_VALUE;
     storedTrailingZeros = 0;
-    bitBuffer = 0L;
-    bitsUsed = 0;
-    blockPos = 0;
+    bitWriter.reset();
   }
 
   /** Appends a 0 bit. */
   protected final void skipBit(ByteArrayOutputStream out) {
-    bitBuffer <<= 1;
-    if (++bitsUsed == Long.SIZE) {
-      emitWord(bitBuffer, out);
-      bitBuffer = 0L;
-      bitsUsed = 0;
-    }
+    bitWriter.skipBit(out);
   }
 
   /** Appends a 1 bit. */
   protected final void writeBit(ByteArrayOutputStream out) {
-    bitBuffer = (bitBuffer << 1) | 1L;
-    if (++bitsUsed == Long.SIZE) {
-      emitWord(bitBuffer, out);
-      bitBuffer = 0L;
-      bitsUsed = 0;
-    }
+    bitWriter.writeBit(true, out);
   }
 
   /**
@@ -88,35 +76,12 @@ public abstract class GorillaEncoderV2 extends Encoder {
    * bits above {@code bits - 1} are zero.
    */
   protected final void writeCleanBits(long value, int bits, ByteArrayOutputStream out) {
-    int free = Long.SIZE - bitsUsed;
-    if (bits < free) {
-      bitBuffer = (bitBuffer << bits) | value;
-      bitsUsed += bits;
-      return;
-    }
-    int rem = bits - free;
-    long word = (bitBuffer << free) | (value >>> rem);
-    emitWord(word, out);
-    bitBuffer = value & ((1L << rem) - 1L);
-    bitsUsed = rem;
+    bitWriter.writeCleanBits(value, bits, out);
   }
 
   /** Appends the lowest {@code bits} of {@code value}, masking any dirty high bits. */
   protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
-    if (bits <= 0) {
-      return;
-    }
-    long clean = bits == Long.SIZE ? value : (value & ((1L << bits) - 1L));
-    writeCleanBits(clean, bits, out);
-  }
-
-  private void emitWord(long word, ByteArrayOutputStream out) {
-    EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, word);
-    blockPos += Long.BYTES;
-    if (blockPos == BLOCK_BUF_SIZE) {
-      out.write(blockBuf, 0, BLOCK_BUF_SIZE);
-      blockPos = 0;
-    }
+    bitWriter.writeBits(value, bits, out);
   }
 
   /**
@@ -124,12 +89,6 @@ public abstract class GorillaEncoderV2 extends Encoder {
    * trailing zero byte on byte-aligned boundaries expected by Gorilla V2 / Chimp decoders.
    */
   protected void flushRemainingBits(ByteArrayOutputStream out) {
-    long aligned = bitsUsed == 0 ? 0L : (bitBuffer << (Long.SIZE - bitsUsed));
-    EncodingBitUtils.LONG_BE.set(blockBuf, blockPos, aligned);
-    int totalBytes = blockPos + (bitsUsed >>> 3) + 1;
-    out.write(blockBuf, 0, totalBytes);
-    bitBuffer = 0L;
-    bitsUsed = 0;
-    blockPos = 0;
+    bitWriter.flushWithTrailingZeroByte(out);
   }
 }

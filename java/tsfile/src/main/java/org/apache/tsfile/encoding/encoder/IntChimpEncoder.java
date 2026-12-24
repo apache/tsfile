@@ -172,4 +172,9 @@ public class IntChimpEncoder extends GorillaEncoderV2 {
     index++;
     indices[key] = index;
   }
+
+  @Override
+  public long getRetainedByteSize() {
+    return (long) storedValues.length * Integer.BYTES + (long) indices.length * Integer.BYTES;
+  }
 }

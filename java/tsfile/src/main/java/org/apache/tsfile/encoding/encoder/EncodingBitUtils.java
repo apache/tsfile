@@ -123,7 +123,7 @@ final class EncodingBitUtils {
    * Writes the low {@code (bitWidth + 7) >>> 3} bytes of {@code value}, matching the legacy {@code
    * BytesUtils.longToBytes(value, byteCount)} big-endian padded layout.
    */
-  static int writeLongLittleEndianPadded(long value, int bitWidth, byte[] dst, int pos) {
+  static int writeLongBigEndianPadded(long value, int bitWidth, byte[] dst, int pos) {
     int byteCount = (bitWidth + 7) >>> 3;
     if (byteCount == Long.BYTES) {
       LONG_BE.set(dst, pos, value);

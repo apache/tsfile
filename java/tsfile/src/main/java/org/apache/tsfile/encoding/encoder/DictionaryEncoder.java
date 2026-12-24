@@ -224,6 +224,30 @@ public class DictionaryEncoder extends Encoder {
     return 4 + mapSize + valuesEncoder.getMaxByteSize();
   }
 
+  @Override
+  public long getRetainedByteSize() {
+    long retained = mapStaging.length + valuesEncoder.getRetainedByteSize();
+    if (tableKeys != null) {
+      retained += (long) tableKeys.length * Long.BYTES;
+    }
+    if (tableHashes != null) {
+      retained += (long) tableHashes.length * Integer.BYTES;
+    }
+    if (tableIds != null) {
+      retained += (long) tableIds.length * Integer.BYTES;
+    }
+    if (indexEntry != null) {
+      retained += (long) indexEntry.length * Long.BYTES;
+    }
+    if (idToSlot != null) {
+      retained += (long) idToSlot.length * Integer.BYTES;
+    }
+    if (fallback != null) {
+      retained += (long) fallback.size() * 64L;
+    }
+    return retained;
+  }
+
   private void writeMap(ByteArrayOutputStream out) {
     byte[] buf = mapStaging;
     int pos = EncodingBitUtils.writeSignedVarInt(dictSize, buf, 0);

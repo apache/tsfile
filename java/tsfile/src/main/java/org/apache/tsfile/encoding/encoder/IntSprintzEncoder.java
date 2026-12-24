@@ -19,7 +19,6 @@
 
 package org.apache.tsfile.encoding.encoder;
 
-import org.apache.tsfile.encoding.bitpacking.IntPacker;
 import org.apache.tsfile.encoding.fire.IntFire;
 import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.i18n.Messages;
@@ -30,7 +29,6 @@ import java.io.IOException;
 /** High-throughput 32-bit int Sprintz encoder with fused prediction, OR-width, and word packing. */
 public class IntSprintzEncoder extends SprintzEncoder {
 
-  IntPacker packer;
   IntFire firePred;
   protected int[] values;
 

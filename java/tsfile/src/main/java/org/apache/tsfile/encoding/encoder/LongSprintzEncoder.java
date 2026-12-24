@@ -19,7 +19,6 @@
 
 package org.apache.tsfile.encoding.encoder;
 
-import org.apache.tsfile.encoding.bitpacking.LongPacker;
 import org.apache.tsfile.encoding.fire.LongFire;
 import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.i18n.Messages;
@@ -30,7 +29,6 @@ import java.io.IOException;
 /** High-throughput 64-bit long Sprintz encoder with fused prediction and direct word packing. */
 public class LongSprintzEncoder extends SprintzEncoder {
 
-  LongPacker packer;
   LongFire firePred;
   protected long[] values;
 

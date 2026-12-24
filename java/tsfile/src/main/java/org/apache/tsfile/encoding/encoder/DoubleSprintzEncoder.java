@@ -19,7 +19,6 @@
 
 package org.apache.tsfile.encoding.encoder;
 
-import org.apache.tsfile.encoding.bitpacking.LongPacker;
 import org.apache.tsfile.encoding.fire.LongFire;
 import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.i18n.Messages;
@@ -30,7 +29,6 @@ import java.io.IOException;
 /** High-throughput 64-bit double Sprintz encoder with single-conversion bit prediction. */
 public class DoubleSprintzEncoder extends SprintzEncoder {
 
-  LongPacker packer;
   LongFire firePred;
   protected double[] values;
   long[] convertBuffer;
