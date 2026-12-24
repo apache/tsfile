@@ -158,6 +158,44 @@ public class TsFileLastReader
   private List<Pair<String, TimeValuePair>> convertToLastPoints(
       IDeviceID deviceId, List<TimeseriesMetadata> timeseriesMetadataList) throws IOException {
     boolean isAligned = timeseriesMetadataList.get(0).getTsDataType() == TSDataType.VECTOR;
+    TimeseriesMetadata timeSeriesMeta = isAligned ? timeseriesMetadataList.get(0) : null;
+    long alignedLastTime = 0;
+    long alignedTimeCount = 0;
+    if (isAligned) {
+      TimeStatistics timeStatistics =
+          (TimeStatistics) timeseriesMetadataList.get(0).getStatistics();
+      alignedLastTime = timeStatistics.getLastValue();
+      alignedTimeCount = timeStatistics.getCount();
+    }
+
+    Map<String, TimeseriesMetadata> metadataWithChunkMetadata = Collections.emptyMap();
+    if (isAligned) {
+      Set<String> measurementsNeedingChunkMetadata = new HashSet<>();
+      boolean needsAlignedRead = false;
+      for (TimeseriesMetadata meta : timeseriesMetadataList) {
+        if (meta == timeSeriesMeta) {
+          continue;
+        }
+        if (meta.getTsDataType().hasNoValueInStatistics()) {
+          if (!ignoreTypesWithoutStatistics) {
+            needsAlignedRead = true;
+          }
+        } else if (meta.getStatistics().getCount() != alignedTimeCount) {
+          measurementsNeedingChunkMetadata.add(meta.getMeasurementId());
+          needsAlignedRead = true;
+        }
+      }
+      if (needsAlignedRead) {
+        measurementsNeedingChunkMetadata.add(timeSeriesMeta.getMeasurementId());
+        metadataWithChunkMetadata =
+            sequenceReader.readTimeseriesMetadataForMeasurements(
+                deviceId, null, measurementsNeedingChunkMetadata, true, null);
+        timeSeriesMeta =
+            metadataWithChunkMetadata.getOrDefault(
+                timeSeriesMeta.getMeasurementId(), timeSeriesMeta);
+      }
+    }
+
     List<Pair<String, TimeValuePair>> list = new ArrayList<>();
     for (TimeseriesMetadata meta : timeseriesMetadataList) {
       TimeseriesMetadata metadata =
