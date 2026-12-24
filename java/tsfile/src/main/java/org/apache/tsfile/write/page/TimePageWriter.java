@@ -19,7 +19,6 @@
 package org.apache.tsfile.write.page;
 
 import org.apache.tsfile.compress.ICompressor;
-import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
@@ -87,14 +86,7 @@ public class TimePageWriter {
 
   /** write time series into encoder */
   public void write(long[] timestamps, int batchSize, int arrayOffset) {
-    if (timeEncoder instanceof DeltaBinaryEncoder.LongDeltaEncoder) {
-      ((DeltaBinaryEncoder.LongDeltaEncoder) timeEncoder)
-          .encodeBatch(timestamps, arrayOffset, batchSize, timeOut);
-    } else {
-      for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-        timeEncoder.encode(timestamps[i], timeOut);
-      }
-    }
+    timeEncoder.encodeBatch(timestamps, arrayOffset, batchSize, timeOut);
     if (batchSize != 0) {
       statistics.update(timestamps, batchSize, arrayOffset);
     }

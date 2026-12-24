@@ -24,6 +24,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.filter.StatisticsClassException;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
@@ -197,19 +198,72 @@ public class StringStatistics extends Statistics<Binary> {
   public void updateBatch(
       long[] timestamps, Binary[] values, boolean[] isNull, int batchSize, int arrayOffset) {
     updateTimeBatch(timestamps, isNull, batchSize, arrayOffset);
-    int end = arrayOffset + batchSize;
-    for (int i = arrayOffset; i < end; i++) {
-      if (!isNull[i]) {
-        updateStats(values[i]);
-      }
-    }
+    updateValueBatch(values, isNull, null, 0, arrayOffset, batchSize);
+  }
+
+  @Override
+  public void updateBatch(
+      long[] timestamps,
+      Binary[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    updateTimeBatch(timestamps, bitMap, bitMapOffset, batchSize, arrayOffset);
+    updateValueBatch(values, null, bitMap, bitMapOffset, arrayOffset, batchSize);
   }
 
   @Override
   void updateStats(Binary[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      updateStats(values[i]);
+    updateValueBatch(values, null, null, 0, 0, batchSize);
+  }
+
+  /**
+   * Field-hoisted batch update shared by the array and BitMap paths. The scalar path dispatches
+   * through {@link #updateStats(Binary)} for every value; this keeps min, max and last in local
+   * variables and only performs the comparisons when the value object differs from the last one.
+   */
+  private void updateValueBatch(
+      Binary[] values,
+      boolean[] isNull,
+      BitMap bitMap,
+      int bitMapOffset,
+      int arrayOffset,
+      int batchSize) {
+    boolean localEmpty = isEmpty;
+    Binary localMin = minValue;
+    Binary localMax = maxValue;
+    Binary localFirst = firstValue;
+    Binary localLast = lastValue;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNull != null
+          ? isNull[i]
+          : bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        continue;
+      }
+      Binary value = values[i];
+      if (localEmpty) {
+        localMin = value;
+        localMax = value;
+        localFirst = value;
+        localLast = value;
+        localEmpty = false;
+      } else if (value != localLast) {
+        if (localMin.compareTo(value) > 0) {
+          localMin = value;
+        }
+        if (localMax.compareTo(value) < 0) {
+          localMax = value;
+        }
+        localLast = value;
+      }
     }
+    isEmpty = localEmpty;
+    minValue = localMin;
+    maxValue = localMax;
+    firstValue = localFirst;
+    lastValue = localLast;
   }
 
   @Override

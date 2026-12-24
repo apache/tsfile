@@ -20,7 +20,6 @@
 package org.apache.tsfile.encoding.encoder;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
-import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.utils.BitMap;
 
 import java.io.ByteArrayOutputStream;
@@ -40,6 +39,8 @@ public class LongRleEncoder extends RleEncoder<Long> {
 
   private static final int GROUP_SIZE = TSFileConfig.RLE_MIN_REPEATED_NUM;
   private static final int MAX_BIT_PACKED_GROUPS = TSFileConfig.RLE_MAX_BIT_PACKED_NUM;
+  private static final int MAX_RETAINED_VALUES = 1 << 16;
+  private static final int MAX_RETAINED_OUT_BUF = 1 << 20;
 
   private long[] longValues = new long[256];
   private int longValueCount;
@@ -105,39 +106,6 @@ public class LongRleEncoder extends RleEncoder<Long> {
     longValueCount = n;
   }
 
-  public void encodeBatchWithStats(
-      long[] values,
-      BitMap bitMap,
-      int bitMapOffset,
-      int batchSize,
-      int arrayOffset,
-      long[] timestamps,
-      Statistics<?> statistics,
-      ByteArrayOutputStream out) {
-    int n = longValueCount;
-    long[] arr = longValues;
-    int end = arrayOffset + batchSize;
-    byte[] source = bitMap.getByteArray();
-    int sourcePos = bitMapOffset;
-    for (int i = arrayOffset; i < end; i++) {
-      boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
-      sourcePos++;
-      if (isNull) {
-        continue;
-      }
-      long value = values[i];
-      if (statistics != null) {
-        statistics.update(timestamps[i], value);
-      }
-      if (n == arr.length) {
-        arr = Arrays.copyOf(arr, arr.length << 1);
-        longValues = arr;
-      }
-      arr[n++] = value;
-    }
-    longValueCount = n;
-  }
-
   @Override
   public void flush(ByteArrayOutputStream out) throws IOException {
     int count = longValueCount;
@@ -184,7 +152,7 @@ public class LongRleEncoder extends RleEncoder<Long> {
         }
         int runLen = runEnd - i;
         pos = EncodingBitUtils.writeUnsignedVarInt(runLen << 1, dst, pos);
-        pos = EncodingBitUtils.writeLongLittleEndianPadded(val, width, dst, pos);
+        pos = EncodingBitUtils.writeLongBigEndianPadded(val, width, dst, pos);
         i = runEnd;
       } else {
         if (groupCount == MAX_BIT_PACKED_GROUPS) {
@@ -258,6 +226,13 @@ public class LongRleEncoder extends RleEncoder<Long> {
   protected void reset() {
     longValueCount = 0;
     bitWidth = 0;
+    // A single huge page must not leave its oversized scratch arrays retained forever.
+    if (longValues.length > MAX_RETAINED_VALUES) {
+      longValues = new long[256];
+    }
+    if (outBuf.length > MAX_RETAINED_OUT_BUF) {
+      outBuf = new byte[1024];
+    }
   }
 
   @Override
@@ -280,5 +255,10 @@ public class LongRleEncoder extends RleEncoder<Long> {
   public long getMaxByteSize() {
     int groupNum = (longValueCount / 8 + 1) / 63 + 1;
     return 8L + groupNum * 5L + (long) longValueCount * 8L;
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return (long) longValues.length + outBuf.length + tailGroup.length + lengthHeader.length;
   }
 }

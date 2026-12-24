@@ -22,7 +22,6 @@ package org.apache.tsfile.encoding.encoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
-import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Binary;
@@ -216,30 +215,27 @@ public class PlainEncoder extends Encoder {
     }
   }
 
-  public void encodeBatchWithStats(
+  public void encodeBatch(
       Binary[] values,
       BitMap bitMap,
       int bitMapOffset,
       int batchSize,
       int arrayOffset,
-      long[] timestamps,
-      Statistics<?> statistics,
       ByteArrayOutputStream out) {
     int end = arrayOffset + batchSize;
-    byte[] source = bitMap.getByteArray();
+    byte[] source = bitMap == null ? null : bitMap.getByteArray();
     int sourcePos = bitMapOffset;
     BlockByteArrayOutputStream blockOut =
         out instanceof BlockByteArrayOutputStream ? (BlockByteArrayOutputStream) out : null;
     for (int i = arrayOffset; i < end; i++) {
-      boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
-      sourcePos++;
-      if (isNull) {
-        continue;
+      if (source != null) {
+        boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
+        sourcePos++;
+        if (isNull) {
+          continue;
+        }
       }
       Binary value = values[i];
-      if (statistics != null) {
-        statistics.update(timestamps[i], value);
-      }
       byte[] bytes = value.getValues();
       int len = bytes.length;
       int uLen = len << 1;
@@ -282,5 +278,10 @@ public class PlainEncoder extends Encoder {
   @Override
   public long getMaxByteSize() {
     return 0;
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return (long) scratch.length + (batchScratch == null ? 0 : batchScratch.length);
   }
 }

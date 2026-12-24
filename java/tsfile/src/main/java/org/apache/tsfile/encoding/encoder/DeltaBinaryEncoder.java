@@ -20,7 +20,6 @@
 package org.apache.tsfile.encoding.encoder;
 
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
-import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
@@ -109,22 +108,13 @@ public abstract class DeltaBinaryEncoder extends Encoder {
   }
 
   /**
-   * Preserves the low bits of the final partial byte, matching BytesUtils.intToBytes/longToBytes.
+   * Preserves the unused high bits of the final partial byte of a packed delta block. The legacy
+   * BytesUtils-based encoder left the previous contents of those bits in the block buffer, and the
+   * old file bytes (and SHA-256 checks) include that residue even though the decoder ignores the
+   * padding bits. Keep this intentionally; replacing it with a freshly zeroed tail would change the
+   * produced bytes.
    */
-  private static void restoreIntTail(
-      byte[] dst, int dstOff, int count, int width, int oldTailByte) {
-    int totalBits = count * width;
-    if ((totalBits & 7) == 0) {
-      return;
-    }
-    int rem = totalBits & 7;
-    int tailIdx = dstOff + ((totalBits + 7) >>> 3) - 1;
-    int keepMask = (1 << (8 - rem)) - 1;
-    dst[tailIdx] = (byte) (((oldTailByte & keepMask) | (dst[tailIdx] & ~keepMask)) & 0xFF);
-  }
-
-  private static void restoreLongTail(
-      byte[] dst, int dstOff, int count, int width, int oldTailByte) {
+  private static void restoreTail(byte[] dst, int dstOff, int count, int width, int oldTailByte) {
     int totalBits = count * width;
     if ((totalBits & 7) == 0) {
       return;
@@ -265,80 +255,15 @@ public abstract class DeltaBinaryEncoder extends Encoder {
       firstValue = first;
     }
 
-    public void encodeBatchWithStats(
-        int[] values,
-        BitMap bitMap,
-        int bitMapOffset,
-        int batchSize,
-        int arrayOffset,
-        long[] timestamps,
-        Statistics<?> statistics,
-        ByteArrayOutputStream out) {
+    public void encodeBatch(
+        int[] values, boolean[] isNull, int batchSize, int arrayOffset, ByteArrayOutputStream out) {
       int idx = writeIndex;
       int prev = previousValue;
       int min = minDeltaBase;
       int first = firstValue;
       int end = arrayOffset + batchSize;
-      byte[] source = bitMap.getByteArray();
-      int sourcePos = bitMapOffset;
       for (int i = arrayOffset; i < end; i++) {
-        boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
-        sourcePos++;
-        if (isNull) {
-          continue;
-        }
-        int value = values[i];
-        if (statistics != null) {
-          statistics.update(timestamps[i], value);
-        }
-        if (idx == -1) {
-          idx = 0;
-          first = value;
-          prev = value;
-          continue;
-        }
-        int delta = value - prev;
-        prev = value;
-        if (delta < min) {
-          min = delta;
-        }
-        deltaBlockBuffer[idx++] = delta;
-        if (idx == blockSize) {
-          writeIndex = idx;
-          previousValue = prev;
-          minDeltaBase = min;
-          firstValue = first;
-          flushBlockFast(out);
-          idx = -1;
-          prev = 0;
-          min = Integer.MAX_VALUE;
-          first = 0;
-        }
-      }
-      writeIndex = idx;
-      previousValue = prev;
-      minDeltaBase = min;
-      firstValue = first;
-    }
-
-    public void encodeBatchWithStats(
-        int[] values,
-        boolean[] isNullArray,
-        int batchSize,
-        int arrayOffset,
-        long[] timestamps,
-        Statistics<?> statistics,
-        ByteArrayOutputStream out) {
-      int idx = writeIndex;
-      int prev = previousValue;
-      int min = minDeltaBase;
-      int first = firstValue;
-      if (statistics != null) {
-        statistics.updateBatch(timestamps, values, isNullArray, batchSize, arrayOffset);
-      }
-      int end = arrayOffset + batchSize;
-      for (int i = arrayOffset; i < end; i++) {
-        if (isNullArray[i]) {
+        if (isNull[i]) {
           continue;
         }
         int value = values[i];
@@ -433,7 +358,7 @@ public abstract class DeltaBinaryEncoder extends Encoder {
           oldTail = dst[tailIdx] & 0xFF;
         }
         payloadLen = EncodingBitUtils.packInts(deltas, count, width, dst, HEADER_BYTES);
-        restoreIntTail(dst, HEADER_BYTES, count, width, oldTail);
+        restoreTail(dst, HEADER_BYTES, count, width, oldTail);
       }
       out.write(dst, 0, HEADER_BYTES + payloadLen);
 
@@ -619,80 +544,19 @@ public abstract class DeltaBinaryEncoder extends Encoder {
       firstValue = first;
     }
 
-    public void encodeBatchWithStats(
+    public void encodeBatch(
         long[] values,
-        BitMap bitMap,
-        int bitMapOffset,
+        boolean[] isNull,
         int batchSize,
         int arrayOffset,
-        long[] timestamps,
-        Statistics<?> statistics,
         ByteArrayOutputStream out) {
       int idx = writeIndex;
       long prev = previousValue;
       long min = minDeltaBase;
       long first = firstValue;
       int end = arrayOffset + batchSize;
-      byte[] source = bitMap.getByteArray();
-      int sourcePos = bitMapOffset;
       for (int i = arrayOffset; i < end; i++) {
-        boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
-        sourcePos++;
-        if (isNull) {
-          continue;
-        }
-        long value = values[i];
-        if (statistics != null) {
-          statistics.update(timestamps[i], value);
-        }
-        if (idx == -1) {
-          idx = 0;
-          first = value;
-          prev = value;
-          continue;
-        }
-        long delta = value - prev;
-        prev = value;
-        if (delta < min) {
-          min = delta;
-        }
-        deltaBlockBuffer[idx++] = delta;
-        if (idx == blockSize) {
-          writeIndex = idx;
-          previousValue = prev;
-          minDeltaBase = min;
-          firstValue = first;
-          flushBlockFast(out);
-          idx = -1;
-          prev = 0L;
-          min = Long.MAX_VALUE;
-          first = 0L;
-        }
-      }
-      writeIndex = idx;
-      previousValue = prev;
-      minDeltaBase = min;
-      firstValue = first;
-    }
-
-    public void encodeBatchWithStats(
-        long[] values,
-        boolean[] isNullArray,
-        int batchSize,
-        int arrayOffset,
-        long[] timestamps,
-        Statistics<?> statistics,
-        ByteArrayOutputStream out) {
-      int idx = writeIndex;
-      long prev = previousValue;
-      long min = minDeltaBase;
-      long first = firstValue;
-      if (statistics != null) {
-        statistics.updateBatch(timestamps, values, isNullArray, batchSize, arrayOffset);
-      }
-      int end = arrayOffset + batchSize;
-      for (int i = arrayOffset; i < end; i++) {
-        if (isNullArray[i]) {
+        if (isNull[i]) {
           continue;
         }
         long value = values[i];
@@ -787,7 +651,7 @@ public abstract class DeltaBinaryEncoder extends Encoder {
           oldTail = dst[tailIdx] & 0xFF;
         }
         payloadLen = EncodingBitUtils.packLongs(deltas, count, width, dst, HEADER_BYTES);
-        restoreLongTail(dst, HEADER_BYTES, count, width, oldTail);
+        restoreTail(dst, HEADER_BYTES, count, width, oldTail);
       }
       out.write(dst, 0, HEADER_BYTES + payloadLen);
 

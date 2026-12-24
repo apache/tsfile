@@ -19,13 +19,7 @@
 package org.apache.tsfile.write.page;
 
 import org.apache.tsfile.compress.ICompressor;
-import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
-import org.apache.tsfile.encoding.encoder.DoublePrecisionEncoderV2;
 import org.apache.tsfile.encoding.encoder.Encoder;
-import org.apache.tsfile.encoding.encoder.IntRleEncoder;
-import org.apache.tsfile.encoding.encoder.LongRleEncoder;
-import org.apache.tsfile.encoding.encoder.PlainEncoder;
-import org.apache.tsfile.encoding.encoder.SinglePrecisionEncoderV2;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.enums.TSDataType;
@@ -430,90 +424,50 @@ public class ValuePageWriter {
   public void write(
       long[] timestamps, boolean[] values, boolean[] isNull, int batchSize, int arrayOffset) {
     appendIsNullBitmap(isNull, arrayOffset, batchSize);
-    if (valueEncoder instanceof IntRleEncoder) {
-      ((IntRleEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values, isNull, batchSize, arrayOffset, timestamps, statistics, valueOut);
-      return;
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, isNull, batchSize, arrayOffset);
     }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      if (!isNull[i]) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, isNull, batchSize, arrayOffset, valueOut);
   }
 
   /** write time series into encoder */
   public void write(
       long[] timestamps, int[] values, boolean[] isNull, int batchSize, int arrayOffset) {
     appendIsNullBitmap(isNull, arrayOffset, batchSize);
-    if (valueEncoder instanceof DeltaBinaryEncoder.IntDeltaEncoder) {
-      ((DeltaBinaryEncoder.IntDeltaEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values, isNull, batchSize, arrayOffset, timestamps, statistics, valueOut);
-      return;
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, isNull, batchSize, arrayOffset);
     }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      if (!isNull[i]) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, isNull, batchSize, arrayOffset, valueOut);
   }
 
   /** write time series into encoder */
   public void write(
       long[] timestamps, long[] values, boolean[] isNull, int batchSize, int arrayOffset) {
     appendIsNullBitmap(isNull, arrayOffset, batchSize);
-    if (valueEncoder instanceof DeltaBinaryEncoder.LongDeltaEncoder) {
-      ((DeltaBinaryEncoder.LongDeltaEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values, isNull, batchSize, arrayOffset, timestamps, statistics, valueOut);
-      return;
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, isNull, batchSize, arrayOffset);
     }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      if (!isNull[i]) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, isNull, batchSize, arrayOffset, valueOut);
   }
 
   /** write time series into encoder */
   public void write(
       long[] timestamps, float[] values, boolean[] isNull, int batchSize, int arrayOffset) {
     appendIsNullBitmap(isNull, arrayOffset, batchSize);
-    if (valueEncoder instanceof SinglePrecisionEncoderV2) {
-      ((SinglePrecisionEncoderV2) valueEncoder)
-          .encodeBatchWithStats(
-              values, isNull, batchSize, arrayOffset, timestamps, statistics, valueOut);
-      return;
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, isNull, batchSize, arrayOffset);
     }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      if (!isNull[i]) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, isNull, batchSize, arrayOffset, valueOut);
   }
 
   /** write time series into encoder */
   public void write(
       long[] timestamps, double[] values, boolean[] isNull, int batchSize, int arrayOffset) {
     appendIsNullBitmap(isNull, arrayOffset, batchSize);
-    if (valueEncoder instanceof DoublePrecisionEncoderV2) {
-      ((DoublePrecisionEncoderV2) valueEncoder)
-          .encodeBatchWithStats(
-              values, isNull, batchSize, arrayOffset, timestamps, statistics, valueOut);
-      return;
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, isNull, batchSize, arrayOffset);
     }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      if (!isNull[i]) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, isNull, batchSize, arrayOffset, valueOut);
   }
 
   /** write time series into encoder */
@@ -523,17 +477,10 @@ public class ValuePageWriter {
     if (statistics != null) {
       statistics.updateBatch(timestamps, values, isNull, batchSize, arrayOffset);
     }
-    if (valueEncoder instanceof PlainEncoder) {
-      ((PlainEncoder) valueEncoder).encodeBatch(values, isNull, batchSize, arrayOffset, valueOut);
-      return;
-    }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      if (!isNull[i]) {
-        valueEncoder.encode(values[i], valueOut);
-      }
-    }
+    valueEncoder.encodeBatch(values, isNull, batchSize, arrayOffset, valueOut);
   }
 
+  /** write time series into encoder */
   public void write(
       long[] timestamps,
       boolean[] values,
@@ -541,30 +488,14 @@ public class ValuePageWriter {
       int bitMapOffset,
       int batchSize,
       int arrayOffset) {
-    if (valueEncoder instanceof IntRleEncoder) {
-      appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-      ((IntRleEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values,
-              bitMap,
-              bitMapOffset,
-              batchSize,
-              arrayOffset,
-              timestamps,
-              statistics,
-              valueOut);
-      return;
+    appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, bitMap, bitMapOffset, batchSize, arrayOffset);
     }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
-      setBit(isNull);
-      if (!isNull) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, bitMap, bitMapOffset, batchSize, arrayOffset, valueOut);
   }
 
+  /** write time series into encoder */
   public void write(
       long[] timestamps,
       int[] values,
@@ -572,44 +503,14 @@ public class ValuePageWriter {
       int bitMapOffset,
       int batchSize,
       int arrayOffset) {
-    if (valueEncoder instanceof DeltaBinaryEncoder.IntDeltaEncoder) {
-      appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-      ((DeltaBinaryEncoder.IntDeltaEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values,
-              bitMap,
-              bitMapOffset,
-              batchSize,
-              arrayOffset,
-              timestamps,
-              statistics,
-              valueOut);
-      return;
+    appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, bitMap, bitMapOffset, batchSize, arrayOffset);
     }
-    if (valueEncoder instanceof IntRleEncoder) {
-      appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-      ((IntRleEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values,
-              bitMap,
-              bitMapOffset,
-              batchSize,
-              arrayOffset,
-              timestamps,
-              statistics,
-              valueOut);
-      return;
-    }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
-      setBit(isNull);
-      if (!isNull) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, bitMap, bitMapOffset, batchSize, arrayOffset, valueOut);
   }
 
+  /** write time series into encoder */
   public void write(
       long[] timestamps,
       long[] values,
@@ -617,44 +518,14 @@ public class ValuePageWriter {
       int bitMapOffset,
       int batchSize,
       int arrayOffset) {
-    if (valueEncoder instanceof DeltaBinaryEncoder.LongDeltaEncoder) {
-      appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-      ((DeltaBinaryEncoder.LongDeltaEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values,
-              bitMap,
-              bitMapOffset,
-              batchSize,
-              arrayOffset,
-              timestamps,
-              statistics,
-              valueOut);
-      return;
+    appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, bitMap, bitMapOffset, batchSize, arrayOffset);
     }
-    if (valueEncoder instanceof LongRleEncoder) {
-      appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-      ((LongRleEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values,
-              bitMap,
-              bitMapOffset,
-              batchSize,
-              arrayOffset,
-              timestamps,
-              statistics,
-              valueOut);
-      return;
-    }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
-      setBit(isNull);
-      if (!isNull) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, bitMap, bitMapOffset, batchSize, arrayOffset, valueOut);
   }
 
+  /** write time series into encoder */
   public void write(
       long[] timestamps,
       float[] values,
@@ -662,30 +533,14 @@ public class ValuePageWriter {
       int bitMapOffset,
       int batchSize,
       int arrayOffset) {
-    if (valueEncoder instanceof SinglePrecisionEncoderV2) {
-      appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-      ((SinglePrecisionEncoderV2) valueEncoder)
-          .encodeBatchWithStats(
-              values,
-              bitMap,
-              bitMapOffset,
-              batchSize,
-              arrayOffset,
-              timestamps,
-              statistics,
-              valueOut);
-      return;
+    appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, bitMap, bitMapOffset, batchSize, arrayOffset);
     }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
-      setBit(isNull);
-      if (!isNull) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, bitMap, bitMapOffset, batchSize, arrayOffset, valueOut);
   }
 
+  /** write time series into encoder */
   public void write(
       long[] timestamps,
       double[] values,
@@ -693,30 +548,14 @@ public class ValuePageWriter {
       int bitMapOffset,
       int batchSize,
       int arrayOffset) {
-    if (valueEncoder instanceof DoublePrecisionEncoderV2) {
-      appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-      ((DoublePrecisionEncoderV2) valueEncoder)
-          .encodeBatchWithStats(
-              values,
-              bitMap,
-              bitMapOffset,
-              batchSize,
-              arrayOffset,
-              timestamps,
-              statistics,
-              valueOut);
-      return;
+    appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, bitMap, bitMapOffset, batchSize, arrayOffset);
     }
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
-      setBit(isNull);
-      if (!isNull) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
-    }
+    valueEncoder.encodeBatch(values, bitMap, bitMapOffset, batchSize, arrayOffset, valueOut);
   }
 
+  /** write time series into encoder */
   public void write(
       long[] timestamps,
       Binary[] values,
@@ -724,27 +563,11 @@ public class ValuePageWriter {
       int bitMapOffset,
       int batchSize,
       int arrayOffset) {
-    if (valueEncoder instanceof PlainEncoder) {
-      appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-      ((PlainEncoder) valueEncoder)
-          .encodeBatchWithStats(
-              values,
-              bitMap,
-              bitMapOffset,
-              batchSize,
-              arrayOffset,
-              timestamps,
-              statistics,
-              valueOut);
-      return;
-    }
     appendBitmap(bitMap, bitMapOffset, batchSize, arrayOffset);
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      if (!bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
-        valueEncoder.encode(values[i], valueOut);
-        statistics.update(timestamps[i], values[i]);
-      }
+    if (statistics != null) {
+      statistics.updateBatch(timestamps, values, bitMap, bitMapOffset, batchSize, arrayOffset);
     }
+    valueEncoder.encodeBatch(values, bitMap, bitMapOffset, batchSize, arrayOffset, valueOut);
   }
 
   /** flush all data remained in encoders. */

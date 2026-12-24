@@ -199,55 +199,43 @@ public class PageWriter {
 
   /** write time series into encoder */
   public void write(long[] timestamps, boolean[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, int[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, long[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, float[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, double[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 
   /** write time series into encoder */
   public void write(long[] timestamps, Binary[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-      valueEncoder.encode(values[i], valueOut);
-    }
+    timeEncoder.encodeBatch(timestamps, 0, batchSize, timeOut);
+    valueEncoder.encodeBatch(values, 0, batchSize, valueOut);
     statistics.update(timestamps, values, batchSize);
   }
 

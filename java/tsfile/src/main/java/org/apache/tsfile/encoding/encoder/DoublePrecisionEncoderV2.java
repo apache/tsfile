@@ -19,7 +19,6 @@
 
 package org.apache.tsfile.encoding.encoder;
 
-import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.utils.BitMap;
 
 import java.io.ByteArrayOutputStream;
@@ -65,46 +64,15 @@ public class DoublePrecisionEncoderV2 extends LongGorillaEncoder {
     }
   }
 
-  public void encodeBatchWithStats(
+  public void encodeBatch(
       double[] values,
-      BitMap bitMap,
-      int bitMapOffset,
+      boolean[] isNull,
       int batchSize,
       int arrayOffset,
-      long[] timestamps,
-      Statistics<?> statistics,
       ByteArrayOutputStream out) {
     int end = arrayOffset + batchSize;
-    byte[] source = bitMap.getByteArray();
-    int sourcePos = bitMapOffset;
     for (int i = arrayOffset; i < end; i++) {
-      boolean isNull = ((source[sourcePos >>> 3] >>> (sourcePos & 7)) & 1) != 0;
-      sourcePos++;
-      if (isNull) {
-        continue;
-      }
-      double value = values[i];
-      if (statistics != null) {
-        statistics.update(timestamps[i], value);
-      }
-      encode(value, out);
-    }
-  }
-
-  public void encodeBatchWithStats(
-      double[] values,
-      boolean[] isNullArray,
-      int batchSize,
-      int arrayOffset,
-      long[] timestamps,
-      Statistics<?> statistics,
-      ByteArrayOutputStream out) {
-    if (statistics != null) {
-      statistics.updateBatch(timestamps, values, isNullArray, batchSize, arrayOffset);
-    }
-    int end = arrayOffset + batchSize;
-    for (int i = arrayOffset; i < end; i++) {
-      if (isNullArray[i]) {
+      if (isNull[i]) {
         continue;
       }
       encode(values[i], out);

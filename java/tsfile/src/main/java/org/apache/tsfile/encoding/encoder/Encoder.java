@@ -22,6 +22,7 @@ import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.BitMap;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -88,6 +89,223 @@ public abstract class Encoder {
   public void encode(BigDecimal value, ByteArrayOutputStream out) {
     throw new TsFileEncodingException(
         Messages.format("error.encoding.encoder_method_not_supported", "BigDecimal"));
+  }
+
+  /**
+   * Default batch encoding: loops over the primitive array and delegates to {@link #encode}. An
+   * encoder that has a faster primitive batch implementation overrides the corresponding overload,
+   * so callers can always use a batch method without an {@code instanceof} dispatch.
+   */
+  public void encodeBatch(boolean[] values, int offset, int length, ByteArrayOutputStream out) {
+    for (int i = offset, end = offset + length; i < end; i++) {
+      encode(values[i], out);
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(int[] values, int offset, int length, ByteArrayOutputStream out) {
+    for (int i = offset, end = offset + length; i < end; i++) {
+      encode(values[i], out);
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(long[] values, int offset, int length, ByteArrayOutputStream out) {
+    for (int i = offset, end = offset + length; i < end; i++) {
+      encode(values[i], out);
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(float[] values, int offset, int length, ByteArrayOutputStream out) {
+    for (int i = offset, end = offset + length; i < end; i++) {
+      encode(values[i], out);
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(double[] values, int offset, int length, ByteArrayOutputStream out) {
+    for (int i = offset, end = offset + length; i < end; i++) {
+      encode(values[i], out);
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(Binary[] values, int offset, int length, ByteArrayOutputStream out) {
+    for (int i = offset, end = offset + length; i < end; i++) {
+      encode(values[i], out);
+    }
+  }
+
+  /**
+   * Batch encoding for arrays carrying a separate {@code isNull} flag per value. The default skips
+   * null positions and delegates each valid value to {@link #encode}; encoders with a faster
+   * primitive implementation override it. This lets page writers treat nulls without an {@code
+   * instanceof} dispatch.
+   */
+  public void encodeBatch(
+      boolean[] values,
+      boolean[] isNull,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (!isNull[i]) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      int[] values, boolean[] isNull, int batchSize, int arrayOffset, ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (!isNull[i]) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      long[] values, boolean[] isNull, int batchSize, int arrayOffset, ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (!isNull[i]) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      float[] values, boolean[] isNull, int batchSize, int arrayOffset, ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (!isNull[i]) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      double[] values,
+      boolean[] isNull,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (!isNull[i]) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], boolean[], int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      Binary[] values,
+      boolean[] isNull,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (!isNull[i]) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /**
+   * Batch encoding for arrays whose null positions are stored in a {@link BitMap}. A marked bit
+   * means the corresponding value is null and must not be encoded. The default loops values and
+   * delegates to {@link #encode}; encoders with a primitive fast path override it.
+   */
+  public void encodeBatch(
+      boolean[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], BitMap, int, int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      int[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], BitMap, int, int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      long[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], BitMap, int, int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      float[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], BitMap, int, int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      double[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        encode(values[i], out);
+      }
+    }
+  }
+
+  /** See {@link #encodeBatch(boolean[], BitMap, int, int, int, ByteArrayOutputStream)}. */
+  public void encodeBatch(
+      Binary[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    for (int i = arrayOffset, end = arrayOffset + batchSize; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        encode(values[i], out);
+      }
+    }
   }
 
   /**
