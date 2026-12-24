@@ -46,11 +46,13 @@ import java.util.regex.Pattern;
 import static org.apache.tsfile.common.conf.TSFileConfig.STRING_CHARSET;
 import static org.apache.tsfile.read.filter.factory.ValueFilterApi.DEFAULT_MEASUREMENT_INDEX;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public class FilterSerializeTest {
 
   @Test
   public void testTimeFilter() throws IOException {
+    Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(20L, -12L, 5L)));
     Filter[] filters =
         new Filter[] {
           TimeFilterApi.eq(1),
@@ -61,12 +63,24 @@ public class FilterSerializeTest {
           TimeFilterApi.ltEq(5),
           FilterFactory.not(TimeFilterApi.eq(6)),
           TimeFilterApi.in(new HashSet<>(Arrays.asList(1L, 2L))),
+          timeIn,
+          FilterFactory.and(timeIn, TimeFilterApi.gt(0)),
+          FilterFactory.or(timeIn, TimeFilterApi.eq(10)),
+          FilterFactory.not(timeIn),
           TimeFilterApi.notIn(new HashSet<>(Arrays.asList(3L, 4L))),
           TimeFilterApi.between(1, 100),
           TimeFilterApi.notBetween(1, 100)
         };
     for (Filter filter : filters) {
-      validateSerialization(filter);
+      assertTimeRangesOrdered(filter);
+      assertTimeRangesOrdered(validateSerialization(filter));
+    }
+  }
+
+  private static void assertTimeRangesOrdered(Filter filter) {
+    List<TimeRange> ranges = filter.getTimeRanges();
+    for (int i = 1; i < ranges.size(); i++) {
+      assertTrue(filter.toString(), ranges.get(i - 1).getMin() <= ranges.get(i).getMin());
     }
   }
 

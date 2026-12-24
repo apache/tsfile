@@ -161,13 +161,18 @@ public class OperatorTest {
   }
 
   @Test
-  public void testTimeInRangesWithAndOr() {
+  public void testTimeInRangeIntersection() {
     // Force descending iteration without relying on the iteration order of a HashSet.
     Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(20L, 12L)));
 
     Assert.assertEquals(
         List.of(new TimeRange(12, 12)),
         FilterFactory.and(timeIn, TimeFilterApi.lt(15)).getTimeRanges());
+  }
+
+  @Test
+  public void testTimeInRangeUnion() {
+    Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(20L, 12L)));
     Assert.assertEquals(
         List.of(new TimeRange(12, 12), new TimeRange(16, 16), new TimeRange(20, 20)),
         FilterFactory.or(timeIn, TimeFilterApi.eq(16)).getTimeRanges());
