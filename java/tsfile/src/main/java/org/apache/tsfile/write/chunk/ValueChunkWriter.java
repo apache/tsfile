@@ -67,15 +67,8 @@ public class ValueChunkWriter {
   /** all pages of this chunk. */
   private ChunkPageBuffer pageBuffer;
 
-  /** Expected number of pages of the next chunk, used to size the chunk buffer once. */
-  private int expectedPageCount;
-
-  private static final int MAX_PAGE_HINT = 16;
-
-  /** True when the first page statistics were written up front (multi-page chunk). */
-  private boolean firstPageStatisticsWritten;
-
-  private int firstPageStatisticsSize;
+  /** First-page statistics layout state; the page-count hint does not size any buffer. */
+  private final FirstPageLayoutState firstPage = new FirstPageLayoutState();
 
   private int numOfPages;
 
@@ -97,11 +90,6 @@ public class ValueChunkWriter {
 
   /** statistic of this chunk. */
   private Statistics<? extends Serializable> statistics;
-
-  /** first page info */
-  private int sizeWithoutStatistic;
-
-  private Statistics<?> firstPageStatistics;
 
   public ValueChunkWriter(
       String measurementId,
@@ -229,10 +217,12 @@ public class ValueChunkWriter {
 
   public void writeEmptyPageToPageBuffer() throws IOException {
     pageBuffer.beginPage();
-    if (!firstPageStatisticsWritten && numOfPages == 1 && firstPageStatistics != null) {
+    if (!firstPage.isStatisticsWritten()
+        && numOfPages == 1
+        && firstPage.getPendingStatistics() != null) {
       // if the first page is not an empty page
       insertFirstPageStatistics();
-      firstPageStatistics = null;
+      firstPage.clearPendingStatistics();
     }
     pageWriter.writeEmptyPageIntoBuff(pageBuffer);
     pageBuffer.endPage();
@@ -241,34 +231,35 @@ public class ValueChunkWriter {
 
   /** Inserts the first page statistics between the first page header and its data. */
   private void insertFirstPageStatistics() throws IOException {
-    pageBuffer.insertFirstPageStatistics(firstPageStatistics, sizeWithoutStatistic);
+    firstPage.insertFirstPageStatistics(pageBuffer);
   }
 
   public void writePageToPageBuffer() {
     try {
       pageBuffer.beginPage();
       if (numOfPages == 0) {
-        boolean includeFirstPageStatistics = expectedPageCount > 1;
+        boolean includeFirstPageStatistics = firstPage.includeStatisticsInFirstPage();
         if (pageWriter.getStatistics().getCount() != 0) {
           // record the firstPageStatistics if it is not empty page
-          this.firstPageStatistics = pageWriter.getStatistics();
-          this.firstPageStatisticsSize =
-              includeFirstPageStatistics ? firstPageStatistics.getSerializedSize() : 0;
+          firstPage.setPendingStatistics(pageWriter.getStatistics());
+          firstPage.setStatisticsSize(
+              includeFirstPageStatistics ? pageWriter.getStatistics().getSerializedSize() : 0);
         }
-        this.sizeWithoutStatistic =
+        firstPage.setSizeWithoutStatistic(
             pageWriter.writePageHeaderAndDataIntoBuff(
-                pageBuffer, true, numOfPages, includeFirstPageStatistics);
-        this.firstPageStatisticsWritten = includeFirstPageStatistics && firstPageStatisticsSize > 0;
-        if (firstPageStatisticsWritten) {
-          this.firstPageStatistics = null;
+                pageBuffer, true, numOfPages, includeFirstPageStatistics));
+        firstPage.setStatisticsWritten(
+            includeFirstPageStatistics && firstPage.getStatisticsSize() > 0);
+        if (firstPage.isStatisticsWritten()) {
+          firstPage.clearPendingStatistics();
         }
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        if (!firstPageStatisticsWritten && firstPageStatistics != null) {
+        if (!firstPage.isStatisticsWritten() && firstPage.getPendingStatistics() != null) {
           // Fallback when the chunk turned out to have a second page but no page count was known.
           insertFirstPageStatistics();
         }
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
-        firstPageStatistics = null;
+        firstPage.clearPendingStatistics();
       } else {
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
       }
@@ -336,19 +327,19 @@ public class ValueChunkWriter {
       }
       // serialize pageHeader  see writePageToPageBuffer method
       if (numOfPages == 0) { // record the firstPageStatistics
-
-        this.sizeWithoutStatistic +=
-            ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
-
+        firstPage.addSizeWithoutStatistic(
+            ReadWriteForEncodingUtils.writeUnsignedVarInt(
+                header.getUncompressedSize(), pageBuffer));
         if (header.getStatistics() == null) {
-          this.firstPageStatistics = null;
+          firstPage.clearPendingStatistics();
         } else {
-          this.firstPageStatistics = header.getStatistics();
-          this.sizeWithoutStatistic +=
-              ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
+          firstPage.setPendingStatistics(header.getStatistics());
+          firstPage.addSizeWithoutStatistic(
+              ReadWriteForEncodingUtils.writeUnsignedVarInt(
+                  header.getCompressedSize(), pageBuffer));
         }
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        if (firstPageStatistics != null) {
+        if (firstPage.getPendingStatistics() != null) {
           insertFirstPageStatistics();
         }
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
@@ -357,7 +348,7 @@ public class ValueChunkWriter {
           header.getStatistics().serialize(pageBuffer);
         }
 
-        firstPageStatistics = null;
+        firstPage.clearPendingStatistics();
       } else {
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         if (header.getUncompressedSize() != 0) {
@@ -403,12 +394,9 @@ public class ValueChunkWriter {
     // be sized differently.
     pageBuffer.reset();
     pageDataSize = 0;
-    firstPageStatisticsWritten = false;
-    firstPageStatisticsSize = 0;
+    firstPage.reset();
     this.valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
     numOfPages = 0;
-    sizeWithoutStatistic = 0;
-    firstPageStatistics = null;
     this.statistics = Statistics.getStatsByType(dataType);
     this.chunkOrdinal = nextChunkOrdinal();
     if (pageWriter != null) {
@@ -491,7 +479,7 @@ public class ValueChunkWriter {
   }
 
   public void setExpectedPageCount(int expectedPageCount) {
-    this.expectedPageCount = Math.max(0, Math.min(expectedPageCount, MAX_PAGE_HINT));
+    firstPage.setExpectedPageCount(expectedPageCount);
   }
 
   /**
@@ -499,24 +487,15 @@ public class ValueChunkWriter {
    * single page. Shifts the page data in place, so no new array is allocated.
    */
   private void compactPreWrittenFirstPageStatistics() {
-    if (!firstPageStatisticsWritten || numOfPages != 1) {
-      return;
-    }
-    pageBuffer.removeFirstPageRange(sizeWithoutStatistic, firstPageStatisticsSize);
-    firstPageStatisticsWritten = false;
+    firstPage.compactIfSinglePage(pageBuffer, numOfPages);
   }
 
   private int getSerializedPageBufferSize() {
-    return ChunkWriterUtils.getSerializedPageBufferSize(
-        pageBuffer, firstPageStatisticsWritten && numOfPages == 1, firstPageStatisticsSize);
+    return firstPage.serializedPageBufferSize(pageBuffer, numOfPages);
   }
 
   private byte[] getSerializedPageBufferBytes() {
-    return ChunkWriterUtils.getSerializedPageBufferBytes(
-        pageBuffer,
-        firstPageStatisticsWritten && numOfPages == 1,
-        firstPageStatisticsSize,
-        sizeWithoutStatistic);
+    return firstPage.serializedPageBufferBytes(pageBuffer, numOfPages);
   }
 
   public long getRetainedMemSize() {

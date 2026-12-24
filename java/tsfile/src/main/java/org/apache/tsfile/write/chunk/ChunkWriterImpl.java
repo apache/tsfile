@@ -60,15 +60,8 @@ public class ChunkWriterImpl implements IChunkWriter {
   /** all pages of this chunk. */
   private ChunkPageBuffer pageBuffer;
 
-  /** Expected number of pages of the next chunk, used to size the chunk buffer once. */
-  private int expectedPageCount;
-
-  private static final int MAX_PAGE_HINT = 16;
-
-  /** True when the first page statistics were written up front (multi-page chunk). */
-  private boolean firstPageStatisticsWritten;
-
-  private int firstPageStatisticsSize;
+  /** First-page statistics layout state; the page-count hint does not size any buffer. */
+  private final FirstPageLayoutState firstPage = new FirstPageLayoutState();
 
   private int numOfPages;
 
@@ -106,11 +99,6 @@ public class ChunkWriterImpl implements IChunkWriter {
   private static final String SDT_COMP_DEV = "compdev";
   private static final String SDT_COMP_MIN_TIME = "compmintime";
   private static final String SDT_COMP_MAX_TIME = "compmaxtime";
-
-  /** first page info */
-  private int sizeWithoutStatistic;
-
-  private Statistics<?> firstPageStatistics;
 
   /**
    * @param schema schema of this measurement
@@ -354,23 +342,24 @@ public class ChunkWriterImpl implements IChunkWriter {
     try {
       pageBuffer.beginPage();
       if (numOfPages == 0) { // record the firstPageStatistics
-        boolean includeFirstPageStatistics = expectedPageCount > 1;
-        this.firstPageStatistics = pageWriter.getStatistics();
-        this.firstPageStatisticsSize =
-            includeFirstPageStatistics ? firstPageStatistics.getSerializedSize() : 0;
-        this.sizeWithoutStatistic =
+        boolean includeFirstPageStatistics = firstPage.includeStatisticsInFirstPage();
+        firstPage.setPendingStatistics(pageWriter.getStatistics());
+        firstPage.setStatisticsSize(
+            includeFirstPageStatistics ? pageWriter.getStatistics().getSerializedSize() : 0);
+        firstPage.setSizeWithoutStatistic(
             pageWriter.writePageHeaderAndDataIntoBuff(
-                pageBuffer, true, numOfPages, includeFirstPageStatistics);
-        this.firstPageStatisticsWritten = includeFirstPageStatistics && firstPageStatisticsSize > 0;
-        if (firstPageStatisticsWritten) {
-          this.firstPageStatistics = null;
+                pageBuffer, true, numOfPages, includeFirstPageStatistics));
+        firstPage.setStatisticsWritten(
+            includeFirstPageStatistics && firstPage.getStatisticsSize() > 0);
+        if (firstPage.isStatisticsWritten()) {
+          firstPage.clearPendingStatistics();
         }
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        if (!firstPageStatisticsWritten && firstPageStatistics != null) {
+        if (!firstPage.isStatisticsWritten() && firstPage.getPendingStatistics() != null) {
           insertFirstPageStatistics();
         }
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
-        firstPageStatistics = null;
+        firstPage.clearPendingStatistics();
       } else {
         pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
       }
@@ -406,13 +395,10 @@ public class ChunkWriterImpl implements IChunkWriter {
     // be sized differently.
     pageBuffer.reset();
     pageDataSize = 0;
-    firstPageStatisticsWritten = false;
-    firstPageStatisticsSize = 0;
+    firstPage.reset();
     this.valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
     this.isLastPoint = false;
     numOfPages = 0;
-    sizeWithoutStatistic = 0;
-    firstPageStatistics = null;
     this.statistics = Statistics.getStatsByType(measurementSchema.getType());
     this.chunkOrdinal = nextChunkOrdinal();
     if (pageWriter != null) {
@@ -456,7 +442,7 @@ public class ChunkWriterImpl implements IChunkWriter {
 
   @Override
   public void setExpectedPageCount(int expectedPageCount) {
-    this.expectedPageCount = Math.max(0, Math.min(expectedPageCount, MAX_PAGE_HINT));
+    firstPage.setExpectedPageCount(expectedPageCount);
   }
 
   /**
@@ -464,29 +450,20 @@ public class ChunkWriterImpl implements IChunkWriter {
    * single page. Shifts the page data in place, so no new array is allocated.
    */
   private void compactPreWrittenFirstPageStatistics() {
-    if (!firstPageStatisticsWritten || numOfPages != 1) {
-      return;
-    }
-    pageBuffer.removeFirstPageRange(sizeWithoutStatistic, firstPageStatisticsSize);
-    firstPageStatisticsWritten = false;
+    firstPage.compactIfSinglePage(pageBuffer, numOfPages);
   }
 
   private int getSerializedPageBufferSize() {
-    return ChunkWriterUtils.getSerializedPageBufferSize(
-        pageBuffer, firstPageStatisticsWritten && numOfPages == 1, firstPageStatisticsSize);
+    return firstPage.serializedPageBufferSize(pageBuffer, numOfPages);
   }
 
   private byte[] getSerializedPageBufferBytes() {
-    return ChunkWriterUtils.getSerializedPageBufferBytes(
-        pageBuffer,
-        firstPageStatisticsWritten && numOfPages == 1,
-        firstPageStatisticsSize,
-        sizeWithoutStatistic);
+    return firstPage.serializedPageBufferBytes(pageBuffer, numOfPages);
   }
 
   /** Inserts the first page statistics between the first page header and its data. */
   private void insertFirstPageStatistics() throws IOException {
-    pageBuffer.insertFirstPageStatistics(firstPageStatistics, sizeWithoutStatistic);
+    firstPage.insertFirstPageStatistics(pageBuffer);
   }
 
   public long getRetainedMemSize() {
@@ -572,19 +549,20 @@ public class ChunkWriterImpl implements IChunkWriter {
       }
       // serialize pageHeader  see writePageToPageBuffer method
       if (numOfPages == 0) { // record the firstPageStatistics
-        this.firstPageStatistics = header.getStatistics();
-        this.sizeWithoutStatistic +=
-            ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
-        this.sizeWithoutStatistic +=
-            ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
+        firstPage.setPendingStatistics(header.getStatistics());
+        firstPage.addSizeWithoutStatistic(
+            ReadWriteForEncodingUtils.writeUnsignedVarInt(
+                header.getUncompressedSize(), pageBuffer));
+        firstPage.addSizeWithoutStatistic(
+            ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer));
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
-        if (!firstPageStatisticsWritten && firstPageStatistics != null) {
+        if (!firstPage.isStatisticsWritten() && firstPage.getPendingStatistics() != null) {
           insertFirstPageStatistics();
         }
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
         header.getStatistics().serialize(pageBuffer);
-        firstPageStatistics = null;
+        firstPage.clearPendingStatistics();
       } else {
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);

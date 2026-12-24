@@ -56,6 +56,9 @@ final class ChunkPageBuffer extends PublicBAOS {
   private boolean firstPageFlushed;
   private int firstPageLength;
 
+  /** Reused serializer scratch for the first-page statistics. */
+  private final PublicBAOS statisticsScratch = new PublicBAOS();
+
   private int slabSize = MIN_SLAB;
   private long poolBytes;
   private long poolLimitBytes = MAX_POOLED_SLAB;
@@ -130,15 +133,15 @@ final class ChunkPageBuffer extends PublicBAOS {
     if (firstPageFlushed) {
       throw new IllegalStateException(Messages.get("error.write.chunk_first_page_flushed"));
     }
-    PublicBAOS statisticsBuffer = new PublicBAOS();
-    statistics.serialize(statisticsBuffer);
+    statisticsScratch.reset();
+    statistics.serialize(statisticsScratch);
 
     PublicBAOS page = firstPage;
     int firstPageBytes = page.size();
-    int statisticsBytes = statisticsBuffer.size();
+    int statisticsBytes = statisticsScratch.size();
     slabSize = clampSlabSize(nextPowerOfTwo(firstPageBytes + statisticsBytes));
     appendToSlabs(page.getBuf(), 0, sizeWithoutStatistic);
-    appendToSlabs(statisticsBuffer.getBuf(), 0, statisticsBytes);
+    appendToSlabs(statisticsScratch.getBuf(), 0, statisticsBytes);
     if (firstPageBytes > sizeWithoutStatistic) {
       appendToSlabs(page.getBuf(), sizeWithoutStatistic, firstPageBytes - sizeWithoutStatistic);
     }
@@ -321,7 +324,10 @@ final class ChunkPageBuffer extends PublicBAOS {
   }
 
   long retainedBytes() {
-    return activeCapacity + poolBytes + (firstPage == null ? 0 : firstPage.getBuf().length);
+    return activeCapacity
+        + poolBytes
+        + (firstPage == null ? 0 : firstPage.getBuf().length)
+        + statisticsScratch.getBuf().length;
   }
 
   void release() {
