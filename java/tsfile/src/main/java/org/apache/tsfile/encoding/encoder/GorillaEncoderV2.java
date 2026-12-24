@@ -24,13 +24,8 @@ import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import java.io.ByteArrayOutputStream;
 
 /**
- * This class includes code modified from Michael Burman's gorilla-tsc project.
- *
- * <p>Copyright: 2016-2018 Michael Burman and/or other contributors
- *
- * <p>Project page: https://github.com/burmanm/gorilla-tsc
- *
- * <p>License: http://www.apache.org/licenses/LICENSE-2.0
+ * Base Gorilla V2 / Chimp bit-stream encoder backed by a 64-bit accumulator and 256-byte block
+ * buffer.
  */
 public abstract class GorillaEncoderV2 extends Encoder {
 
@@ -38,8 +33,7 @@ public abstract class GorillaEncoderV2 extends Encoder {
   protected int storedLeadingZeros = Integer.MAX_VALUE;
   protected int storedTrailingZeros = 0;
 
-  private byte buffer = 0;
-  protected int bitsLeft = Byte.SIZE;
+  private final BufferedBitWriter bitWriter = new BufferedBitWriter();
 
   protected GorillaEncoderV2() {
     super(TSEncoding.GORILLA);
@@ -50,56 +44,51 @@ public abstract class GorillaEncoderV2 extends Encoder {
     return 0;
   }
 
+  @Override
+  public int getPendingByteCount() {
+    return bitWriter.pendingBytes();
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return bitWriter.retainedBytes();
+  }
+
   protected void reset() {
     firstValueWasWritten = false;
     storedLeadingZeros = Integer.MAX_VALUE;
     storedTrailingZeros = 0;
-
-    buffer = 0;
-    bitsLeft = Byte.SIZE;
+    bitWriter.reset();
   }
 
-  /** Stores a 0 and increases the count of bits by 1. */
-  protected void skipBit(ByteArrayOutputStream out) {
-    bitsLeft--;
-    flipByte(out);
+  /** Appends a 0 bit. */
+  protected final void skipBit(ByteArrayOutputStream out) {
+    bitWriter.skipBit(out);
   }
 
-  /** Stores a 1 and increases the count of bits by 1. */
-  protected void writeBit(ByteArrayOutputStream out) {
-    buffer |= (1 << (bitsLeft - 1));
-    bitsLeft--;
-    flipByte(out);
+  /** Appends a 1 bit. */
+  protected final void writeBit(ByteArrayOutputStream out) {
+    bitWriter.writeBit(true, out);
   }
 
   /**
-   * Writes the given long value using the defined amount of least significant bits.
-   *
-   * @param value The long value to be written
-   * @param bits How many bits are stored to the stream
+   * Appends the lowest {@code bits} (1..64) of {@code value}, MSB-first. Caller guarantees upper
+   * bits above {@code bits - 1} are zero.
    */
-  protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
-    while (bits > 0) {
-      int shift = bits - bitsLeft;
-      if (shift >= 0) {
-        buffer |= (byte) ((value >> shift) & ((1 << bitsLeft) - 1));
-        bits -= bitsLeft;
-        bitsLeft = 0;
-      } else {
-        shift = bitsLeft - bits;
-        buffer |= (byte) (value << shift);
-        bitsLeft -= bits;
-        bits = 0;
-      }
-      flipByte(out);
-    }
+  protected final void writeCleanBits(long value, int bits, ByteArrayOutputStream out) {
+    bitWriter.writeCleanBits(value, bits, out);
   }
 
-  protected void flipByte(ByteArrayOutputStream out) {
-    if (bitsLeft == 0) {
-      out.write(buffer);
-      buffer = 0;
-      bitsLeft = Byte.SIZE;
-    }
+  /** Appends the lowest {@code bits} of {@code value}, masking any dirty high bits. */
+  protected void writeBits(long value, int bits, ByteArrayOutputStream out) {
+    bitWriter.writeBits(value, bits, out);
+  }
+
+  /**
+   * Flushes staged bytes and remaining bits in a single stream write, always preserving the extra
+   * trailing zero byte on byte-aligned boundaries expected by Gorilla V2 / Chimp decoders.
+   */
+  protected void flushRemainingBits(ByteArrayOutputStream out) {
+    bitWriter.flushWithTrailingZeroByte(out);
   }
 }

@@ -21,75 +21,93 @@ package org.apache.tsfile.encoding.encoder;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.common.conf.TSFileDescriptor;
+import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.i18n.Messages;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
+/** Base Sprintz encoder with raw byte staging buffer and cached predictor scheme resolution. */
 public abstract class SprintzEncoder extends Encoder {
+
   protected static final Logger logger = LoggerFactory.getLogger(SprintzEncoder.class);
 
-  // Segment block size to compress:8
+  protected static final int PREDICT_DELTA = 0;
+  protected static final int PREDICT_FIRE = 1;
+  protected static final int PREDICT_UNSUPPORTED = -1;
+
   protected int Block_size = 8;
-
-  // group size maximum
   protected int groupMax = 16;
-
-  // group number
   protected int groupNum;
-
-  // the bit width used for bit-packing and rle.
   protected int bitWidth;
 
-  /** output stream to buffer {@code <bitwidth> <encoded-data>}. */
-  protected ByteArrayOutputStream byteCache;
-
-  private final byte[] serializedValueBytes = new byte[Long.BYTES];
-
-  // select the predict method
   protected String predictMethod =
       TSFileDescriptor.getInstance().getConfig().getSprintzPredictScheme();
+  private String cachedPredictMethod;
+  private int cachedPredictCode = PREDICT_UNSUPPORTED;
 
   protected boolean isFirstCached = false;
-
   protected TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+
+  protected byte[] rawBuf = new byte[1280];
+  protected int rawPos;
 
   protected SprintzEncoder() {
     super(TSEncoding.SPRINTZ);
-    byteCache = new ByteArrayOutputStream();
   }
 
   protected void reset() {
-    byteCache.reset();
+    rawPos = 0;
     isFirstCached = false;
     groupNum = 0;
   }
 
-  // The minimum signed residual uses the only unused code (all ones).
-  // Doubling it would wrap to zero and collide with a zero residual.
-  static int encodeResidual(int residual) {
-    if (residual == Integer.MIN_VALUE) {
-      return -1;
-    }
-    return residual <= 0 ? -2 * residual : 2 * residual - 1;
+  /**
+   * Bytes staged in {@link #rawBuf} are not in the page output stream yet, so page sizing must
+   * include them. Subclasses add the pending bytes of their nested RLE tail encoder.
+   */
+  @Override
+  public int getPendingByteCount() {
+    return rawPos;
   }
 
-  static long encodeResidual(long residual) {
-    if (residual == Long.MIN_VALUE) {
-      return -1L;
-    }
-    return residual <= 0 ? -2 * residual : 2 * residual - 1;
+  /**
+   * The full {@link #rawBuf} capacity is retained and reused across pages, so it must be counted
+   * even when only part of it is currently filled. Subclasses add their nested encoder footprint.
+   */
+  @Override
+  public long getRetainedByteSize() {
+    return getMaxByteSize() + rawBuf.length;
   }
 
-  protected void writeBigEndian(long value, int length) {
-    for (int byteIndex = length - 1; byteIndex >= 0; byteIndex--) {
-      serializedValueBytes[byteIndex] = (byte) value;
-      value >>>= Byte.SIZE;
+  /** Resolves {@link #predictMethod} with a fast identity-cache hit per 8-element block. */
+  protected final int resolvePredictScheme() {
+    String method = predictMethod;
+    if (method != cachedPredictMethod) {
+      cachedPredictMethod = method;
+      if ("delta".equals(method)) {
+        cachedPredictCode = PREDICT_DELTA;
+      } else if ("fire".equals(method)) {
+        cachedPredictCode = PREDICT_FIRE;
+      } else {
+        cachedPredictCode = PREDICT_UNSUPPORTED;
+      }
     }
-    byteCache.write(serializedValueBytes, 0, length);
+    if (cachedPredictCode == PREDICT_UNSUPPORTED) {
+      throw new TsFileEncodingException(
+          Messages.get("error.encoding.sprintz_encoder_unsupported_predict_method"));
+    }
+    return cachedPredictCode;
+  }
+
+  protected final void ensureRawCapacity(int extraBytes) {
+    int required = rawPos + extraBytes;
+    if (required > rawBuf.length) {
+      rawBuf = EncodingBitUtils.grow(rawBuf, required);
+    }
   }
 
   protected abstract void bitPack() throws IOException;
