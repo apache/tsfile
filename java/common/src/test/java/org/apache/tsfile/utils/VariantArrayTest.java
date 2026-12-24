@@ -32,9 +32,11 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.function.IntPredicate;
+import java.util.stream.IntStream;
 
 import static org.apache.tsfile.enums.TSDataType.BLOB;
 import static org.apache.tsfile.enums.TSDataType.DATE;
@@ -316,6 +318,40 @@ public class VariantArrayTest {
     assertEquals(DATE, a.getValueType(2));
     assertEquals(TIMESTAMP, a.getValueType(4));
     assertEquals(OBJECT, a.getValueType(10));
+  }
+
+  @Test
+  public void testRangeSerializationMatchesGatheredBlock() throws Exception {
+    VariantArray source = new VariantArray(4096);
+    for (int i = 0; i < source.capacity(); i++) {
+      source.setInt(i, i);
+    }
+    source.setBinary(10, new Binary(new byte[] {4, 5}), STRING);
+    source.setDouble(3000, -1.25);
+    source.setBoolean(3001, true);
+    source.setLong(3002, 123L, TIMESTAMP);
+    source.setFloat(3003, 4.5f);
+    source.swap(3004, 3005);
+    source.clear(12);
+    IntPredicate mask = row -> row == 12 || row % 17 == 0;
+    for (List<int[]> ranges :
+        List.of(
+            List.<int[]>of(),
+            List.of(new int[] {10, 14}),
+            List.of(new int[] {12, 13}, new int[] {13, 13}),
+            List.of(new int[] {2500, 4096}, new int[] {9, 2400}, new int[] {9, 12}))) {
+      int[] rows = ranges.stream().flatMapToInt(r -> IntStream.range(r[0], r[1])).toArray();
+      VariantArray gathered = source.copyPositions(rows);
+      IntPredicate gatheredMask = i -> mask.test(rows[i]);
+      ByteBuffer expected =
+          ByteBuffer.allocate(gathered.serializedSize(0, rows.length, gatheredMask));
+      gathered.serialize(0, rows.length, gatheredMask, expected);
+
+      ByteArrayOutputStream actual = new ByteArrayOutputStream();
+      source.serialize(ranges, mask, new DataOutputStream(actual));
+      assertEquals(actual.size(), source.serializedSize(ranges, mask));
+      assertArrayEquals(expected.array(), actual.toByteArray());
+    }
   }
 
   @Test

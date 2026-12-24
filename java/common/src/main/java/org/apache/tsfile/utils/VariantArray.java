@@ -31,6 +31,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.IntPredicate;
 
@@ -1307,17 +1308,53 @@ public final class VariantArray implements Accountable {
         continue;
       }
       int row = start + i;
-      if (isVacant(row)) {
-        throw invalid("vacant_row", row);
-      }
-      int g = GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
+      int g = checkedGroup(row);
       groupMask |= 1 << g;
-      bytes += WIDTH[g];
-      if (g == BINARY_GROUP) {
-        bytes += binaryValues[offsets[row]].getLength();
+      bytes += valueSize(row, g);
+    }
+    return Math.toIntExact(bytes + Integer.bitCount(groupMask));
+  }
+
+  /**
+   * Computes the size of the single block written by {@link #serialize(List, IntPredicate,
+   * DataOutputStream)}.
+   *
+   * @param ranges half-open source ranges {@code [start, end)} in output order
+   * @param isNull stable null mask indexed by absolute source row
+   * @throws IndexOutOfBoundsException if a range is invalid
+   * @throws IllegalArgumentException if a vacant row is marked non-null
+   * @throws ArithmeticException if the byte count exceeds {@link Integer#MAX_VALUE}
+   */
+  public int serializedSize(List<int[]> ranges, IntPredicate isNull) {
+    long bytes = 1; // One end marker for all ranges.
+    int groupMask = 0;
+    for (int[] range : ranges) {
+      bytes += checkedLength(range);
+      for (int row = range[0]; row < range[1]; row++) {
+        if (!isNull.test(row)) {
+          int g = checkedGroup(row);
+          groupMask |= 1 << g;
+          bytes += valueSize(row, g);
+        }
       }
     }
     return Math.toIntExact(bytes + Integer.bitCount(groupMask));
+  }
+
+  private int checkedLength(int[] range) {
+    Objects.checkFromToIndex(range[0], range[1], capacity());
+    return range[1] - range[0];
+  }
+
+  private int checkedGroup(int row) {
+    if (isVacant(row)) {
+      throw invalid("vacant_row", row);
+    }
+    return GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(types[row])];
+  }
+
+  private long valueSize(int row, int group) {
+    return WIDTH[group] + (group == BINARY_GROUP ? binaryValues[offsets[row]].getLength() : 0L);
   }
 
   private void writeBlock(
@@ -1342,7 +1379,7 @@ public final class VariantArray implements Accountable {
           writeByte(stream, buffer, GROUP_TYPE_ORDINALS[g]);
           if (stream != null && g != BINARY_GROUP && sizes[g] >= BULK_THRESHOLD) {
             if (scratch == null) {
-              scratch = streamBuffer();
+              scratch = streamBuffer(sizes);
             }
             writeFixedGroup(g, stream, scratch);
           } else {
@@ -1437,7 +1474,7 @@ public final class VariantArray implements Accountable {
               && count >= BULK_THRESHOLD
               && sizes[g] >= BULK_THRESHOLD;
       if (batch && scratch == null) {
-        scratch = streamBuffer();
+        scratch = streamBuffer(sizes);
       }
       int base = start;
       for (long word : rows[g]) {
@@ -1461,10 +1498,10 @@ public final class VariantArray implements Accountable {
   }
 
   // Share one bounded, big-endian buffer across the fixed-width groups in this block.
-  private ByteBuffer streamBuffer() {
+  private static ByteBuffer streamBuffer(int[] groupSizes) {
     int bytes = 0;
     for (int g = BOOLEAN_GROUP; g < BINARY_GROUP; g++) {
-      bytes = Math.max(bytes, Math.min(sizes[g], STREAM_BUFFER_BYTES / WIDTH[g]) * WIDTH[g]);
+      bytes = Math.max(bytes, Math.min(groupSizes[g], STREAM_BUFFER_BYTES / WIDTH[g]) * WIDTH[g]);
     }
     return ByteBuffer.allocate(bytes);
   }
@@ -1569,6 +1606,84 @@ public final class VariantArray implements Accountable {
   public void serialize(int start, int count, IntPredicate isNull, DataOutputStream out)
       throws IOException {
     writeBlock(start, count, isNull, out, null);
+  }
+
+  /**
+   * Writes the selected rows as one block in the format of {@link #serialize(int, int,
+   * IntPredicate, DataOutputStream)}. Overlapping ranges repeat rows. The reader needs only the
+   * total row count, even for an empty selection.
+   *
+   * @param ranges half-open source ranges {@code [start, end)} in output order
+   * @param isNull stable null mask indexed by absolute source row, including for a single range
+   * @param out destination stream
+   * @throws ArithmeticException if the total row count exceeds {@link Integer#MAX_VALUE}
+   * @throws IndexOutOfBoundsException if a range is invalid
+   * @throws IllegalArgumentException if a vacant row is marked non-null
+   * @throws IOException if the stream cannot accept the data
+   */
+  public void serialize(List<int[]> ranges, IntPredicate isNull, DataOutputStream out)
+      throws IOException {
+    if (ranges.size() == 1) {
+      int[] range = ranges.get(0);
+      int start = range[0];
+      serialize(start, checkedLength(range), i -> isNull.test(start + i), out);
+      return;
+    }
+
+    int count = 0;
+    for (int[] range : ranges) {
+      count = Math.addExact(count, checkedLength(range));
+    }
+    // Reuse the output type codes for group selection so the null mask is read only once.
+    byte[] outputTypes = new byte[count];
+    int[] counts = new int[sizes.length];
+    int index = 0;
+    for (int[] range : ranges) {
+      for (int row = range[0]; row < range[1]; row++) {
+        if (isNull.test(row)) {
+          outputTypes[index++] = NULL_MARKER;
+        } else {
+          counts[checkedGroup(row)]++;
+          outputTypes[index++] = types[row];
+        }
+      }
+    }
+    out.write(outputTypes);
+
+    // Write values directly from the source arrays in the same order as the type codes.
+    ByteBuffer scratch = null;
+    for (int g = 0; g < counts.length; g++) {
+      if (counts[g] == 0) {
+        continue;
+      }
+      out.writeByte(GROUP_TYPE_ORDINALS[g]);
+      boolean batch = g != BINARY_GROUP && counts[g] >= BULK_THRESHOLD;
+      if (batch && scratch == null) {
+        scratch = streamBuffer(counts);
+      }
+      writeRangeGroup(g, ranges, outputTypes, out, batch ? scratch : null);
+    }
+    out.writeByte(END_MARKER);
+  }
+
+  private void writeRangeGroup(
+      int g, List<int[]> ranges, byte[] outputTypes, DataOutputStream out, ByteBuffer scratch)
+      throws IOException {
+    int index = 0;
+    for (int[] range : ranges) {
+      for (int row = range[0]; row < range[1]; row++) {
+        if (GROUP_BY_TYPE_ORDINAL[Byte.toUnsignedInt(outputTypes[index++])] != g) {
+          continue;
+        }
+        if (scratch != null && scratch.remaining() < WIDTH[g]) {
+          flushGroup(out, scratch);
+        }
+        writeValue(g, offsets[row], out, scratch);
+      }
+    }
+    if (scratch != null) {
+      flushGroup(out, scratch);
+    }
   }
 
   /**
@@ -1728,7 +1843,7 @@ public final class VariantArray implements Accountable {
       resizeGroup(g, size);
       if (stream != null && g != BINARY_GROUP && size >= BULK_THRESHOLD) {
         if (scratch == null) {
-          scratch = streamBuffer();
+          scratch = streamBuffer(sizes);
         }
         for (int start = 0; start < size; ) {
           int n = Math.min(size - start, scratch.capacity() / WIDTH[g]);
