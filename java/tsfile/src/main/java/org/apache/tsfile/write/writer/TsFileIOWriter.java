@@ -1138,6 +1138,10 @@ public class TsFileIOWriter implements AutoCloseable {
     PublicBAOS buffer = new PublicBAOS();
     int totalSize = 0;
     for (IChunkMetadata chunkMetadata : iChunkMetadataList) {
+      totalSize +=
+          ReadWriteIOUtils.write(
+              chunkMetadata.getStatistics().isFirstLastValueInWriteOrder() ? (byte) 1 : (byte) 0,
+              buffer);
       totalSize += chunkMetadata.serializeTo(buffer, true);
     }
     writtenSize += ReadWriteIOUtils.write(totalSize, tempOutput.wrapAsStream());

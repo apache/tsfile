@@ -19,21 +19,22 @@
 
 package org.apache.tsfile.read.reader;
 
-import org.apache.tsfile.encoding.decoder.Decoder;
-import org.apache.tsfile.encrypt.IDecryptor;
 import org.apache.tsfile.enums.TSDataType;
-import org.apache.tsfile.file.header.PageHeader;
+import org.apache.tsfile.file.metadata.AbstractAlignedChunkMetadata;
+import org.apache.tsfile.file.metadata.AlignedTimeSeriesMetadata;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
+import org.apache.tsfile.file.metadata.IChunkMetadata;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.TimeseriesMetadata;
+import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.TimeValuePair;
 import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.common.type.Type;
+import org.apache.tsfile.read.reader.chunk.AlignedChunkReader;
 import org.apache.tsfile.read.reader.chunk.ChunkReader;
-import org.apache.tsfile.read.reader.page.ValuePageReader;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.TsPrimitiveType;
 
@@ -41,11 +42,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ForkJoinPool;
@@ -114,7 +118,7 @@ public class TsFileLastReader
     } else {
       Pair<IDeviceID, List<TimeseriesMetadata>> next = timeseriesMetadataIter.next();
       try {
-        nextValue = new Pair<>(next.left, convertToLastPoints(next.right));
+        nextValue = new Pair<>(next.left, convertToLastPoints(next.left, next.right));
       } catch (IOException e) {
         LOGGER.error(
             Messages.get("log.read.last_reader_tsm_error"), sequenceReader.getFileName(), e);
@@ -152,11 +156,15 @@ public class TsFileLastReader
   }
 
   private List<Pair<String, TimeValuePair>> convertToLastPoints(
-      List<TimeseriesMetadata> timeseriesMetadataList) throws IOException {
+      IDeviceID deviceId, List<TimeseriesMetadata> timeseriesMetadataList) throws IOException {
     boolean isAligned = timeseriesMetadataList.get(0).getTsDataType() == TSDataType.VECTOR;
     List<Pair<String, TimeValuePair>> list = new ArrayList<>();
     for (TimeseriesMetadata meta : timeseriesMetadataList) {
-      Pair<String, TimeValuePair> stringTimeValuePairPair = convertToLastPoint(meta, isAligned);
+      TimeseriesMetadata metadata =
+          metadataWithChunkMetadata.getOrDefault(meta.getMeasurementId(), meta);
+      long lastTime = isAligned ? alignedLastTime : meta.getStatistics().getEndTime();
+      Pair<String, TimeValuePair> stringTimeValuePairPair =
+          convertToLastPoint(metadata, timeSeriesMeta, alignedTimeCount, lastTime);
       list.add(stringTimeValuePairPair);
     }
     return list;
@@ -175,84 +183,43 @@ public class TsFileLastReader
     }
   }
 
-  private TimeValuePair readAlignedLastPoint(Chunk chunk, ChunkMetadata chunkMetadata, long endTime)
-      throws IOException {
-    ByteBuffer chunkData = chunk.getData();
-    PageHeader lastPageHeader = null;
-    ByteBuffer lastPageData = null;
-    int pageIndex = 0;
-    int lastPageIndex = -1;
-    while (chunkData.hasRemaining()) {
-      PageHeader pageHeader;
-      if (chunk.isSinglePageChunk()) {
-        pageHeader = PageHeader.deserializeFrom(chunkData, chunkMetadata.getStatistics());
-      } else {
-        pageHeader = PageHeader.deserializeFrom(chunkData, TSDataType.BLOB);
-      }
-      ByteBuffer pageData = chunkData.slice();
-      pageData.limit(pageData.position() + pageHeader.getCompressedSize());
-      chunkData.position(chunkData.position() + pageHeader.getCompressedSize());
-
-      if ((pageHeader.getStatistics() == null && pageHeader.getUncompressedSize() != 0)
-          || (pageHeader.getStatistics() != null && pageHeader.getStatistics().getCount() > 0)) {
-        lastPageHeader = pageHeader;
-        lastPageData = pageData;
-        lastPageIndex = pageIndex;
-      }
-      pageIndex++;
-    }
-
-    if (lastPageHeader != null) {
-      lastPageData =
-          ChunkReader.deserializePageData(
-              lastPageHeader,
-              lastPageData,
-              chunk.getHeader(),
-              IDecryptor.getDecryptor(chunk.getEncryptParam()),
-              chunk.getEncryptParam(),
-              lastPageIndex);
-
-      ValuePageReader valuePageReader =
-          new ValuePageReader(
-              lastPageHeader,
-              lastPageData,
-              TSDataType.BLOB,
-              Decoder.getDecoderByType(chunk.getHeader().getEncodingType(), TSDataType.BLOB));
-      TsPrimitiveType lastValue = null;
-      for (int i = 0; i < valuePageReader.getSize(); i++) {
-        // the timestamp here is not necessary
-        lastValue = valuePageReader.nextValue(0, i);
-      }
-      return new TimeValuePair(endTime, lastValue);
-    } else {
-      return null;
-    }
-  }
-
   private Pair<String, TimeValuePair> convertToLastPoint(
-      TimeseriesMetadata seriesMeta, boolean isAligned) throws IOException {
-    if (!seriesMeta.getTsDataType().hasNoValueInStatistics()) {
+      TimeseriesMetadata seriesMeta,
+      TimeseriesMetadata timeSeriesMeta,
+      long alignedTimeCount,
+      long lastTime)
+      throws IOException {
+    boolean alignedValueHasNulls =
+        timeSeriesMeta != null
+            && seriesMeta != timeSeriesMeta
+            && seriesMeta.getStatistics().getCount() != alignedTimeCount;
+    if (!seriesMeta.getTsDataType().hasNoValueInStatistics() && !alignedValueHasNulls) {
       return new Pair<>(
           seriesMeta.getMeasurementId(),
           new TimeValuePair(
-              seriesMeta.getStatistics().getEndTime(),
+              lastTime,
               Type.fromTsDataType(
                       seriesMeta.getTsDataType() == TSDataType.VECTOR
                           ? TSDataType.INT64
                           : seriesMeta.getTsDataType())
                   .getTsPrimitiveType(
                       seriesMeta.getTsDataType() == TSDataType.VECTOR
-                          ? seriesMeta.getStatistics().getEndTime()
+                          ? lastTime
                           : seriesMeta.getStatistics().getLastValue())));
     } else {
-      return readLastPoint(seriesMeta, isAligned);
+      return readLastPoint(seriesMeta, timeSeriesMeta);
     }
   }
 
   private Pair<String, TimeValuePair> readLastPoint(
-      TimeseriesMetadata seriesMeta, boolean isAligned) throws IOException {
+      TimeseriesMetadata seriesMeta, TimeseriesMetadata timeSeriesMeta) throws IOException {
     if (seriesMeta.getChunkMetadataList() == null) {
       return new Pair<>(seriesMeta.getMeasurementId(), null);
+    }
+
+    if (timeSeriesMeta != null) {
+      return new Pair<>(
+          seriesMeta.getMeasurementId(), readAlignedLastPoint(timeSeriesMeta, seriesMeta));
     }
 
     ChunkMetadata lastNonEmptyChunkMetadata = null;

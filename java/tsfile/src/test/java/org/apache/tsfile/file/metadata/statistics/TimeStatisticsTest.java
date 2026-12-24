@@ -30,6 +30,8 @@ import java.nio.ByteBuffer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
 
 public class TimeStatisticsTest {
 
@@ -113,10 +115,10 @@ public class TimeStatisticsTest {
     assertEquals(Long.valueOf(3), accumulated.getLastValue());
   }
 
-  // Statistics checks compare timestamp bounds because write-order endpoints can change when
-  // chunks are merged by time.
+  // Sequences with the same count and time bounds compare equal for reader validation even if
+  // their write-order endpoints differ. Full equality distinguishes those endpoints.
   @Test
-  public void testEqualityIgnoresWriteOrderEndpoints() {
+  public void testEqualityIncludesWriteOrderEndpoints() {
     TimeStatistics firstSequence = new TimeStatistics();
     firstSequence.update(10);
     firstSequence.update(20);
@@ -130,7 +132,7 @@ public class TimeStatisticsTest {
     assertEquals(firstSequence.getCount(), secondSequence.getCount());
     assertEquals(firstSequence.getStartTime(), secondSequence.getStartTime());
     assertEquals(firstSequence.getEndTime(), secondSequence.getEndTime());
-    assertEquals(firstSequence, secondSequence);
-    assertEquals(firstSequence.hashCode(), secondSequence.hashCode());
+    assertNotEquals(firstSequence, secondSequence);
+    assertTrue(firstSequence.equalsIgnoringFirstLastValue(secondSequence));
   }
 }

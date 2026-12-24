@@ -256,6 +256,69 @@ public abstract class Statistics<T extends Serializable> {
     return ignoreTimeForFirstLastValue || endTime >= this.endTime;
   }
 
+  public void setFirstLastValueInWriteOrder(boolean firstLastValueInWriteOrder) {
+    this.firstLastValueInWriteOrder = firstLastValueInWriteOrder;
+  }
+
+  public boolean isFirstLastValueInWriteOrder() {
+    return firstLastValueInWriteOrder;
+  }
+
+  /**
+   * Compares statistics fields that are independent of the first and last value ordering.
+   *
+   * <p>Readers use this when validating a chunk rebuilt from pages. A writer may intentionally keep
+   * first and last values in page write order while the page merge used for validation follows time
+   * bounds.
+   */
+  public boolean equalsIgnoringFirstLastValue(Statistics<?> other) {
+    if (other == null
+        || getClass() != other.getClass()
+        || getCount() != other.getCount()
+        || getStartTime() != other.getStartTime()
+        || getEndTime() != other.getEndTime()) {
+      return false;
+    }
+
+    return switch (getType()) {
+      case BOOLEAN -> getSumLongValue() == other.getSumLongValue();
+      case INT32, DATE ->
+          equalStatisticValue(getMinValue(), other.getMinValue())
+              && equalStatisticValue(getMaxValue(), other.getMaxValue())
+              && getSumLongValue() == other.getSumLongValue();
+      case INT64, TIMESTAMP ->
+          equalStatisticValue(getMinValue(), other.getMinValue())
+              && equalStatisticValue(getMaxValue(), other.getMaxValue())
+              && Double.compare(getSumDoubleValue(), other.getSumDoubleValue()) == 0;
+      case FLOAT, DOUBLE ->
+          Math.abs(
+                      ((Number) getMinValue()).doubleValue()
+                          - ((Number) other.getMinValue()).doubleValue())
+                  < 0.00001
+              && Math.abs(
+                      ((Number) getMaxValue()).doubleValue()
+                          - ((Number) other.getMaxValue()).doubleValue())
+                  < 0.00001
+              && Math.abs(getSumDoubleValue() - other.getSumDoubleValue()) < 0.00001;
+      case STRING ->
+          equalStatisticValue(getMinValue(), other.getMinValue())
+              && equalStatisticValue(getMaxValue(), other.getMaxValue());
+      case TEXT, VECTOR, BLOB, OBJECT -> true;
+      case UNKNOWN ->
+          throw new IllegalStateException(
+              Messages.format("error.file.stats_unsupported", getType(), "comparison"));
+    };
+  }
+
+  private static boolean equalStatisticValue(Object left, Object right) {
+    if (left instanceof Binary || right instanceof Binary) {
+      boolean leftIsNull = left == null || ((Binary) left).getValues() == null;
+      boolean rightIsNull = right == null || ((Binary) right).getValues() == null;
+      return leftIsNull ? rightIsNull : !rightIsNull && left.equals(right);
+    }
+    return Objects.equals(left, right);
+  }
+
   public static boolean canMerge(TSDataType from, TSDataType to) {
     return to.isCompatible(from)
         &&

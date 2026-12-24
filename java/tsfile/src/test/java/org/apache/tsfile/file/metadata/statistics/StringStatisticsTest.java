@@ -98,6 +98,23 @@ public class StringStatisticsTest {
   }
 
   @Test
+  public void testTextStatisticsAcceptNullBinaryAfterRoundTrip() throws IOException {
+    BinaryStatistics statistics = new BinaryStatistics();
+    statistics.update(1, new Binary((byte[]) null));
+
+    assertEquals(8, statistics.getStatsSize());
+    statistics.getRetainedSizeInBytes();
+
+    ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+    statistics.serialize(outputStream);
+    Statistics<?> restoredStatistics =
+        Statistics.deserialize(
+            new ByteArrayInputStream(outputStream.toByteArray()), TSDataType.TEXT);
+    assertEquals(statistics, restoredStatistics);
+    assertEquals(statistics.hashCode(), restoredStatistics.hashCode());
+  }
+
+  @Test
   public void testMerge() {
     Statistics<Binary> stringStats1 = new BinaryStatistics();
     stringStats1.setStartTime(0);
