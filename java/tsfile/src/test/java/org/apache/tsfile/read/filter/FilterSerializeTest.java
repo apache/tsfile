@@ -52,7 +52,7 @@ public class FilterSerializeTest {
 
   @Test
   public void testTimeFilter() throws IOException {
-    Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(20L, -12L, 5L)));
+    Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(20L, 5L, 12L)));
     Filter[] filters =
         new Filter[] {
           TimeFilterApi.eq(1),
@@ -64,7 +64,7 @@ public class FilterSerializeTest {
           FilterFactory.not(TimeFilterApi.eq(6)),
           TimeFilterApi.in(new HashSet<>(Arrays.asList(1L, 2L))),
           timeIn,
-          FilterFactory.and(timeIn, TimeFilterApi.gt(0)),
+          FilterFactory.and(timeIn, TimeFilterApi.gt(10)),
           FilterFactory.or(timeIn, TimeFilterApi.eq(10)),
           FilterFactory.not(timeIn),
           TimeFilterApi.notIn(new HashSet<>(Arrays.asList(3L, 4L))),

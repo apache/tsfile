@@ -198,7 +198,7 @@ public class Or extends BinaryLogicalFilter {
         result.add(range);
         range = chosenRange;
       } else {
-        range.merge(chosenRange);
+        range.setMax(Math.max(range.getMax(), chosenRange.getMax()));
       }
     }
 

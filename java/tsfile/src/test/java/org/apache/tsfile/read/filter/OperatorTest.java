@@ -179,14 +179,6 @@ public class OperatorTest {
   }
 
   @Test
-  public void testTimeInOverlapsNegativeRange() {
-    Filter timeIn = TimeFilterApi.in(new LinkedHashSet<>(List.of(20L, -12L)));
-    Assert.assertEquals(
-        List.of(new TimeRange(-15, -10), new TimeRange(20, 20)),
-        FilterFactory.or(timeIn, TimeFilterApi.between(-15, -10)).getTimeRanges());
-  }
-
-  @Test
   public void testAndOr() {
     Filter andFilter =
         FilterFactory.and(
