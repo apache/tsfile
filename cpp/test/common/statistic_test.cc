@@ -332,25 +332,32 @@ TEST(TimeStatisticTest, BatchUpdateInitializesTimeBounds) {
     EXPECT_EQ(stat.last_value_, 200);
 }
 
-// The extended time layout preserves write-order endpoints and the aligned
-// merge policy, while legacy data uses the time bounds as endpoints.
+// Unsorted timestamps use one marker followed by count and explicit endpoints.
+// Legacy data uses the time bounds as endpoints.
 TEST(TimeStatisticTest, SerializationPreservesFirstLastAndReadsLegacyLayout) {
     TimeStatistic stat;
     stat.update(20);
     stat.update(10);
     stat.update(30);
-    stat.aligned_values_in_write_order_ = true;
 
     common::ByteStream encoded(128, common::MOD_STATISTIC_OBJ);
     ASSERT_EQ(stat.serialize_to(encoded), common::E_OK);
+    uint32_t prefix = 0;
+    ASSERT_EQ(common::SerializationUtil::read_var_uint(prefix, encoded),
+              common::E_OK);
+    EXPECT_EQ(prefix, UINT32_MAX);
+    ASSERT_EQ(common::SerializationUtil::read_var_uint(prefix, encoded),
+              common::E_OK);
+    EXPECT_EQ(prefix, 3);
+    common::ByteStream restored_encoded(128, common::MOD_STATISTIC_OBJ);
+    ASSERT_EQ(stat.serialize_to(restored_encoded), common::E_OK);
     TimeStatistic restored;
-    ASSERT_EQ(restored.deserialize_from(encoded), common::E_OK);
+    ASSERT_EQ(restored.deserialize_from(restored_encoded), common::E_OK);
     EXPECT_EQ(restored.count_, 3);
     EXPECT_EQ(restored.start_time_, 10);
     EXPECT_EQ(restored.end_time_, 30);
     EXPECT_EQ(restored.first_value_, 20);
     EXPECT_EQ(restored.last_value_, 30);
-    EXPECT_TRUE(restored.aligned_values_in_write_order_);
 
     common::ByteStream legacy(128, common::MOD_STATISTIC_OBJ);
     ASSERT_EQ(common::SerializationUtil::write_var_uint(2, legacy),
@@ -362,7 +369,6 @@ TEST(TimeStatisticTest, SerializationPreservesFirstLastAndReadsLegacyLayout) {
     EXPECT_EQ(legacy_restored.count_, 2);
     EXPECT_EQ(legacy_restored.first_value_, 10);
     EXPECT_EQ(legacy_restored.last_value_, 20);
-    EXPECT_FALSE(legacy_restored.aligned_values_in_write_order_);
 }
 
 // Merging time ranges out of order keeps chronological bounds and the

@@ -110,21 +110,10 @@ public class TimeChunkWriter {
       TSEncoding encodingType,
       Encoder timeEncoder,
       EncryptParameter encryptParam) {
-    this(measurementId, compressionType, encodingType, timeEncoder, encryptParam, false);
-  }
-
-  TimeChunkWriter(
-      String measurementId,
-      CompressionType compressionType,
-      TSEncoding encodingType,
-      Encoder timeEncoder,
-      EncryptParameter encryptParam,
-      boolean alignedValuesInWriteOrder) {
     this.measurementId = measurementId;
     this.encodingType = encodingType;
     this.compressionType = compressionType;
     this.encryptParam = encryptParam;
-    this.alignedValuesInWriteOrder = alignedValuesInWriteOrder;
     this.chunkOrdinal = nextChunkOrdinal();
     this.pageBuffer = new PublicBAOS();
 
@@ -262,6 +251,7 @@ public class TimeChunkWriter {
     try {
       logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
       // serialize pageHeader  see writePageToPageBuffer method
+      Statistics<?> pageStatistics = header.getStatistics();
       if (numOfPages == 0) { // record the firstPageStatistics
         this.firstPageStatistics = header.getStatistics();
         this.sizeWithoutStatistic +=
@@ -381,8 +371,7 @@ public class TimeChunkWriter {
         numOfPages,
         TsFileConstant.TIME_COLUMN_MASK,
         chunkOrdinal,
-        encryptParam,
-        alignedValuesInWriteOrder);
+        encryptParam);
 
     long dataOffset = writer.getPos();
 

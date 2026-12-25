@@ -159,7 +159,6 @@ public abstract class Statistics<T extends Serializable> {
     // Time statistics reserve the negative count marker for the extended first/last layout.
     boolean hasTimeFirstAndLast =
         dataType == TSDataType.VECTOR && count == TimeStatistics.FIRST_LAST_MARKER;
-    boolean alignedValuesInWriteOrder = false;
     if (hasTimeFirstAndLast) {
       count = ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream);
     }
@@ -179,7 +178,8 @@ public abstract class Statistics<T extends Serializable> {
       ByteBuffer buffer, TSDataType dataType) {
     Statistics<? extends Serializable> statistics = getStatsByType(dataType);
     int count = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
-    boolean hasTimeFirstAndLast = dataType == TSDataType.VECTOR && count == -1;
+    boolean hasTimeFirstAndLast =
+        dataType == TSDataType.VECTOR && count == TimeStatistics.FIRST_LAST_MARKER;
     if (hasTimeFirstAndLast) {
       count = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
     }

@@ -36,12 +36,10 @@ import static org.junit.Assert.assertTrue;
 
 public class TimeStatisticsTest {
 
-  // Out-of-order timestamps retain their write-order endpoints and the extended layout round-trips
-  // through stream and buffer readers.
+  // Unsorted timestamps round-trip through both readers with a single marker followed by count.
   @Test
   public void testFirstLastValuesRoundTrip() throws IOException {
     TimeStatistics statistics = new TimeStatistics();
-    statistics.setAlignedValuesInWriteOrder(true);
     statistics.update(20);
     statistics.update(10);
     statistics.update(30);
@@ -54,7 +52,9 @@ public class TimeStatisticsTest {
     ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
     assertEquals(statistics.getSerializedSize(), statistics.serialize(outputStream));
     byte[] serialized = outputStream.toByteArray();
-    assertEquals(-1, ReadWriteForEncodingUtils.readUnsignedVarInt(ByteBuffer.wrap(serialized)));
+    ByteBuffer prefix = ByteBuffer.wrap(serialized);
+    assertEquals(-1, ReadWriteForEncodingUtils.readUnsignedVarInt(prefix));
+    assertEquals(3, ReadWriteForEncodingUtils.readUnsignedVarInt(prefix));
 
     TimeStatistics streamResult =
         (TimeStatistics)
@@ -63,7 +63,6 @@ public class TimeStatisticsTest {
     assertEquals(statistics.hashCode(), streamResult.hashCode());
     assertEquals(Long.valueOf(20), streamResult.getFirstValue());
     assertEquals(Long.valueOf(30), streamResult.getLastValue());
-    assertTrue(streamResult.areAlignedValuesInWriteOrder());
 
     ByteBuffer buffer = ByteBuffer.wrap(serialized);
     TimeStatistics bufferResult =
@@ -72,7 +71,6 @@ public class TimeStatisticsTest {
     assertEquals(statistics.hashCode(), bufferResult.hashCode());
     assertEquals(Long.valueOf(20), bufferResult.getFirstValue());
     assertEquals(Long.valueOf(30), bufferResult.getLastValue());
-    assertTrue(bufferResult.areAlignedValuesInWriteOrder());
     assertFalse(buffer.hasRemaining());
   }
 

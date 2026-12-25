@@ -34,6 +34,8 @@ import java.util.Objects;
 
 public class TimeStatistics extends Statistics<Long> {
 
+  static final int FIRST_LAST_MARKER = -1;
+
   public static final long INSTANCE_SIZE =
       RamUsageEstimator.shallowSizeOfInstance(TimeStatistics.class);
 
@@ -42,6 +44,11 @@ public class TimeStatistics extends Statistics<Long> {
 
   private long firstValue = Long.MAX_VALUE;
   private long lastValue = Long.MIN_VALUE;
+  private boolean explicitFirstLast = true;
+
+  public boolean hasExplicitFirstLast() {
+    return explicitFirstLast;
+  }
 
   @Override
   public TSDataType getType() {
@@ -56,7 +63,7 @@ public class TimeStatistics extends Statistics<Long> {
 
   @Override
   public int getSerializedSize() {
-    return super.getSerializedSize() + ReadWriteForEncodingUtils.uVarIntSize(-1);
+    return super.getSerializedSize() + ReadWriteForEncodingUtils.uVarIntSize(FIRST_LAST_MARKER);
   }
 
   @Override
@@ -165,16 +172,14 @@ public class TimeStatistics extends Statistics<Long> {
       lastValue = timeStatistics.lastValue;
       return;
     }
-    // Time statistics describe the timestamp sequence, so merging pages must preserve their
-    // write order even when their timestamp ranges overlap or are out of order.
     lastValue = timeStatistics.lastValue;
   }
 
   @Override
   public int serialize(OutputStream outputStream) throws IOException {
-    // A negative count is impossible for legacy statistics and marks the extended time layout.
-    int byteLen = ReadWriteForEncodingUtils.writeUnsignedVarInt(-1, outputStream);
-    return byteLen + super.serialize(outputStream);
+    // The reserved count marks the presence of explicit first and last timestamps.
+    return ReadWriteForEncodingUtils.writeUnsignedVarInt(FIRST_LAST_MARKER, outputStream)
+        + super.serialize(outputStream);
   }
 
   @Override
