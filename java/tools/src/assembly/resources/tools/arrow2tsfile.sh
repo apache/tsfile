@@ -50,10 +50,6 @@ MAIN_CLASS=org.apache.tsfile.tools.TsFileTool
 TSFILE_CONF=${TSFILE_HOME}/conf
 tsfile_params="-Dlogback.configurationFile=${TSFILE_CONF}/logback-cvs2tsfile.xml"
 
-ARROW_OPTS=""
-java_major=$("$JAVA" -version 2>&1 | head -1 | cut -d'"' -f2 | cut -d'.' -f1)
-if [ "$java_major" -ge 9 ] 2>/dev/null; then
-    ARROW_OPTS="--add-opens=java.base/java.nio=ALL-UNNAMED"
-fi
+ARROW_OPTS="--add-opens=java.base/java.nio=ALL-UNNAMED --enable-native-access=ALL-UNNAMED"
 
 exec "$JAVA" -DTSFILE_HOME=${TSFILE_HOME} $tsfile_params $ARROW_OPTS -cp "$CLASSPATH" "$MAIN_CLASS" --format arrow "$@"
