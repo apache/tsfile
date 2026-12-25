@@ -63,6 +63,7 @@ public class IntGorillaDecoder extends GorillaDecoderV2 {
     if (storedValue == GORILLA_ENCODING_ENDING_INTEGER) {
       hasNext = false;
     }
+    syncReader(in);
     return storedValue;
   }
 

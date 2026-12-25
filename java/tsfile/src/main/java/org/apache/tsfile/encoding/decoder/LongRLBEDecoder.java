@@ -25,112 +25,87 @@ import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import java.nio.ByteBuffer;
 
 public class LongRLBEDecoder extends Decoder {
-  private static final int MAX_BLOCK_SIZE = 10000;
 
-  /** constructor of LongRLBEDecoder */
-  public LongRLBEDecoder() {
-    super(TSEncoding.RLBE);
-    numberLeftInBuffer = 0;
-    byteBuffer = 0;
+  private static final int MAX_BLOCK_SIZE = 10000;
+  private static final long[] FIB = new long[47];
+
+  static {
+    FIB[0] = 1L;
+    FIB[1] = 1L;
+    for (int i = 2; i < FIB.length; i++) {
+      FIB[i] = FIB[i - 1] + FIB[i - 2];
+    }
   }
 
-  /** how many numbers expected to decode in following block */
+  private final FastBitReader reader = new FastBitReader();
+  private ByteBuffer readerSource;
+
   private int blocksize;
-
-  /** origin values are stored in data */
   private long[] data;
-
-  /** whether the first value is decoded */
   private int writeindex = -1;
-
-  /** the pointer of current last value */
   private int readindex = -1;
 
-  /** fibonacci values are stored in fibonacci */
-  private long[] fibonacci;
+  public LongRLBEDecoder() {
+    super(TSEncoding.RLBE);
+  }
 
-  /** read bits from input stream to byteBuffer and get bit from byteBuffer */
-  private byte byteBuffer;
-
-  /** valid bits in byteBuffer */
-  private int numberLeftInBuffer;
-
-  /**
-   * read the header of a block, determine the size of block and malloc space values
-   *
-   * @param buffer inputstream buffer
-   */
-  private void readhead(ByteBuffer buffer) {
-    for (int i = 0; i <= writeindex; i++) {
-      data[i] = 0;
+  private void ensureReader(ByteBuffer buffer) {
+    if (readerSource != buffer) {
+      reader.reset(buffer);
+      readerSource = buffer;
     }
+  }
+
+  private void readhead(ByteBuffer buffer) {
+    ensureReader(buffer);
+    reader.alignToByte();
     writeindex = -1;
     readindex = -1;
-    clearBuffer(buffer);
-    readblocksize(buffer);
+    blocksize = (int) reader.readBits(Integer.SIZE);
     if (blocksize <= 0 || blocksize > MAX_BLOCK_SIZE) {
       throw new TsFileDecodingException("Invalid RLBE block size: " + blocksize);
     }
-    data = new long[blocksize * 2 + 1];
-    fibonacci = new long[blocksize * 2 + 1];
-    for (int i = 0; i < blocksize * 2; i++) {
-      data[i] = 0;
-      fibonacci[i] = 0;
+    if (data == null || data.length < blocksize) {
+      data = new long[blocksize];
     }
-    fibonacci[0] = 1;
-    fibonacci[1] = 1;
   }
 
-  /**
-   * read a block from inputstream buffer
-   *
-   * @param buffer inputstream buffer
-   */
   private void readT(ByteBuffer buffer) {
-    // read the header of the block
     readhead(buffer);
     while (writeindex < blocksize - 1) {
-      int seglength = 0;
-      long runlength = 0;
-      // read first 7 bits: length of each binary words.
-      for (int j = 6; j >= 0; j--) {
-        seglength |= (readbit(buffer) << j);
-      }
-      if (seglength < 1 || seglength > 64) {
+      int seglength = (int) reader.readBits(7);
+      if (seglength < 1 || seglength > Long.SIZE) {
         throw new TsFileDecodingException("Invalid RLBE segment length: " + seglength);
       }
 
-      // generate repeat time of rle on delta
-      int now = readbit(buffer);
-      int next = readbit(buffer);
-
+      long runlength = 0L;
+      int now = reader.readBit();
+      int next = reader.readBit();
       int j = 1;
       while (true) {
-        if (j >= fibonacci.length) {
+        if (j >= FIB.length) {
           throw new TsFileDecodingException("Invalid RLBE Fibonacci run length");
         }
-        if (j > 1) fibonacci[j] = fibonacci[j - 1] + fibonacci[j - 2];
         if (now == 1) {
-          long value = fibonacci[j];
-          if (value <= 0 || runlength > blocksize - writeindex - 1 - value) {
+          long value = FIB[j];
+          if (value <= 0L || runlength > blocksize - writeindex - 1L - value) {
             throw new TsFileDecodingException("Invalid RLBE run length");
           }
           runlength += value;
         }
-        // when now and next are both 1, the 1 of next is the symbol of ending of fibonacci code
-        if (now == 1 && next == 1) break;
+        if (now == 1 && next == 1) {
+          break;
+        }
         j++;
         now = next;
-        next = readbit(buffer);
+        next = reader.readBit();
       }
-      // read the delta value one by one
-      for (long i = 1; i <= runlength; i++) {
 
-        long readlongtemp = 0;
-        for (int k = seglength - 1; k >= 0; k--) {
-          readlongtemp += ((long) readbit(buffer) << k);
+      for (long i = 1L; i <= runlength; i++) {
+        long readlongtemp = reader.readBits(seglength);
+        if (seglength == Long.SIZE) {
+          readlongtemp -= (1L << 63);
         }
-        if (seglength == 64) readlongtemp -= ((long) 1 << 63);
         if (writeindex == -1) {
           data[++writeindex] = readlongtemp;
         } else {
@@ -139,77 +114,28 @@ public class LongRLBEDecoder extends Decoder {
         }
       }
     }
+    reader.sync(buffer);
   }
 
   @Override
   public long readLong(ByteBuffer buffer) {
     if (readindex < writeindex) {
       return data[++readindex];
-    } else {
-      readT(buffer);
-      return data[++readindex];
     }
+    readT(buffer);
+    return data[++readindex];
   }
 
   @Override
   public boolean hasNext(ByteBuffer buffer) {
-    return (buffer.remaining() > 0 || readindex < writeindex);
+    return buffer.remaining() > 0 || readindex < writeindex;
   }
 
   @Override
   public void reset() {
-    // do nothing
-  }
-
-  /**
-   * get a bit from byteBuffer, when there is no bit in byteBuffer, get new 8 bits from inputstream
-   * buffer
-   *
-   * @param buffer inputstream buffer
-   * @return the top bit of byteBuffer
-   */
-  private int readbit(ByteBuffer buffer) {
-    if (numberLeftInBuffer == 0) {
-      loadBuffer(buffer);
-      numberLeftInBuffer = 8;
-    }
-    int top = ((byteBuffer >> 7) & 1);
-    byteBuffer <<= 1;
-    numberLeftInBuffer--;
-    return top;
-  }
-
-  /**
-   * get 8 bits from inputstream buffer to byteBuffer
-   *
-   * @param buffer inputstream buffer
-   */
-  private void loadBuffer(ByteBuffer buffer) {
-    byteBuffer = buffer.get();
-  }
-
-  /**
-   * clear all remaining bits in byteBuffer
-   *
-   * @param buffer inputstream buffer
-   */
-  private void clearBuffer(ByteBuffer buffer) {
-    while (numberLeftInBuffer > 0) {
-      readbit(buffer);
-    }
-  }
-
-  /**
-   * read the first integer of the block: blocksize
-   *
-   * @param buffer inputstream buffer
-   */
-  private void readblocksize(ByteBuffer buffer) {
-    blocksize = 0;
-    for (int i = 31; i >= 0; i--) {
-      if (readbit(buffer) == 1) {
-        blocksize |= (1 << i);
-      }
-    }
+    data = null;
+    writeindex = -1;
+    readindex = -1;
+    readerSource = null;
   }
 }

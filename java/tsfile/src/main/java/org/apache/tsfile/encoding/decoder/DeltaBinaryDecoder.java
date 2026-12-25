@@ -21,7 +21,6 @@ package org.apache.tsfile.encoding.decoder;
 
 import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
-import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
 import java.io.IOException;
@@ -64,8 +63,6 @@ public abstract class DeltaBinaryDecoder extends Decoder {
 
   protected abstract void allocateDataArray();
 
-  protected abstract void readValue(int i);
-
   /**
    * calculate the bytes length containing v bits.
    *
@@ -104,7 +101,6 @@ public abstract class DeltaBinaryDecoder extends Decoder {
 
     private int firstValue;
     private int[] data;
-    private int previous;
 
     /** minimum value for all difference. */
     private int minDeltaBase;
@@ -120,10 +116,25 @@ public abstract class DeltaBinaryDecoder extends Decoder {
      * @return int
      */
     protected int readT(ByteBuffer buffer) {
-      if (nextReadIndex == readIntTotalCount) {
-        return loadIntBatch(buffer);
+      if (nextReadIndex < readIntTotalCount) {
+        return data[nextReadIndex++];
       }
+      loadIntBatch(buffer);
       return data[nextReadIndex++];
+    }
+
+    public int readInts(ByteBuffer buffer, int[] values, int offset, int count) {
+      int produced = 0;
+      while (produced < count) {
+        if (nextReadIndex >= readIntTotalCount) {
+          loadIntBatch(buffer);
+        }
+        int n = Math.min(count - produced, readIntTotalCount - nextReadIndex);
+        System.arraycopy(data, nextReadIndex, values, offset + produced, n);
+        nextReadIndex += n;
+        produced += n;
+      }
+      return produced;
     }
 
     @Override
@@ -146,19 +157,11 @@ public abstract class DeltaBinaryDecoder extends Decoder {
       encodingLength = ceil(packNum * packWidth);
       readDeltaBuffer(buffer);
       allocateDataArray();
-
-      previous = firstValue;
-      readIntTotalCount = packNum;
+      DecodingBitUtils.decodeDeltaInts(
+          deltaBuf, 0, packNum, packWidth, minDeltaBase, firstValue, data);
+      readIntTotalCount = packNum + 1;
       nextReadIndex = 0;
-      readPack();
-      return firstValue;
-    }
-
-    private void readPack() {
-      for (int i = 0; i < packNum; i++) {
-        readValue(i);
-        previous = data[i];
-      }
+      return data[0];
     }
 
     @Override
@@ -170,16 +173,11 @@ public abstract class DeltaBinaryDecoder extends Decoder {
     @Override
     protected void allocateDataArray() {
       int currentCapacity = data == null ? 0 : data.length;
-      int reusableCapacity = getReusableCapacity(currentCapacity, packNum, DEFAULT_REUSE_PACK_SIZE);
+      int reusableCapacity =
+          getReusableCapacity(currentCapacity, packNum + 1, DEFAULT_REUSE_PACK_SIZE);
       if (data == null || data.length != reusableCapacity) {
         data = new int[reusableCapacity];
       }
-    }
-
-    @Override
-    protected void readValue(int i) {
-      int v = BytesUtils.bytesToInt(deltaBuf, packWidth * i, packWidth);
-      data[i] = previous + minDeltaBase + v;
     }
 
     @Override
@@ -192,7 +190,6 @@ public abstract class DeltaBinaryDecoder extends Decoder {
 
     private long firstValue;
     private long[] data;
-    private long previous;
 
     /** minimum value for all difference. */
     private long minDeltaBase;
@@ -208,9 +205,10 @@ public abstract class DeltaBinaryDecoder extends Decoder {
      * @return long value
      */
     protected long readT(ByteBuffer buffer) {
-      if (nextReadIndex == readIntTotalCount) {
-        return loadIntBatch(buffer);
+      if (nextReadIndex < readIntTotalCount) {
+        return data[nextReadIndex++];
       }
+      loadIntBatch(buffer);
       return data[nextReadIndex++];
     }
 
@@ -229,19 +227,25 @@ public abstract class DeltaBinaryDecoder extends Decoder {
       encodingLength = ceil(packNum * packWidth);
       readDeltaBuffer(buffer);
       allocateDataArray();
-
-      previous = firstValue;
-      readIntTotalCount = packNum;
+      DecodingBitUtils.decodeDeltaLongs(
+          deltaBuf, 0, packNum, packWidth, minDeltaBase, firstValue, data);
+      readIntTotalCount = packNum + 1;
       nextReadIndex = 0;
-      readPack();
-      return firstValue;
+      return data[0];
     }
 
-    private void readPack() {
-      for (int i = 0; i < packNum; i++) {
-        readValue(i);
-        previous = data[i];
+    public int readLongs(ByteBuffer buffer, long[] values, int offset, int count) {
+      int produced = 0;
+      while (produced < count) {
+        if (nextReadIndex >= readIntTotalCount) {
+          loadIntBatch(buffer);
+        }
+        int n = Math.min(count - produced, readIntTotalCount - nextReadIndex);
+        System.arraycopy(data, nextReadIndex, values, offset + produced, n);
+        nextReadIndex += n;
+        produced += n;
       }
+      return produced;
     }
 
     @Override
@@ -259,16 +263,11 @@ public abstract class DeltaBinaryDecoder extends Decoder {
     @Override
     protected void allocateDataArray() {
       int currentCapacity = data == null ? 0 : data.length;
-      int reusableCapacity = getReusableCapacity(currentCapacity, packNum, DEFAULT_REUSE_PACK_SIZE);
+      int reusableCapacity =
+          getReusableCapacity(currentCapacity, packNum + 1, DEFAULT_REUSE_PACK_SIZE);
       if (data == null || data.length != reusableCapacity) {
         data = new long[reusableCapacity];
       }
-    }
-
-    @Override
-    protected void readValue(int i) {
-      long v = BytesUtils.bytesToLong(deltaBuf, packWidth * i, packWidth);
-      data[i] = previous + minDeltaBase + v;
     }
 
     @Override

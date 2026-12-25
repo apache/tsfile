@@ -35,6 +35,8 @@ public class IntSprintzDecoder extends SprintzDecoder {
   IntFire firePred;
   private int preValue;
   private final int[] currentBuffer;
+  private final IntRleDecoder rleDecoder = new IntRleDecoder();
+  private byte[] packScratch;
   private int currentValue;
   private final String predictScheme =
       TSFileDescriptor.getInstance().getConfig().getSprintzPredictScheme();
@@ -63,25 +65,29 @@ public class IntSprintzDecoder extends SprintzDecoder {
 
   @Override
   protected void decodeBlock(ByteBuffer in) throws IOException {
-    bitWidth = ReadWriteForEncodingUtils.readIntLittleEndianPaddedOnBitWidth(in, 1);
+    bitWidth = in.get() & 0xFF;
     if ((bitWidth & (1 << 7)) != 0) {
       decodeSize = bitWidth & ~(1 << 7);
-      IntRleDecoder decoder = new IntRleDecoder();
+      rleDecoder.reset();
       for (int i = 0; i < decodeSize; i++) {
-        currentBuffer[i] = decoder.readInt(in);
+        currentBuffer[i] = rleDecoder.readInt(in);
       }
     } else {
       decodeSize = Block_size + 1;
       preValue = ReadWriteForEncodingUtils.readUnsignedVarInt(in);
       currentBuffer[0] = preValue;
-      int[] tmpBuffer = new int[8];
-      packer = new IntPacker(bitWidth);
-      byte[] packcle = new byte[bitWidth];
-      for (int i = 0; i < bitWidth; i++) {
-        packcle[i] = in.get();
+      if (in.hasArray()) {
+        byte[] arr = in.array();
+        int base = in.arrayOffset() + in.position();
+        DecodingBitUtils.unpack8Ints(arr, base, currentBuffer, 1, bitWidth);
+        in.position(in.position() + bitWidth);
+      } else {
+        if (packScratch == null || packScratch.length < bitWidth) {
+          packScratch = new byte[bitWidth];
+        }
+        in.get(packScratch, 0, bitWidth);
+        DecodingBitUtils.unpack8Ints(packScratch, 0, currentBuffer, 1, bitWidth);
       }
-      packer.unpack8Values(packcle, 0, tmpBuffer);
-      for (int i = 0; i < 8; i++) currentBuffer[i + 1] = tmpBuffer[i];
       recalculate();
     }
     isBlockReaded = true;

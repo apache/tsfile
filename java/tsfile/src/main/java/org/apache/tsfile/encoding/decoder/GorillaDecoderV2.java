@@ -39,8 +39,8 @@ public abstract class GorillaDecoderV2 extends Decoder {
   protected int storedTrailingZeros = 0;
   protected boolean hasNext = true;
 
-  private byte buffer = 0;
-  private int bitsLeft = 0;
+  protected final FastBitReader reader = new FastBitReader();
+  private ByteBuffer readerSource;
 
   protected GorillaDecoderV2() {
     super(TSEncoding.GORILLA);
@@ -58,8 +58,7 @@ public abstract class GorillaDecoderV2 extends Decoder {
     storedTrailingZeros = 0;
     hasNext = true;
 
-    buffer = 0;
-    bitsLeft = 0;
+    readerSource = null;
   }
 
   /**
@@ -68,10 +67,8 @@ public abstract class GorillaDecoderV2 extends Decoder {
    * @return true if the next bit is 1, otherwise 0.
    */
   protected boolean readBit(ByteBuffer in) {
-    boolean bit = ((buffer >> (bitsLeft - 1)) & 1) == 1;
-    bitsLeft--;
-    flipByte(in);
-    return bit;
+    ensureReader(in);
+    return reader.readBit() != 0;
   }
 
   /**
@@ -81,43 +78,39 @@ public abstract class GorillaDecoderV2 extends Decoder {
    * @return long value that was read from the stream
    */
   protected long readLong(int bits, ByteBuffer in) {
-    long value = 0;
-    while (bits > 0) {
-      if (bits > bitsLeft || bits == Byte.SIZE) {
-        // Take only the bitsLeft "least significant" bits
-        byte d = (byte) (buffer & ((1 << bitsLeft) - 1));
-        value = (value << bitsLeft) + (d & 0xFF);
-        bits -= bitsLeft;
-        bitsLeft = 0;
-      } else {
-        // Shift to correct position and take only least significant bits
-        byte d = (byte) ((buffer >>> (bitsLeft - bits)) & ((1 << bits) - 1));
-        value = (value << bits) + (d & 0xFF);
-        bitsLeft -= bits;
-        bits = 0;
-      }
-      flipByte(in);
-    }
-    return value;
+    ensureReader(in);
+    return reader.readBits(bits);
   }
 
   protected byte readNextClearBit(int maxBits, ByteBuffer in) {
-    byte value = 0x00;
+    ensureReader(in);
+    long bits = reader.peekBits(maxBits);
+    int value = 0;
+    int consumed = 0;
     for (int i = 0; i < maxBits; i++) {
-      value <<= 1;
-      if (readBit(in)) {
-        value |= 0x01;
-      } else {
+      int bit = (int) ((bits >>> (maxBits - 1 - i)) & 1L);
+      value = (value << 1) | bit;
+      consumed++;
+      if (bit == 0) {
         break;
       }
     }
-    return value;
+    reader.consume(consumed);
+    return (byte) value;
   }
 
   protected void flipByte(ByteBuffer in) {
-    if (bitsLeft == 0) {
-      buffer = in.get();
-      bitsLeft = Byte.SIZE;
+    ensureReader(in);
+  }
+
+  protected final void ensureReader(ByteBuffer in) {
+    if (readerSource != in) {
+      reader.reset(in);
+      readerSource = in;
     }
+  }
+
+  protected final void syncReader(ByteBuffer in) {
+    reader.syncEager(in);
   }
 }

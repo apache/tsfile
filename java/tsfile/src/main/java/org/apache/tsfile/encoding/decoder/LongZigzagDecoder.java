@@ -56,28 +56,22 @@ public class LongZigzagDecoder extends Decoder {
   public long readLong(ByteBuffer buffer) {
     if (currentCount == 0) {
       reset();
-      getLengthAndNumber(buffer);
+      this.length = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
+      this.number = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
       currentCount = number;
     }
-    long n = 0;
-    int i = 0;
-    long b = 0;
-
-    while (byteCache.hasRemaining() && ((b = byteCache.get()) & 0x80) != 0) {
-      n |= (b & 0x7F) << i;
-      i += 7;
+    long n = 0L;
+    int shift = 0;
+    while (true) {
+      int b = buffer.get() & 0xFF;
+      n |= (long) (b & 0x7F) << shift;
+      if ((b & 0x80) == 0) {
+        break;
+      }
+      shift += 7;
     }
-    n = n | (b << i);
     currentCount--;
     return (n >>> 1) ^ -(n & 1); // back to two's-complement
-  }
-
-  private void getLengthAndNumber(ByteBuffer buffer) {
-    this.length = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
-    this.number = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
-    byte[] tmp = new byte[length];
-    buffer.get(tmp, 0, length);
-    this.byteCache = ByteBuffer.wrap(tmp);
   }
 
   @Override

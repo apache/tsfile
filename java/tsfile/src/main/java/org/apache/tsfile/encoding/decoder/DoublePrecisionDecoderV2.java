@@ -42,12 +42,56 @@ public class DoublePrecisionDecoderV2 extends LongGorillaDecoder {
     return Double.longBitsToDouble(readLong(in));
   }
 
+  protected boolean isEndingValue(long value) {
+    return value == GORILLA_ENCODING_ENDING;
+  }
+
+  /**
+   * Direct batch Gorilla decode. Uses the shared bit reader without re-checking the source and
+   * without syncing the ByteBuffer for every value.
+   */
+  public int readDoubles(ByteBuffer in, double[] values, int offset, int count) {
+    if (count <= 0) {
+      return 0;
+    }
+    ensureReader(in);
+    if (!firstValueWasRead) {
+      storedValue = reader.readBits(64);
+      firstValueWasRead = true;
+    }
+    int produced = 0;
+    while (produced < count) {
+      values[offset + produced++] = Double.longBitsToDouble(storedValue);
+      int control = (int) reader.peekBits(2);
+      if ((control & 2) == 0) {
+        reader.consume(1);
+      } else {
+        reader.consume(2);
+        if (control == 3) {
+          storedLeadingZeros = (int) reader.readBits(6);
+          byte significantBits = (byte) (reader.readBits(6) + 1);
+          storedTrailingZeros = 64 - significantBits - storedLeadingZeros;
+        }
+        long xor = reader.readBits(64 - storedLeadingZeros - storedTrailingZeros);
+        xor <<= storedTrailingZeros;
+        storedValue ^= xor;
+      }
+      if (isEndingValue(storedValue)) {
+        hasNext = false;
+        break;
+      }
+    }
+    syncReader(in);
+    return produced;
+  }
+
   @Override
   protected long cacheNext(ByteBuffer in) {
     readNext(in);
     if (storedValue == GORILLA_ENCODING_ENDING) {
       hasNext = false;
     }
+    syncReader(in);
     return storedValue;
   }
 }

@@ -84,6 +84,7 @@ public class LongChimpDecoder extends GorillaDecoderV2 {
     if (storedValues[current] == Long.MIN_VALUE) {
       hasNext = false;
     }
+    syncReader(in);
     return storedValues[current];
   }
 
@@ -99,7 +100,7 @@ public class LongChimpDecoder extends GorillaDecoderV2 {
         storedLeadingZeros = LEADING_REPRESENTATION[(int) readLong(3, in)];
         value = readLong(VALUE_BITS_LENGTH_64BIT - storedLeadingZeros, in);
         storedValue = storedValue ^ value;
-        current = (current + 1) % PREVIOUS_VALUES;
+        current = (current + 1) & (PREVIOUS_VALUES - 1);
         storedValues[current] = storedValue;
         return storedValue;
       // case 10: use the previous leading zeros and
@@ -107,7 +108,7 @@ public class LongChimpDecoder extends GorillaDecoderV2 {
       case 2:
         value = readLong(VALUE_BITS_LENGTH_64BIT - storedLeadingZeros, in);
         storedValue = storedValue ^ value;
-        current = (current + 1) % PREVIOUS_VALUES;
+        current = (current + 1) & (PREVIOUS_VALUES - 1);
         storedValues[current] = storedValue;
         return storedValue;
       // case 01:  read the index of the previous value, the length of
@@ -128,7 +129,7 @@ public class LongChimpDecoder extends GorillaDecoderV2 {
         value = readLong(VALUE_BITS_LENGTH_64BIT - storedLeadingZeros - storedTrailingZeros, in);
         value <<= storedTrailingZeros;
         storedValue = storedValue ^ value;
-        current = (current + 1) % PREVIOUS_VALUES;
+        current = (current + 1) & (PREVIOUS_VALUES - 1);
         storedValues[current] = storedValue;
         return storedValue;
       // case 00: the values are identical, just read
@@ -136,20 +137,13 @@ public class LongChimpDecoder extends GorillaDecoderV2 {
       default:
         int previousIndex = (int) readLong(PREVIOUS_VALUES_LOG2, in);
         storedValue = storedValues[previousIndex];
-        current = (current + 1) % PREVIOUS_VALUES;
+        current = (current + 1) & (PREVIOUS_VALUES - 1);
         storedValues[current] = storedValue;
         return storedValue;
     }
   }
 
   private byte readNextNBits(int n, ByteBuffer in) {
-    byte value = 0x00;
-    for (int i = 0; i < n; i++) {
-      value <<= 1;
-      if (readBit(in)) {
-        value |= 0x01;
-      }
-    }
-    return value;
+    return (byte) readLong(n, in);
   }
 }

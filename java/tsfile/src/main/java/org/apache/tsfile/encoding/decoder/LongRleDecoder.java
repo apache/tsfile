@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 /** Decoder for long value using rle or bit-packing. */
 public class LongRleDecoder extends RleDecoder {
@@ -90,6 +91,38 @@ public class LongRleDecoder extends RleDecoder {
     return result;
   }
 
+  /** Batch version of {@link #readLong(ByteBuffer)} mirroring the int RLE batch path. */
+  public int readLongs(ByteBuffer buffer, long[] values, int offset, int count) {
+    int produced = 0;
+    while (produced < count) {
+      if (!isLengthAndBitWidthReaded) {
+        readLengthAndBitWidth(buffer);
+      }
+      if (currentCount == 0) {
+        try {
+          readNext();
+        } catch (IOException e) {
+          logger.error(
+              Messages.get("log.encoding.long_rle_decoder_read_error"), length, bitWidth, e);
+        }
+      }
+      int n = Math.min(currentCount, count - produced);
+      if (mode == Mode.RLE) {
+        Arrays.fill(values, offset + produced, offset + produced + n, currentValue);
+      } else {
+        for (int i = 0; i < n; i++) {
+          values[offset + produced + i] = currentBuffer[bitPackingNum - currentCount + i];
+        }
+      }
+      currentCount -= n;
+      produced += n;
+      if (!hasNextPackage()) {
+        isLengthAndBitWidthReaded = false;
+      }
+    }
+    return produced;
+  }
+
   @Override
   protected void initPacker() {
     packer = new LongPacker(bitWidth);
@@ -103,13 +136,32 @@ public class LongRleDecoder extends RleDecoder {
 
   @Override
   protected void readBitPackingBuffer(int bitPackedGroupCount, int lastBitPackedNum) {
-    currentBuffer = new long[bitPackedGroupCount * TSFileConfig.RLE_MIN_REPEATED_NUM];
-    byte[] bytes = new byte[bitPackedGroupCount * bitWidth];
-    int bytesToRead = bitPackedGroupCount * bitWidth;
-    bytesToRead = Math.min(bytesToRead, byteCache.remaining());
+    int required = bitPackedGroupCount * TSFileConfig.RLE_MIN_REPEATED_NUM;
+    if (currentBuffer == null || currentBuffer.length < required) {
+      currentBuffer = new long[required];
+    }
+    int bytesNeeded = bitPackedGroupCount * bitWidth;
+    int bytesToRead = Math.min(bytesNeeded, byteCache.remaining());
+    if (byteCache.hasArray() && bytesToRead == bytesNeeded) {
+      byte[] arr = byteCache.array();
+      int base = byteCache.arrayOffset() + byteCache.position();
+      int out = 0;
+      for (int g = 0; g < bitPackedGroupCount; g++) {
+        DecodingBitUtils.unpack8Longs(arr, base, currentBuffer, out, bitWidth);
+        base += bitWidth;
+        out += TSFileConfig.RLE_MIN_REPEATED_NUM;
+      }
+      byteCache.position(byteCache.position() + bytesToRead);
+      return;
+    }
+    currentBuffer = new long[required];
+    byte[] bytes = new byte[bytesNeeded];
     byteCache.get(bytes, 0, bytesToRead);
-
-    // save all long values in currentBuffer
+    if (packer == null) {
+      packer = new LongPacker(bitWidth);
+    } else {
+      packer.setWidth(bitWidth);
+    }
     packer.unpackAllValues(bytes, bytesToRead, currentBuffer);
   }
 }

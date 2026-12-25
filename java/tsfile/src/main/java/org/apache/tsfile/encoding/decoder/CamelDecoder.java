@@ -265,7 +265,7 @@ public class CamelDecoder extends Decoder {
       frac = (double) mVal / powers[count - 1];
     }
     // Round to original scale
-    scale = Math.pow(10, count);
+    scale = powers[count - 1];
     return Math.round(frac * scale);
   }
 }

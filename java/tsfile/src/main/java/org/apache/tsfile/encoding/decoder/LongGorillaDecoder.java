@@ -63,6 +63,7 @@ public class LongGorillaDecoder extends GorillaDecoderV2 {
     if (storedValue == GORILLA_ENCODING_ENDING_LONG) {
       hasNext = false;
     }
+    syncReader(in);
     return storedValue;
   }
 
