@@ -67,9 +67,7 @@ public class VariantColumn implements Column {
     this(array, 0, positionCount, valueIsNull, null);
   }
 
-  /**
-   * Creates a view of {@code other} sharing its array and null mask.
-   */
+  /** Creates a view of {@code other} sharing its array and null mask. */
   protected VariantColumn(VariantColumn other) {
     this(other.array, other.arrayOffset, other.positionCount, other.valueIsNull, other);
   }
