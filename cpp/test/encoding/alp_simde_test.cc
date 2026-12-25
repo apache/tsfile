@@ -17,6 +17,7 @@
  * under the License.
  */
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -56,7 +57,7 @@ static void ScalarEncodeValues(const T* values, uint32_t count, uint8_t factor,
     *exception_count = ex_count;
 }
 
-template <typename T>
+template <typename T, typename Kernel = AlpSimdKernel<T>>
 static void ExpectSimdMatchesScalarForPair(const std::vector<T>& values,
                                            uint8_t factor, uint8_t exponent) {
     typedef AlpTypeTraits<T> Traits;
@@ -76,9 +77,9 @@ static void ExpectSimdMatchesScalarForPair(const std::vector<T>& values,
                        &scalar_bitmap[0], &scalar_exceptions[0],
                        &scalar_exception_count);
     ASSERT_EQ(ALP_OK,
-              AlpSimdEncodeValues(&values[0], count, factor, exponent,
-                                  &simd_encoded[0], &simd_bitmap[0],
-                                  &simd_exceptions[0], &simd_exception_count));
+              Kernel::EncodeValues(&values[0], count, factor, exponent,
+                                   &simd_encoded[0], &simd_bitmap[0],
+                                   &simd_exceptions[0], &simd_exception_count));
 
     EXPECT_EQ(scalar_exception_count, simd_exception_count);
     EXPECT_EQ(scalar_bitmap, simd_bitmap);
@@ -151,6 +152,43 @@ TEST(AlpSimdeTest, SpecialValuesMatchScalar) {
                                    std::numeric_limits<double>::denorm_min(),
                                    std::numeric_limits<double>::max()};
     ExpectSimdMatchesScalar(doubles);
+}
+
+// Exercise the portable conversion even on CPUs with native AVX2 dispatch.
+// Mix valid and exceptional lanes across vectors and leave a scalar tail.
+template <typename T>
+static void CheckSimdeConversionLimits(T lower, T upper) {
+    const T inf = std::numeric_limits<T>::infinity();
+    const std::vector<T> values = {T(1),
+                                   std::nextafter(upper, inf),
+                                   lower,
+                                   -inf,
+                                   upper,
+                                   std::nextafter(lower, -inf),
+                                   T(-2),
+                                   std::numeric_limits<T>::quiet_NaN(),
+                                   inf,
+                                   T(0),
+                                   T(-0.0),
+                                   T(3),
+                                   upper / 2,
+                                   lower / 2,
+                                   std::numeric_limits<T>::max(),
+                                   T(-4),
+                                   T(5)};
+    ExpectSimdMatchesScalarForPair<T, AlpSimdeKernel<T>>(values, 0, 0);
+    // Scaling can put a finite input outside the integer range.
+    ExpectSimdMatchesScalarForPair<T, AlpSimdeKernel<T>>(values, 0, 1);
+}
+
+TEST(AlpSimdeTest, FloatConversionLimitsMatchScalar) {
+    CheckSimdeConversionLimits(ALP_FLOAT_ENCODING_LOWER_LIMIT,
+                               ALP_FLOAT_ENCODING_UPPER_LIMIT);
+}
+
+TEST(AlpSimdeTest, DoubleConversionLimitsMatchScalar) {
+    CheckSimdeConversionLimits(ALP_DOUBLE_ENCODING_LOWER_LIMIT,
+                               ALP_DOUBLE_ENCODING_UPPER_LIMIT);
 }
 
 // The scale factors are applied in the same order by both implementations, so

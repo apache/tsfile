@@ -25,16 +25,18 @@ that a factory can construct the requested codec.
 
 ## Java
 
-Validate with `TSEncoding.isSupported(dataType, encoding)`, create encoders with
-`TSEncodingBuilder.getEncodingBuilder(encoding).getEncoder(dataType)`, and
-create decoders with `Decoder.getDecoderByType(encoding, dataType)`.
+For writes, check `TSEncoding.isSupported(dataType, encoding)` before creating
+an encoder with `TSEncodingBuilder.getEncodingBuilder(encoding).getEncoder(dataType)`.
+For reads, call `Decoder.getDecoderByType(encoding, dataType)` directly.
+The write check returns `false` for ALP even when a decoder is available.
+
 Page writers that know the expected value count can call
 `getEncoder(dataType, initialValueCount)`. RLE uses the count to reserve its
 input-value list. Other encodings keep their normal construction behavior.
 Aligned chunk writers can provide a separate expected page value count for each
 column, while the scalar overload continues to apply one count to every column.
 
-| data type | current supported encodings |
+| data type | current writable encodings |
 |---|---|
 | `BOOLEAN` | `PLAIN`, `RLE` |
 | `INT32`, `INT64`, `DATE`, `TIMESTAMP` | `PLAIN`, `RLE`, `TS_2DIFF`, `GORILLA`, `ZIGZAG`, `CHIMP`, `SPRINTZ`, `RLBE` |
@@ -42,6 +44,9 @@ column, while the scalar overload continues to apply one count to every column.
 | `DOUBLE` | the FLOAT set plus `CAMEL` |
 | `TEXT`, `STRING` | `PLAIN`, `DICTIONARY` |
 | `BLOB`, `OBJECT` | `PLAIN` |
+
+Java can also read ALP v1 (encoding ID 15) for `FLOAT` and `DOUBLE`.
+Use a C++ or Python writer for this encoding.
 
 Create compressors with `ICompressor.getCompressor(CompressionType)` and
 decompressors with `IUnCompressor.getUnCompressor(CompressionType)`. The
@@ -53,7 +58,18 @@ and `LZMA2`.
 Use `EncoderFactory::alloc_time_encoder`,
 `EncoderFactory::alloc_value_encoder`, `DecoderFactory::alloc_time_decoder`,
 `DecoderFactory::alloc_value_decoder`, and each factory's `free` function.
+Pass the output pointer as the last argument and check the returned error
+code before using the object. For example, call
+`EncoderFactory::alloc_value_encoder(encoding, type, encoder)` with
+`storage::Encoder* encoder = nullptr`. With measurement properties, pass
+`schema.props_` before `encoder`. The output is null on failure.
 Current time factories accept `PLAIN` or `TS_2DIFF`.
+
+An incompatible combination such as `INT64` with `ALP` returns
+`E_INVALID_ARG` (Python `InvalidArgumentError`). Correct the schema before
+retrying. An unsupported data type returns `E_TYPE_NOT_SUPPORTED`, and an
+unavailable codec returns `E_NOT_SUPPORT`. Treat `E_OOM` as an allocation
+failure.
 
 | value encoding | current accepted data types |
 |---|---|
@@ -89,14 +105,14 @@ with the precision they store.
 definitions. LZMA2 is opt-in (`ENABLE_LZMA2=ON`); check the target build rather
 than assuming every enum is enabled.
 `SDT`, `PAA`, and `PLA` are enum values but the current compressor factory
-returns no implementation for them. Check for `nullptr` and release successful
-allocations with `CompressorFactory::free`.
+returns `E_NOT_SUPPORT` for them. Check the status of
+`CompressorFactory::alloc_compressor(compression, compressor)` and release
+successful allocations with `CompressorFactory::free`.
 
 Python exposes schema encoding/compression enums through the native binding but
 does not expose these Java/C++ low-level factories as an equivalent Python API.
 
-ALP is C++/Python-only; Java cannot query ALP series. CLI encoding overrides
-follow the C++ encoder/decoder factory support matrix.
+CLI encoding overrides follow the C++ encoder/decoder factory support matrix.
 GORILLA_V1 reserves NaN as its end marker; the CLI rejects NaN input for this codec.
 FLOAT/DOUBLE RLE uses two-decimal scaling by default and may be lossy.
 

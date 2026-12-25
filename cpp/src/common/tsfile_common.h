@@ -88,11 +88,16 @@ struct PageHeader {
         } else if (RET_FAIL(common::SerializationUtil::read_var_uint(
                        compressed_size_, in))) {
         } else if (deserialize_stat) {
-            statistic_ = StatisticFactory::alloc_statistic(data_type);
-            if (IS_NULL(statistic_)) {
-                return common::E_OOM;
-            } else if (RET_FAIL(statistic_->deserialize_from(in))) {
+            Statistic* statistic = nullptr;
+            if (RET_FAIL(
+                    StatisticFactory::alloc_statistic(data_type, statistic))) {
+                return ret;
             }
+            if (statistic_ != nullptr) {
+                StatisticFactory::free(statistic_);
+            }
+            statistic_ = statistic;
+            ret = statistic_->deserialize_from(in);
         }
         return ret;
     }
@@ -284,10 +289,9 @@ struct ChunkMeta {
         encoding_ = that.encoding_;
         compression_type_ = that.compression_type_;
         if (that.statistic_ != nullptr) {
-            statistic_ =
-                StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-            if (IS_NULL(statistic_)) {
-                return common::E_OOM;
+            if (RET_FAIL(StatisticFactory::alloc_statistic_with_pa(
+                    data_type_, pa, statistic_))) {
+                return ret;
             }
             clone_statistic_from(that.statistic_);
         }
@@ -309,13 +313,13 @@ struct ChunkMeta {
         if (RET_FAIL(common::SerializationUtil::read_i64(
                 offset_of_chunk_header_, in))) {
         } else if (deserialize_stat) {
-            statistic_ =
-                StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-            if (IS_NULL(statistic_)) {
-                ret = common::E_OOM;
-            } else {
-                ret = statistic_->deserialize_from(in);
+            Statistic* statistic = nullptr;
+            if (RET_FAIL(StatisticFactory::alloc_statistic_with_pa(
+                    data_type_, pa, statistic))) {
+                return ret;
             }
+            statistic_ = statistic;
+            ret = statistic_->deserialize_from(in);
         }
         return ret;
     }
@@ -464,10 +468,12 @@ class TimeseriesIndex : public ITimeseriesIndex {
         return metadata_length_;
     }
     int init_statistic(common::TSDataType data_type) {
-        replace_statistic(StatisticFactory::alloc_statistic(data_type), false);
-        if (IS_NULL(statistic_)) {
-            return common::E_OOM;
+        Statistic* statistic = nullptr;
+        int ret = StatisticFactory::alloc_statistic(data_type, statistic);
+        if (ret != common::E_OK) {
+            return ret;
         }
+        replace_statistic(statistic, false);
         statistic_->reset();
         return common::E_OK;
     }
@@ -537,11 +543,13 @@ class TimeseriesIndex : public ITimeseriesIndex {
     }
 
     int deserialize_statistic(common::ByteStream& in, common::PageArena* pa) {
-        replace_statistic(
-            StatisticFactory::alloc_statistic_with_pa(data_type_, pa), true);
-        if (IS_NULL(statistic_)) {
-            return common::E_OOM;
+        Statistic* statistic = nullptr;
+        int ret = StatisticFactory::alloc_statistic_with_pa(data_type_, pa,
+                                                            statistic);
+        if (ret != common::E_OK) {
+            return ret;
         }
+        replace_statistic(statistic, true);
         return statistic_->deserialize_from(in);
     }
 
@@ -553,10 +561,10 @@ class TimeseriesIndex : public ITimeseriesIndex {
         metadata_length_ = that.metadata_length_;
         data_type_ = that.data_type_;
 
-        Statistic* statistic =
-            StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-        if (IS_NULL(statistic)) {
-            return common::E_OOM;
+        Statistic* statistic = nullptr;
+        if (RET_FAIL(StatisticFactory::alloc_statistic_with_pa(data_type_, pa,
+                                                               statistic))) {
+            return ret;
         }
         clone_statistic(that.statistic_, statistic, data_type_);
         replace_statistic(statistic, true);

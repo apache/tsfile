@@ -82,8 +82,9 @@ jobs:
 
       # Setup caching of the artifacts in the .m2 directory, so they don't have to
       # all be downloaded again for every build.
-      - name: Cache Maven packages
-        uses: actions/cache@v6
+      - name: Restore Maven packages
+        id: m2-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
@@ -137,6 +138,13 @@ jobs:
             BLACK_VER_PROP="-Dblack.version=25.11.0"
           fi
           ./mvnw${{ steps.platform_suffix.outputs.platform_suffix }} -P with-python -Denable.asan=OFF -Dbuild.type=Release clean verify ${BLACK_VER_PROP}
+
+      - name: Save Maven packages
+        if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
 
       - name: Upload whl Artifact
         uses: actions/upload-artifact@v7
@@ -192,8 +200,9 @@ jobs:
           distribution: corretto
           java-version: 17
 
-      - name: Cache Maven packages
-        uses: actions/cache@v6
+      - name: Restore Maven packages
+        id: m2-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
@@ -217,6 +226,13 @@ jobs:
             -Dbuild.test=OFF \
             -Dspotless.skip=true \
             clean test-compile
+
+      - name: Save Maven packages
+        if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
 
       - name: Verify sanitizer instrumentation
         shell: bash

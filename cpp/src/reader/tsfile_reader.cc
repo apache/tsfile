@@ -192,6 +192,8 @@ int TsFileReader::close() {
 
 int TsFileReader::query(QueryExpression* qe, ResultSet*& ret_qds) {
     if (tsfile_executor_ == nullptr) {
+        ret_qds = nullptr;
+        delete qe;
         return E_INVALID_ARG;
     }
     return tsfile_executor_->execute(qe, ret_qds);

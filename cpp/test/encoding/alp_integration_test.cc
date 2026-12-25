@@ -55,14 +55,18 @@ TEST(AlpIntegrationTest, EncodingNameIsRegistered) {
 }
 
 TEST(AlpIntegrationTest, FactoryRejectsNonFloatTypes) {
-    EXPECT_EQ(nullptr,
-              EncoderFactory::alloc_value_encoder(common::ALP, common::INT32));
-    EXPECT_EQ(nullptr,
-              EncoderFactory::alloc_value_encoder(common::ALP, common::INT64));
-    EXPECT_EQ(nullptr,
-              DecoderFactory::alloc_value_decoder(common::ALP, common::INT32));
-    EXPECT_EQ(nullptr,
-              DecoderFactory::alloc_value_decoder(common::ALP, common::INT64));
+    PlainEncoder sentinel_encoder;
+    PlainDecoder sentinel_decoder;
+    for (auto type : {common::INT32, common::INT64}) {
+        Encoder* encoder = &sentinel_encoder;
+        Decoder* decoder = &sentinel_decoder;
+        EXPECT_EQ(common::E_INVALID_ARG, EncoderFactory::alloc_value_encoder(
+                                             common::ALP, type, encoder));
+        EXPECT_EQ(nullptr, encoder);
+        EXPECT_EQ(common::E_INVALID_ARG, DecoderFactory::alloc_value_decoder(
+                                             common::ALP, type, decoder));
+        EXPECT_EQ(nullptr, decoder);
+    }
 }
 
 TEST(AlpIntegrationTest, FloatEncoderDecoderRoundTrip) {
@@ -73,8 +77,9 @@ TEST(AlpIntegrationTest, FloatEncoderDecoderRoundTrip) {
     values.push_back(std::numeric_limits<float>::quiet_NaN());
     values.push_back(-0.0f);
 
-    Encoder* encoder =
-        EncoderFactory::alloc_value_encoder(common::ALP, common::FLOAT);
+    Encoder* encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::ALP, common::FLOAT, encoder));
     ASSERT_NE(nullptr, encoder);
     common::ByteStream encoded(1024, common::MOD_DEFAULT);
     ASSERT_EQ(common::E_OK,
@@ -90,8 +95,9 @@ TEST(AlpIntegrationTest, FloatEncoderDecoderRoundTrip) {
     common::ByteStream wrapped;
     wrapped.wrap_from(reinterpret_cast<const char*>(&bytes[0]),
                       static_cast<int32_t>(bytes.size()));
-    Decoder* decoder =
-        DecoderFactory::alloc_value_decoder(common::ALP, common::FLOAT);
+    Decoder* decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::ALP, common::FLOAT, decoder));
     ASSERT_NE(nullptr, decoder);
     std::vector<float> decoded(values.size());
     int actual = 0;
@@ -115,8 +121,9 @@ TEST(AlpIntegrationTest, DoubleEncoderDecoderRoundTrip) {
     values.push_back(std::numeric_limits<double>::quiet_NaN());
     values.push_back(-0.0);
 
-    Encoder* encoder =
-        EncoderFactory::alloc_value_encoder(common::ALP, common::DOUBLE);
+    Encoder* encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::ALP, common::DOUBLE, encoder));
     ASSERT_NE(nullptr, encoder);
     common::ByteStream encoded(1024, common::MOD_DEFAULT);
     ASSERT_EQ(common::E_OK,
@@ -132,8 +139,9 @@ TEST(AlpIntegrationTest, DoubleEncoderDecoderRoundTrip) {
     common::ByteStream wrapped;
     wrapped.wrap_from(reinterpret_cast<const char*>(&bytes[0]),
                       static_cast<int32_t>(bytes.size()));
-    Decoder* decoder =
-        DecoderFactory::alloc_value_decoder(common::ALP, common::DOUBLE);
+    Decoder* decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::ALP, common::DOUBLE, decoder));
     ASSERT_NE(nullptr, decoder);
     std::vector<double> decoded(values.size());
     ASSERT_EQ(common::E_OK,

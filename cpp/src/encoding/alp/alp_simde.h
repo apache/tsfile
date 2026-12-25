@@ -77,19 +77,21 @@ struct AlpSimdeKernel<float> {
                 simde_mm256_mul_ps(simde_mm256_mul_ps(v, vexp), vfrac_factor);
             const simde__m256 rounded =
                 simde_mm256_sub_ps(simde_mm256_add_ps(scaled, vmagic), vmagic);
-            const simde__m256i vi = simde_mm256_cvttps_epi32(rounded);
-            const simde__m256 back = simde_mm256_mul_ps(
-                simde_mm256_mul_ps(simde_mm256_cvtepi32_ps(vi), vfactor),
-                vfrac);
-
             const simde__m256 in_range = simde_mm256_and_ps(
                 simde_mm256_cmp_ps(scaled, vlower, SIMDE_CMP_GE_OQ),
                 simde_mm256_cmp_ps(scaled, vupper, SIMDE_CMP_LE_OQ));
             const simde__m256 rounded_in_range = simde_mm256_and_ps(
                 simde_mm256_cmp_ps(rounded, vlower, SIMDE_CMP_GE_OQ),
                 simde_mm256_cmp_ps(rounded, vupper, SIMDE_CMP_LE_OQ));
-            const simde__m256 ordered =
-                simde_mm256_cmp_ps(v, v, SIMDE_CMP_ORD_Q);
+            // SIMDe may use a C++ cast. Zero rejected lanes before converting
+            // so NaNs and out-of-range values never reach the cast.
+            const simde__m256 convertible =
+                simde_mm256_and_ps(in_range, rounded_in_range);
+            const simde__m256i vi = simde_mm256_cvttps_epi32(
+                simde_mm256_and_ps(rounded, convertible));
+            const simde__m256 back = simde_mm256_mul_ps(
+                simde_mm256_mul_ps(simde_mm256_cvtepi32_ps(vi), vfactor),
+                vfrac);
             const simde__m256 equal =
                 simde_mm256_cmp_ps(back, v, SIMDE_CMP_EQ_OQ);
             const simde__m256i is_negzero =
@@ -97,9 +99,7 @@ struct AlpSimdeKernel<float> {
             const simde__m256 not_negzero = simde_mm256_castsi256_ps(
                 simde_mm256_xor_si256(is_negzero, vall));
             const simde__m256 ok = simde_mm256_and_ps(
-                simde_mm256_and_ps(in_range, rounded_in_range),
-                simde_mm256_and_ps(ordered,
-                                   simde_mm256_and_ps(equal, not_negzero)));
+                convertible, simde_mm256_and_ps(equal, not_negzero));
             const int mask = simde_mm256_movemask_ps(ok);
 
             simde_mm256_storeu_si256(
@@ -204,17 +204,19 @@ struct AlpSimdeKernel<double> {
                 simde_mm_mul_pd(simde_mm_mul_pd(v, vexp), vfrac_factor);
             const simde__m128d rounded =
                 simde_mm_sub_pd(simde_mm_add_pd(scaled, vmagic), vmagic);
-            const simde__m128i vi = simde_mm_cvttpd_epi64(rounded);
-            const simde__m128d back = simde_mm_mul_pd(
-                simde_mm_mul_pd(simde_mm_cvtepi64_pd(vi), vfactor), vfrac);
-
             const simde__m128d in_range = simde_mm_and_pd(
                 simde_mm_cmp_pd(scaled, vlower, SIMDE_CMP_GE_OQ),
                 simde_mm_cmp_pd(scaled, vupper, SIMDE_CMP_LE_OQ));
             const simde__m128d rounded_in_range = simde_mm_and_pd(
                 simde_mm_cmp_pd(rounded, vlower, SIMDE_CMP_GE_OQ),
                 simde_mm_cmp_pd(rounded, vupper, SIMDE_CMP_LE_OQ));
-            const simde__m128d ordered = simde_mm_cmp_pd(v, v, SIMDE_CMP_ORD_Q);
+            // Mask invalid lanes before the portable conversion, as for float.
+            const simde__m128d convertible =
+                simde_mm_and_pd(in_range, rounded_in_range);
+            const simde__m128i vi =
+                simde_mm_cvttpd_epi64(simde_mm_and_pd(rounded, convertible));
+            const simde__m128d back = simde_mm_mul_pd(
+                simde_mm_mul_pd(simde_mm_cvtepi64_pd(vi), vfactor), vfrac);
             const simde__m128d equal =
                 simde_mm_cmp_pd(back, v, SIMDE_CMP_EQ_OQ);
             const simde__m128i is_negzero =
@@ -222,8 +224,7 @@ struct AlpSimdeKernel<double> {
             const simde__m128d not_negzero =
                 simde_mm_castsi128_pd(simde_mm_xor_si128(is_negzero, vall));
             const simde__m128d ok = simde_mm_and_pd(
-                simde_mm_and_pd(in_range, rounded_in_range),
-                simde_mm_and_pd(ordered, simde_mm_and_pd(equal, not_negzero)));
+                convertible, simde_mm_and_pd(equal, not_negzero));
             const int mask = simde_mm_movemask_pd(ok);
 
             simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(encoded + i),

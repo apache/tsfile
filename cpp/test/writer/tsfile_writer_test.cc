@@ -48,6 +48,7 @@
 #include "reader/tsfile_reader.h"
 #include "utils/injection.h"
 #include "writer/chunk_writer.h"
+#include "writer/value_chunk_writer.h"
 using namespace storage;
 using namespace common;
 
@@ -175,6 +176,242 @@ class TsFileWriterTest : public ::testing::Test {
 
 class TsFileWriterTestSimple : public ::testing::Test {};
 
+TEST_F(TsFileWriterTest, UnsupportedTypeIsNotAnAllocationFailure) {
+    for (TSDataType type : {UNKNOWN, NULL_TYPE}) {
+        SCOPED_TRACE(static_cast<int>(type));
+        MeasurementSchema schema("s1", type, PLAIN, UNCOMPRESSED);
+        ChunkWriter chunk;
+        ValueChunkWriter value_chunk;
+        PageWriter page;
+        ValuePageWriter value_page;
+        EXPECT_EQ(chunk.init(schema), E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(value_chunk.init(schema), E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(page.init(schema), E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(value_page.init(schema), E_TYPE_NOT_SUPPORTED);
+    }
+}
+
+TEST_F(TsFileWriterTest, InvalidEncodingIsNotAnAllocationFailure) {
+    MeasurementSchema invalid("s1", INT64, ALP, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_timeseries("device", invalid), E_OK);
+    TsRecord record(1, "device");
+    ASSERT_EQ(record.add_point("s1", int64_t{42}), E_OK);
+    const std::vector<std::string> names{"s1"};
+    const std::vector<TSDataType> types{INT64};
+    Tablet tablet("device", &names, &types, 1);
+    ASSERT_EQ(tablet.add_timestamp(0, 1), E_OK);
+    ASSERT_EQ(tablet.add_value(0, "s1", int64_t{42}), E_OK);
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        EXPECT_EQ(tsfile_writer_->write_record(record), E_INVALID_ARG);
+        EXPECT_EQ(tsfile_writer_->write_tablet(tablet), E_INVALID_ARG);
+        EXPECT_EQ(
+            tsfile_writer_->register_aligned_timeseries("aligned", invalid),
+            E_INVALID_ARG);
+    }
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
+TEST_F(TsFileWriterTest, UnavailableCompressionAndFailedTimeInitCanBeRetried) {
+    MeasurementSchema schema("s1", INT64, PLAIN, SDT);
+    PageWriter page;
+    ValuePageWriter value_page;
+    EXPECT_EQ(page.init(schema), E_NOT_SUPPORT);
+    EXPECT_EQ(value_page.init(schema), E_NOT_SUPPORT);
+    schema.compression_type_ = UNCOMPRESSED;
+    ASSERT_EQ(page.init(schema), E_OK);
+    ASSERT_EQ(value_page.init(schema), E_OK);
+
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    TsRecord record(1, "device");
+    ASSERT_EQ(record.add_point("s1", int64_t{42}), E_OK);
+    const auto saved = g_config_value_.time_encoding_type_;
+    g_config_value_.time_encoding_type_ = ALP;
+    const int ret = tsfile_writer_->write_record_aligned(record);
+    g_config_value_.time_encoding_type_ = saved;
+    EXPECT_EQ(ret, E_INVALID_ARG);
+    EXPECT_EQ(tsfile_writer_->get_schema_group_map()
+                  ->begin()
+                  ->second->time_chunk_writer_,
+              nullptr);
+    ASSERT_EQ(tsfile_writer_->write_record_aligned(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
+// The installed SDK does not expose the fault-injection hooks.
+#ifdef ENABLE_TEST
+TEST_F(TsFileWriterTest, TableTimeEncoderAllocationCanBeRetried) {
+    auto table = std::make_shared<TableSchema>(
+        "retry",
+        std::vector<MeasurementSchema*>{
+            new MeasurementSchema("value", INT64, PLAIN, UNCOMPRESSED)},
+        std::vector<ColumnCategory>{ColumnCategory::FIELD});
+    ASSERT_EQ(tsfile_writer_->register_table(table), E_OK);
+    Tablet tablet(table->get_measurement_names(), table->get_data_types(), 1);
+    tablet.set_table_name("retry");
+    ASSERT_EQ(tablet.add_timestamp(0, 17), E_OK);
+    ASSERT_EQ(tablet.add_value(0, "value", int64_t{42}), E_OK);
+
+    common::TEST_fail_next_mem_alloc(MOD_ENCODER_OBJ);
+    EXPECT_EQ(tsfile_writer_->write_table(tablet), E_OOM);
+    const auto* groups = tsfile_writer_->get_schema_group_map();
+    ASSERT_EQ(groups->size(), 1u);
+    EXPECT_EQ(groups->begin()->second->time_chunk_writer_, nullptr);
+    ASSERT_EQ(tsfile_writer_->write_table(tablet), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
+TEST_F(TsFileWriterTest, CodecAllocationFailurePreservesOomOnRetry) {
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_timeseries("device", schema), E_OK);
+    TsRecord record(1, "device");
+    ASSERT_EQ(record.add_point("s1", int64_t{42}), E_OK);
+    for (auto mod : {MOD_STATISTIC_OBJ, MOD_ENCODER_OBJ, MOD_COMPRESSOR_OBJ}) {
+        SCOPED_TRACE(mod);
+        common::TEST_fail_next_mem_alloc(mod);
+        EXPECT_EQ(tsfile_writer_->write_record(record), E_OOM);
+        EXPECT_EQ(tsfile_writer_->get_schema_group_map()
+                      ->begin()
+                      ->second->measurement_schema_map_.at("s1")
+                      ->chunk_writer_,
+                  nullptr);
+    }
+    ASSERT_EQ(tsfile_writer_->write_record(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    EXPECT_EQ(ReadRows(file_name_, {Path("device.s1")}).size(), 1u);
+}
+
+#endif  // ENABLE_TEST
+
+TEST_F(TsFileWriterTest, FailedInitializationCannotSucceedOnRetry) {
+    ASSERT_EQ(
+        tsfile_writer_->register_timeseries(
+            "device", MeasurementSchema("s1", UNKNOWN, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    auto* schema = tsfile_writer_->get_schema_group_map()
+                       ->begin()
+                       ->second->measurement_schema_map_.at("s1");
+    TsRecord record(1, "device");
+    record.add_point("s1", int64_t{42});
+    EXPECT_EQ(tsfile_writer_->write_record(record), E_TYPE_NOT_SUPPORTED);
+    EXPECT_EQ(schema->chunk_writer_, nullptr);
+    EXPECT_EQ(tsfile_writer_->write_record(record), E_TYPE_NOT_SUPPORTED);
+    ASSERT_EQ(schema->chunk_writer_, nullptr);
+
+    // A failed initialization must not leave a stale cached writer behind.
+    schema->data_type_ = INT64;
+    ASSERT_EQ(tsfile_writer_->write_record(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    const auto rows = ReadRows(file_name_, {Path("device.s1")});
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
+}
+
+TEST_F(TsFileWriterTest, TableFailedInitializationCannotSucceedOnRetry) {
+    auto table_schema = std::make_shared<TableSchema>(
+        "retry",
+        std::vector<MeasurementSchema*>{
+            new MeasurementSchema("value", INT64, DICTIONARY, UNCOMPRESSED)},
+        std::vector<ColumnCategory>{ColumnCategory::FIELD});
+    ASSERT_EQ(tsfile_writer_->register_table(table_schema), E_OK);
+
+    ValueChunkWriter value_chunk;
+    const int init_error =
+        value_chunk.init(*table_schema->get_measurement_schemas()[0]);
+    ASSERT_EQ(init_error, E_INVALID_ARG);
+
+    // Leave the value NULL: a stale writer can otherwise accept the retry
+    // without ever using the encoder that failed to initialize.
+    Tablet tablet(table_schema->get_measurement_names(),
+                  table_schema->get_data_types(), 1);
+    tablet.set_table_name("retry");
+    ASSERT_EQ(tablet.add_timestamp(0, 17), E_OK);
+    EXPECT_EQ(tsfile_writer_->write_table(tablet), init_error);
+    ASSERT_EQ(tsfile_writer_->get_schema_group_map()->size(), 1U);
+    auto* schema = tsfile_writer_->get_schema_group_map()
+                       ->begin()
+                       ->second->measurement_schema_map_.at("value");
+    EXPECT_EQ(schema->value_chunk_writer_, nullptr);
+    EXPECT_EQ(tsfile_writer_->write_table(tablet), init_error);
+    ASSERT_EQ(schema->value_chunk_writer_, nullptr);
+
+    // Correcting the encoding must allow a fresh writer and a real round trip.
+    schema->encoding_ = PLAIN;
+    table_schema->get_measurement_schemas()[0]->encoding_ = PLAIN;
+    ASSERT_EQ(tablet.add_value(0, "value", int64_t{42}), E_OK);
+    ASSERT_EQ(tsfile_writer_->write_table(tablet), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query("retry", {"value"}, 0, INT64_MAX, result), E_OK);
+    ASSERT_NE(result, nullptr);
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(result->get_value<int64_t>("time"), 17);
+    EXPECT_EQ(result->get_value<int64_t>("value"), 42);
+    ASSERT_EQ(result->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(result);
+    EXPECT_EQ(reader.close(), E_OK);
+}
+
+TEST_F(TsFileWriterTest, AlignedRegistrationRejectsUnsupportedType) {
+    MeasurementSchema unsupported("s1", UNKNOWN, PLAIN, UNCOMPRESSED);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        EXPECT_EQ(
+            tsfile_writer_->register_aligned_timeseries("device", unsupported),
+            E_TYPE_NOT_SUPPORTED);
+        EXPECT_TRUE(tsfile_writer_->get_schema_group_map()->empty());
+    }
+    ASSERT_EQ(
+        tsfile_writer_->register_aligned_timeseries(
+            "device", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    TsRecord record(1, "device");
+    record.add_point("s1", int64_t{42});
+    ASSERT_EQ(tsfile_writer_->write_record_aligned(record), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    const auto rows = ReadRows(file_name_, {Path("device.s1")});
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
+}
+
+TEST_F(TsFileWriterTest, WriteRecordPropagatesPointWriteError) {
+    ASSERT_EQ(
+        tsfile_writer_->register_timeseries(
+            "device", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    TsRecord first(1, "device");
+    first.add_point("s1", int64_t{42});
+    ASSERT_EQ(tsfile_writer_->write_record(first), E_OK);
+    auto* schema = tsfile_writer_->get_schema_group_map()
+                       ->begin()
+                       ->second->measurement_schema_map_.at("s1");
+    ASSERT_NE(schema->chunk_writer_, nullptr);
+
+    // Inject a schema/cache mismatch so write_point() reaches the initialized
+    // chunk writer and receives E_TYPE_NOT_MATCH from its typed write method.
+    schema->data_type_ = DOUBLE;
+    TsRecord invalid(2, "device");
+    invalid.add_point("s1", 3.5);
+    const int ret = tsfile_writer_->write_record(invalid);
+    schema->data_type_ = INT64;
+    EXPECT_EQ(ret, E_TYPE_NOT_MATCH);
+
+    TsRecord second(2, "device");
+    second.add_point("s1", int64_t{43});
+    ASSERT_EQ(tsfile_writer_->write_record(second), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    const auto rows = ReadRows(file_name_, {Path("device.s1")});
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
+    EXPECT_EQ(rows[1].second, std::vector<std::string>{"43"});
+}
+
 TEST_F(TsFileWriterTest, EmptyDeviceMeasurementIsIncludedInBloomFilter) {
     ASSERT_EQ(tsfile_writer_->register_timeseries(
                   "", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
@@ -224,6 +461,7 @@ TEST_F(TsFileWriterTest, EmptyDeviceMeasurementIsIncludedInBloomFilter) {
     EXPECT_EQ(rows[0].second, std::vector<std::string>{"42"});
 }
 
+#ifdef ENABLE_TEST
 TEST_F(TsFileWriterTest, RetryCloseAfterBloomFilterInsertionFailure) {
     MemoryRandomAccessWriteFile reference_sink;
     TsFileWriter reference;
@@ -245,9 +483,10 @@ TEST_F(TsFileWriterTest, RetryCloseAfterBloomFilterInsertionFailure) {
             ASSERT_EQ(writer->write_record(record), E_OK);
             ASSERT_EQ(writer->flush(), E_OK);
         }
-        // Fail on the second series, after the first index entry was written.
+        // Throw on the second Bloom hook lookup, with a partial index buffered.
         common::enable_injection("bloom_filter_add_path_oom", 1);
-        const int ret = tsfile_writer_->close();
+        int ret = E_OK;
+        EXPECT_NO_THROW(ret = tsfile_writer_->close());
         common::disable_injection("bloom_filter_add_path_oom");
         ASSERT_EQ(ret, E_OOM);
     }
@@ -297,6 +536,7 @@ TEST_F(TsFileWriterTest, FailedIndexBuildsKeepMetadataMemoryStable) {
     }
     ASSERT_EQ(tsfile_writer_->close(), E_OK);
 }
+#endif  // ENABLE_TEST
 
 TEST_F(TsFileWriterTest, WriteDiffDataType) {
     std::string device_name = "test_table";
@@ -2673,6 +2913,260 @@ class ScopedPageMaxPointCount {
     uint32_t saved_;
 };
 }  // namespace
+
+#ifdef ENABLE_TEST
+namespace {
+// Keep the failure armed across reset and seal. Clear it even if an
+// assertion aborts the test before the next allocation.
+struct FailNextStatisticAllocation {
+    FailNextStatisticAllocation() {
+        common::TEST_fail_next_mem_alloc(MOD_STATISTIC_OBJ);
+    }
+    ~FailNextStatisticAllocation() {
+        common::TEST_fail_next_mem_alloc(common::__LAST_MOD_ID);
+    }
+};
+}  // namespace
+
+TEST_F(TsFileWriterTest, AlignedWritersReuseStatisticsAcrossChunks) {
+    ScopedPageMaxPointCount cap(1);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
+    const int64_t times[] = {10, 11};
+    const int64_t values[] = {42, 43};
+    common::BitMap nulls;
+    ASSERT_EQ(nulls.init(2), E_OK);
+
+    FailNextStatisticAllocation fail;
+    for (bool automatic : {false, true}) {
+        SCOPED_TRACE(automatic);
+        time.set_enable_page_seal_if_full(automatic);
+        value.set_enable_page_seal_if_full(automatic);
+        ASSERT_EQ(time.write(1), E_OK);
+        ASSERT_EQ(value.write(1, int64_t{20}, false), E_OK);
+        if (!automatic) {
+            ASSERT_EQ(time.seal_current_page(), E_OK);
+            ASSERT_EQ(value.seal_current_page(), E_OK);
+        }
+        ASSERT_EQ(time.end_encode_chunk(), E_OK);
+        ASSERT_EQ(value.end_encode_chunk(), E_OK);
+        EXPECT_EQ(time.get_chunk_statistic()->count_, 1);
+        EXPECT_EQ(value.get_chunk_statistic()->count_, 1);
+        time.reset();
+        value.reset();
+
+        ASSERT_EQ(time.write_batch(times, 2), E_OK);
+        ASSERT_EQ(value.write_batch(times, values, nulls, 0, 2), E_OK);
+        ASSERT_EQ(time.end_encode_chunk(), E_OK);
+        ASSERT_EQ(value.end_encode_chunk(), E_OK);
+        EXPECT_EQ(time.num_of_pages(), 2);
+        EXPECT_EQ(value.num_of_pages(), 2);
+        EXPECT_EQ(time.get_chunk_statistic()->count_, 2);
+        EXPECT_EQ(value.get_chunk_statistic()->count_, 2);
+        time.reset();
+        value.reset();
+    }
+    ASSERT_EQ(value.write_null_batch(2), E_OK);
+    ASSERT_EQ(value.end_encode_chunk(), E_OK);
+    EXPECT_EQ(value.num_of_pages(), 2);
+    EXPECT_EQ(value.get_chunk_statistic()->count_, 0);
+    EXPECT_EQ(value.get_chunk_data().total_size(), 2u);
+    // The next allocation should still fail.
+    Statistic* probe = nullptr;
+    EXPECT_EQ(StatisticFactory::alloc_statistic(INT64, probe), E_OOM);
+    StatisticFactory::free(probe);
+}
+
+TEST_F(TsFileWriterTest, AlignedAutoSealReusesStatisticsAfterFlush) {
+    ScopedPageMaxPointCount cap(2);
+    ScopedAllowNonDecreasingTimestamps strict(false);
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    auto append = [&](int64_t t) {
+        TsRecord row(t, "device");
+        row.points_.emplace_back("s1", t * 10);
+        return tsfile_writer_->write_record_aligned(row);
+    };
+    ASSERT_EQ(append(1), E_OK);
+    ASSERT_EQ(append(2), E_OK);
+    ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    {
+        FailNextStatisticAllocation fail;
+        ASSERT_EQ(append(3), E_OK);
+        ASSERT_EQ(append(4), E_OK);
+        ASSERT_EQ(append(5), E_OK);
+    }
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    const auto rows = ReadRows(file_name_, {Path("device.s1")});
+    ASSERT_EQ(rows.size(), 5u);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        EXPECT_EQ(rows[i].first, static_cast<int64_t>(i + 1));
+        EXPECT_EQ(rows[i].second.at(0), std::to_string((i + 1) * 10));
+    }
+}
+#endif
+
+#if defined(ENABLE_TEST) && defined(ENABLE_LZ4)
+namespace {
+int append_aligned_for_seal_test(TsFileWriter* writer, int64_t timestamp) {
+    TsRecord row(timestamp, "device");
+    row.points_.emplace_back("s1", timestamp * 10);
+    return writer->write_record_aligned(row);
+}
+}  // namespace
+
+TEST_F(TsFileWriterTest, FirstTimePageOomMustNotShiftValuesOnRetry) {
+    ScopedPageMaxPointCount cap(2);
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    ASSERT_EQ(append_aligned_for_seal_test(tsfile_writer_, 1), E_OK);
+
+    // Fail the LZ4 output resize while sealing the first time page.
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(append_aligned_for_seal_test(tsfile_writer_, 2), E_OOM);
+    EXPECT_EQ(append_aligned_for_seal_test(tsfile_writer_, 2),
+              E_DATA_INCONSISTENCY);
+    EXPECT_EQ(tsfile_writer_->flush(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(tsfile_writer_->close(), E_DATA_INCONSISTENCY);
+}
+
+TEST_F(TsFileWriterTest, SecondTimePageOomMustNotPublishUnreadableChunk) {
+    ScopedPageMaxPointCount cap(1);
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    ASSERT_EQ(append_aligned_for_seal_test(tsfile_writer_, 1), E_OK);
+
+    // Page one already has statistics when compression of page two fails.
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(append_aligned_for_seal_test(tsfile_writer_, 2), E_OOM);
+    EXPECT_EQ(tsfile_writer_->close(), E_DATA_INCONSISTENCY);
+}
+
+TEST_F(TsFileWriterTest, AlignedTabletSealFailurePreventsFlush) {
+    ScopedPageMaxPointCount cap(1);
+    MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries("device", schema),
+              E_OK);
+    auto schemas = std::make_shared<std::vector<MeasurementSchema>>();
+    schemas->push_back(schema);
+    Tablet tablet("device", schemas, 2);
+    for (uint32_t i = 0; i < 2; ++i) {
+        ASSERT_EQ(tablet.add_timestamp(i, i + 1), E_OK);
+        ASSERT_EQ(tablet.add_value(i, 0u, int64_t{42}), E_OK);
+    }
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(tsfile_writer_->write_tablet_aligned(tablet), E_OOM);
+    EXPECT_EQ(tsfile_writer_->write_tablet_aligned(tablet),
+              E_DATA_INCONSISTENCY);
+    EXPECT_EQ(tsfile_writer_->flush(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(tsfile_writer_->close(), E_DATA_INCONSISTENCY);
+}
+
+TEST_F(TsFileWriterTest, AlignedFlushPreservesTimeSealFailure) {
+    ScopedPageMaxPointCount cap(2);
+    // Neither a value column nor the next device may hide the first error.
+    for (const char* device : {"device1", "device2"}) {
+        MeasurementSchema schema("s1", INT64, PLAIN, UNCOMPRESSED);
+        ASSERT_EQ(tsfile_writer_->register_aligned_timeseries(device, schema),
+                  E_OK);
+        TsRecord row(1, device);
+        row.points_.emplace_back("s1", int64_t{10});
+        ASSERT_EQ(tsfile_writer_->write_record_aligned(row), E_OK);
+    }
+    common::TEST_fail_next_mem_realloc();
+    EXPECT_EQ(tsfile_writer_->flush(), E_OOM);
+    EXPECT_EQ(tsfile_writer_->close(), E_DATA_INCONSISTENCY);
+}
+
+TEST_F(TsFileWriterTest, FailedAlignedSealRequiresChunkReset) {
+    ScopedPageMaxPointCount cap(1);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, LZ4), E_OK);
+    ASSERT_EQ(value.init("s1", INT64, PLAIN, LZ4), E_OK);
+    ASSERT_EQ(time.write(1), E_OK);
+    ASSERT_EQ(value.write(1, int64_t{10}, false), E_OK);
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(time.write(2), E_OOM);
+    common::TEST_fail_next_mem_realloc();
+    ASSERT_EQ(value.write(2, int64_t{20}, false), E_OOM);
+    EXPECT_EQ(time.seal_current_page(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(value.seal_current_page(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(time.end_encode_chunk(), E_DATA_INCONSISTENCY);
+    EXPECT_EQ(value.end_encode_chunk(), E_DATA_INCONSISTENCY);
+    time.reset();
+    value.reset();
+    ASSERT_EQ(time.write(3), E_OK);
+    ASSERT_EQ(value.write(3, int64_t{30}, false), E_OK);
+    ASSERT_EQ(time.end_encode_chunk(), E_OK);
+    ASSERT_EQ(value.end_encode_chunk(), E_OK);
+    EXPECT_EQ(time.get_chunk_statistic()->count_, 1);
+    EXPECT_EQ(value.get_chunk_statistic()->count_, 1);
+}
+#endif
+
+TEST_F(TsFileWriterTest, ResetDiscardsDeferredAlignedPage) {
+    ScopedPageMaxPointCount cap(1);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(value.init("s1", INT64, PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(time.write(1), E_OK);
+    ASSERT_EQ(value.write(1, int64_t{20}, false), E_OK);
+    ASSERT_EQ(time.num_of_pages(), 1);
+    ASSERT_EQ(value.num_of_pages(), 1);
+
+    time.reset();
+    value.reset();
+    ASSERT_EQ(time.end_encode_chunk(), E_OK);
+    ASSERT_EQ(value.end_encode_chunk(), E_OK);
+    EXPECT_EQ(time.num_of_pages(), 0);
+    EXPECT_EQ(value.num_of_pages(), 0);
+    EXPECT_EQ(time.get_chunk_data().total_size(), 0u);
+    EXPECT_EQ(value.get_chunk_data().total_size(), 0u);
+}
+
+TEST_F(TsFileWriterTest, DeferredFirstPageContainsOnlyItsOwnStatistics) {
+    ScopedPageMaxPointCount cap(2);
+    TimeChunkWriter time;
+    ValueChunkWriter value;
+    ASSERT_EQ(time.init("", PLAIN, UNCOMPRESSED), E_OK);
+    ASSERT_EQ(value.init("s1", STRING, PLAIN, UNCOMPRESSED), E_OK);
+    const int64_t times[] = {10, 11, 12};
+    const uint32_t offsets[] = {0, 1, 2, 3};
+    common::BitMap nulls;
+    ASSERT_EQ(nulls.init(3), E_OK);
+
+    for (const char* data : {"abz", "cdy"}) {
+        ASSERT_EQ(time.write_batch(times, 3), E_OK);
+        ASSERT_EQ(value.write_string_batch(times, data, offsets, nulls, 0, 3),
+                  E_OK);
+        ASSERT_EQ(time.end_encode_chunk(), E_OK);
+        ASSERT_EQ(value.end_encode_chunk(), E_OK);
+        EXPECT_EQ(time.get_chunk_statistic()->count_, 3);
+        EXPECT_EQ(value.get_chunk_statistic()->count_, 3);
+        PageHeader t, v;
+        ASSERT_EQ(t.deserialize_from(time.get_chunk_data(), true, VECTOR),
+                  E_OK);
+        ASSERT_EQ(v.deserialize_from(value.get_chunk_data(), true, STRING),
+                  E_OK);
+        ASSERT_NE(t.statistic_, nullptr);
+        ASSERT_NE(v.statistic_, nullptr);
+        EXPECT_EQ(t.statistic_->count_, 2);
+        EXPECT_EQ(t.statistic_->end_time_, 11);
+        EXPECT_EQ(v.statistic_->count_, 2);
+        auto* stat = static_cast<StringStatistic*>(v.statistic_);
+        EXPECT_EQ(stat->max_value_.to_std_string(), std::string(1, data[1]));
+        time.reset();
+        value.reset();
+    }
+}
 
 // With the flag on, equal timestamps must be accepted on the aligned batch
 // path (TimePageWriter::write_batch) and read back as separate rows.

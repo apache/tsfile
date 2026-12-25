@@ -136,7 +136,9 @@ int TSMIterator::get_next(std::shared_ptr<IDeviceID>& ret_device_id,
     ret_ts_index.set_ts_meta_type(meta_type);
     ret_ts_index.set_measurement_name(ret_measurement_name);
     ret_ts_index.set_data_type(data_type);
-    ret_ts_index.init_statistic(data_type);
+    if (RET_FAIL(ret_ts_index.init_statistic(data_type))) {
+        return ret;
+    }
 
     SimpleList<ChunkMeta*>::Iterator ts_chunk_meta_iter =
         chunk_meta_list_of_this_ts.begin();
@@ -272,7 +274,9 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
 #endif
 
     uint32_t index_node_map_size = 0;
-    SerializationUtil::read_var_uint(index_node_map_size, in);
+    if (RET_FAIL(SerializationUtil::read_var_uint(index_node_map_size, in))) {
+        return ret;
+    }
     for (uint32_t i = 0; i < index_node_map_size; i++) {
         std::string key;
         common::SerializationUtil::read_var_str(key, in);
@@ -282,7 +286,10 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
     }
 
     uint32_t table_schemas_size = 0;
-    common::SerializationUtil::read_var_uint(table_schemas_size, in);
+    if (RET_FAIL(
+            common::SerializationUtil::read_var_uint(table_schemas_size, in))) {
+        return ret;
+    }
     for (uint32_t i = 0; i < table_schemas_size; i++) {
         std::string table_name;
         common::SerializationUtil::read_var_str(table_name, in);

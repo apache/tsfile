@@ -189,11 +189,9 @@ class TsFileIOWriter {
     void push_chunk_group_meta(ChunkGroupMeta* cgm) {
         chunk_group_meta_list_.push_back(cgm);
         if (cgm->device_id_) {
-            // First CGM per device wins, matching the previous linear scan
-            // (which returned the earliest match in list order).  Recovery may
-            // push several CGMs for one device; the lookup must resolve to the
-            // first so reuse targets the same CGM the scan did.
-            chunk_group_meta_index_.emplace(cgm->device_id_, cgm);
+            // The footer merges groups in file order. Append to the last
+            // recovered group so new chunks follow all earlier ones.
+            chunk_group_meta_index_[cgm->device_id_] = cgm;
         }
     }
     /** Chunks/CGMs allocated from meta_allocator_ via start_flush_chunk*()
@@ -238,12 +236,15 @@ class TsFileIOWriter {
     // Keep the layout used by clients with the old inline constructor.
     std::string reserved_[3];
     TsFileProperties tsfile_properties_;
-    bool is_aligned_;
+    bool is_aligned_ = false;
     bool footer_rollback_failed_ = false;
     /** Absolute file offset at which the pending write stream begins. */
     int64_t file_base_offset_ = 0;
 
     friend class RestorableTsFileIOWriter;  // uses push_chunk_group_meta
+#ifdef ENABLE_TEST
+    friend class ChunkMetaAllocationTest;
+#endif
 };
 
 }  // end namespace storage

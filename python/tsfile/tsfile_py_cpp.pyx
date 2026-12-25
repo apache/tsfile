@@ -1032,19 +1032,19 @@ cpdef void set_tsfile_config(dict new_config):
         set_thread_count(new_config["thread_count_"])
     if "tsblock_mem_inc_step_size_" in new_config:
         _check_uint32(new_config["tsblock_mem_inc_step_size_"])
-        g_config_value_.tsblock_max_memory_ = new_config["tsblock_mem_inc_step_size_"]
+        g_config_value_.tsblock_mem_inc_step_size_ = new_config["tsblock_mem_inc_step_size_"]
     if "tsblock_max_memory_" in new_config:
         _check_uint32(new_config["tsblock_max_memory_"])
         g_config_value_.tsblock_max_memory_ = new_config["tsblock_max_memory_"]
     if "page_writer_max_point_num_" in new_config:
         _check_uint32(new_config["page_writer_max_point_num_"])
-        g_config_value_.page_writer_max_point_num_ = new_config["page_writer_max_point_num_"]
+        check_error(config_set_page_max_point_count(new_config["page_writer_max_point_num_"]))
     if "page_writer_max_memory_bytes_" in new_config:
         _check_uint32(new_config["page_writer_max_memory_bytes_"])
         g_config_value_.page_writer_max_memory_bytes_ = new_config["page_writer_max_memory_bytes_"]
     if "max_degree_of_index_node_" in new_config:
         _check_uint32(new_config["max_degree_of_index_node_"])
-        g_config_value_.max_degree_of_index_node_ = new_config["max_degree_of_index_node_"]
+        check_error(config_set_max_degree_of_index_node(new_config["max_degree_of_index_node_"]))
     if "tsfile_index_bloom_filter_error_percent_" in new_config:
         _check_double(new_config["tsfile_index_bloom_filter_error_percent_"])
         g_config_value_.tsfile_index_bloom_filter_error_percent_ = new_config[

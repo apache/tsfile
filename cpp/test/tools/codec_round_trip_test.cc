@@ -105,11 +105,16 @@ TEST_P(CliCodec, WriteMatchesSdkFactoriesAndRoundTrips) {
     const auto encoding = static_cast<common::TSEncoding>(GetParam().second);
     const std::string type_name = tsfile_cli::tsdatatype_name(type);
     const std::string encoding_name = kEncodings[GetParam().second];
-    auto* encoder =
-        storage::EncoderFactory::alloc_value_encoder(encoding, type);
-    auto* decoder =
-        storage::DecoderFactory::alloc_value_decoder(encoding, type);
-    const bool supported = encoder != nullptr && decoder != nullptr;
+    storage::Encoder* encoder = nullptr;
+    storage::Decoder* decoder = nullptr;
+    const int encode_ret =
+        storage::EncoderFactory::alloc_value_encoder(encoding, type, encoder);
+    const int decode_ret =
+        storage::DecoderFactory::alloc_value_decoder(encoding, type, decoder);
+    EXPECT_NE(common::E_OOM, encode_ret);
+    EXPECT_EQ(encode_ret, decode_ret);
+    const bool supported =
+        encode_ret == common::E_OK && decode_ret == common::E_OK;
     storage::EncoderFactory::free(encoder);
     storage::DecoderFactory::free(decoder);
 
