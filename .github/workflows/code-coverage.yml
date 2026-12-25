@@ -47,8 +47,9 @@ jobs:
         with:
           distribution: corretto
           java-version: 17
-      - name: Cache Maven packages
-        uses: actions/cache@v6
+      - name: Restore Maven packages
+        id: m2-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
@@ -66,6 +67,13 @@ jobs:
           sed '/^SF:/s|/cpp/target/build/include/|/cpp/src/|' cpp/target/coverage.info > cpp/target/sources.info
           lcov --extract cpp/target/sources.info "$GITHUB_WORKSPACE/cpp/src/*" \
             --output-file cpp/target/coverage_filtered.info
+
+      - name: Save Maven packages
+        if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
 
       - name: Upload Java coverage to Codecov
         uses: codecov/codecov-action@v7

@@ -114,6 +114,24 @@ TEST_F(CWrapperTest, ParallelTogglesAndThreadCountValidate) {
     EXPECT_EQ(tsfile_set_parallel_write_enabled(write_enabled), RET_OK);
 }
 
+TEST_F(CWrapperTest, RestartResetsPageLimitOnlyWhenReinitialized) {
+    ASSERT_EQ(storage::libtsfile_init(), common::E_OK);
+    const auto saved = common::g_config_value_;
+    common::g_config_value_.page_writer_max_point_num_ = 777;
+    EXPECT_EQ(storage::libtsfile_init(), common::E_OK);
+    EXPECT_EQ(common::g_config_value_.page_writer_max_point_num_, 777u);
+
+    storage::libtsfile_destroy();
+    EXPECT_EQ(common::g_config_value_.page_writer_max_point_num_, 777u);
+    common::g_config_value_.page_writer_max_point_num_ = 333;
+    storage::libtsfile_destroy();
+    EXPECT_EQ(common::g_config_value_.page_writer_max_point_num_, 333u);
+    EXPECT_EQ(storage::libtsfile_init(), common::E_OK);
+    EXPECT_EQ(common::g_config_value_.page_writer_max_point_num_,
+              common::ConfigValue{}.page_writer_max_point_num_);
+    common::g_config_value_ = saved;
+}
+
 // The switches are read by the library's lazy initialization.  Setting them
 // before the first reader/writer used to be undone: init_config_value()
 // assigned both flags true, silently re-enabling the parallel paths.

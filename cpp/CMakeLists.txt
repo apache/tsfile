@@ -70,7 +70,7 @@ set(TSFILE_RPM_PACKAGE_VERSION "${TSFILE_PACKAGE_VERSION}" CACHE STRING
         "RPM Version value")
 set(TSFILE_RPM_PACKAGE_RELEASE "1" CACHE STRING
         "RPM Release value")
-set(TSFILE_ABI_VERSION "1" CACHE STRING
+set(TSFILE_ABI_VERSION "2" CACHE STRING
         "TsFile shared-library ABI epoch (changes only on ABI breaks)")
 if (NOT TSFILE_ABI_VERSION MATCHES "^[0-9]+$")
     message(FATAL_ERROR "TSFILE_ABI_VERSION must be a positive integer")

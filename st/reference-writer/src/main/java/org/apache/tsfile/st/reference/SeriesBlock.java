@@ -60,6 +60,7 @@ public final class SeriesBlock {
   private boolean full;
   private boolean done;
   private long rejectedCount;
+  private long timeOrderCount;
   private Segment[] segments = new Segment[0];
 
   /**
@@ -230,6 +231,9 @@ public final class SeriesBlock {
       return AppendResult.OK;
     }
     rejectedCount++;
+    if (result == AppendResult.REJECTED_TIME_ORDER) {
+      timeOrderCount++;
+    }
     return result;
   }
 
@@ -332,7 +336,7 @@ public final class SeriesBlock {
     int dataSpace = tailStart - headerEnd;
     int used = (time.used() - headerEnd) + (valueUsed() - valueStart);
     int fillLevel = (int) ((long) used * 100 / dataSpace);
-    return new Status(state, done, fillLevel, full, rejectedCount, stats.count());
+    return new Status(state, done, fillLevel, full, rejectedCount, timeOrderCount, stats.count());
   }
 
   /** End of the used part of the value area. */

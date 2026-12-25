@@ -570,10 +570,12 @@ public final class TimeFilterOperators {
 
     @Override
     public List<TimeRange> getTimeRanges() {
-      List<TimeRange> res = new ArrayList<>();
+      List<TimeRange> res = new ArrayList<>(candidates.size());
       for (long time : candidates) {
         res.add(new TimeRange(time, time));
       }
+      // Intersection and union require ascending ranges regardless of the set's iteration order.
+      Collections.sort(res);
       return res;
     }
 

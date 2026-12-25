@@ -34,12 +34,15 @@
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "common/tsfile_common.h"
+#include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/tsfile_reader.h"
 #include "reader/tsfile_tree_reader.h"
+#include "writer/time_chunk_writer.h"
 #include "writer/tsfile_table_writer.h"
 #include "writer/tsfile_tree_writer.h"
 #include "writer/tsfile_writer.h"
+#include "writer/value_chunk_writer.h"
 
 namespace storage {
 class ResultSet;
@@ -118,6 +121,27 @@ class RestorableTsFileIOWriterTest : public ::testing::Test {
         CorruptFileTail(file_name_, num_bytes);
     }
 
+    // Flush one page without a footer so recovery has to decode its statistics.
+    void WriteUnfinishedInt64Chunk(bool aligned,
+                                   TSEncoding header_encoding = PLAIN) {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        std::vector<MeasurementSchema*> schemas{
+            new MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)};
+        TsRecord row(1, "d1");
+        ASSERT_EQ(row.add_point("s1", int64_t{11}), E_OK);
+        if (aligned) {
+            ASSERT_EQ(writer.register_aligned_timeseries("d1", schemas), E_OK);
+            ASSERT_EQ(writer.write_record_aligned(row), E_OK);
+        } else {
+            ASSERT_EQ(writer.register_timeseries("d1", schemas), E_OK);
+            ASSERT_EQ(writer.write_record(row), E_OK);
+        }
+        // Override only the header to test invalid codec pairs on read.
+        schemas.front()->encoding_ = header_encoding;
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+
     std::string file_name_;
 
     static std::string generate_random_string(int length) {
@@ -166,6 +190,47 @@ TEST_F(RestorableTsFileIOWriterTest, ScanRetainsLongMeasurementName) {
     auto& chunks = groups.front()->chunk_meta_list_;
     ASSERT_EQ(chunks.size(), 1u);
     EXPECT_EQ(chunks.front()->measurement_name_.to_std_string(), name);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, FailedDecoderInitDoesNotTruncateFile) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(false));
+    const auto data_end = GetCurrentFileSize();
+    const auto saved = g_config_value_.time_encoding_type_;
+    g_config_value_.time_encoding_type_ = ALP;
+    RestorableTsFileIOWriter failed;
+    const int ret = failed.open(file_name_, true);
+    g_config_value_.time_encoding_type_ = saved;
+    EXPECT_EQ(ret, E_INVALID_ARG);
+    EXPECT_EQ(GetCurrentFileSize(), data_end);
+
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    EXPECT_EQ(retry.get_recovered_chunk_group_metas().size(), 1u);
+    EXPECT_EQ(retry.get_truncated_size(), data_end);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, AlignedCodecAllocationFailureAllowsRetry) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(true));
+    const auto data_end = GetCurrentFileSize();
+    for (auto mod : {MOD_COMPRESSOR_OBJ, MOD_DECODER_OBJ}) {
+        SCOPED_TRACE(mod);
+        RestorableTsFileIOWriter failed;
+        TEST_fail_next_mem_alloc(mod);
+        EXPECT_EQ(failed.open(file_name_, true), E_OOM);
+        EXPECT_EQ(GetCurrentFileSize(), data_end);
+    }
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    EXPECT_EQ(retry.get_recovered_chunk_group_metas().size(), 1u);
+    EXPECT_EQ(retry.get_truncated_size(), data_end);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, InvalidValueEncodingDoesNotTruncateFile) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(false, DICTIONARY));
+    const auto data_end = GetCurrentFileSize();
+    RestorableTsFileIOWriter failed;
+    EXPECT_EQ(failed.open(file_name_, true), E_INVALID_ARG);
+    EXPECT_EQ(GetCurrentFileSize(), data_end);
 }
 
 TEST_F(RestorableTsFileIOWriterTest, OpenEmptyFile) {
@@ -426,8 +491,17 @@ TEST_F(RestorableTsFileIOWriterTest,
     TsFileTreeReader reader;
     ASSERT_EQ(reader.open(file_name_), E_OK);
     ASSERT_EQ(reader.get_all_device_ids().size(), 2u);
-    // Multi-round corruption/recovery should keep the file readable.
-    ASSERT_EQ(CountTreeReaderRows(reader, {"s1", "s2"}), 4);
+    // The initial pair and all three recovered pairs must remain in order.
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK, reader.query(reader.get_all_device_ids(), {"s1", "s2"},
+                                 INT64_MIN, INT64_MAX, rows));
+    auto it = rows->iterator();
+    for (int64_t timestamp = 1; timestamp <= 8; ++timestamp) {
+        ASSERT_TRUE(it.hasNext());
+        EXPECT_EQ(timestamp, it.next()->get_timestamp());
+    }
+    EXPECT_FALSE(it.hasNext());
+    reader.destroy_query_data_set(rows);
     reader.close();
 }
 
@@ -759,6 +833,118 @@ TEST_F(RestorableTsFileIOWriterTest, TableWriterRecoverAndWrite) {
     table_reader.close();
 }
 
+static void WriteAlignedGroup(TsFileIOWriter& writer,
+                              const std::vector<std::string*>& segments,
+                              int64_t timestamp) {
+    auto device = std::make_shared<StringArrayDeviceID>(segments);
+    ASSERT_EQ(E_OK, writer.start_flush_chunk_group(device, true));
+
+    TimeChunkWriter times;
+    std::string time_name;
+    const auto time_compression = g_config_value_.time_compress_type_;
+    ASSERT_EQ(E_OK, times.init(time_name, TS_2DIFF, time_compression));
+    ASSERT_EQ(E_OK, times.write(timestamp));
+    ASSERT_EQ(E_OK, times.end_encode_chunk());
+    ASSERT_EQ(E_OK, writer.start_flush_chunk(times.get_chunk_data(), time_name,
+                                             VECTOR, TS_2DIFF, time_compression,
+                                             times.num_of_pages()));
+    ASSERT_EQ(E_OK, writer.flush_chunk(times.get_chunk_data()));
+    ASSERT_EQ(E_OK, writer.end_flush_chunk(times.get_chunk_statistic()));
+
+    ValueChunkWriter values;
+    std::string value_name = "v";
+    ASSERT_EQ(E_OK, values.init(value_name, INT64, PLAIN, UNCOMPRESSED));
+    ASSERT_EQ(E_OK, values.write(timestamp, timestamp * 10, false));
+    ASSERT_EQ(E_OK, values.end_encode_chunk());
+    ASSERT_EQ(E_OK, writer.start_flush_chunk(
+                        values.get_chunk_data(), value_name, INT64, PLAIN,
+                        UNCOMPRESSED, values.num_of_pages()));
+    ASSERT_EQ(E_OK, writer.flush_chunk(values.get_chunk_data()));
+    ASSERT_EQ(E_OK, writer.end_flush_chunk(values.get_chunk_statistic()));
+    ASSERT_EQ(E_OK, writer.end_flush_chunk_group(true));
+}
+
+// Older writers omitted a missing TAG but stored an explicit null. Write
+// both representations of one device and leave the file without a footer.
+static void WriteLegacyTrailingNullGroups(const std::string& file_name) {
+    WriteFile file;
+    ASSERT_EQ(E_OK, file.create(file_name, GetWriteCreateFlags(), 0666));
+    TsFileIOWriter writer;
+    ASSERT_EQ(E_OK, writer.init(&file));
+    ASSERT_EQ(E_OK, writer.start_file());
+    std::string table = "t";
+    std::string site = "A";
+    ASSERT_NO_FATAL_FAILURE(WriteAlignedGroup(writer, {&table, &site}, 8));
+    ASSERT_NO_FATAL_FAILURE(
+        WriteAlignedGroup(writer, {&table, &site, nullptr}, 10));
+    ASSERT_EQ(E_OK, file.close());
+}
+
+TEST_F(RestorableTsFileIOWriterTest, LegacyTrailingNullRejectsOlderTime) {
+    ASSERT_NO_FATAL_FAILURE(WriteLegacyTrailingNullGroups(file_name_));
+    RestorableTsFileIOWriter recovery;
+    ASSERT_EQ(E_OK, recovery.open(file_name_, true));
+    ASSERT_TRUE(recovery.can_write());
+    TsFileTableWriter writer(&recovery);
+    // The trailing null is the only evidence of a second TAG in this file.
+    auto schema = writer.get_table_schema();
+    ASSERT_NE(nullptr, schema);
+    ASSERT_EQ(1, schema->find_id_column_order("__level2"));
+
+    Tablet row({"__level1", "__level2", "v"}, {STRING, STRING, INT64}, 1);
+    ASSERT_EQ(E_OK, row.add_timestamp(0, 9));
+    ASSERT_EQ(E_OK, row.add_value(0, "__level1", "A"));
+    ASSERT_EQ(E_OK, row.add_value(0, "v", int64_t(99)));
+    EXPECT_EQ(E_OUT_OF_ORDER, writer.write_table(row));
+    EXPECT_EQ(E_OK, writer.close());
+}
+
+TEST_F(RestorableTsFileIOWriterTest, LegacyTrailingNullKeepsOneDeviceOnAppend) {
+    ASSERT_NO_FATAL_FAILURE(WriteLegacyTrailingNullGroups(file_name_));
+    {
+        RestorableTsFileIOWriter recovery;
+        ASSERT_EQ(E_OK, recovery.open(file_name_, true));
+        ASSERT_TRUE(recovery.can_write());
+        TsFileTableWriter writer(&recovery);
+        Tablet row({"__level1", "v"}, {STRING, INT64}, 1);
+        ASSERT_EQ(E_OK, row.add_timestamp(0, 12));
+        ASSERT_EQ(E_OK, row.add_value(0, "__level1", "A"));
+        ASSERT_EQ(E_OK, row.add_value(0, "v", int64_t(202)));
+        ASSERT_EQ(E_OK, writer.write_table(row));
+        ASSERT_EQ(E_OK, writer.close());
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    std::vector<std::shared_ptr<IDeviceID>> devices;
+    ASSERT_EQ(E_OK, reader.get_all_devices("t", devices));
+    ASSERT_EQ(1u, devices.size());
+    DeviceTimeseriesMetadataMap metadata;
+    ASSERT_EQ(E_OK, reader.get_timeseries_metadata(devices, metadata));
+    ASSERT_EQ(1u, metadata.size());
+    const auto& fields = metadata.begin()->second;
+    ASSERT_EQ(1u, fields.size());
+    EXPECT_EQ("v", fields.front()->get_measurement_name().to_std_string());
+    const auto* stats = fields.front()->get_statistic();
+    ASSERT_NE(nullptr, stats);
+    EXPECT_EQ(3, stats->count_);
+    EXPECT_EQ(8, stats->start_time_);
+    EXPECT_EQ(12, stats->end_time_);
+
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK, reader.query("t", {"v"}, 0, 20, rows));
+    bool has_next = false;
+    for (int64_t timestamp : {8, 10, 12}) {
+        ASSERT_EQ(E_OK, rows->next(has_next));
+        ASSERT_TRUE(has_next);
+        EXPECT_EQ(timestamp, rows->get_value<int64_t>(1));
+    }
+    ASSERT_EQ(E_OK, rows->next(has_next));
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(rows);
+    EXPECT_EQ(E_OK, reader.close());
+}
+
 TEST_F(RestorableTsFileIOWriterTest, TableWriterRecoverAndWrite1) {
     using namespace std;
     string table_name = "test_table";
@@ -1031,7 +1217,7 @@ TEST_F(RestorableTsFileIOWriterTest,
             continue;
         }
         const std::string device_name = device_id->get_device_name();
-        if (device_name.find("null.null.null") == std::string::npos) {
+        if (device_name != table_name) {
             continue;
         }
         bool checked_f4 = false;

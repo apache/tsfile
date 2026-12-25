@@ -567,6 +567,9 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
 
 
 cdef extern from "common/config/config.h" namespace "common":
+    int config_set_page_max_point_count(uint32_t page_max_point_count)
+    int config_set_max_degree_of_index_node(uint32_t max_degree_of_index_node)
+
     cdef cppclass ConfigValue:
         uint32_t tsblock_mem_inc_step_size_
         uint32_t tsblock_max_memory_

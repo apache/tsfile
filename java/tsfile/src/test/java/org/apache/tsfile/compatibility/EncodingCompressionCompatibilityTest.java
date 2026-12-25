@@ -293,6 +293,11 @@ public class EncodingCompressionCompatibilityTest {
                 && fixtureCase.javaRead
                 && fixtureCase.cppRead);
       }
+      if (fixtureCase.javaRead) {
+        assertNotNull(
+            "Java cannot build a decoder for " + fixtureCase.describe(),
+            Decoder.getDecoderByType(fixtureCase.encoding, fixtureCase.dataType));
+      }
       if (fixtureCase.javaWrite) {
         assertTrue(
             "a Java-written case must also be Java-readable: " + fixtureCase.describe(),
@@ -306,7 +311,7 @@ public class EncodingCompressionCompatibilityTest {
     }
 
     List<String> missing = new ArrayList<>();
-    // Only the table model is exercised by the cross-language matrix.
+    // Only the table model has a complete capability matrix.
     for (Model model : new Model[] {Model.TABLE}) {
       for (TSDataType dataType : MATRIX_DATA_TYPES) {
         Set<TSEncoding> supported = TSEncoding.TYPE_SUPPORTED_ENCODINGS.get(dataType);

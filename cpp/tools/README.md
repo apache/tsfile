@@ -104,6 +104,7 @@ Check the exit code before using output.
 | `stats` | FIELD statistics with counts, null counts, time range, values, and source |
 | `count` | Read-only per-column counts |
 | `sketch` | Print the physical file sketch, optionally to `-o` |
+| `analyze` | Explain where the bytes of one file went: payload sizes, compression, and chunk/page size distributions, optionally grouped with `--by` |
 | `head` | First N rows (default 10; use `-n`) |
 | `cat` | All matching rows, staged on disk before writing to stdout |
 | `export` | Export one object to `-o`, or multiple objects to `--output-dir`, using `--type` |
@@ -124,6 +125,7 @@ Shared options:
 | `--start <time>` / `--end <time>` | Inclusive raw int64 timestamp range (`head`, `cat`, `export`) |
 | `--tag-filter C OP [V]` | Table TAG predicate for row reads; `OP` is `eq`, `neq`, `regexp`, `is-null`, or `not-null` |
 | `--tag-match all\|any` | Required when more than one `--tag-filter` is supplied |
+| `--by column\|type\|encoding\|compression` | Group `analyze` output; valid for `analyze` only |
 
 For `head` and `cat`, pass `-d` or `-t` when the selected model has multiple
 objects. Table results include `time`, all TAG columns, and the selected
@@ -146,6 +148,95 @@ what the next process sees.
 
 `sketch` accepts physical-layout output only. With `-o`, `--force` permits
 replacing a regular file.
+
+### Analyzing storage
+
+`analyze` explains where the bytes of one standalone file went. It is read-only,
+needs no IoTDB instance, data directory, `.resource` or Mods file, and decodes no
+values. It walks the data area once from the front, reads only chunk-group,
+chunk and page headers, and seeks past every page payload. Chunk and page
+byte counts come from those headers. Point counts come from page statistics;
+the page of a single-page chunk carries none, so those counts come from the
+metadata index (the chunk statistics when present, otherwise the series
+statistics for a series that has a single chunk). A page header can be larger
+than the 4 KiB first read when it carries STRING or TEXT statistics; the read
+window then grows as needed, never past the end of the chunk.
+
+```bash
+tsfile-cli analyze data.tsfile                              # file layout summary
+tsfile-cli analyze --by column -f csv data.tsfile           # one row per column
+tsfile-cli analyze --by type data.tsfile                    # group by data type
+tsfile-cli analyze --by encoding data.tsfile
+tsfile-cli analyze --by compression -f ndjson data.tsfile
+```
+
+`analyze` accepts `-f/--format` and `--by` only. Scope and query flags
+(`-d`, `-t`, `-m`, `-n`, `--start`, ...) are rejected with exit code `1`
+instead of being ignored, as for `sketch`; the command always covers the whole
+file. Exit codes follow the table above. A truncated or damaged file exits `2`,
+reports the problem on stderr, and writes nothing to stdout: output is produced
+only after the whole file has been read and its layout has reconciled.
+
+Without `--by`, the result is one `metric,value` stream in every format:
+
+| Metric | Meaning |
+|---|---|
+| `file_bytes` | Size of the file |
+| `data_bytes` | From the first chunk-group marker up to the separator, headers included |
+| `metadata_bytes` | Indexes and footer after the separator, without the footer length and trailing magic |
+| `framing_bytes` | File header (magic and version), separator, footer length, trailing magic: always 18 |
+| `chunk_groups`, `chunks`, `pages` | Physical object counts. Empty pages count as pages |
+| `field_points` | Non-null values of FIELD columns. Time and TAGs are excluded |
+| `compressed_bytes` | Sum of page payload sizes in page headers, headers excluded |
+| `uncompressed_bytes` | Sum of encoded, pre-compression page payload sizes |
+| `compression_ratio` | `uncompressed_bytes / compressed_bytes` |
+| `file_bytes_per_field_point` | `file_bytes / field_points`; the whole file size, not only payload |
+| `chunk_bytes_min`, `chunk_bytes_median`, `chunk_bytes_max` | Serialized chunk sizes, chunk header included |
+| `page_bytes_min`, `page_bytes_median`, `page_bytes_max` | Serialized page sizes, page header included |
+
+`file_bytes = data_bytes + metadata_bytes + framing_bytes` always holds. The
+command also checks that the headers and payloads it walked add up to exactly
+`data_bytes` (chunk-group headers, chunk headers, page headers, payloads and the
+17-byte operation index range marker), and exits `2` if they do not. Page
+header lengths are the real unsigned var-int lengths on disk, which can differ
+from the Java-style lengths that `sketch` prints. The median of an even number
+of objects is the lower of the two middle sizes, so it is always a size that
+occurs in the file.
+
+With `--by`, each row carries these measures, rounded to two decimals where
+fractional:
+
+| Field | Meaning |
+|---|---|
+| `chunks`, `pages` | Chunks and pages in the group |
+| `points` | Non-null values for FIELD columns, timestamps for TIME columns |
+| `compressed_bytes`, `uncompressed_bytes` | Payload sizes as above |
+| `compression_ratio` | Ratio of the group totals |
+| `payload_pct` | `100 * compressed_bytes / total compressed_bytes` of the file |
+
+`--by column` keys rows by `object,column,category,data_type,encoding,compression`.
+The object is the table for a table-model file, merging all devices of the
+table, and the device for a tree-model file. Distinct physical types,
+encodings and compressions of one column stay separate rows. `category` is
+`FIELD` or `TIME`. The shared time chunk of an aligned series is written once per
+chunk group and reported as the column `time` (type `VECTOR`) with `points`
+counting each timestamp once, not once per value column. Non-aligned series
+keep their timestamps inside the value payload, so they have no `time` row and
+those bytes are part of the series. `--by type`, `--by encoding` and
+`--by compression` aggregate the same measures by `data_type`, `encoding` or
+`compression` alone; the `VECTOR` type is the shared time chunks. In every
+grouping the payload totals add up to the file totals. Rows are ordered by
+descending `compressed_bytes`, then by the key fields in text order, so output
+is deterministic.
+
+Ratios are computed from totals and are never `0.00` when undefined: a ratio
+with a zero denominator (for example an all-null column that stores no payload,
+or `file_bytes_per_field_point` of a file without values) is `NULL`. A point
+count that the index cannot supply for a single-page chunk is `NULL` too, as
+are the size distributions of a file without chunks. `NULL` is `\N` in CSV and
+JSON `null` in NDJSON; in `table` format it is written `n/a`. NDJSON writes
+INT64 values (byte and object counts) as decimal strings and ratios as bare
+numbers.
 
 Text output preserves well-formed UTF-8 and replaces malformed UTF-8 in names
 and text with U+FFFD (`�`). This also applies to sketch output and export
@@ -206,9 +297,10 @@ column and line number, without committing output; NULL and infinities remain va
 For FLOAT and DOUBLE, `RLE` and `TS_2DIFF` use two-decimal scaling and may
 lose precision. For example, a DOUBLE value of `1.23456` reads back as `1.23`
 with either encoding.
-`schema` and verbose write summaries report ALP by name. ALP is C++/Python-only;
-Java cannot query ALP series. Native build options control compression
-availability; LZMA2 is opt-in.
+`schema` and verbose write summaries report ALP by name. Java readers with
+ALP v1 support can query these FLOAT and DOUBLE series. Java writers do not
+encode ALP. Native build options control compression availability. LZMA2 is
+opt-in.
 
 | Option | Meaning |
 |---|---|

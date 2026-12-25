@@ -35,6 +35,7 @@ class TsFileExecutor  // : public QueryExecutor
     ~TsFileExecutor();
     int init(RandomAccessReadFile* read_file);
     int init(const std::string& file_path);
+    // Both overloads take ownership of query_expr, including on failure.
     int execute(QueryExpression* query_expr, ResultSet*& ret_qds);
     int execute(QueryExpression* query_expr, ResultSet*& ret_qds, int offset,
                 int limit);
@@ -61,13 +62,7 @@ class TsFileExecutor  // : public QueryExecutor
     TsFileIOReader* get_tsfile_io_reader() { return &io_reader_; }
 
    private:
-    int execute_may_with_global_timefilter(QueryExpression* qe,
-                                           ResultSet*& ret_qds);
-    int execute_with_timegenerator(QueryExpression* qe, ResultSet*& ret_qds);
-
-   private:
     TsFileIOReader io_reader_;
-    QueryExpression* query_exprs_;
     std::vector<TsFileSeriesScanIterator*> data_scan_iter_;
     std::vector<common::TsBlock*> tsblocks_;
     std::vector<common::ColIterator*> time_iters_;
