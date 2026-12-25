@@ -110,8 +110,8 @@ TEST(StatisticsTest, StringStatisticOmitsOnlySum) {
               std::vector<bool>({false, false, false, false, true}));
 }
 
-// String statistics preserve null values and order null before empty and
-// non-empty strings.
+// String statistics preserve null values and the CLI emits null cells
+// independently of empty strings.
 TEST(StatisticsTest, StringStatisticSupportsNullValues) {
     storage::StringStatistic st;
     st.update(1, common::String());
@@ -132,6 +132,10 @@ TEST(StatisticsTest, StringStatisticSupportsNullValues) {
     EXPECT_EQ(restored.max_value_.to_std_string(), "beta");
     EXPECT_TRUE(restored.first_value_.is_null());
     EXPECT_EQ(restored.last_value_.to_std_string(), "beta");
+    auto cells = tsfile_cli::statistic_value_cells(&restored);
+    EXPECT_EQ(cells.is_null,
+              std::vector<bool>({true, false, true, false, true}));
+    EXPECT_EQ(cells.values[1], "beta");
 }
 
 TEST(StatisticsTest, TextStatisticOnlyProvidesFirstAndLast) {

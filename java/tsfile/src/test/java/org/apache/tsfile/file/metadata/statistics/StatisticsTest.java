@@ -38,6 +38,18 @@ import static org.junit.Assert.fail;
 @SuppressWarnings({"unchecked", "rawtypes"})
 public class StatisticsTest {
 
+  // TEXT statistics equality depends on the endpoints even when timestamp bounds differ.
+  @Test
+  public void testEqualBinaryStatisticsHaveEqualHashCodes() {
+    Binary value = new Binary("a", TSFileConfig.STRING_CHARSET);
+    BinaryStatistics first = new BinaryStatistics();
+    BinaryStatistics second = new BinaryStatistics();
+    first.update(1, value);
+    second.update(2, value);
+    assertEquals(first, second);
+    assertEquals(first.hashCode(), second.hashCode());
+  }
+
   private static final TypeService<StatisticsChecker> CHECK_STATISTICS_SERVICE =
       type ->
           switch (type.getTypeEnum()) {

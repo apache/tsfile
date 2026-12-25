@@ -20,6 +20,8 @@ package org.apache.tsfile.file.metadata.statistics;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.header.PageHeader;
+import org.apache.tsfile.read.filter.factory.ValueFilterApi;
 import org.apache.tsfile.utils.Binary;
 
 import org.junit.Test;
@@ -79,6 +81,17 @@ public class StringStatisticsTest {
         Statistics.deserialize(
             new ByteArrayInputStream(outputStream.toByteArray()), TSDataType.STRING);
     assertEquals(statistics, restoredStatistics);
+  }
+
+  // A real string equal to the upper bound must survive pruning when the lower bound is null.
+  @Test
+  public void testNullMinimumDoesNotPruneMatchingString() {
+    StringStatistics statistics = new StringStatistics();
+    Binary value = new Binary("a", TSFileConfig.STRING_CHARSET);
+    statistics.update(1, null);
+    statistics.update(2, value);
+    assertFalse(
+        ValueFilterApi.eq(0, value, TSDataType.STRING).canSkip(new PageHeader(1, 1, statistics)));
   }
 
   // A Binary with null backing bytes uses the null marker and remains equal after deserialization.
