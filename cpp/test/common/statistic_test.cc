@@ -332,13 +332,14 @@ TEST(TimeStatisticTest, BatchUpdateInitializesTimeBounds) {
     EXPECT_EQ(stat.last_value_, 200);
 }
 
-// The extended time layout preserves write-order endpoints, while legacy
-// data uses its time bounds as first and last values.
+// The extended time layout preserves write-order endpoints and the aligned
+// merge policy, while legacy data uses the time bounds as endpoints.
 TEST(TimeStatisticTest, SerializationPreservesFirstLastAndReadsLegacyLayout) {
     TimeStatistic stat;
     stat.update(20);
     stat.update(10);
     stat.update(30);
+    stat.aligned_values_in_write_order_ = true;
 
     common::ByteStream encoded(128, common::MOD_STATISTIC_OBJ);
     ASSERT_EQ(stat.serialize_to(encoded), common::E_OK);
@@ -349,6 +350,7 @@ TEST(TimeStatisticTest, SerializationPreservesFirstLastAndReadsLegacyLayout) {
     EXPECT_EQ(restored.end_time_, 30);
     EXPECT_EQ(restored.first_value_, 20);
     EXPECT_EQ(restored.last_value_, 30);
+    EXPECT_TRUE(restored.aligned_values_in_write_order_);
 
     common::ByteStream legacy(128, common::MOD_STATISTIC_OBJ);
     ASSERT_EQ(common::SerializationUtil::write_var_uint(2, legacy),
@@ -360,6 +362,7 @@ TEST(TimeStatisticTest, SerializationPreservesFirstLastAndReadsLegacyLayout) {
     EXPECT_EQ(legacy_restored.count_, 2);
     EXPECT_EQ(legacy_restored.first_value_, 10);
     EXPECT_EQ(legacy_restored.last_value_, 20);
+    EXPECT_FALSE(legacy_restored.aligned_values_in_write_order_);
 }
 
 // Merging time ranges out of order keeps chronological bounds and the

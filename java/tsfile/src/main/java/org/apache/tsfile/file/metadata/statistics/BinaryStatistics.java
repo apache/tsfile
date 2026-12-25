@@ -215,8 +215,7 @@ public class BinaryStatistics extends Statistics<Binary> {
 
   @Override
   public int hashCode() {
-    return Objects.hash(
-        getCount(), getStartTime(), getEndTime(), hashValue(firstValue), hashValue(lastValue));
+    return Objects.hash(hashValue(firstValue), hashValue(lastValue));
   }
 
   @Override

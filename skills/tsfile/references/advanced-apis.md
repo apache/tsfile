@@ -158,7 +158,9 @@ The `AlignedChunkWriterImpl` constructors that accept
 `ignoreTimeForFirstLastValue` can select each value measurement's first and
 last statistics by page merge order. Set it to `true` when timestamp order
 differs from write order. Timestamp bounds remain chronological. The default
-`false` preserves timestamp-based first/last selection.
+`false` preserves timestamp-based first/last selection. When enabled, pages
+always store their statistics so recovery can reconstruct the same first and
+last values, including in single-page chunks.
 
 ## Source Anchors
 

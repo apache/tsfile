@@ -1153,7 +1153,10 @@ class BinaryStatistic : public Statistic
 
 class TimeStatistic : public Statistic {
    public:
-    TimeStatistic() : first_value_(0), last_value_(0) {}
+    TimeStatistic()
+        : first_value_(0),
+          last_value_(0),
+          aligned_values_in_write_order_(false) {}
 
     void clone_from(const TimeStatistic& that) {
         count_ = that.count_;
@@ -1161,6 +1164,7 @@ class TimeStatistic : public Statistic {
         end_time_ = that.end_time_;
         first_value_ = that.first_value_;
         last_value_ = that.last_value_;
+        aligned_values_in_write_order_ = that.aligned_values_in_write_order_;
     }
 
     FORCE_INLINE void reset() override {
@@ -1169,6 +1173,7 @@ class TimeStatistic : public Statistic {
         end_time_ = 0;
         first_value_ = 0;
         last_value_ = 0;
+        aligned_values_in_write_order_ = false;
     }
 
     FORCE_INLINE void update(int64_t time) override {
@@ -1207,6 +1212,13 @@ class TimeStatistic : public Statistic {
         if (RET_FAIL(ret)) {
             return ret;
         }
+        // Java prefixes the actual count with a second marker when aligned
+        // value statistics use write order. Preserve it when copying stats.
+        if (aligned_values_in_write_order_ &&
+            RET_FAIL(
+                common::SerializationUtil::write_var_uint(UINT32_MAX, out))) {
+            return ret;
+        }
         return Statistic::serialize_to(out);
     }
 
@@ -1235,6 +1247,12 @@ class TimeStatistic : public Statistic {
         }
         bool has_first_and_last = count == UINT32_MAX;
         if (has_first_and_last &&
+            RET_FAIL(common::SerializationUtil::read_var_uint(count, in))) {
+            return ret;
+        }
+        aligned_values_in_write_order_ =
+            has_first_and_last && count == UINT32_MAX;
+        if (aligned_values_in_write_order_ &&
             RET_FAIL(common::SerializationUtil::read_var_uint(count, in))) {
             return ret;
         }
@@ -1273,6 +1291,8 @@ class TimeStatistic : public Statistic {
             end_time_ = time_stat->end_time_;
         }
         last_value_ = time_stat->last_value_;
+        aligned_values_in_write_order_ =
+            time_stat->aligned_values_in_write_order_;
         count_ += time_stat->count_;
         return common::E_OK;
     }
@@ -1298,6 +1318,7 @@ class TimeStatistic : public Statistic {
 
     int64_t first_value_;
     int64_t last_value_;
+    bool aligned_values_in_write_order_;
 };
 
 class TimestampStatistics : public Int64Statistic {

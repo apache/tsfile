@@ -157,7 +157,9 @@ public abstract class Statistics<T extends Serializable> {
     Statistics<? extends Serializable> statistics = getStatsByType(dataType);
     int count = ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream);
     // Time statistics reserve the negative count marker for the extended first/last layout.
-    boolean hasTimeFirstAndLast = dataType == TSDataType.VECTOR && count == -1;
+    boolean hasTimeFirstAndLast =
+        dataType == TSDataType.VECTOR && count == TimeStatistics.FIRST_LAST_MARKER;
+    boolean alignedValuesInWriteOrder = false;
     if (hasTimeFirstAndLast) {
       count = ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream);
     }

@@ -73,7 +73,8 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
             schema.getTimeCompressor(),
             schema.getTimeTSEncoding(),
             schema.getTimeEncoder(),
-            this.encryptParam);
+            this.encryptParam,
+            ignoreTimeForFirstLastValue);
 
     List<String> valueMeasurementIdList = schema.getSubMeasurementsList();
     List<TSDataType> valueTSDataTypeList = schema.getSubMeasurementsTSDataTypeList();
@@ -113,7 +114,8 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
             schema.getTimeCompressor(),
             schema.getTimeTSEncoding(),
             schema.getTimeEncoder(),
-            this.encryptParam);
+            this.encryptParam,
+            ignoreTimeForFirstLastValue);
 
     List<String> valueMeasurementIdList = schema.getSubMeasurementsList();
     List<TSDataType> valueTSDataTypeList = schema.getSubMeasurementsTSDataTypeList();
@@ -161,7 +163,8 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
             timeSchema.getCompressor(),
             timeSchema.getEncodingType(),
             timeSchema.getTimeEncoder(),
-            this.encryptParam);
+            this.encryptParam,
+            ignoreTimeForFirstLastValue);
 
     valueChunkWriterList = new ArrayList<>(valueSchemaList.size());
     for (int i = 0; i < valueSchemaList.size(); i++) {
@@ -200,7 +203,8 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
             timeSchema.getCompressor(),
             timeSchema.getEncodingType(),
             timeSchema.getTimeEncoder(),
-            this.encryptParam);
+            this.encryptParam,
+            ignoreTimeForFirstLastValue);
 
     valueChunkWriterList = new ArrayList<>(valueSchemaList.size());
     for (int i = 0; i < valueSchemaList.size(); i++) {
@@ -245,7 +249,8 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
             timeCompression,
             timeEncoding,
             TSEncodingBuilder.getEncodingBuilder(timeEncoding).getEncoder(timeType),
-            this.encryptParam);
+            this.encryptParam,
+            ignoreTimeForFirstLastValue);
 
     valueChunkWriterList = new ArrayList<>(schemaList.size());
     for (int i = 0; i < schemaList.size(); i++) {
@@ -406,7 +411,8 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
             timeCompression,
             timeEncoding,
             TSEncodingBuilder.getEncodingBuilder(timeEncoding).getEncoder(timeType),
-            this.encryptParam);
+            this.encryptParam,
+            ignoreTimeForFirstLastValue);
 
     valueChunkWriterList = new ArrayList<>(schemaList.size());
     for (int i = 0; i < schemaList.size(); i++) {
