@@ -19,22 +19,26 @@
 
 package org.apache.tsfile.read.reader;
 
+import org.apache.tsfile.encoding.decoder.Decoder;
+import org.apache.tsfile.encrypt.IDecryptor;
 import org.apache.tsfile.enums.TSDataType;
-import org.apache.tsfile.file.metadata.AbstractAlignedChunkMetadata;
-import org.apache.tsfile.file.metadata.AlignedTimeSeriesMetadata;
+import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.IChunkMetadata;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.TimeseriesMetadata;
+import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.TimeValuePair;
 import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.Chunk;
+import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.common.type.Type;
-import org.apache.tsfile.read.reader.chunk.AlignedChunkReader;
 import org.apache.tsfile.read.reader.chunk.ChunkReader;
+import org.apache.tsfile.read.reader.page.TimePageReader;
+import org.apache.tsfile.read.reader.page.ValuePageReader;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.TsPrimitiveType;
 
@@ -42,8 +46,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -157,138 +162,261 @@ public class TsFileLastReader
 
   private List<Pair<String, TimeValuePair>> convertToLastPoints(
       IDeviceID deviceId, List<TimeseriesMetadata> timeseriesMetadataList) throws IOException {
-    boolean isAligned = timeseriesMetadataList.get(0).getTsDataType() == TSDataType.VECTOR;
-    TimeseriesMetadata timeSeriesMeta = isAligned ? timeseriesMetadataList.get(0) : null;
-    long alignedLastTime = 0;
-    long alignedTimeCount = 0;
-    if (isAligned) {
-      TimeStatistics timeStatistics =
-          (TimeStatistics) timeseriesMetadataList.get(0).getStatistics();
-      alignedLastTime = timeStatistics.getLastValue();
-      alignedTimeCount = timeStatistics.getCount();
+    List<Pair<String, TimeValuePair>> points = new ArrayList<>(timeseriesMetadataList.size());
+    TimeseriesMetadata first = timeseriesMetadataList.get(0);
+    if (first.getTsDataType() == TSDataType.VECTOR) {
+      return convertToAlignedLastPoints(deviceId, timeseriesMetadataList, first, points);
     }
-
-    Map<String, TimeseriesMetadata> metadataWithChunkMetadata = Collections.emptyMap();
-    if (isAligned) {
-      Set<String> measurementsNeedingChunkMetadata = new HashSet<>();
-      boolean needsAlignedRead = false;
-      for (TimeseriesMetadata meta : timeseriesMetadataList) {
-        if (meta == timeSeriesMeta) {
-          continue;
-        }
-        if (meta.getTsDataType().hasNoValueInStatistics()) {
-          if (!ignoreTypesWithoutStatistics) {
-            needsAlignedRead = true;
-          }
-        } else if (meta.getStatistics().getCount() != alignedTimeCount) {
-          measurementsNeedingChunkMetadata.add(meta.getMeasurementId());
-          needsAlignedRead = true;
-        }
-      }
-      if (needsAlignedRead) {
-        measurementsNeedingChunkMetadata.add(timeSeriesMeta.getMeasurementId());
-        metadataWithChunkMetadata =
-            sequenceReader.readTimeseriesMetadataForMeasurements(
-                deviceId, null, measurementsNeedingChunkMetadata, true, null);
-        timeSeriesMeta =
-            metadataWithChunkMetadata.getOrDefault(
-                timeSeriesMeta.getMeasurementId(), timeSeriesMeta);
-      }
+    for (TimeseriesMetadata series : timeseriesMetadataList) {
+      TimeValuePair point =
+          series.getTsDataType().hasNoValueInStatistics()
+              ? readNonAlignedLastPoint(series)
+              : pointFromStatistics(series, series.getStatistics().getEndTime());
+      points.add(new Pair<>(series.getMeasurementId(), point));
     }
-
-    List<Pair<String, TimeValuePair>> list = new ArrayList<>();
-    for (TimeseriesMetadata meta : timeseriesMetadataList) {
-      TimeseriesMetadata metadata =
-          metadataWithChunkMetadata.getOrDefault(meta.getMeasurementId(), meta);
-      long lastTime = isAligned ? alignedLastTime : meta.getStatistics().getEndTime();
-      Pair<String, TimeValuePair> stringTimeValuePairPair =
-          convertToLastPoint(metadata, timeSeriesMeta, alignedTimeCount, lastTime);
-      list.add(stringTimeValuePairPair);
-    }
-    return list;
+    return points;
   }
 
-  private TimeValuePair readNonAlignedLastPoint(Chunk chunk) throws IOException {
-    ChunkReader chunkReader = new ChunkReader(chunk);
-    BatchData batchData = null;
-    while (chunkReader.hasNextSatisfiedPage()) {
-      batchData = chunkReader.nextPageData();
+  private List<Pair<String, TimeValuePair>> convertToAlignedLastPoints(
+      IDeviceID deviceId,
+      List<TimeseriesMetadata> measurements,
+      TimeseriesMetadata timeSeries,
+      List<Pair<String, TimeValuePair>> points)
+      throws IOException {
+    TimeStatistics timeStatistics = (TimeStatistics) timeSeries.getStatistics();
+    long lastTime = timeStatistics.getLastValue();
+    points.add(
+        new Pair<>(
+            timeSeries.getMeasurementId(),
+            new TimeValuePair(
+                lastTime, Type.fromTsDataType(TSDataType.INT64).getTsPrimitiveType(lastTime))));
+
+    // A file can contain raw copied chunks with different value merge policies. When the
+    // last row reaches the upper time bound, timestamp order and write order select that row.
+    boolean lastValueMatchesLastTime = lastTime == timeStatistics.getEndTime();
+    List<Integer> columnsToRead = new ArrayList<>();
+    Set<String> measurementsNeedingChunkMetadata = new HashSet<>();
+    for (int i = 1; i < measurements.size(); i++) {
+      TimeseriesMetadata series = measurements.get(i);
+      Statistics<?> statistics = series.getStatistics();
+      TimeValuePair point = null;
+      if (statistics.getCount() > 0) {
+        if (series.getTsDataType().hasNoValueInStatistics()) {
+          if (!ignoreTypesWithoutStatistics) {
+            columnsToRead.add(i);
+          }
+        } else if (lastValueMatchesLastTime
+            && statistics.getCount() == timeStatistics.getCount()
+            && statistics.getLastValue() != null) {
+          point = pointFromStatistics(series, lastTime);
+        } else {
+          columnsToRead.add(i);
+          measurementsNeedingChunkMetadata.add(series.getMeasurementId());
+        }
+      }
+      points.add(new Pair<>(series.getMeasurementId(), point));
     }
-    if (batchData != null) {
-      return batchData.getLastPairBeforeOrEqualTimestamp(Long.MAX_VALUE);
-    } else {
+    if (columnsToRead.isEmpty()) {
+      return points;
+    }
+
+    measurementsNeedingChunkMetadata.add(timeSeries.getMeasurementId());
+    Map<String, TimeseriesMetadata> metadataWithChunks =
+        sequenceReader.readTimeseriesMetadataForMeasurements(
+            deviceId, null, measurementsNeedingChunkMetadata, true, null);
+    List<IChunkMetadata> timeChunks =
+        metadataWithChunks.get(timeSeries.getMeasurementId()).getChunkMetadataList();
+    Map<Integer, List<Integer>> columnsByTimeChunk = new HashMap<>();
+    Map<Integer, Integer> valueChunkIndexByColumn = new HashMap<>();
+    for (int column : columnsToRead) {
+      TimeseriesMetadata series = measurements.get(column);
+      List<IChunkMetadata> valueChunks =
+          metadataWithChunks.getOrDefault(series.getMeasurementId(), series).getChunkMetadataList();
+      int lastChunkIndex = lastNonEmptyChunkIndex(valueChunks);
+      if (lastChunkIndex >= 0) {
+        IChunkMetadata valueChunk = valueChunks.get(lastChunkIndex);
+        int timeChunkIndex = findAlignedTimeChunkIndex(timeChunks, valueChunk);
+        if (timeChunkIndex < 0) {
+          throw new IOException("Aligned time chunk is missing for the corresponding value chunk");
+        }
+        valueChunkIndexByColumn.put(column, lastChunkIndex);
+        columnsByTimeChunk
+            .computeIfAbsent(timeChunkIndex, ignored -> new ArrayList<>())
+            .add(column);
+      }
+    }
+    for (Map.Entry<Integer, List<Integer>> entry : columnsByTimeChunk.entrySet()) {
+      ChunkMetadata timeChunkMetadata = (ChunkMetadata) timeChunks.get(entry.getKey());
+      Map<Integer, long[]> timesByPage = new HashMap<>();
+      for (int column : entry.getValue()) {
+        TimeseriesMetadata series = measurements.get(column);
+        ChunkMetadata valueChunkMetadata =
+            (ChunkMetadata)
+                metadataWithChunks
+                    .getOrDefault(series.getMeasurementId(), series)
+                    .getChunkMetadataList()
+                    .get(valueChunkIndexByColumn.get(column));
+        points.get(column).right =
+            readAlignedLastPoint(valueChunkMetadata, timeChunkMetadata, timesByPage);
+      }
+    }
+    return points;
+  }
+
+  private static int findAlignedTimeChunkIndex(
+      List<IChunkMetadata> timeChunks, IChunkMetadata valueChunk) {
+    int matchingTimeChunkIndex = -1;
+    long matchingTimeChunkOffset = Long.MIN_VALUE;
+    long valueChunkOffset = valueChunk.getOffsetOfChunkHeader();
+    for (int i = 0; i < timeChunks.size(); i++) {
+      long timeChunkOffset = timeChunks.get(i).getOffsetOfChunkHeader();
+      if (timeChunkOffset < valueChunkOffset && timeChunkOffset > matchingTimeChunkOffset) {
+        matchingTimeChunkIndex = i;
+        matchingTimeChunkOffset = timeChunkOffset;
+      }
+    }
+    return matchingTimeChunkIndex;
+  }
+
+  private static TimeValuePair pointFromStatistics(TimeseriesMetadata series, long time) {
+    return new TimeValuePair(
+        time,
+        Type.fromTsDataType(series.getTsDataType())
+            .getTsPrimitiveType(series.getStatistics().getLastValue()));
+  }
+
+  private static int lastNonEmptyChunkIndex(List<IChunkMetadata> chunks) {
+    if (chunks != null) {
+      for (int i = chunks.size() - 1; i >= 0; i--) {
+        Statistics<?> statistics = chunks.get(i).getStatistics();
+        if (statistics == null || statistics.getCount() > 0) {
+          return i;
+        }
+      }
+    }
+    return -1;
+  }
+
+  private TimeValuePair readNonAlignedLastPoint(TimeseriesMetadata series) throws IOException {
+    List<IChunkMetadata> chunks = series.getChunkMetadataList();
+    int lastChunkIndex = lastNonEmptyChunkIndex(chunks);
+    if (lastChunkIndex < 0) {
+      return null;
+    }
+    Chunk chunk = sequenceReader.readMemChunk((ChunkMetadata) chunks.get(lastChunkIndex));
+    try (ChunkReader reader = new ChunkReader(chunk)) {
+      BatchData batch = null;
+      while (reader.hasNextSatisfiedPage()) {
+        batch = reader.nextPageData();
+      }
+      return batch == null ? null : batch.getLastPairBeforeOrEqualTimestamp(Long.MAX_VALUE);
+    }
+  }
+
+  private record PageLocation(PageHeader header, int dataOffset, int pageIndex) {}
+
+  private TimeValuePair readAlignedLastPoint(
+      ChunkMetadata valueMetadata, ChunkMetadata timeMetadata, Map<Integer, long[]> timesByPage)
+      throws IOException {
+    try (Chunk chunk = sequenceReader.readMemChunk(valueMetadata)) {
+      ByteBuffer chunkData = chunk.getData();
+      List<PageLocation> pages = new ArrayList<>();
+      // Page sizes are stored at the front of each page, so locate the last nonempty page
+      // by walking headers without decrypting or decompressing earlier page bodies.
+      for (int pageIndex = 0; chunkData.hasRemaining(); pageIndex++) {
+        PageHeader header = readPageHeader(chunk);
+        int dataOffset = chunkData.position();
+        if (header.getUncompressedSize() > 0) {
+          pages.add(new PageLocation(header, dataOffset, pageIndex));
+        }
+        chunkData.position(chunkData.position() + header.getCompressedSize());
+      }
+      TSDataType type = chunk.getHeader().getDataType();
+      for (int pageIndex = pages.size() - 1; pageIndex >= 0; pageIndex--) {
+        PageLocation page = pages.get(pageIndex);
+        if (page.header().getStatistics() != null
+            && page.header().getStatistics().getCount() == 0) {
+          continue;
+        }
+        long[] timestamps = timesByPage.get(page.pageIndex());
+        if (timestamps == null) {
+          timestamps = readTimePageTimestamps(timeMetadata, page.pageIndex());
+          timesByPage.put(page.pageIndex(), timestamps);
+        }
+        chunkData.position(page.dataOffset());
+        ValuePageReader reader =
+            new ValuePageReader(
+                page.header(),
+                readPageData(chunk, page.header(), page.pageIndex()),
+                type,
+                Decoder.getDecoderByType(chunk.getHeader().getEncodingType(), type));
+        reader.setDeleteIntervalList(valueMetadata.getDeleteIntervalList());
+        TimeValuePair lastPoint = null;
+        for (int rowIndex = 0; rowIndex < reader.getSize(); rowIndex++) {
+          long timestamp = timestamps[rowIndex];
+          TsPrimitiveType value = reader.nextValue(timestamp, rowIndex);
+          if (value != null && !isDeleted(timeMetadata.getDeleteIntervalList(), timestamp)) {
+            lastPoint = new TimeValuePair(timestamp, value);
+          }
+        }
+        if (lastPoint != null) {
+          return lastPoint;
+        }
+      }
       return null;
     }
   }
 
-  private Pair<String, TimeValuePair> convertToLastPoint(
-      TimeseriesMetadata seriesMeta,
-      TimeseriesMetadata timeSeriesMeta,
-      long alignedTimeCount,
-      long lastTime)
-      throws IOException {
-    boolean alignedValueHasNulls =
-        timeSeriesMeta != null
-            && seriesMeta != timeSeriesMeta
-            && seriesMeta.getStatistics().getCount() != alignedTimeCount;
-    if (!seriesMeta.getTsDataType().hasNoValueInStatistics() && !alignedValueHasNulls) {
-      return new Pair<>(
-          seriesMeta.getMeasurementId(),
-          new TimeValuePair(
-              lastTime,
-              Type.fromTsDataType(
-                      seriesMeta.getTsDataType() == TSDataType.VECTOR
-                          ? TSDataType.INT64
-                          : seriesMeta.getTsDataType())
-                  .getTsPrimitiveType(
-                      seriesMeta.getTsDataType() == TSDataType.VECTOR
-                          ? lastTime
-                          : seriesMeta.getStatistics().getLastValue())));
-    } else {
-      return readLastPoint(seriesMeta, timeSeriesMeta);
-    }
+  private static PageHeader readPageHeader(Chunk chunk) {
+    return chunk.isSinglePageChunk()
+        ? PageHeader.deserializeFrom(chunk.getData(), chunk.getChunkStatistic())
+        : PageHeader.deserializeFrom(chunk.getData(), chunk.getHeader().getDataType());
   }
 
-  private Pair<String, TimeValuePair> readLastPoint(
-      TimeseriesMetadata seriesMeta, TimeseriesMetadata timeSeriesMeta) throws IOException {
-    if (seriesMeta.getChunkMetadataList() == null) {
-      return new Pair<>(seriesMeta.getMeasurementId(), null);
-    }
+  private static ByteBuffer readPageData(Chunk chunk, PageHeader header, int pageIndex)
+      throws IOException {
+    return ChunkReader.deserializePageData(
+        header,
+        chunk.getData(),
+        chunk.getHeader(),
+        IDecryptor.getDecryptor(chunk.getEncryptParam()),
+        chunk.getEncryptParam(),
+        pageIndex);
+  }
 
-    if (timeSeriesMeta != null) {
-      return new Pair<>(
-          seriesMeta.getMeasurementId(), readAlignedLastPoint(timeSeriesMeta, seriesMeta));
-    }
-
-    ChunkMetadata lastNonEmptyChunkMetadata = null;
-    for (int i = seriesMeta.getChunkMetadataList().size() - 1; i >= 0; i--) {
-      ChunkMetadata chunkMetadata = (ChunkMetadata) seriesMeta.getChunkMetadataList().get(i);
-      if (chunkMetadata.getStatistics() == null || chunkMetadata.getStatistics().getCount() > 0) {
-        // the chunk of a single chunk series must not be empty
-        lastNonEmptyChunkMetadata = chunkMetadata;
-        break;
+  private long[] readTimePageTimestamps(ChunkMetadata metadata, int requestedPageIndex)
+      throws IOException {
+    try (Chunk chunk = sequenceReader.readMemChunk(metadata)) {
+      for (int pageIndex = 0; chunk.getData().hasRemaining(); pageIndex++) {
+        PageHeader header = readPageHeader(chunk);
+        if (pageIndex == requestedPageIndex) {
+          TimePageReader reader =
+              new TimePageReader(
+                  header,
+                  readPageData(chunk, header, pageIndex),
+                  Decoder.getDecoderByType(chunk.getHeader().getEncodingType(), TSDataType.INT64));
+          return reader.getNextTimeBatch();
+        }
+        chunk.getData().position(chunk.getData().position() + header.getCompressedSize());
       }
     }
+    throw new IOException("Aligned time page is missing for the corresponding value page");
+  }
 
-    if (lastNonEmptyChunkMetadata == null) {
-      return new Pair<>(seriesMeta.getMeasurementId(), null);
-    }
-
-    try (Chunk chunk = sequenceReader.readMemChunk(lastNonEmptyChunkMetadata)) {
-      if (!isAligned) {
-        return new Pair<>(seriesMeta.getMeasurementId(), readNonAlignedLastPoint(chunk));
-      } else {
-        return new Pair<>(
-            seriesMeta.getMeasurementId(),
-            readAlignedLastPoint(
-                chunk, lastNonEmptyChunkMetadata, seriesMeta.getStatistics().getEndTime()));
+  private static boolean isDeleted(List<TimeRange> intervals, long timestamp) {
+    if (intervals != null) {
+      for (TimeRange interval : intervals) {
+        if (interval.contains(timestamp)) {
+          return true;
+        }
       }
     }
+    return false;
   }
 
   private void init() throws IOException {
     timeseriesMetadataIter =
-        sequenceReader.iterAllTimeseriesMetadata(false, !ignoreTypesWithoutStatistics);
+        sequenceReader.iterAllTimeseriesMetadata(!ignoreTypesWithoutStatistics, false);
     if (asyncIO) {
       int queueCapacity = 1024;
       lastValueQueue = new ArrayBlockingQueue<>(queueCapacity);
@@ -303,7 +431,8 @@ public class TsFileLastReader
                         lastValueQueue.put(
                             new Pair<>(
                                 deviceSeriesMetadata.left,
-                                convertToLastPoints(deviceSeriesMetadata.right)));
+                                convertToLastPoints(
+                                    deviceSeriesMetadata.left, deviceSeriesMetadata.right)));
                       }
                     } catch (InterruptedException e) {
                       Thread.currentThread().interrupt();

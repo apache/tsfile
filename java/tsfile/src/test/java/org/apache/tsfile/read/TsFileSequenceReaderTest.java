@@ -35,12 +35,19 @@ import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.IDeviceID.Factory;
 import org.apache.tsfile.file.metadata.TableSchema;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.file.metadata.statistics.BinaryStatistics;
+import org.apache.tsfile.file.metadata.statistics.LongStatistics;
 import org.apache.tsfile.read.common.Path;
+import org.apache.tsfile.read.common.type.Type;
+import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.BloomFilter;
 import org.apache.tsfile.utils.FileGenerator;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.TsFileGeneratorUtils;
+import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.write.TsFileWriter;
+import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
+import org.apache.tsfile.write.chunk.ChunkWriterImpl;
 import org.apache.tsfile.write.record.TSRecord;
 import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.record.datapoint.DoubleDataPoint;
@@ -49,6 +56,7 @@ import org.apache.tsfile.write.schema.MeasurementSchema;
 import org.apache.tsfile.write.schema.Schema;
 import org.apache.tsfile.write.v4.ITsFileWriter;
 import org.apache.tsfile.write.v4.TsFileWriterBuilder;
+import org.apache.tsfile.write.writer.TsFileIOWriter;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -86,6 +94,72 @@ public class TsFileSequenceReaderTest {
   public void after() throws IOException {
     tsFile.close();
     FileGenerator.after();
+  }
+
+  // A non-aligned single-page TEXT chunk can verify its endpoints against the decoded page.
+  @Test
+  public void testSinglePageTextStatisticsRejectsAlteredEndpoints() throws IOException {
+    File file =
+        Files.createTempFile(new File("target").toPath(), "text-statistics", ".tsfile").toFile();
+    IDeviceID device = Factory.DEFAULT_FACTORY.create("root.db.d1");
+    try {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file)) {
+        writer.startChunkGroup(device);
+        ChunkWriterImpl chunk = new ChunkWriterImpl(new MeasurementSchema("s1", TSDataType.TEXT));
+        chunk.write(1, new Binary("value", TSFileConfig.STRING_CHARSET));
+        chunk.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        IChunkMetadata metadata =
+            reader.readTimeseriesMetadata(device, "s1", false).getChunkMetadataList().get(0);
+        Assert.assertEquals(
+            TsFileCheckStatus.COMPLETE_FILE, reader.checkChunkAndPagesStatistics(metadata));
+        Binary wrong = new Binary("wrong", TSFileConfig.STRING_CHARSET);
+        ((BinaryStatistics) metadata.getStatistics()).initializeStats(wrong, wrong);
+        Assert.assertEquals(
+            TsFileCheckStatus.FILE_EXISTS_MISTAKES, reader.checkChunkAndPagesStatistics(metadata));
+      }
+    } finally {
+      Files.deleteIfExists(file.toPath());
+    }
+  }
+
+  @Test
+  public void testSinglePageAlignedValueStatisticsAreChecked() throws IOException {
+    File file =
+        Files.createTempFile(new File("target").toPath(), "aligned-statistics", ".tsfile").toFile();
+    IDeviceID device = Factory.DEFAULT_FACTORY.create("root.db.d1");
+    try {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file)) {
+        writer.startChunkGroup(device);
+        AlignedChunkWriterImpl chunk =
+            new AlignedChunkWriterImpl(
+                List.of(new MeasurementSchema("s1", TSDataType.INT64)), true);
+        Type type = Type.fromTsDataType(TSDataType.INT64);
+        chunk.write(10, new TsPrimitiveType[] {type.getTsPrimitiveType(10L)});
+        chunk.write(20, new TsPrimitiveType[] {type.getTsPrimitiveType(20L)});
+        chunk.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        IChunkMetadata metadata =
+            reader
+                .readTimeseriesMetadataForMeasurements(device, List.of("s1"), true)
+                .get("s1")
+                .getChunkMetadataList()
+                .get(0);
+        Assert.assertEquals(
+            TsFileCheckStatus.COMPLETE_FILE, reader.checkChunkAndPagesStatistics(metadata));
+        ((LongStatistics) metadata.getStatistics()).initializeStats(100, 100, 10, 20, 0);
+        Assert.assertEquals(
+            TsFileCheckStatus.FILE_EXISTS_MISTAKES, reader.checkChunkAndPagesStatistics(metadata));
+      }
+    } finally {
+      Files.deleteIfExists(file.toPath());
+    }
   }
 
   @Test

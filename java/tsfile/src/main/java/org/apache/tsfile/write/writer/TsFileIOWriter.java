@@ -511,6 +511,33 @@ public class TsFileIOWriter implements AutoCloseable {
       long chunkOrdinal,
       EncryptParameter chunkEncryptParameter)
       throws IOException {
+    startFlushChunk(
+        measurementId,
+        compressionCodecName,
+        tsDataType,
+        encodingType,
+        statistics,
+        dataSize,
+        numOfPages,
+        mask,
+        chunkOrdinal,
+        chunkEncryptParameter,
+        false);
+  }
+
+  public void startFlushChunk(
+      String measurementId,
+      CompressionType compressionCodecName,
+      TSDataType tsDataType,
+      TSEncoding encodingType,
+      Statistics<? extends Serializable> statistics,
+      int dataSize,
+      int numOfPages,
+      int mask,
+      long chunkOrdinal,
+      EncryptParameter chunkEncryptParameter,
+      boolean alwaysStorePageStatistics)
+      throws IOException {
 
     boolean pageAead = encryptParameter != null && encryptParameter.isTdePageAead();
     if (pageAead != (chunkOrdinal >= 0)) {
@@ -542,6 +569,11 @@ public class TsFileIOWriter implements AutoCloseable {
             numOfPages,
             mask,
             chunkOrdinal);
+    if (alwaysStorePageStatistics) {
+      // Recovery can read the aligned statistics policy from the time page even in a one-page
+      // chunk.
+      header.setChunkType((byte) (MetaMarker.CHUNK_HEADER | mask));
+    }
     writeChunkHeader(header);
   }
 
