@@ -178,9 +178,11 @@ public abstract class Filter {
   public abstract boolean containStartEndTime(long startTime, long endTime);
 
   /**
-   * Returns the time ranges that satisfy this filter.
+   * Returns the candidate time ranges that may satisfy this filter.
    *
-   * <p>The returned time ranges must be ordered by start time in nondecreasing order.
+   * <p>The returned ranges must be ordered by start time in nondecreasing order.
+   *
+   * @throws UnsupportedOperationException if this filter does not support time range extraction
    */
   public abstract List<TimeRange> getTimeRanges();
 
