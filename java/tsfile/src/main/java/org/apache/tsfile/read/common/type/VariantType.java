@@ -336,12 +336,12 @@ public class VariantType extends AbstractType {
 
   @Override
   public boolean isComparable() {
-    return false;
+    return true;
   }
 
   @Override
   public boolean isOrderable() {
-    return false;
+    return true;
   }
 
   @Override
