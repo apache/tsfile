@@ -82,12 +82,20 @@ public class TimePageWriter {
 
   /** write time series into encoder */
   public void write(long[] timestamps, int batchSize, int arrayOffset) {
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
+    if (batchSize == 0) {
+      return;
     }
-    if (batchSize != 0) {
-      statistics.update(timestamps, batchSize, arrayOffset);
+    int end = arrayOffset + batchSize;
+    long first = timestamps[arrayOffset];
+    long min = first;
+    long max = first;
+    for (int i = arrayOffset; i < end; i++) {
+      long time = timestamps[i];
+      timeEncoder.encode(time, timeOut);
+      min = Math.min(min, time);
+      max = Math.max(max, time);
     }
+    statistics.updateBatch(first, timestamps[end - 1], min, max, batchSize);
   }
 
   /** flush all data remained in encoders. */

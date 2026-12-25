@@ -76,15 +76,7 @@ public class TimeStatistics extends Statistics<Long> {
 
   @Override
   public void update(long[] time, int batchSize) {
-    if (batchSize == 0) {
-      return;
-    }
-    if (getCount() == 0) {
-      firstValue = time[0];
-    }
-    lastValue = time[batchSize - 1];
-    super.update(time, batchSize);
-    setEmpty(false);
+    update(time, batchSize, 0);
   }
 
   @Override
@@ -92,11 +84,25 @@ public class TimeStatistics extends Statistics<Long> {
     if (batchSize == 0) {
       return;
     }
-    if (getCount() == 0) {
-      firstValue = time[arrayOffset];
+    long first = time[arrayOffset];
+    long min = first;
+    long max = first;
+    for (int i = arrayOffset + 1, end = arrayOffset + batchSize; i < end; i++) {
+      min = Math.min(min, time[i]);
+      max = Math.max(max, time[i]);
     }
-    lastValue = time[arrayOffset + batchSize - 1];
-    super.update(time, batchSize, arrayOffset);
+    updateBatch(first, time[arrayOffset + batchSize - 1], min, max, batchSize);
+  }
+
+  /** Updates a nonempty batch whose bounds were collected during encoding. */
+  public void updateBatch(long first, long last, long min, long max, int batchSize) {
+    if (getCount() == 0) {
+      firstValue = first;
+    }
+    lastValue = last;
+    setStartTime(Math.min(getStartTime(), min));
+    setEndTime(Math.max(getEndTime(), max));
+    setCount(getCount() + batchSize);
     setEmpty(false);
   }
 
@@ -190,6 +196,7 @@ public class TimeStatistics extends Statistics<Long> {
   }
 
   void deserialize(InputStream inputStream, boolean hasFirstAndLast) throws IOException {
+    explicitFirstLast = hasFirstAndLast;
     if (hasFirstAndLast) {
       deserialize(inputStream);
     } else {
@@ -199,6 +206,7 @@ public class TimeStatistics extends Statistics<Long> {
   }
 
   void deserialize(ByteBuffer byteBuffer, boolean hasFirstAndLast) {
+    explicitFirstLast = hasFirstAndLast;
     if (hasFirstAndLast) {
       deserialize(byteBuffer);
     } else {

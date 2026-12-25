@@ -18,6 +18,7 @@
 package org.apache.tsfile.file.metadata.statistics;
 
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
@@ -40,6 +41,7 @@ public class TimeStatisticsTest {
   @Test
   public void testFirstLastValuesRoundTrip() throws IOException {
     TimeStatistics statistics = new TimeStatistics();
+    statistics.setAlignedValuesInWriteOrder(true);
     statistics.update(20);
     statistics.update(10);
     statistics.update(30);
@@ -61,6 +63,7 @@ public class TimeStatisticsTest {
     assertEquals(statistics.hashCode(), streamResult.hashCode());
     assertEquals(Long.valueOf(20), streamResult.getFirstValue());
     assertEquals(Long.valueOf(30), streamResult.getLastValue());
+    assertTrue(streamResult.areAlignedValuesInWriteOrder());
 
     ByteBuffer buffer = ByteBuffer.wrap(serialized);
     TimeStatistics bufferResult =
@@ -69,7 +72,29 @@ public class TimeStatisticsTest {
     assertEquals(statistics.hashCode(), bufferResult.hashCode());
     assertEquals(Long.valueOf(20), bufferResult.getFirstValue());
     assertEquals(Long.valueOf(30), bufferResult.getLastValue());
+    assertTrue(bufferResult.areAlignedValuesInWriteOrder());
     assertFalse(buffer.hasRemaining());
+  }
+
+  // A legacy page followed by another page must report the exact number of bytes to skip.
+  @Test
+  public void testLegacyPageSizeExcludesExplicitTimeEndpoints() throws IOException {
+    ByteArrayOutputStream page = new ByteArrayOutputStream();
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(8, page);
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(8, page);
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(1, page);
+    ReadWriteIOUtils.write(10L, page);
+    ReadWriteIOUtils.write(10L, page);
+    ReadWriteIOUtils.write(10L, page);
+    byte[] bytes = page.toByteArray();
+    assertEquals(
+        bytes.length,
+        PageHeader.deserializeFrom(new ByteArrayInputStream(bytes), TSDataType.VECTOR, true)
+            .getSerializedPageSize());
+    assertEquals(
+        bytes.length,
+        PageHeader.deserializeFrom(ByteBuffer.wrap(bytes), TSDataType.VECTOR)
+            .getSerializedPageSize());
   }
 
   // Legacy statistics contain only count and time bounds, which serve as first and last values.
