@@ -78,11 +78,6 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
     return Arrays.compareUnsigned(thisValues, otherValues);
   }
 
-  // avoid overflow
-  private char getChar(byte[] val, int index) {
-    return (char) (val[index] & 0xff);
-  }
-
   @Override
   public boolean equals(Object o) {
     if (this == o) {

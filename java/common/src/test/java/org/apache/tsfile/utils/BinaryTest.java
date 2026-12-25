@@ -42,4 +42,35 @@ public class BinaryTest {
     Assert.assertTrue(highByte.compareTo(lowByte) > 0);
     Assert.assertTrue(lowByte.compareTo(highByte) < 0);
   }
+
+  @Test
+  public void testCompareToNullValues() {
+    Binary nullValue = new Binary((byte[]) null);
+    Binary empty = Binary.EMPTY_VALUE;
+    Binary one = new Binary(new byte[] {1});
+
+    // null byte[] sorts before every non-null byte[], including the empty array.
+    Assert.assertTrue(nullValue.compareTo(empty) < 0);
+    Assert.assertTrue(empty.compareTo(nullValue) > 0);
+    Assert.assertTrue(nullValue.compareTo(one) < 0);
+    Assert.assertTrue(one.compareTo(nullValue) > 0);
+    Assert.assertEquals(0, nullValue.compareTo(new Binary((byte[]) null)));
+
+    // The explicit null argument keeps its original contract.
+    Assert.assertEquals(0, nullValue.compareTo(null));
+    Assert.assertEquals(1, one.compareTo(null));
+  }
+
+  @Test
+  public void testCompareToIdentityAndEqualContent() {
+    byte[] shared = {1, 2};
+    Binary first = new Binary(shared);
+    Binary sameArray = new Binary(shared);
+    Binary equalContent = new Binary(new byte[] {1, 2});
+
+    Assert.assertEquals(0, first.compareTo(first));
+    Assert.assertEquals(0, first.compareTo(sameArray));
+    Assert.assertEquals(0, first.compareTo(equalContent));
+    Assert.assertEquals(0, first.compareTo(equalContent) + equalContent.compareTo(first));
+  }
 }
