@@ -123,6 +123,12 @@ class Int64SprintzDecoder : public SprintzDecoder {
     }
 
    protected:
+    bool try_skip_block(common::ByteStream& in, bool gate_tail,
+                        uint64_t min_block_bytes) override {
+        return try_skip_regular_block(in, gate_tail, min_block_bytes, 64,
+                                      sizeof(int64_t), false, predict_scheme_);
+    }
+
     int decode_block(common::ByteStream& input) override {
         // read header bitWidth
         int ret = common::E_OK;
