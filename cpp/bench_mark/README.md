@@ -87,3 +87,18 @@ cmake --build cpp/target/gv1-benchmark \
 ```
 
 The defaults are 4 Mi values and a best-of-5 timing per case.
+
+## Point-query benchmark
+
+`point_query_benchmark` measures the per-call cost of single-window reads on
+a many-series table (the workload of apache/tsfile#1080: one STRING TAG, FLOAT
+PLAIN values, TS_2DIFF time, 10,000-point pages, 2048-row windows). It writes
+its own data file on first use and reports the median ms per call for
+`query_table`, `query_prepared` and `query_prepared_multi`, including the
+offset/limit form. It is built with `-DBUILD_BENCHMARK=ON`:
+
+```bash
+./point_query_benchmark --file=/tmp/pq.tsfile --threads=1 --rounds=5
+./point_query_benchmark --file=/tmp/pq.tsfile --parallel-read=0
+./point_query_benchmark --file=/tmp/pq.tsfile --verify   # checksums, not timing
+```

@@ -163,6 +163,7 @@ int PreparedSeriesTsBlockReader::has_next(bool& has_next) {
             }
         }
         ssi_->set_max_block_rows(desired_rows);
+        ssi_->set_row_limit_hint(remaining_limit_ > 0 ? remaining_limit_ : -1);
         int ret = ssi_->get_next(block_, true);
         if (ret == common::E_NO_MORE_DATA) {
             exhausted_ = true;
@@ -178,6 +179,12 @@ int PreparedSeriesTsBlockReader::has_next(bool& has_next) {
         while (block_ != nullptr && block_->get_row_count() > 0 &&
                block_->get_row_count() < desired_rows) {
             const uint32_t rows_before = block_->get_row_count();
+            // The refill may start the next chunk, which plans against the
+            // hint: only the rows still missing from the limit remain.
+            ssi_->set_row_limit_hint(remaining_limit_ > 0
+                                         ? remaining_limit_ -
+                                               static_cast<int>(rows_before)
+                                         : -1);
             int more = ssi_->get_next(block_, true);
             if (more == common::E_NO_MORE_DATA) {
                 break;

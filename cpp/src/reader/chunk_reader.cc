@@ -948,6 +948,9 @@ int ChunkReader::get_next_page(TsBlock* ret_tsblock, Filter* oneshoot_filter,
             return E_NO_MORE_DATA;
         }
         if (RET_FAIL(get_cur_page_header())) {
+        } else if (cur_page_after_filter(filter)) {
+            finish_chunk();
+            return E_NO_MORE_DATA;
         } else if (!cur_page_may_satisfy_filter(filter)) {
             if (RET_FAIL(skip_cur_page())) {
             }

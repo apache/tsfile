@@ -498,6 +498,17 @@ bool AlignedChunkReader::cur_page_fully_satisfies_filter(Filter* filter) {
             filter->contain_start_end_time(stat->start_time_, stat->end_time_));
 }
 
+void AlignedChunkReader::finish_chunk() {
+    time_chunk_visit_offset_ =
+        time_chunk_header_.serialized_size_ + time_chunk_header_.data_size_;
+    value_chunk_visit_offset_ =
+        value_chunk_header_.serialized_size_ + value_chunk_header_.data_size_;
+    for (auto* col : value_columns_) {
+        col->chunk_visit_offset =
+            col->chunk_header.serialized_size_ + col->chunk_header.data_size_;
+    }
+}
+
 int AlignedChunkReader::skip_cur_page() {
     int ret = E_OK;
     // visit a page tv data
@@ -1167,6 +1178,10 @@ int AlignedChunkReader::get_next_page(TsBlock* ret_tsblock,
                            value_chunk_meta_, value_in_stream_,
                            cur_value_page_header_, value_chunk_visit_offset_,
                            value_chunk_header_))) {
+            } else if (cur_time_page_after_filter(filter)) {
+                // Later pages start even later; do not read their headers.
+                finish_chunk();
+                ret = E_NO_MORE_DATA;
             } else if (!cur_page_may_satisfy_filter(filter)) {
                 if (RET_FAIL(skip_cur_page())) {
                 }
@@ -1547,6 +1562,11 @@ int AlignedChunkReader::build_page_plan(Filter* filter, int& row_offset) {
         }
         if (cur_time_page_header_.compressed_size_ == 0 &&
             cur_time_page_header_.uncompressed_size_ == 0) {
+            break;
+        }
+        // Pages are time-ordered: once one starts past the filter, the rest
+        // would all be skipped, so stop reading their headers.
+        if (cur_time_page_after_filter(filter)) {
             break;
         }
 
@@ -2085,7 +2105,21 @@ int AlignedChunkReader::decode_all_planned_pages() {
     build_filter_column_mask();
 
 #ifdef ENABLE_THREADS
-    if (decode_pool_ != nullptr && value_columns_.size() > 1) {
+    // Pre-decoding the whole plan only pays off when the caller consumes it.
+    // A limited read that leaves the last planned page (or part of a
+    // single-page plan) untouched decodes lazily; one that reaches into the
+    // last of several pages needs them all, so it keeps the parallel decode.
+    bool limit_leaves_pages_unused = false;
+    if (row_limit_hint_ >= 0) {
+        const auto& last = chunk_pages_.back();
+        const int64_t planned_rows =
+            last.out_row_begin + (last.row_end - last.row_begin);
+        limit_leaves_pages_unused =
+            row_limit_hint_ < planned_rows &&
+            (chunk_pages_.size() == 1 || row_limit_hint_ <= last.out_row_begin);
+    }
+    if (decode_pool_ != nullptr && value_columns_.size() > 1 &&
+        !limit_leaves_pages_unused) {
         page_plan_lazy_ = false;
         // Initialize all worker codecs before scheduling any decoding.
         size_t worker_count = decode_pool_->num_threads();
@@ -2318,6 +2352,12 @@ int AlignedChunkReader::get_next_page_multi_impl(TsBlock* ret_tsblock,
         const ChunkPageInfo& page_info = chunk_pages_[current_page_plan_index_];
 
         if (!current_page_loaded_) {
+            // Do not read the next page for a block that cannot take another
+            // row; a later call resumes here if more rows are wanted.
+            if (row_appender.remaining() == 0 &&
+                ret_tsblock->get_row_count() > 0) {
+                return E_OK;
+            }
             if (single_thread_lazy &&
                 RET_FAIL(decode_page_lazy(current_page_plan_index_))) {
                 return ret;
@@ -2576,6 +2616,12 @@ int AlignedChunkReader::get_next_page_multi_serial(TsBlock* ret_tsblock,
             if (RET_FAIL(get_cur_page_header(
                     time_chunk_meta_, time_in_stream_, cur_time_page_header_,
                     time_chunk_visit_offset_, time_chunk_header_))) {
+                break;
+            }
+            if (cur_time_page_after_filter(filter)) {
+                // Later pages start even later; do not read their headers.
+                finish_chunk();
+                ret = E_NO_MORE_DATA;
                 break;
             }
             for (size_t c = 0; c < value_columns_.size() && IS_SUCC(ret); c++) {

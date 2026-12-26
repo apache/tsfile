@@ -19,6 +19,8 @@
 #ifndef READER_FILTER_BASIC_FILTER_H
 #define READER_FILTER_BASIC_FILTER_H
 
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <typeinfo>
 #include <vector>
@@ -73,6 +75,16 @@ class Filter {
     // and must still be checked per value. Defaults to false; only explicitly
     // contiguous time filters override it to true.
     virtual bool is_contiguous_time_filter() const { return false; }
+
+    // True when no timestamp >= start_time can satisfy this filter. Only
+    // filters that declare one contiguous time range can answer; all others
+    // return false. A chunk's pages are in ascending time order, so a reader
+    // may stop scanning a chunk once a page starts past that range.
+    bool excludes_times_from(int64_t start_time) {
+        return is_contiguous_time_filter() &&
+               !satisfy_start_end_time(start_time,
+                                       std::numeric_limits<int64_t>::max());
+    }
 
     // Batch time filter: evaluate time filter on an array of timestamps.
     // Writes true/false into @mask for each element.

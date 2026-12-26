@@ -89,6 +89,18 @@ class ChunkReader : public IChunkReader {
     int read_from_file_and_rewrap(int want_size = 0);
     bool cur_page_may_satisfy_filter(Filter* filter);
     bool cur_page_fully_satisfies_filter(Filter* filter);
+    // True when the current page starts after every timestamp the filter
+    // accepts, so this page and all later ones of the chunk can be skipped.
+    bool cur_page_after_filter(Filter* filter) const {
+        const Statistic* stat = cur_page_header_.statistic_;
+        return filter != nullptr && stat != nullptr &&
+               filter->excludes_times_from(stat->start_time_);
+    }
+    // Mark the chunk as fully read.
+    void finish_chunk() {
+        chunk_visit_offset_ =
+            chunk_header_.serialized_size_ + chunk_header_.data_size_;
+    }
     int skip_cur_page();
     int decode_cur_page_data(common::TsBlock*& ret_tsblock, Filter* filter,
                              common::PageArena& pa, int* row_offset = nullptr);
