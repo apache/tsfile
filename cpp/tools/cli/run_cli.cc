@@ -814,13 +814,14 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out,
     // Multi-file dispatch: glob patterns always enable multi-file mode;
     // bare directories enable multi-file mode with -r/--recursive (or directly
     // for preview), preserving exact single-file directory rejection for
-    // legacy commands.
+    // legacy commands. `meta -r` also accepts single local files and remote
+    // URIs so discovery outputs a consistent footer summary across targets.
     const bool enable_multi_dir =
         !is_remote_uri(p.file) &&
         (is_glob_pattern(p.file) ||
          (is_local_directory(p.file) &&
           (p.recursive || p.command == "preview")));
-    if (enable_multi_dir) {
+    if (enable_multi_dir || (p.command == "meta" && p.recursive)) {
         if (p.command == "head" || p.command == "cat") {
             const long long limit =
                 p.command == "head" ? (p.limit >= 0 ? p.limit : 10) : p.limit;

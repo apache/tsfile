@@ -339,6 +339,39 @@ TEST(EcosystemP0Test, DirectoryGlobDiscoveryAndTimeRangePruning) {
         EXPECT_NE(out.str().find("sensors"), std::string::npos);
     }
 
+    // meta -r on a single file emits the same extended discovery columns
+    // (file, size_bytes, format_version, model, objects, min_time, max_time).
+    {
+        std::ostringstream out, err;
+        ASSERT_EQ(
+            tsfile_cli::run_cli({"meta", "-r", "-f", "csv", f1}, out, err), 0)
+            << err.str();
+        EXPECT_NE(out.str().find("file,size_bytes,format_version,model,objects,"
+                                 "min_time,max_time"),
+                  std::string::npos)
+            << out.str();
+        EXPECT_NE(out.str().find("sensors"), std::string::npos) << out.str();
+    }
+
+    // When all files are pruned by --start in arrow-stream mode, emit a
+    // valid schema-only Arrow IPC stream (Schema + EOS) instead of 0 bytes.
+    {
+        std::ostringstream out, err;
+        ASSERT_EQ(tsfile_cli::run_cli({"cat", "-r", "-t", "sensors", "--start",
+                                       "999999", "-f", "arrow-stream", dir},
+                                      out, err),
+                  0)
+            << err.str();
+        const std::string bin = out.str();
+        ASSERT_GE(bin.size(), 16u);
+        EXPECT_EQ(read_u32_le(bin, 0), 0xFFFFFFFFu);
+        const uint32_t schema_meta_len = read_u32_le(bin, 4);
+        EXPECT_GT(schema_meta_len, 0u);
+        EXPECT_EQ(bin.size(), 8u + schema_meta_len + 8u);
+        EXPECT_EQ(read_u32_le(bin, bin.size() - 8), 0xFFFFFFFFu);
+        EXPECT_EQ(read_u32_le(bin, bin.size() - 4), 0u);
+    }
+
     // Cross-file head with offset + limit
     {
         std::ostringstream out, err;

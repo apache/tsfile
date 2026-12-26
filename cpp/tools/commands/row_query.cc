@@ -736,6 +736,94 @@ int run_multi_file_row_query(const ParsedArgs& args, const SourceOptions& opts,
             err << "Error: offset exceeds matched row count\n";
             return kExitUsage;
         }
+        if (fmt == OutputFormat::kArrowStream) {
+            // Emit a schema-only Arrow IPC stream (Schema + EOS) from the
+            // first discovered file matching the requested object scope so
+            // downstream SQL/Arrow consumers still receive the projected
+            // schema over an empty relation when all files are pruned.
+            const int64_t q_start = args.has_start
+                                        ? static_cast<int64_t>(args.start)
+                                        : std::numeric_limits<int64_t>::min();
+            const int64_t q_end = args.has_end
+                                      ? static_cast<int64_t>(args.end)
+                                      : std::numeric_limits<int64_t>::max();
+            for (size_t fi = 0; fi < files.size(); ++fi) {
+                storage::TsFileReader reader;
+                std::ostringstream open_err;
+                if (open_tsfile_reader(files[fi], opts, reader, nullptr,
+                                       open_err) != kExitOk) {
+                    continue;
+                }
+                ParsedArgs one_args = args;
+                one_args.file = files[fi];
+                RowQuerySelection selection;
+                std::ostringstream sel_err;
+                if (resolve_row_query_selection(one_args, reader, selection,
+                                                sel_err) != kExitOk) {
+                    reader.close();
+                    continue;
+                }
+                storage::ResultSet* rs = nullptr;
+                int qret = 0;
+                storage::Expression::Ptr tag_filter;
+                storage::Expression::Ptr field_filter;
+                if (selection.table_model) {
+                    const int tf_ret = build_table_tag_filter(
+                        one_args, reader, selection.object, err, tag_filter);
+                    if (tf_ret != kExitOk) {
+                        reader.close();
+                        return tf_ret;
+                    }
+                    const int ff_ret = build_table_field_filter(
+                        one_args, reader, selection.object, err, field_filter);
+                    if (ff_ret != kExitOk) {
+                        reader.close();
+                        return ff_ret;
+                    }
+                    qret = reader.query(selection.object, selection.columns,
+                                        q_start, q_end, rs, tag_filter.get(),
+                                        field_filter.get());
+                } else {
+                    qret = reader.query(selection.columns, q_start, q_end, rs);
+                }
+                if (qret != 0 || rs == nullptr) {
+                    if (rs != nullptr) reader.destroy_query_data_set(rs);
+                    reader.close();
+                    err << "Error: query failed on '" << files[fi]
+                        << "': " << error_code_message(qret) << "\n";
+                    return kExitFile;
+                }
+                auto meta = rs->get_metadata();
+                const uint32_t ncol = meta->get_column_count();
+                const std::string pfx = selection.table_model
+                                            ? std::string()
+                                            : selection.object + ".";
+                std::vector<std::string> hdr;
+                std::vector<common::TSDataType> types;
+                hdr.reserve(ncol);
+                types.reserve(ncol);
+                for (uint32_t c = 1; c <= ncol; ++c) {
+                    std::string cname = meta->get_column_name(c);
+                    if (!pfx.empty() && cname.size() > pfx.size() &&
+                        cname.compare(0, pfx.size(), pfx) == 0) {
+                        cname = cname.substr(pfx.size());
+                    }
+                    hdr.push_back(cname);
+                    types.push_back(meta->get_column_type(c));
+                }
+                ArrowIpcStreamWriter empty_writer(out, hdr, types);
+                const bool ok =
+                    empty_writer.write_schema() && empty_writer.finish();
+                reader.destroy_query_data_set(rs);
+                reader.close();
+                if (!ok) {
+                    err << "Error: " << empty_writer.error() << "\n";
+                    return kExitRuntime;
+                }
+                out.flush();
+                return out.good() ? kExitOk : kExitRuntime;
+            }
+        }
         return kExitOk;
     }
 
