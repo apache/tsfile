@@ -48,7 +48,9 @@ dataframe_to_tsfile(
 )
 ```
 
-Set `as_iterator=True` on `to_dataframe` to consume pandas batches. The writer
+Set `as_iterator=True` on `to_dataframe` to consume pandas batches.
+`max_row_num` caps the total rows of an eager read and the rows of each frame
+of an iterator. The writer
 lowercases column names, requires an integer time column when one is supplied,
 and otherwise uses a `time` column or the DataFrame index. Validate inferred
 object-column types before writing production data.

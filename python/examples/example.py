@@ -60,8 +60,14 @@ with TsFileTableWriter(table_data_dir, table_schema) as writer:
 
 ### Free resource automatically
 with TsFileReader(table_data_dir) as reader:
+    # Row by row.
     with reader.query_table("test_table", ["id2", "value"], 0, 50) as result:
         while result.next():
             print(result.get_value_by_name("id2"))
             print(result.get_value_by_name("value"))
-            print(result.read_data_frame())
+    # As pandas DataFrames, one native batch per frame, until None.
+    with reader.query_table(
+        "test_table", ["id2", "value"], 0, 50, batch_size=1024
+    ) as result:
+        while (df := result.read_data_frame()) is not None:
+            print(df)

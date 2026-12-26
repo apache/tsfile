@@ -77,6 +77,21 @@ with TsFileReader("data.tsfile") as reader:
         frame = result.read_data_frame(max_row_num=10)
 ```
 
+`read_data_frame()` returns the next frame and `None` at EOF, like
+`read_arrow_batch()`. With `batch_size > 0` each call consumes one native batch
+(a batch may end early at a device boundary) and `max_row_num` must be omitted;
+row-mode result sets return up to `max_row_num` rows (default 1024) per call.
+Use `next()` for row-by-row reads, not between `read_data_frame()` calls.
+
+```python
+with reader.query_table("sensors", ["temperature"], batch_size=1024) as result:
+    while (frame := result.read_data_frame()) is not None:
+        consume(frame)
+```
+
+Integer and timestamp columns read as nullable `Int32`/`Int64`, so values above
+2**53 stay exact.
+
 ## Tree-Model Write
 
 Use `RowRecord.add_field(field_name, value, data_type)` to append measurements in
