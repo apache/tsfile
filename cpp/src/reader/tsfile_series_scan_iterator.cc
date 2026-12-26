@@ -471,14 +471,21 @@ int TsFileSeriesScanIterator::init_chunk_reader() {
                 itimeseries_index_->get_data_type(), time_filter_))) {
         }
     } else {
+        auto* time_chunk_meta_list =
+            itimeseries_index_->get_time_chunk_meta_list();
+        auto* value_chunk_meta_list =
+            itimeseries_index_->get_value_chunk_meta_list();
+        if (time_chunk_meta_list == nullptr ||
+            value_chunk_meta_list == nullptr ||
+            value_chunk_meta_list->size() != time_chunk_meta_list->size()) {
+            return E_TSFILE_CORRUPTED;
+        }
         void* buf = common::mem_alloc(sizeof(AlignedChunkReader),
                                       common::MOD_CHUNK_READER);
         if (IS_NULL(buf)) return E_OOM;
         chunk_reader_ = new (buf) AlignedChunkReader;
-        time_chunk_meta_cursor_ =
-            itimeseries_index_->get_time_chunk_meta_list()->begin();
-        value_chunk_meta_cursor_ =
-            itimeseries_index_->get_value_chunk_meta_list()->begin();
+        time_chunk_meta_cursor_ = time_chunk_meta_list->begin();
+        value_chunk_meta_cursor_ = value_chunk_meta_list->begin();
         if (RET_FAIL(chunk_reader_->init(
                 read_file_, itimeseries_index_->get_measurement_name(),
                 itimeseries_index_->get_data_type(), time_filter_))) {
@@ -490,6 +497,31 @@ int TsFileSeriesScanIterator::init_chunk_reader() {
 
 int TsFileSeriesScanIterator::init_chunk_reader_multi() {
     int ret = E_OK;
+
+    // Per-column chunk lists must align 1:1 with the time chunk list:
+    // load_by_aligned_meta_multi pairs them by index and the downstream
+    // reader has no notion of a "missing" value chunk for a CGM.  If a
+    // file evolved its schema and some column has fewer (or more) chunks
+    // than the time column, naive index pairing would mate chunks from
+    // different chunk groups, returning garbage and dereferencing past
+    // end() once the shorter list ran out.  Report E_TSFILE_CORRUPTED so
+    // callers fail explicitly rather than falling back to per-column
+    // reads that would pair mismatched chunks.
+    auto* time_chunk_meta_list = itimeseries_index_->get_time_chunk_meta_list();
+    if (time_chunk_meta_list == nullptr) {
+        return E_TSFILE_CORRUPTED;
+    }
+    uint32_t num_cols = itimeseries_index_->get_value_column_count();
+    uint32_t time_chunk_count = time_chunk_meta_list->size();
+    for (uint32_t c = 0; c < num_cols; c++) {
+        auto* value_chunk_meta_list =
+            itimeseries_index_->get_value_chunk_meta_list(c);
+        if (value_chunk_meta_list == nullptr ||
+            value_chunk_meta_list->size() != time_chunk_count) {
+            return E_TSFILE_CORRUPTED;
+        }
+    }
+
     is_multi_value_ = true;
 
     void* buf =
@@ -506,7 +538,6 @@ int TsFileSeriesScanIterator::init_chunk_reader_multi() {
     auto* acr = new (buf) AlignedChunkReader;
     chunk_reader_ = acr;
 
-    uint32_t num_cols = itimeseries_index_->get_value_column_count();
 #ifdef ENABLE_THREADS
     // Borrow the single process-wide worker pool (created in init_common()) for
     // multi-column decode.  Null when libtsfile_init() hasn't run; combined
@@ -518,26 +549,8 @@ int TsFileSeriesScanIterator::init_chunk_reader_multi() {
     }
 #endif
 
-    // Per-column chunk lists must align 1:1 with the time chunk list:
-    // load_by_aligned_meta_multi pairs them by index and the downstream
-    // reader has no notion of a "missing" value chunk for a CGM.  If a
-    // file evolved its schema and some column has fewer (or more) chunks
-    // than the time column, naive index pairing would mate chunks from
-    // different chunk groups, returning garbage and dereferencing past
-    // end() once the shorter list ran out.  Refuse upfront with a clear
-    // error rather than producing wrong data.
-    uint32_t time_chunk_count =
-        itimeseries_index_->get_time_chunk_meta_list()->size();
-    for (uint32_t c = 0; c < num_cols; c++) {
-        if (itimeseries_index_->get_value_chunk_meta_list(c)->size() !=
-            time_chunk_count) {
-            return E_NOT_SUPPORT;
-        }
-    }
-
     // Init time cursor
-    time_chunk_meta_cursor_ =
-        itimeseries_index_->get_time_chunk_meta_list()->begin();
+    time_chunk_meta_cursor_ = time_chunk_meta_list->begin();
 
     // Init all value cursors
     value_chunk_meta_cursors_.resize(num_cols);
