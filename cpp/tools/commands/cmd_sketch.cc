@@ -33,6 +33,7 @@
 #include "common/allocator/byte_stream.h"
 #include "format/atomic_output.h"
 #include "format/output_format.h"
+#include "source/uri_source.h"
 #include "utils/errno_define.h"
 
 namespace tsfile_cli {
@@ -158,8 +159,20 @@ int write_atomic_text(const std::string& path, const std::string& content,
 
 class SketchPrinter {
    public:
-    int run(const ParsedArgs& args, std::ostream& out, std::ostream& err) {
-        int ret = layout_.load_file(args.file);
+    int run(const ParsedArgs& args, const SourceOptions& opts,
+            std::ostream& out, std::ostream& err) {
+        int ret = common::E_OK;
+        if (is_remote_uri(args.file)) {
+            std::unique_ptr<storage::RandomAccessReadFile> source;
+            const int open_ret =
+                open_read_file(args.file, opts, source, nullptr, err);
+            if (open_ret != kExitOk) {
+                return open_ret;
+            }
+            ret = layout_.load_source(args.file, std::move(source));
+        } else {
+            ret = layout_.load_file(args.file);
+        }
         if (ret != common::E_OK) {
             print_java_load_error(err);
             layout_.close();
@@ -585,10 +598,11 @@ class SketchPrinter {
 
 }  // namespace
 
-int cmd_sketch(const ParsedArgs& args, std::ostream& out, std::ostream& err) {
+int cmd_sketch(const ParsedArgs& args, std::ostream& out, std::ostream& err,
+               const SourceOptions& opts) {
     SketchPrinter printer;
     std::ostringstream content;
-    int code = printer.run(args, content, err);
+    int code = printer.run(args, opts, content, err);
     if (code != kExitOk && !args.output.empty()) {
         return code;
     }
