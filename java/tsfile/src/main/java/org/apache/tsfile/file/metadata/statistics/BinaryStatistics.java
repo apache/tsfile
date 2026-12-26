@@ -24,6 +24,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.filter.StatisticsClassException;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
@@ -153,6 +154,63 @@ public class BinaryStatistics extends Statistics<Binary> {
     } else {
       updateLastStats(value);
     }
+  }
+
+  @Override
+  public void updateBatch(
+      long[] timestamps, Binary[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    updateTimeBatch(timestamps, isNull, batchSize, arrayOffset);
+    boolean localEmpty = isEmpty;
+    Binary localFirst = firstValue;
+    Binary localLast = lastValue;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNull[i]) {
+        continue;
+      }
+      Binary value = values[i];
+      if (localEmpty) {
+        localFirst = value;
+        localLast = value;
+        localEmpty = false;
+      } else {
+        localLast = value;
+      }
+    }
+    isEmpty = localEmpty;
+    firstValue = localFirst;
+    lastValue = localLast;
+  }
+
+  @Override
+  public void updateBatch(
+      long[] timestamps,
+      Binary[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    updateTimeBatch(timestamps, bitMap, bitMapOffset, batchSize, arrayOffset);
+    boolean localEmpty = isEmpty;
+    Binary localFirst = firstValue;
+    Binary localLast = lastValue;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        continue;
+      }
+      Binary value = values[i];
+      if (localEmpty) {
+        localFirst = value;
+        localLast = value;
+        localEmpty = false;
+      } else {
+        localLast = value;
+      }
+    }
+    isEmpty = localEmpty;
+    firstValue = localFirst;
+    lastValue = localLast;
   }
 
   @Override
