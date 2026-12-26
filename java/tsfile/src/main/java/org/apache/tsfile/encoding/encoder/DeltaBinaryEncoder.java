@@ -21,6 +21,7 @@ package org.apache.tsfile.encoding.encoder;
 
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
 
 import org.slf4j.Logger;
@@ -29,41 +30,22 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
-/**
- * DeltaBinaryEncoder is a encoder for compressing data in type of integer and long. We adapt a
- * hypothesis that contiguous data points have similar values. Thus the difference value of two
- * adjacent points is smaller than those two point values. One integer in java takes 32-bits. If a
- * positive number is less than 2^m, the bits of this integer which index from m to 31 are all 0.
- * Given an array which length is n, if all values in input data array are all positive and less
- * than 2^m, we need actually m*n, but not 32*n bits to store the array.
- *
- * <p>DeltaBinaryEncoder calculates difference between two adjacent points and record the minimum of
- * those difference values firstly. Then it saves two_diff value that difference minus minimum of
- * them, to make sure all two_diff values are positive. Then it statistics the longest bit length
- * {@code m} it takes for each two_diff value, which means the bit length that maximum two_diff
- * value takes. Only the low m bits are saved into result byte array for all two_diff values.
- */
+/** Delta-of-delta binary encoder with fused two-diff/bitwidth pass and single-write block flush. */
 public abstract class DeltaBinaryEncoder extends Encoder {
 
   protected static final int BLOCK_DEFAULT_SIZE = 128;
   private static final Logger logger = LoggerFactory.getLogger(DeltaBinaryEncoder.class);
+
   protected ByteArrayOutputStream out;
   protected int blockSize;
-  // input value is stored in deltaBlackBuffer temporarily
   protected byte[] encodingBlockBuffer;
-  protected final byte[] encodingHeaderBuffer = new byte[24];
-
   protected int writeIndex = -1;
   protected int writeWidth = 0;
+  protected final byte[] headerScratch = new byte[Long.BYTES];
 
-  /**
-   * constructor of DeltaBinaryEncoder.
-   *
-   * @param size - the number how many numbers to be packed into a block.
-   */
   protected DeltaBinaryEncoder(int size) {
     super(TSEncoding.TS_2DIFF);
-    blockSize = size;
+    this.blockSize = size;
   }
 
   protected abstract void writeHeader() throws IOException;
@@ -76,45 +58,24 @@ public abstract class DeltaBinaryEncoder extends Encoder {
 
   protected abstract int calculateBitWidthsForDeltaBlockBuffer();
 
-  protected int transformDeltaBlockBufferAndCalculateBitWidths() {
-    for (int i = 0; i < writeIndex; i++) {
-      calcTwoDiff(i);
-    }
-    return calculateBitWidthsForDeltaBlockBuffer();
+  protected abstract long getPackedValue(int i);
+
+  protected final void writeIntHeader(int value, ByteArrayOutputStream out) throws IOException {
+    EncodingBitUtils.INT_BE.set(headerScratch, 0, value);
+    out.write(headerScratch, 0, Integer.BYTES);
   }
 
-  /** write all data into {@code encodingBlockBuffer}. */
-  private void writeDataWithMinWidth() {
-    for (int i = 0; i < writeIndex; i++) {
-      writeValueToBytes(i);
-    }
-    int encodingLength = (int) Math.ceil((writeIndex * writeWidth) / 8.0);
-    out.write(encodingBlockBuffer, 0, encodingLength);
+  protected final void writeLongHeader(long value, ByteArrayOutputStream out) throws IOException {
+    EncodingBitUtils.LONG_BE.set(headerScratch, 0, value);
+    out.write(headerScratch, 0, Long.BYTES);
   }
 
-  private void writeHeaderToBytes() throws IOException {
-    BytesUtils.intToBytes(writeIndex, encodingHeaderBuffer, 0);
-    BytesUtils.intToBytes(writeWidth, encodingHeaderBuffer, 4);
-    out.write(encodingHeaderBuffer, 0, 8);
-    writeHeader();
-  }
-
-  private void flushBlockBuffer(ByteArrayOutputStream out) throws IOException {
-    if (writeIndex == -1) {
-      return;
-    }
-    this.out = out;
-    writeWidth = transformDeltaBlockBufferAndCalculateBitWidths();
-    writeHeaderToBytes();
-    writeDataWithMinWidth();
-
-    reset();
-    writeIndex = -1;
-  }
-
-  /** calling this method to flush all values which haven't encoded to result byte array. */
   @Override
   public void flush(ByteArrayOutputStream out) {
+    flushBlockBufferSafely(out);
+  }
+
+  protected final void flushBlockBufferSafely(ByteArrayOutputStream out) {
     try {
       flushBlockBuffer(out);
     } catch (IOException e) {
@@ -122,9 +83,53 @@ public abstract class DeltaBinaryEncoder extends Encoder {
     }
   }
 
+  protected void flushBlockBuffer(ByteArrayOutputStream out) throws IOException {
+    if (writeIndex == -1) {
+      return;
+    }
+    this.out = out;
+    for (int i = 0; i < writeIndex; i++) {
+      calcTwoDiff(i);
+    }
+    writeWidth = calculateBitWidthsForDeltaBlockBuffer();
+    writeIntHeader(writeIndex, out);
+    writeIntHeader(writeWidth, out);
+    writeHeader();
+    if (writeWidth > 0) {
+      long[] tmp = new long[writeIndex];
+      for (int i = 0; i < writeIndex; i++) {
+        tmp[i] = getPackedValue(i);
+      }
+      int len = EncodingBitUtils.packLongs(tmp, writeIndex, writeWidth, encodingBlockBuffer, 0);
+      out.write(encodingBlockBuffer, 0, len);
+    }
+    reset();
+    writeIndex = -1;
+  }
+
+  /**
+   * Preserves the unused high bits of the final partial byte of a packed delta block. The legacy
+   * BytesUtils-based encoder left the previous contents of those bits in the block buffer, and the
+   * old file bytes (and SHA-256 checks) include that residue even though the decoder ignores the
+   * padding bits. Keep this intentionally; replacing it with a freshly zeroed tail would change the
+   * produced bytes.
+   */
+  private static void restoreTail(byte[] dst, int dstOff, int count, int width, int oldTailByte) {
+    int totalBits = count * width;
+    if ((totalBits & 7) == 0) {
+      return;
+    }
+    int rem = totalBits & 7;
+    int tailIdx = dstOff + ((totalBits + 7) >>> 3) - 1;
+    int keepMask = (1 << (8 - rem)) - 1;
+    dst[tailIdx] = (byte) (((oldTailByte & keepMask) | (dst[tailIdx] & ~keepMask)) & 0xFF);
+  }
+
   public static class IntDeltaEncoder extends DeltaBinaryEncoder {
 
-    private int[] deltaBlockBuffer;
+    private static final int HEADER_BYTES = Integer.BYTES * 4;
+
+    private final int[] deltaBlockBuffer;
     private int firstValue;
     private int previousValue;
     private int minDeltaBase;
@@ -133,71 +138,232 @@ public abstract class DeltaBinaryEncoder extends Encoder {
       this(BLOCK_DEFAULT_SIZE);
     }
 
-    /**
-     * constructor of IntDeltaEncoder which is a sub-class of DeltaBinaryEncoder.
-     *
-     * @param size - the number how many numbers to be packed into a block.
-     */
     public IntDeltaEncoder(int size) {
       super(size);
-      deltaBlockBuffer = new int[this.blockSize];
-      encodingBlockBuffer = new byte[blockSize * 4];
+      this.deltaBlockBuffer = new int[this.blockSize];
+      this.encodingBlockBuffer = new byte[HEADER_BYTES + blockSize * Integer.BYTES + Long.BYTES];
       reset();
     }
 
     @Override
-    protected int transformDeltaBlockBufferAndCalculateBitWidths() {
-      if (getClass() != IntDeltaEncoder.class) {
-        return super.transformDeltaBlockBufferAndCalculateBitWidths();
-      }
-      int width = 0;
-      for (int i = 0; i < writeIndex; i++) {
-        deltaBlockBuffer[i] -= minDeltaBase;
-        width = Math.max(width, getValueWidth(deltaBlockBuffer[i]));
-      }
-      return width;
+    public void encode(int value, ByteArrayOutputStream out) {
+      encodeValue(value, out);
     }
 
-    @Override
-    protected void calcTwoDiff(int i) {
-      deltaBlockBuffer[i] -= minDeltaBase;
-    }
-
-    @Override
-    protected int calculateBitWidthsForDeltaBlockBuffer() {
-      int width = 0;
-      for (int i = 0; i < writeIndex; i++) {
-        width = Math.max(width, getValueWidth(deltaBlockBuffer[i]));
+    public void encodeValue(int value, ByteArrayOutputStream out) {
+      int idx = writeIndex;
+      if (idx == -1) {
+        writeIndex = 0;
+        firstValue = value;
+        previousValue = value;
+        return;
       }
-      return width;
-    }
-
-    private void calcDelta(int value) {
-      int delta = value - previousValue; // calculate delta
+      int delta = value - previousValue;
+      previousValue = value;
       if (delta < minDeltaBase) {
         minDeltaBase = delta;
       }
-      deltaBlockBuffer[writeIndex++] = delta;
+      deltaBlockBuffer[idx++] = delta;
+      writeIndex = idx;
+      if (idx == blockSize) {
+        flushBlockFast(out);
+      }
     }
 
-    /**
-     * input a integer.
-     *
-     * @param value value to encode
-     * @param out the ByteArrayOutputStream which data encode into
-     */
-    public void encodeValue(int value, ByteArrayOutputStream out) {
-      if (writeIndex == -1) {
-        writeIndex++;
-        firstValue = value;
-        previousValue = firstValue;
+    public void encodeBatch(int[] values, int offset, int count, ByteArrayOutputStream out) {
+      int idx = writeIndex;
+      int prev = previousValue;
+      int min = minDeltaBase;
+      int first = firstValue;
+      int end = offset + count;
+      for (int i = offset; i < end; i++) {
+        int value = values[i];
+        if (idx == -1) {
+          idx = 0;
+          first = value;
+          prev = value;
+          continue;
+        }
+        int delta = value - prev;
+        prev = value;
+        if (delta < min) {
+          min = delta;
+        }
+        deltaBlockBuffer[idx++] = delta;
+        if (idx == blockSize) {
+          writeIndex = idx;
+          previousValue = prev;
+          minDeltaBase = min;
+          firstValue = first;
+          flushBlockFast(out);
+          idx = -1;
+          prev = 0;
+          min = Integer.MAX_VALUE;
+          first = 0;
+        }
+      }
+      writeIndex = idx;
+      previousValue = prev;
+      minDeltaBase = min;
+      firstValue = first;
+    }
+
+    public void encodeBatch(
+        int[] values,
+        BitMap bitMap,
+        int bitMapOffset,
+        int batchSize,
+        int arrayOffset,
+        ByteArrayOutputStream out) {
+      int idx = writeIndex;
+      int prev = previousValue;
+      int min = minDeltaBase;
+      int first = firstValue;
+      int end = arrayOffset + batchSize;
+      for (int i = arrayOffset; i < end; i++) {
+        if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+          continue;
+        }
+        int value = values[i];
+        if (idx == -1) {
+          idx = 0;
+          first = value;
+          prev = value;
+          continue;
+        }
+        int delta = value - prev;
+        prev = value;
+        if (delta < min) {
+          min = delta;
+        }
+        deltaBlockBuffer[idx++] = delta;
+        if (idx == blockSize) {
+          writeIndex = idx;
+          previousValue = prev;
+          minDeltaBase = min;
+          firstValue = first;
+          flushBlockFast(out);
+          idx = -1;
+          prev = 0;
+          min = Integer.MAX_VALUE;
+          first = 0;
+        }
+      }
+      writeIndex = idx;
+      previousValue = prev;
+      minDeltaBase = min;
+      firstValue = first;
+    }
+
+    public void encodeBatch(
+        int[] values, boolean[] isNull, int batchSize, int arrayOffset, ByteArrayOutputStream out) {
+      int idx = writeIndex;
+      int prev = previousValue;
+      int min = minDeltaBase;
+      int first = firstValue;
+      int end = arrayOffset + batchSize;
+      for (int i = arrayOffset; i < end; i++) {
+        if (isNull[i]) {
+          continue;
+        }
+        int value = values[i];
+        if (idx == -1) {
+          idx = 0;
+          first = value;
+          prev = value;
+          continue;
+        }
+        int delta = value - prev;
+        prev = value;
+        if (delta < min) {
+          min = delta;
+        }
+        deltaBlockBuffer[idx++] = delta;
+        if (idx == blockSize) {
+          writeIndex = idx;
+          previousValue = prev;
+          minDeltaBase = min;
+          firstValue = first;
+          flushBlockFast(out);
+          idx = -1;
+          prev = 0;
+          min = Integer.MAX_VALUE;
+          first = 0;
+        }
+      }
+      writeIndex = idx;
+      previousValue = prev;
+      minDeltaBase = min;
+      firstValue = first;
+    }
+
+    @Override
+    public void flush(ByteArrayOutputStream out) {
+      flushBlockFast(out);
+    }
+
+    private void flushBlockFast(ByteArrayOutputStream out) {
+      if (getClass() != IntDeltaEncoder.class) {
+        flushBlockBufferSafely(out);
         return;
       }
-      calcDelta(value);
-      previousValue = value;
-      if (writeIndex == blockSize) {
-        flush(out);
+      int count = writeIndex;
+      if (count == -1) {
+        return;
       }
+      int[] deltas = deltaBlockBuffer;
+      int min = minDeltaBase;
+
+      int or0 = 0;
+      int or1 = 0;
+      int or2 = 0;
+      int or3 = 0;
+      int i = 0;
+      int limit = count & ~3;
+      for (; i < limit; i += 4) {
+        int d0 = deltas[i] - min;
+        deltas[i] = d0;
+        int d1 = deltas[i + 1] - min;
+        deltas[i + 1] = d1;
+        int d2 = deltas[i + 2] - min;
+        deltas[i + 2] = d2;
+        int d3 = deltas[i + 3] - min;
+        deltas[i + 3] = d3;
+        or0 |= d0;
+        or1 |= d1;
+        or2 |= d2;
+        or3 |= d3;
+      }
+      int orAll = or0 | or1 | or2 | or3;
+      for (; i < count; i++) {
+        int d = deltas[i] - min;
+        deltas[i] = d;
+        orAll |= d;
+      }
+      int width = orAll == 0 ? 0 : Integer.SIZE - Integer.numberOfLeadingZeros(orAll);
+      writeWidth = width;
+
+      byte[] dst = encodingBlockBuffer;
+      EncodingBitUtils.INT_BE.set(dst, 0, count);
+      EncodingBitUtils.INT_BE.set(dst, 4, width);
+      EncodingBitUtils.INT_BE.set(dst, 8, min);
+      EncodingBitUtils.INT_BE.set(dst, 12, firstValue);
+
+      int payloadLen = 0;
+      if (width > 0 && count > 0) {
+        int totalBits = count * width;
+        int oldTail = 0;
+        if ((totalBits & 7) != 0) {
+          int tailIdx = HEADER_BYTES + ((totalBits + 7) >>> 3) - 1;
+          oldTail = dst[tailIdx] & 0xFF;
+        }
+        payloadLen = EncodingBitUtils.packInts(deltas, count, width, dst, HEADER_BYTES);
+        restoreTail(dst, HEADER_BYTES, count, width, oldTail);
+      }
+      out.write(dst, 0, HEADER_BYTES + payloadLen);
+
+      reset();
+      writeIndex = -1;
     }
 
     @Override
@@ -207,8 +373,13 @@ public abstract class DeltaBinaryEncoder extends Encoder {
       minDeltaBase = Integer.MAX_VALUE;
     }
 
-    private int getValueWidth(int v) {
-      return 32 - Integer.numberOfLeadingZeros(v);
+    @Override
+    protected int calculateBitWidthsForDeltaBlockBuffer() {
+      int orAll = 0;
+      for (int i = 0; i < writeIndex; i++) {
+        orAll |= deltaBlockBuffer[i];
+      }
+      return orAll == 0 ? 0 : Integer.SIZE - Integer.numberOfLeadingZeros(orAll);
     }
 
     @Override
@@ -217,32 +388,37 @@ public abstract class DeltaBinaryEncoder extends Encoder {
     }
 
     @Override
-    protected void writeHeader() throws IOException {
-      BytesUtils.intToBytes(minDeltaBase, encodingHeaderBuffer, 8);
-      BytesUtils.intToBytes(firstValue, encodingHeaderBuffer, 12);
-      out.write(encodingHeaderBuffer, 8, 8);
+    protected long getPackedValue(int i) {
+      return deltaBlockBuffer[i] & 0xFFFFFFFFL;
     }
 
     @Override
-    public void encode(int value, ByteArrayOutputStream out) {
-      encodeValue(value, out);
+    protected void calcTwoDiff(int i) {
+      deltaBlockBuffer[i] -= minDeltaBase;
+    }
+
+    @Override
+    protected void writeHeader() throws IOException {
+      writeIntHeader(minDeltaBase, out);
+      writeIntHeader(firstValue, out);
     }
 
     @Override
     public int getOneItemMaxSize() {
-      return 4;
+      return Integer.BYTES;
     }
 
     @Override
     public long getMaxByteSize() {
-      // The meaning of 24 is: index(4)+width(4)+minDeltaBase(4)+firstValue(4)
-      return (long) 24 + (long) writeIndex * 4;
+      return 24L + (long) writeIndex * Integer.BYTES;
     }
   }
 
   public static class LongDeltaEncoder extends DeltaBinaryEncoder {
 
-    private long[] deltaBlockBuffer;
+    private static final int HEADER_BYTES = Integer.BYTES * 2 + Long.BYTES * 2;
+
+    private final long[] deltaBlockBuffer;
     private long firstValue;
     private long previousValue;
     private long minDeltaBase;
@@ -251,24 +427,236 @@ public abstract class DeltaBinaryEncoder extends Encoder {
       this(BLOCK_DEFAULT_SIZE);
     }
 
-    /**
-     * constructor of LongDeltaEncoder which is a sub-class of DeltaBinaryEncoder.
-     *
-     * @param size - the number how many numbers to be packed into a block.
-     */
     public LongDeltaEncoder(int size) {
       super(size);
-      deltaBlockBuffer = new long[this.blockSize];
-      encodingBlockBuffer = new byte[blockSize * 8];
+      this.deltaBlockBuffer = new long[this.blockSize];
+      this.encodingBlockBuffer = new byte[HEADER_BYTES + blockSize * Long.BYTES + Long.BYTES];
       reset();
     }
 
-    private void calcDelta(long value) {
-      long delta = value - previousValue; // calculate delta
+    @Override
+    public void encode(long value, ByteArrayOutputStream out) {
+      encodeValue(value, out);
+    }
+
+    public void encodeValue(long value, ByteArrayOutputStream out) {
+      int idx = writeIndex;
+      if (idx == -1) {
+        writeIndex = 0;
+        firstValue = value;
+        previousValue = value;
+        return;
+      }
+      long delta = value - previousValue;
+      previousValue = value;
       if (delta < minDeltaBase) {
         minDeltaBase = delta;
       }
-      deltaBlockBuffer[writeIndex++] = delta;
+      deltaBlockBuffer[idx++] = delta;
+      writeIndex = idx;
+      if (idx == blockSize) {
+        flushBlockFast(out);
+      }
+    }
+
+    public void encodeBatch(long[] values, int offset, int count, ByteArrayOutputStream out) {
+      int idx = writeIndex;
+      long prev = previousValue;
+      long min = minDeltaBase;
+      long first = firstValue;
+      int end = offset + count;
+      for (int i = offset; i < end; i++) {
+        long value = values[i];
+        if (idx == -1) {
+          idx = 0;
+          first = value;
+          prev = value;
+          continue;
+        }
+        long delta = value - prev;
+        prev = value;
+        if (delta < min) {
+          min = delta;
+        }
+        deltaBlockBuffer[idx++] = delta;
+        if (idx == blockSize) {
+          writeIndex = idx;
+          previousValue = prev;
+          minDeltaBase = min;
+          firstValue = first;
+          flushBlockFast(out);
+          idx = -1;
+          prev = 0L;
+          min = Long.MAX_VALUE;
+          first = 0L;
+        }
+      }
+      writeIndex = idx;
+      previousValue = prev;
+      minDeltaBase = min;
+      firstValue = first;
+    }
+
+    public void encodeBatch(
+        long[] values,
+        BitMap bitMap,
+        int bitMapOffset,
+        int batchSize,
+        int arrayOffset,
+        ByteArrayOutputStream out) {
+      int idx = writeIndex;
+      long prev = previousValue;
+      long min = minDeltaBase;
+      long first = firstValue;
+      int end = arrayOffset + batchSize;
+      for (int i = arrayOffset; i < end; i++) {
+        if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+          continue;
+        }
+        long value = values[i];
+        if (idx == -1) {
+          idx = 0;
+          first = value;
+          prev = value;
+          continue;
+        }
+        long delta = value - prev;
+        prev = value;
+        if (delta < min) {
+          min = delta;
+        }
+        deltaBlockBuffer[idx++] = delta;
+        if (idx == blockSize) {
+          writeIndex = idx;
+          previousValue = prev;
+          minDeltaBase = min;
+          firstValue = first;
+          flushBlockFast(out);
+          idx = -1;
+          prev = 0L;
+          min = Long.MAX_VALUE;
+          first = 0L;
+        }
+      }
+      writeIndex = idx;
+      previousValue = prev;
+      minDeltaBase = min;
+      firstValue = first;
+    }
+
+    public void encodeBatch(
+        long[] values,
+        boolean[] isNull,
+        int batchSize,
+        int arrayOffset,
+        ByteArrayOutputStream out) {
+      int idx = writeIndex;
+      long prev = previousValue;
+      long min = minDeltaBase;
+      long first = firstValue;
+      int end = arrayOffset + batchSize;
+      for (int i = arrayOffset; i < end; i++) {
+        if (isNull[i]) {
+          continue;
+        }
+        long value = values[i];
+        if (idx == -1) {
+          idx = 0;
+          first = value;
+          prev = value;
+          continue;
+        }
+        long delta = value - prev;
+        prev = value;
+        if (delta < min) {
+          min = delta;
+        }
+        deltaBlockBuffer[idx++] = delta;
+        if (idx == blockSize) {
+          writeIndex = idx;
+          previousValue = prev;
+          minDeltaBase = min;
+          firstValue = first;
+          flushBlockFast(out);
+          idx = -1;
+          prev = 0L;
+          min = Long.MAX_VALUE;
+          first = 0L;
+        }
+      }
+      writeIndex = idx;
+      previousValue = prev;
+      minDeltaBase = min;
+      firstValue = first;
+    }
+
+    @Override
+    public void flush(ByteArrayOutputStream out) {
+      flushBlockFast(out);
+    }
+
+    private void flushBlockFast(ByteArrayOutputStream out) {
+      if (getClass() != LongDeltaEncoder.class) {
+        flushBlockBufferSafely(out);
+        return;
+      }
+      int count = writeIndex;
+      if (count == -1) {
+        return;
+      }
+      long[] deltas = deltaBlockBuffer;
+      long min = minDeltaBase;
+
+      long or0 = 0L;
+      long or1 = 0L;
+      long or2 = 0L;
+      long or3 = 0L;
+      int i = 0;
+      int limit = count & ~3;
+      for (; i < limit; i += 4) {
+        long d0 = deltas[i] - min;
+        deltas[i] = d0;
+        long d1 = deltas[i + 1] - min;
+        deltas[i + 1] = d1;
+        long d2 = deltas[i + 2] - min;
+        deltas[i + 2] = d2;
+        long d3 = deltas[i + 3] - min;
+        deltas[i + 3] = d3;
+        or0 |= d0;
+        or1 |= d1;
+        or2 |= d2;
+        or3 |= d3;
+      }
+      long orAll = or0 | or1 | or2 | or3;
+      for (; i < count; i++) {
+        long d = deltas[i] - min;
+        deltas[i] = d;
+        orAll |= d;
+      }
+      int width = orAll == 0L ? 0 : Long.SIZE - Long.numberOfLeadingZeros(orAll);
+      writeWidth = width;
+
+      byte[] dst = encodingBlockBuffer;
+      EncodingBitUtils.INT_BE.set(dst, 0, count);
+      EncodingBitUtils.INT_BE.set(dst, 4, width);
+      EncodingBitUtils.LONG_BE.set(dst, 8, min);
+      EncodingBitUtils.LONG_BE.set(dst, 16, firstValue);
+
+      int payloadLen = 0;
+      if (width > 0 && count > 0) {
+        int totalBits = count * width;
+        int oldTail = 0;
+        if ((totalBits & 7) != 0) {
+          int tailIdx = HEADER_BYTES + ((totalBits + 7) >>> 3) - 1;
+          oldTail = dst[tailIdx] & 0xFF;
+        }
+        payloadLen = EncodingBitUtils.packLongs(deltas, count, width, dst, HEADER_BYTES);
+        restoreTail(dst, HEADER_BYTES, count, width, oldTail);
+      }
+      out.write(dst, 0, HEADER_BYTES + payloadLen);
+
+      reset();
+      writeIndex = -1;
     }
 
     @Override
@@ -278,8 +666,13 @@ public abstract class DeltaBinaryEncoder extends Encoder {
       minDeltaBase = Long.MAX_VALUE;
     }
 
-    private int getValueWidth(long v) {
-      return 64 - Long.numberOfLeadingZeros(v);
+    @Override
+    protected int calculateBitWidthsForDeltaBlockBuffer() {
+      long orAll = 0L;
+      for (int i = 0; i < writeIndex; i++) {
+        orAll |= deltaBlockBuffer[i];
+      }
+      return orAll == 0L ? 0 : Long.SIZE - Long.numberOfLeadingZeros(orAll);
     }
 
     @Override
@@ -288,59 +681,8 @@ public abstract class DeltaBinaryEncoder extends Encoder {
     }
 
     @Override
-    protected void writeHeader() throws IOException {
-      BytesUtils.longToBytes(minDeltaBase, encodingHeaderBuffer, 8);
-      BytesUtils.longToBytes(firstValue, encodingHeaderBuffer, 16);
-      out.write(encodingHeaderBuffer, 8, 16);
-    }
-
-    @Override
-    public void encode(long value, ByteArrayOutputStream out) {
-      encodeValue(value, out);
-    }
-
-    @Override
-    public int getOneItemMaxSize() {
-      return 8;
-    }
-
-    @Override
-    public long getMaxByteSize() {
-      // The meaning of 24 is: index(4)+width(4)+minDeltaBase(8)+firstValue(8)
-      return (long) 24 + (long) writeIndex * 8;
-    }
-
-    /**
-     * input a integer or long value.
-     *
-     * @param value value to encode
-     * @param out - the ByteArrayOutputStream which data encode into
-     */
-    public void encodeValue(long value, ByteArrayOutputStream out) {
-      if (writeIndex == -1) {
-        writeIndex++;
-        firstValue = value;
-        previousValue = firstValue;
-        return;
-      }
-      calcDelta(value);
-      previousValue = value;
-      if (writeIndex == blockSize) {
-        flush(out);
-      }
-    }
-
-    @Override
-    protected int transformDeltaBlockBufferAndCalculateBitWidths() {
-      if (getClass() != LongDeltaEncoder.class) {
-        return super.transformDeltaBlockBufferAndCalculateBitWidths();
-      }
-      int width = 0;
-      for (int i = 0; i < writeIndex; i++) {
-        deltaBlockBuffer[i] -= minDeltaBase;
-        width = Math.max(width, getValueWidth(deltaBlockBuffer[i]));
-      }
-      return width;
+    protected long getPackedValue(int i) {
+      return deltaBlockBuffer[i];
     }
 
     @Override
@@ -349,12 +691,19 @@ public abstract class DeltaBinaryEncoder extends Encoder {
     }
 
     @Override
-    protected int calculateBitWidthsForDeltaBlockBuffer() {
-      int width = 0;
-      for (int i = 0; i < writeIndex; i++) {
-        width = Math.max(width, getValueWidth(deltaBlockBuffer[i]));
-      }
-      return width;
+    protected void writeHeader() throws IOException {
+      writeLongHeader(minDeltaBase, out);
+      writeLongHeader(firstValue, out);
+    }
+
+    @Override
+    public int getOneItemMaxSize() {
+      return Long.BYTES;
+    }
+
+    @Override
+    public long getMaxByteSize() {
+      return 24L + (long) writeIndex * Long.BYTES;
     }
   }
 }

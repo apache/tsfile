@@ -20,83 +20,67 @@
 package org.apache.tsfile.encoding.encoder;
 
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
-import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
 
-/**
- * Encoder for int value using Zigzag . For more information, see
- * https://gist.github.com/mfuerstenau/ba870a29e16536fdbaba
- */
+/** Zero-copy primitive int ZigZag + LEB128 encoder with single-write flush. */
 public class IntZigzagEncoder extends Encoder {
-  private static final Logger logger = LoggerFactory.getLogger(IntZigzagEncoder.class);
-  private List<Integer> values;
-  byte[] buf = new byte[5];
+
+  private static final int HEADER_RESERVE = 10;
+  private static final int INITIAL_CAPACITY = 512;
+  private static final int MAX_RETAINED_CAPACITY = 1 << 16;
+
+  private byte[] dataBuf = new byte[INITIAL_CAPACITY];
+  private final byte[] headerScratch = new byte[HEADER_RESERVE];
+  private int pos = HEADER_RESERVE;
+  private int valueCount;
 
   public IntZigzagEncoder() {
     super(TSEncoding.ZIGZAG);
-    this.values = new ArrayList<>();
-    logger.debug(Messages.get("log.encoding.int_zigzag_encoder_init"));
-  }
-
-  /** encoding and bit packing. */
-  private byte[] encodeInt(int n) {
-    n = (n << 1) ^ (n >> 31);
-    int idx = 0;
-    if ((n & ~0x7F) != 0) {
-      buf[idx++] = (byte) ((n | 0x80) & 0xFF);
-      n >>>= 7;
-      while (n > 0x7F) {
-        buf[idx++] = (byte) ((n | 0x80) & 0xFF);
-        n >>>= 7;
-      }
-    }
-    buf[idx++] = (byte) n;
-    return Arrays.copyOfRange(buf, 0, idx);
-  }
-
-  public void encode(int value, ByteArrayOutputStream out) {
-    values.add(value);
   }
 
   @Override
-  public void flush(ByteArrayOutputStream out) throws IOException {
-    // byteCache stores all <encoded-data> and we know its size
-    ByteArrayOutputStream byteCache = new ByteArrayOutputStream();
-    final int len = values.size();
-    if (values.size() == 0) {
+  public void encode(int value, ByteArrayOutputStream out) {
+    byte[] dst = dataBuf;
+    int p = pos;
+    if (p + 5 > dst.length) {
+      dst = EncodingBitUtils.grow(dst, p + 5);
+      dataBuf = dst;
+    }
+    pos = EncodingBitUtils.writeSignedVarInt(value, dst, p);
+    valueCount++;
+  }
+
+  @Override
+  public void flush(ByteArrayOutputStream out) {
+    if (valueCount == 0) {
       return;
     }
-    for (int value : values) {
-      byte[] bytes = encodeInt(value);
-      byteCache.write(bytes, 0, bytes.length);
-    }
-    // store encoded bytes size
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(byteCache.size(), out);
-    // store initial list size
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(len, out);
-    out.write(byteCache.toByteArray());
+    int dataLen = pos - HEADER_RESERVE;
+    int hLen = EncodingBitUtils.writeUnsignedVarInt(dataLen, headerScratch, 0);
+    hLen = EncodingBitUtils.writeUnsignedVarInt(valueCount, headerScratch, hLen);
+
+    int start = HEADER_RESERVE - hLen;
+    System.arraycopy(headerScratch, 0, dataBuf, start, hLen);
+    out.write(dataBuf, start, hLen + dataLen);
     reset();
   }
 
   private void reset() {
-    values.clear();
+    valueCount = 0;
+    pos = HEADER_RESERVE;
+    if (dataBuf.length > MAX_RETAINED_CAPACITY) {
+      dataBuf = new byte[INITIAL_CAPACITY];
+    }
   }
 
   @Override
   public long getMaxByteSize() {
-    if (values == null) {
-      return 0;
-    }
-    // try to calculate max value
-    return (long) 8 + (long) values.size() * 4;
+    return 8L + (long) valueCount * 4L;
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return dataBuf.length + headerScratch.length;
   }
 }
