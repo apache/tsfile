@@ -48,7 +48,7 @@ int TableQueryExecutor::query(const std::shared_ptr<TableSchema>& table_schema,
         if (ind < 0) {
             return common::E_COLUMN_NOT_EXIST;
         }
-        data_types.push_back(table_schema->get_data_types()[ind]);
+        data_types.push_back(table_schema->get_column_type(ind));
     }
     if (field_filter) {
         column_mapping->add_filter_columns(field_filter->referenced_columns());
@@ -59,24 +59,17 @@ int TableQueryExecutor::query(const std::shared_ptr<TableSchema>& table_schema,
             lower_case_column_names, table_root, column_mapping,
             meta_data_querier_, std::move(tag_filter), table_schema));
 
-    std::unique_ptr<TsBlockReader> tsblock_reader;
-    switch (table_query_ordering_) {
-        case TableQueryOrdering::DEVICE:
-            tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
-                new DeviceOrderedTsBlockReader(
-                    std::move(device_task_iterator),
-                    batch_size > 0 ? batch_size : block_size_,
-                    tsfile_io_reader_, std::move(time_filter),
-                    std::move(field_filter), offset, limit));
-            break;
-        case TableQueryOrdering::TIME:
-        default:
-            return common::E_UNSUPPORTED_ORDER;
+    if (table_query_ordering_ != TableQueryOrdering::DEVICE) {
+        return common::E_UNSUPPORTED_ORDER;
     }
-    assert(tsblock_reader != nullptr);
-    ret_qds = new TableResultSet(std::move(tsblock_reader),
-                                 lower_case_column_names, data_types,
-                                 batch_size > 0 ? RETURN_BATCH : RETURN_ROW);
+    std::unique_ptr<QueryScanExecutor> scan(new QueryScanExecutor(
+        std::move(device_task_iterator), tsfile_io_reader_,
+        lower_case_column_names, data_types,
+        batch_size > 0 ? batch_size : block_size_, std::move(time_filter),
+        std::move(field_filter), offset, limit));
+    ret_qds = new TableResultSet(
+        std::move(scan), lower_case_column_names, data_types,
+        batch_size > 0 ? RETURN_BATCH : RETURN_ROW, table_schema);
     return common::E_OK;
 }
 
@@ -174,22 +167,16 @@ int TableQueryExecutor::query_on_tree(
         std::unique_ptr<DeviceTaskIterator>(new DeviceTaskIterator(
             schema->get_measurement_names(), index_nodes, column_mapping,
             meta_data_querier_, nullptr, schema));
-    std::unique_ptr<TsBlockReader> tsblock_reader;
-    switch (table_query_ordering_) {
-        case TableQueryOrdering::DEVICE:
-            tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
-                new DeviceOrderedTsBlockReader(
-                    std::move(device_task_iterator), block_size_,
-                    tsfile_io_reader_, std::move(time_filter), nullptr));
-            break;
-        case TableQueryOrdering::TIME:
-        default:
-            return common::E_UNSUPPORTED_ORDER;
+    if (table_query_ordering_ != TableQueryOrdering::DEVICE) {
+        return common::E_UNSUPPORTED_ORDER;
     }
-    assert(tsblock_reader != nullptr);
-    ret_qds = new TableResultSet(std::move(tsblock_reader),
-                                 schema->get_measurement_names(),
-                                 schema->get_data_types());
+    std::unique_ptr<QueryScanExecutor> scan(new QueryScanExecutor(
+        std::move(device_task_iterator), tsfile_io_reader_,
+        schema->get_measurement_names(), datatypes, block_size_,
+        std::move(time_filter), nullptr));
+    ret_qds =
+        new TableResultSet(std::move(scan), schema->get_measurement_names(),
+                           datatypes, RETURN_ROW, schema);
     return ret;
 }
 

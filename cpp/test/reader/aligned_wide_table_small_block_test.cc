@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -129,24 +130,40 @@ class AlignedWideTableSmallBlockTest : public ::testing::Test {
     ConfigValue saved_;
 };
 
-// A TsBlock whose memory capacity is smaller than a single wide row has no
-// usable capacity.  The read must surface E_INVALID_ARG instead of reporting
-// empty successful blocks forever (which hung the first next()).
-TEST_F(AlignedWideTableSmallBlockTest, UnusableCapacityReportsError) {
+// The compatibility adapter must size the TsBlock for the Arrow result
+// even when the legacy memory budget cannot accommodate a single row.
+TEST_F(AlignedWideTableSmallBlockTest, WideBatchMakesProgressAndReachesEnd) {
     write_wide_table();
     TsFileReader reader;
     ASSERT_EQ(reader.open(filename_), E_OK);
     ResultSet* result = nullptr;
-    int ret = reader.queryByRow("t", wide_columns(), 0, -1, result, nullptr,
-                                nullptr, /*batch_size=*/16);
-    if (ret == E_OK) {
-        ASSERT_NE(result, nullptr);
-        bool next = false;
-        ret = result->next(next);
-        EXPECT_FALSE(next);
-        reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.queryByRow("t", wide_columns(), 0, -1, result, nullptr,
+                                nullptr, /*batch_size=*/16),
+              E_OK);
+    std::unique_ptr<ResultSet> owned(result);
+    ASSERT_NE(result, nullptr);
+    bool next = false;
+    ASSERT_EQ(result->next(next), E_OK);
+    ASSERT_TRUE(next);
+    TsBlock* block = nullptr;
+    ASSERT_EQ(result->get_next_tsblock(block), E_OK);
+    ASSERT_NE(block, nullptr);
+    ASSERT_EQ(block->get_row_count(), 10U);
+    RowIterator rows(block);
+    for (int r = 0; r < 10; ++r) {
+        ASSERT_TRUE(rows.has_next());
+        uint32_t len = 0;
+        bool null = false;
+        const char* data = rows.read(kWideCols, &len, &null);
+        ASSERT_FALSE(null);
+        ASSERT_EQ(len, sizeof(int64_t));
+        int64_t value;
+        std::memcpy(&value, data, sizeof(value));
+        EXPECT_EQ(value, (kWideCols - 1) * 100 + r);
+        rows.next();
     }
-    EXPECT_EQ(ret, E_INVALID_ARG);
+    ASSERT_EQ(result->next(next), E_OK);
+    EXPECT_FALSE(next);
 }
 
 }  // namespace
