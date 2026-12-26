@@ -125,9 +125,13 @@ class TsFileTableWriter:
     def write_table(self, tablet: Tablet):
         """
         Write a tablet into table in tsfile.
-        :param tablet: stored batch data of a table.
+        :param tablet: stored batch data of a table. Populated rows must occupy a
+            contiguous prefix starting at row 0 with non-None timestamps; trailing
+            rows with neither timestamp nor values are ignored.
         :return: no return value.
         :raise: TableNotExistError if table does not exist or tablet's table_name does not match tableschema.
+        :raise: InvalidArgumentError if the tablet layout is invalid, such as rows
+            with values or gaps missing a timestamp.
         """
         if tablet.get_target_name() is None:
             tablet.set_table_name(self.tableSchema.get_table_name())
