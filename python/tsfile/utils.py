@@ -23,9 +23,9 @@ import pandas as pd
 from pandas.core.dtypes.common import is_integer_dtype, is_object_dtype
 from pandas.core.interchange.dataframe_protocol import DataFrame
 
-from tsfile import ColumnSchema, TableSchema, ColumnCategory, TSDataType, TIME_COLUMN
+from tsfile import ColumnSchema, TableSchema, ColumnCategory, TSDataType
 from tsfile.exceptions import TableNotExistError, ColumnNotExistError
-from tsfile.tsfile_reader import TsFileReaderPy
+from tsfile.tsfile_reader import DEFAULT_FRAME_ROWS, MAX_FRAME_ROWS, TsFileReaderPy
 from tsfile.tsfile_table_writer import (
     TsFileTableWriter,
     infer_object_column_type,
@@ -74,10 +74,13 @@ def to_dataframe(
         If None, the maximum int64 value is used.
 
     max_row_num : Optional[int], default None
-        Maximum number of rows to read.
-        - If None, all available rows will be returned.
-        - When `as_iterator` is False, the final DataFrame will be
-          truncated to this size if necessary.
+        Row cap; its meaning depends on `as_iterator`.
+        - If None, all available rows are returned.
+        - When `as_iterator` is False, it caps the total number of rows
+          of the returned DataFrame.
+        - When `as_iterator` is True, it caps the rows of each yielded
+          DataFrame; every row is still returned.
+        - A value <= 0 returns no rows.
 
     as_iterator : bool, default False
         Whether to return an iterator of DataFrames instead of
@@ -124,12 +127,11 @@ def to_dataframe(
             is_tree_model = len(table_schema) == 0
             time_column = None
             column_name_to_query = []
-            no_field_query = True
+            positions = None
             if is_tree_model:
                 if _column_names is None:
                     print("columns name is None, return all columns")
                 # When querying tables in the tree, only measurements are allowed currently.
-                no_field_query = False
             else:
                 _table_name = _table_name.lower() if _table_name else None
                 _column_names = (
@@ -160,60 +162,87 @@ def to_dataframe(
                             raise ColumnNotExistError(
                                 context=f"Column '{column}' does not exist"
                             )
-                        if (
-                            table_schema.get_column(column).get_category()
-                            == ColumnCategory.FIELD
-                        ):
-                            no_field_query = False
-                    if no_field_query:
-                        if time_column is not None:
-                            column_name_to_query.append(time_column)
-                        column_name_to_query.extend(column_names_in_file)
-                    else:
-                        column_name_to_query = _column_names
+                    column_name_to_query = _column_names
+                    if _column_names.count(time_column) > 1:
+                        # The native reader takes one TIME column; copy the
+                        # repeats by position afterwards.
+                        first = _column_names.index(time_column)
+                        column_name_to_query = [
+                            column
+                            for i, column in enumerate(_column_names)
+                            if column != time_column or i == first
+                        ]
+                        # Position 0 of a frame is the implicit timestamp.
+                        positions = [0]
+                        index = 1
+                        for i, column in enumerate(_column_names):
+                            if column == time_column and i != first:
+                                positions.append(first + 1)
+                            else:
+                                positions.append(index)
+                                index += 1
                 else:
-                    no_field_query = False
                     column_name_to_query = column_names_in_file
+
+            if max_row_num is not None and max_row_num <= 0:
+                return
+
+            # Rows per native read: the per-frame cap of an iterator, otherwise
+            # the default frame size, never more than an eager read still
+            # needs. Frames are split below, so a cap above MAX_FRAME_ROWS
+            # still holds without a native batch that large.
+            frame_rows = DEFAULT_FRAME_ROWS
+            if max_row_num is not None:
+                frame_rows = min(
+                    max_row_num if is_iterator else min(max_row_num, frame_rows),
+                    MAX_FRAME_ROWS,
+                )
 
             if is_tree_model:
                 if _column_names is not None:
                     column_name_to_query = _column_names
+                # Tree queries return rows; read_data_frame reads frame_rows
+                # of them per call.
                 query_result = reader.query_table_on_tree(
                     column_name_to_query, _start_time, _end_time
                 )
+                frame_arg = frame_rows
             else:
+                # Table queries return native batches of at most frame_rows
+                # rows; read_data_frame consumes one batch per call.
                 query_result = reader.query_table(
-                    _table_name, column_name_to_query, _start_time, _end_time
+                    _table_name,
+                    column_name_to_query,
+                    _start_time,
+                    _end_time,
+                    batch_size=frame_rows,
                 )
+                frame_arg = None
 
             with query_result as result:
-                while result.next():
-                    if max_row_num is None:
-                        dataframe = result.read_data_frame()
-                    elif is_iterator:
-                        dataframe = result.read_data_frame(max_row_num)
-                    else:
-                        remaining_rows = max_row_num - total_rows
-                        if remaining_rows <= 0:
-                            break
-                        dataframe = result.read_data_frame(remaining_rows)
-                    if dataframe is None or dataframe.empty:
-                        continue
-                    total_rows += len(dataframe)
+                while (dataframe := result.read_data_frame(frame_arg)) is not None:
+                    if positions is not None:
+                        dataframe = dataframe.iloc[:, positions]
                     if time_column is not None:
                         if _column_names is None or time_column not in _column_names:
-                            dataframe = dataframe.rename(
-                                columns={dataframe.columns[0]: time_column}
+                            # By position: a FIELD may also be named "time".
+                            dataframe.columns = [time_column] + list(
+                                dataframe.columns[1:]
                             )
-                    if no_field_query and _column_names is not None:
-                        _column_names.insert(0, TIME_COLUMN)
-                        dataframe = dataframe[_column_names]
+                    if is_iterator:
+                        # A native batch is bounded by batch_size; split anyway
+                        # so the per-frame cap holds without dropping rows.
+                        step = max_row_num or len(dataframe)
+                        for start in range(0, len(dataframe), step):
+                            yield dataframe.iloc[start : start + step].reset_index(
+                                drop=True
+                            )
+                        continue
+                    if max_row_num is not None:
+                        dataframe = dataframe.iloc[: max_row_num - total_rows]
+                    total_rows += len(dataframe)
                     yield dataframe
-                    if (
-                        (not is_iterator)
-                        and max_row_num is not None
-                        and total_rows >= max_row_num
-                    ):
+                    if max_row_num is not None and total_rows >= max_row_num:
                         break
 
     if as_iterator:

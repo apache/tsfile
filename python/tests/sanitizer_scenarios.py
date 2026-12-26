@@ -351,7 +351,6 @@ def table_full(base):
 
         frame = reader.query_table("measures", columns, 0, ROWS + 1)
         try:
-            assert frame.next()
             dataframe = frame.read_data_frame(max_row_num=ROWS)
         finally:
             frame.close()
