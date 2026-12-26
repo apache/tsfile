@@ -22,18 +22,20 @@ keep the functional behavior (BLOB round trips and repeated schema
 registration) correct in ordinary builds.
 """
 
+import pytest
 from tsfile import (
     ColumnCategory,
     ColumnSchema,
     Field,
     RowRecord,
     TableSchema,
-    TSDataType,
     Tablet,
     TimeseriesSchema,
+    TSDataType,
     TsFileReader,
     TsFileTableWriter,
     TsFileWriter,
+    to_dataframe,
 )
 
 
@@ -70,6 +72,43 @@ def test_blob_preserves_embedded_nul_bytes(tmp_path):
             result.close()
 
     assert values == payloads
+
+
+@pytest.mark.parametrize("data_type", [TSDataType.STRING, TSDataType.TEXT])
+def test_text_preserves_embedded_nul_bytes(tmp_path, data_type):
+    path = str(tmp_path / "text_nul.tsfile")
+    schema = TableSchema(
+        "t",
+        [
+            ColumnSchema("device", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("payload", data_type, ColumnCategory.FIELD),
+        ],
+    )
+    device = "d\x00e"
+    values = ["a\x00b", "\x00", "", "é\x00水", "tail\x00"]
+
+    with TsFileTableWriter(path, schema) as writer:
+        tablet = Tablet(
+            ["device", "payload"], [TSDataType.STRING, data_type], len(values)
+        )
+        for row, value in enumerate(values):
+            tablet.add_timestamp(row, row)
+            tablet.add_value_by_name("device", row, device)
+            tablet.add_value_by_name("payload", row, value)
+        writer.write_table(tablet)
+
+    with TsFileReader(path) as reader:
+        with reader.query_table("t", ["device", "payload"]) as result:
+            rows = []
+            while result.next():
+                rows.append(
+                    (result.get_value_by_index(2), result.get_value_by_name("payload"))
+                )
+            assert rows == [(device, value) for value in values]
+        with reader.query_table("t", ["payload"]) as result:
+            assert result.read_data_frame()["payload"].tolist() == values
+
+    assert to_dataframe(path, "t", ["payload"])["payload"].tolist() == values
 
 
 def test_repeated_schema_registration_round_trip(tmp_path):

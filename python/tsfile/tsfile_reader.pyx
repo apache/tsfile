@@ -29,7 +29,7 @@ import pandas as pd
 from libc.stdlib cimport free, malloc
 from cpython.bytes cimport PyBytes_FromStringAndSize
 from cpython.ref cimport PyObject
-from cpython.unicode cimport PyUnicode_AsUTF8AndSize
+from cpython.unicode cimport PyUnicode_AsUTF8AndSize, PyUnicode_DecodeUTF8
 from libc.string cimport memset
 import pyarrow as pa
 from libc.stdint cimport INT64_MIN, INT64_MAX, uint32_t, uintptr_t
@@ -353,9 +353,9 @@ cdef class ResultSetPy:
     def get_value_by_index(self, index : int):
         """
         Get value by index from query result set.
+        STRING and TEXT preserve embedded NUL characters when decoded as UTF-8.
         NOTE: index start from 1.
         """
-        cdef char * string = NULL
         cdef uint8_t * blob = NULL
         cdef uint32_t blob_len = 0
         cdef ErrorCode binary_code = 0
@@ -377,24 +377,17 @@ cdef class ResultSetPy:
             return tsfile_result_set_get_value_by_index_double(self.result, index)
         elif data_type == TSDataTypePy.BOOLEAN:
             return tsfile_result_set_get_value_by_index_bool(self.result, index)
-        elif data_type == TSDataTypePy.STRING or data_type == TSDataTypePy.TEXT:
-            string = tsfile_result_set_get_value_by_index_string(self.result, index)
-            if string == NULL:
-                return None
-            try:
-                return string.decode('utf-8')
-            finally:
-                tsfile_free_buffer(string)
-        elif data_type == TSDataTypePy.BLOB:
+        elif data_type in (TSDataTypePy.STRING, TSDataTypePy.TEXT, TSDataTypePy.BLOB):
+            # Text can contain NUL bytes too. Read the stored byte length for all three types.
             binary_code = tsfile_result_set_get_value_by_index_binary(
                 self.result, index, &blob, &blob_len)
             try:
                 check_error(binary_code)
                 if blob == NULL:
-                    return b""
-                # Use the length-returning getter: strlen would truncate a
-                # BLOB at its first NUL byte.
-                return PyBytes_FromStringAndSize(<const char*>blob, blob_len)
+                    return b"" if data_type == TSDataTypePy.BLOB else ""
+                if data_type == TSDataTypePy.BLOB:
+                    return PyBytes_FromStringAndSize(<const char*>blob, blob_len)
+                return PyUnicode_DecodeUTF8(<char*>blob, blob_len, NULL)
             finally:
                 tsfile_free_buffer(blob)
 
