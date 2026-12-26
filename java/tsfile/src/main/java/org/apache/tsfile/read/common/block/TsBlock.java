@@ -588,6 +588,7 @@ public class TsBlock {
     for (Column valueColumn : valueColumns) {
       if (valueColumn.getPositionCount() < this.positionCount) {
         valueColumn.setNull(valueColumn.getPositionCount(), this.positionCount);
+        valueColumn.setPositionCount(this.positionCount);
       }
     }
   }

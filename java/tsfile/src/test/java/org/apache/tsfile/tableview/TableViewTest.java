@@ -41,8 +41,11 @@ import org.apache.tsfile.read.query.dataset.ResultSet;
 import org.apache.tsfile.read.query.dataset.ResultSetMetadata;
 import org.apache.tsfile.read.query.executor.QueryExecutor;
 import org.apache.tsfile.read.query.executor.TableQueryExecutor;
+import org.apache.tsfile.read.query.executor.TableQueryExecutor.ColumnMapping;
 import org.apache.tsfile.read.query.executor.TableQueryExecutor.TableQueryOrdering;
 import org.apache.tsfile.read.query.executor.TsFileExecutor;
+import org.apache.tsfile.read.query.executor.task.DeviceQueryTask;
+import org.apache.tsfile.read.reader.block.SingleDeviceTsBlockReader;
 import org.apache.tsfile.read.reader.block.TsBlockReader;
 import org.apache.tsfile.read.v4.ITsFileReader;
 import org.apache.tsfile.read.v4.TsFileReaderBuilder;
@@ -582,5 +585,185 @@ public class TableViewTest {
     }
 
     return new TableSchema("testTable" + tableNum, measurementSchemas, columnCategories);
+  }
+
+  @Test
+  public void testValueAfterAllNullChunk() throws Exception {
+    File file = new File(testDir, "all-null-first-chunk.tsfile");
+    List<String> names = List.of("w");
+    List<TSDataType> types = List.of(TSDataType.INT64);
+    List<ColumnCategory> categories = List.of(ColumnCategory.FIELD);
+    try (TsFileWriter writer = new TsFileWriter(file)) {
+      writer.registerTableSchema(new TableSchema("t", names, types, categories));
+      Tablet tablet = new Tablet("t", names, types, categories, 2);
+      tablet.addTimestamp(0, 1); // w is NULL
+      writer.writeTable(tablet);
+      writer.flush();
+
+      tablet.reset();
+      tablet.addTimestamp(0, 2); // w is NULL at start of second chunk
+      tablet.addTimestamp(1, 3);
+      tablet.addValue(1, "w", 202L);
+      writer.writeTable(tablet);
+    }
+
+    for (long start : new long[] {3, 2, 1}) {
+      try (ITsFileReader reader = new TsFileReaderBuilder().file(file).build();
+          ResultSet rows = reader.query("t", names, start, 3)) {
+        if (start <= 1) {
+          assertTrue(rows.next());
+          assertEquals(1L, rows.getLong("Time"));
+          assertTrue(rows.isNull("w"));
+        }
+        if (start <= 2) {
+          assertTrue(rows.next());
+          assertEquals(2L, rows.getLong("Time"));
+          assertTrue(rows.isNull("w"));
+        }
+        assertTrue(rows.next());
+        assertEquals(3L, rows.getLong("Time"));
+        assertFalse("w is NULL at time 3 for start=" + start, rows.isNull("w"));
+        assertEquals(202L, rows.getLong("w"));
+        assertFalse(rows.next());
+      }
+    }
+  }
+
+  @Test
+  public void testAlternatingAllNullChunksAcrossColumnsAndBlocks() throws Exception {
+    File file = new File(testDir, "alternating-null-chunks.tsfile");
+    List<String> names = List.of("id", "a", "b");
+    List<TSDataType> types = List.of(TSDataType.STRING, TSDataType.INT64, TSDataType.STRING);
+    List<ColumnCategory> categories =
+        List.of(ColumnCategory.TAG, ColumnCategory.FIELD, ColumnCategory.FIELD);
+    TableSchema schema = new TableSchema("t", names, types, categories);
+    try (TsFileWriter writer = new TsFileWriter(file)) {
+      writer.registerTableSchema(schema);
+      Tablet tablet = new Tablet("t", names, types, categories, 1);
+
+      // Chunk 0: a is all NULL, b has a value
+      tablet.addTimestamp(0, 1);
+      tablet.addValue(0, "id", "d1");
+      tablet.addValue(0, "b", "b1");
+      writer.writeTable(tablet);
+      writer.flush();
+
+      // Chunk 1: a has a value, b is all NULL
+      tablet.reset();
+      tablet.addTimestamp(0, 2);
+      tablet.addValue(0, "id", "d1");
+      tablet.addValue(0, "a", 20L);
+      writer.writeTable(tablet);
+      writer.flush();
+
+      // Chunk 2: both fields are all NULL
+      tablet.reset();
+      tablet.addTimestamp(0, 3);
+      tablet.addValue(0, "id", "d1");
+      writer.writeTable(tablet);
+      writer.flush();
+
+      // Chunk 3: both fields have values
+      tablet.reset();
+      tablet.addTimestamp(0, 4);
+      tablet.addValue(0, "id", "d1");
+      tablet.addValue(0, "a", 40L);
+      tablet.addValue(0, "b", "b4");
+      writer.writeTable(tablet);
+      writer.flush();
+
+      // Chunk 4: trailing all-NULL chunk for a, b has a value
+      tablet.reset();
+      tablet.addTimestamp(0, 5);
+      tablet.addValue(0, "id", "d1");
+      tablet.addValue(0, "b", "b5");
+      writer.writeTable(tablet);
+    }
+
+    long[] expectedTimes = {1L, 2L, 3L, 4L, 5L};
+    Long[] expectedA = {null, 20L, null, 40L, null};
+    String[] expectedB = {"b1", null, null, "b4", "b5"};
+    List<String> queryColumns = List.of("id", "a", "b", "a");
+
+    // Verify all chunks read into a single TsBlock through the table ResultSet API
+    try (ITsFileReader reader = new TsFileReaderBuilder().file(file).build();
+        ResultSet rows = reader.query("t", queryColumns, 1, 5)) {
+      for (int i = 0; i < expectedTimes.length; i++) {
+        assertTrue(rows.next());
+        assertEquals(expectedTimes[i], rows.getLong(1));
+        assertFalse(rows.isNull(2));
+        assertEquals("d1", rows.getString(2));
+        if (expectedA[i] == null) {
+          assertTrue(rows.isNull(3));
+          assertTrue(rows.isNull(5));
+        } else {
+          assertFalse(rows.isNull(3));
+          assertEquals(expectedA[i].longValue(), rows.getLong(3));
+          assertFalse(rows.isNull(5));
+          assertEquals(expectedA[i].longValue(), rows.getLong(5));
+        }
+        if (expectedB[i] == null) {
+          assertTrue(rows.isNull(4));
+        } else {
+          assertFalse(rows.isNull(4));
+          assertEquals(expectedB[i], rows.getString(4));
+        }
+      }
+      assertFalse(rows.next());
+    }
+
+    // Verify repeated TsBlock reuse across small blocks (blockSize = 2) and column position counts
+    try (TsFileSequenceReader sequenceReader = new TsFileSequenceReader(file.getAbsolutePath())) {
+      MetadataQuerierByFileImpl metadataQuerier = new MetadataQuerierByFileImpl(sequenceReader);
+      CachedChunkLoaderImpl chunkLoader = new CachedChunkLoaderImpl(sequenceReader);
+      TableQueryExecutor executor =
+          new TableQueryExecutor(metadataQuerier, chunkLoader, TableQueryOrdering.DEVICE);
+      TableSchema fileSchema = metadataQuerier.getTableSchemaMap().get("t");
+      ColumnMapping columnMapping = executor.new ColumnMapping();
+      for (int i = 0; i < queryColumns.size(); i++) {
+        columnMapping.add(queryColumns.get(i), i, fileSchema);
+      }
+      DeviceQueryTask task =
+          new DeviceQueryTask(
+              Factory.DEFAULT_FACTORY.create(new String[] {"t", "d1"}),
+              queryColumns,
+              columnMapping,
+              metadataQuerier.getWholeFileMetadata().getTableMetadataIndexNode("t"),
+              fileSchema);
+
+      int rowIndex = 0;
+      try (SingleDeviceTsBlockReader blockReader =
+          new SingleDeviceTsBlockReader(task, metadataQuerier, chunkLoader, 2, null, null)) {
+        while (blockReader.hasNext()) {
+          TsBlock block = blockReader.next();
+          for (int c = 0; c < block.getValueColumnCount(); c++) {
+            assertEquals(block.getPositionCount(), block.getColumn(c).getPositionCount());
+            assertEquals(
+                block.getPositionCount(),
+                block.getColumn(c).getRegion(0, block.getPositionCount()).getPositionCount());
+          }
+          for (int r = 0; r < block.getPositionCount(); r++, rowIndex++) {
+            assertEquals(expectedTimes[rowIndex], block.getTimeByIndex(r));
+            assertEquals("d1", block.getColumn(0).getBinary(r).toString());
+            if (expectedA[rowIndex] == null) {
+              assertTrue(block.getColumn(1).isNull(r));
+              assertTrue(block.getColumn(3).isNull(r));
+            } else {
+              assertFalse(block.getColumn(1).isNull(r));
+              assertEquals(expectedA[rowIndex].longValue(), block.getColumn(1).getLong(r));
+              assertFalse(block.getColumn(3).isNull(r));
+              assertEquals(expectedA[rowIndex].longValue(), block.getColumn(3).getLong(r));
+            }
+            if (expectedB[rowIndex] == null) {
+              assertTrue(block.getColumn(2).isNull(r));
+            } else {
+              assertFalse(block.getColumn(2).isNull(r));
+              assertEquals(expectedB[rowIndex], block.getColumn(2).getBinary(r).toString());
+            }
+          }
+        }
+      }
+      assertEquals(expectedTimes.length, rowIndex);
+    }
   }
 }
