@@ -20,17 +20,17 @@
 
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
+#include "reader/series_row_buffer.h"
 
 using namespace common;
 
 namespace storage {
 
 int SeriesScanStream::init() {
-    int ret = E_OK;
     ASSERT(tsblock_ == nullptr);
-    if (RET_FAIL(ssi_->get_next(tsblock_, true))) {
-    } else {
-        col_iter_ = new common::ColIterator(0, tsblock_);  // 0 for time_col
+    const int ret = ssi_->get_next(tsblock_, true);
+    if (ret == E_OK) {
+        col_iter_ = new ColIterator(0, tsblock_);
     }
     return ret;
 }
@@ -50,43 +50,42 @@ void SeriesScanStream::destroy() {
     }
 }
 
-int64_t SeriesScanStream::front() {
-    if (col_iter_ == nullptr) {
-        return INVALID_NEXT_TIMESTAMP;
-    } else {
-        if (col_iter_->end()) {
-            int ret = E_OK;  // cppcheck-suppress unreadVariable
-            delete col_iter_;
-            col_iter_ = nullptr;
-            tsblock_->reset();
-            if (RET_FAIL(ssi_->get_next(tsblock_, false))) {
-                return INVALID_NEXT_TIMESTAMP;
-            } else {
-                col_iter_ = new ColIterator(0, tsblock_);
-                ASSERT(!col_iter_->end());
-            }
-        }
-        return read_timestamp();
+int SeriesScanStream::front(int64_t& timestamp) {
+    if (!col_iter_) {
+        return E_NO_MORE_DATA;
     }
+    if (col_iter_->end()) {
+        delete col_iter_;
+        col_iter_ = nullptr;
+        tsblock_->reset();
+        const int ret = ssi_->get_next(tsblock_, false);
+        if (ret != E_OK) {
+            return ret;
+        }
+        col_iter_ = new ColIterator(0, tsblock_);
+        ASSERT(!col_iter_->end());
+    }
+    timestamp = read_timestamp();
+    return E_OK;
 }
 
-// stop after @beyond_this_time
+int64_t SeriesScanStream::front() {
+    int64_t timestamp;
+    return front(timestamp) == E_OK ? timestamp : INVALID_NEXT_TIMESTAMP;
+}
+
 void SeriesScanStream::pop_front(int64_t beyond_this_time) {
-    /*
-     * advance col_iter_ after @beyond_this_time
-     * if current tsblock reach end, go to next tsblock.
-     */
-    while (true) {
-        int64_t cur_front = front();
-        if (cur_front == INVALID_NEXT_TIMESTAMP) {
-            return;
-        }
-        if (cur_front > beyond_this_time) {
-            return;
-        }
-        // @cur_front is valid timestamp, it mean @col_iter_ is still valid now.
+    advance(beyond_this_time);
+}
+
+int SeriesScanStream::advance(int64_t beyond_this_time) {
+    int64_t timestamp;
+    int ret;
+    while ((ret = front(timestamp)) == E_OK && timestamp <= beyond_this_time) {
         col_iter_->next();
     }
+    // Advancing past the last row is successful. The next front() reports EOF.
+    return ret == E_NO_MORE_DATA ? E_OK : ret;
 }
 
 int64_t SeriesScanStream::read_timestamp() {
@@ -97,62 +96,58 @@ int64_t SeriesScanStream::read_timestamp() {
     return *(int64_t*)data;
 }
 
-// get value object pointer at time @target_timestamp
-// if no such TV exists, return nullptr
-void* ValueAt::at(int64_t target_timestamp) {
-    ASSERT(ssi_ != nullptr);
-    if (cur_time_ > target_timestamp) {
-        return nullptr;
-    }
-    int ret = common::E_OK;
-    if (time_col_iter_ == nullptr) {
-        tf_ = TimeFilter::gt_eq(target_timestamp);
-        if (RET_FAIL(ssi_->get_next(tsblock_, (tsblock_ == nullptr), tf_))) {
-            cur_time_ = INT64_MAX;
-            return nullptr;
-        }
-        data_type_ =
-            tsblock_->get_tuple_desc()->get_column_schema(1).data_type_;
-        time_col_iter_ = new ColIterator(0, tsblock_);
-        value_col_iter_ = new ColIterator(1, tsblock_);
-    }
+void* ValueAt::at(int64_t timestamp) {
+    void* value = nullptr;
+    uint32_t length = 0;
+    return read_at(timestamp, value, length) == E_OK ? value : nullptr;
+}
 
-    uint32_t ret_len = 0;
+int ValueAt::read_at(int64_t timestamp, void*& value, uint32_t& length) {
+    value = nullptr;
+    length = 0;
+    ASSERT(ssi_ != nullptr);
+    // Once a scan has started, a missing iterator means it ran out of data.
+    if (tf_ && !time_col_iter_) {
+        return E_OK;
+    }
     while (true) {
-        while (!time_col_iter_->end()) {
-            char* iter_time_ptr = time_col_iter_->read(&ret_len);
-            cur_time_ = *(int64_t*)iter_time_ptr;
-            if (cur_time_ == target_timestamp) {
-                char* val_obj_ptr = value_col_iter_->read(&ret_len);
-                time_col_iter_->next();
-                value_col_iter_->next();
-                return val_obj_ptr;
-            } else if (cur_time_ < target_timestamp) {
-                time_col_iter_->next();
-                value_col_iter_->next();
-                continue;
-            } else {
-                return nullptr;
+        if (!time_col_iter_ || time_col_iter_->end()) {
+            delete time_col_iter_;
+            time_col_iter_ = nullptr;
+            delete value_col_iter_;
+            value_col_iter_ = nullptr;
+            if (tsblock_) {
+                tsblock_->reset();
             }
+            if (!tf_) {
+                tf_ = TimeFilter::gt_eq(timestamp);
+            } else {
+                tf_->reset_value(timestamp);
+            }
+            const int ret = ssi_->get_next(tsblock_, tsblock_ == nullptr, tf_);
+            if (ret == E_NO_MORE_DATA) {
+                return E_OK;
+            }
+            if (ret != E_OK) {
+                return ret;
+            }
+            time_col_iter_ = new ColIterator(0, tsblock_);
+            value_col_iter_ = new ColIterator(1, tsblock_);
         }
-        tf_->reset_value(target_timestamp);
-        delete time_col_iter_;
-        time_col_iter_ = nullptr;
-        delete value_col_iter_;
-        value_col_iter_ = nullptr;
-        // The iterators above only exist after the first lookup allocated
-        // tsblock_; keep the original allocate-if-null contract and only reset
-        // an already materialized block before it is reused.
-        const bool alloc_tsblock = (tsblock_ == nullptr);
-        if (tsblock_ != nullptr) {
-            tsblock_->reset();
+        uint32_t len = 0;
+        cur_time_ = *reinterpret_cast<int64_t*>(time_col_iter_->read(&len));
+        if (cur_time_ > timestamp) {
+            return E_OK;
         }
-        if (RET_FAIL(ssi_->get_next(tsblock_, alloc_tsblock, tf_))) {
-            cur_time_ = INT64_MAX;
-            return nullptr;
+        if (cur_time_ == timestamp) {
+            data_type_ = value_col_iter_->get_data_type();
+            value = SeriesRowBuffer::read_value(*value_col_iter_, length);
         }
-        time_col_iter_ = new ColIterator(0, tsblock_);
-        value_col_iter_ = new ColIterator(1, tsblock_);
+        time_col_iter_->next();
+        value_col_iter_->next();
+        if (cur_time_ == timestamp) {
+            return E_OK;
+        }
     }
 }
 
@@ -179,116 +174,75 @@ void ValueAt::destroy() {
     }
 }
 
-#ifdef DEBUG_SE
-int depth = 0;
-struct DG {
-    explicit DG(int& depth) : depth_(depth) { depth_++; }
-    ~DG() { depth_--; }
-    std::string get_indent() {
-        std::string s;
-        for (int i = 0; i < depth_; i++) {
-            s = s + "--->";
-        }
-        return s;
+int Node::get_cur_timestamp(int64_t& timestamp) {
+    if (type_ == LEAF_NODE) {
+        return sss_.front(timestamp);
     }
-    int& depth_;
-};
-#endif
-
-// if not exist, return INVALID_NEXT_TIMESTAMP
-int64_t Node::get_cur_timestamp() {
-#ifdef DEBUG_SE
-    DG dg(depth);
-#endif
+    int64_t lt, rt;
+    int ret = E_OK;
     if (type_ == AND_NODE) {
         while (true) {
-            int64_t lt = left_->get_cur_timestamp();
-            int64_t rt = right_->get_cur_timestamp();
-#if DEBUG_SE
-            std::cout << dg.get_indent()
-                      << "Node::get_cur_timestamp: AND_NODE, lt=" << lt
-                      << ", rt=" << rt << std::endl;
-#endif
-            if (lt == INVALID_NEXT_TIMESTAMP || rt == INVALID_NEXT_TIMESTAMP) {
-                return INVALID_NEXT_TIMESTAMP;
-            } else if (lt == rt) {
-                return lt;
-            } else if (lt < rt) {
-                left_->next_timestamp(rt - 1);
-            } else {
-                right_->next_timestamp(lt - 1);
+            if (RET_FAIL(left_->get_cur_timestamp(lt)) ||
+                RET_FAIL(right_->get_cur_timestamp(rt))) {
+                return ret;
+            }
+            if (lt == rt) {
+                timestamp = lt;
+                return E_OK;
+            }
+            // The larger timestamp cannot be INT64_MIN.
+            ret = lt < rt ? left_->advance(rt - 1) : right_->advance(lt - 1);
+            if (ret != E_OK) {
+                return ret;
             }
         }
-    } else if (type_ == OR_NODE) {
-        while (true) {
-            int64_t lt = left_->get_cur_timestamp();
-            int64_t rt = right_->get_cur_timestamp();
-#if DEBUG_SE
-            std::cout << dg.get_indent()
-                      << "Node::get_cur_timestamp:  OR_NODE, lt=" << lt
-                      << ", rt=" << rt << std::endl;
-#endif
-            if (lt == INVALID_NEXT_TIMESTAMP && rt == INVALID_NEXT_TIMESTAMP) {
-                next_direction_ = STOP_NEXT;
-                return INVALID_NEXT_TIMESTAMP;
-            } else if (lt == INVALID_NEXT_TIMESTAMP) {
-                next_direction_ = RIGHT_NEXT;
-                return rt;
-            } else if (rt == INVALID_NEXT_TIMESTAMP) {
-                next_direction_ = LEFT_NEXT;
-                return lt;
-            } else if (lt == rt) {
-                next_direction_ = BOTH_NEXT;
-                return lt;
-            } else if (lt < rt) {
-                next_direction_ = LEFT_NEXT;
-                return lt;
-            } else {
-                next_direction_ = RIGHT_NEXT;
-                return rt;
-            }
-        }
-    } else {
-        int64_t res = sss_.front();
-#if DEBUG_SE
-        std::cout << dg.get_indent()
-                  << "Node::get_cur_timestamp: SRS_NODE, res=" << res
-                  << std::endl;
-#endif
-        return res;
     }
+
+    const int left_status = left_->get_cur_timestamp(lt);
+    if (left_status != E_OK && left_status != E_NO_MORE_DATA) {
+        return left_status;
+    }
+    const int right_status = right_->get_cur_timestamp(rt);
+    if (right_status != E_OK && right_status != E_NO_MORE_DATA) {
+        return right_status;
+    }
+    if (left_status == E_NO_MORE_DATA && right_status == E_NO_MORE_DATA) {
+        return E_NO_MORE_DATA;
+    }
+    if (right_status == E_NO_MORE_DATA || (left_status == E_OK && lt < rt)) {
+        next_direction_ = LEFT_NEXT;
+        timestamp = lt;
+    } else if (left_status == E_NO_MORE_DATA || rt < lt) {
+        next_direction_ = RIGHT_NEXT;
+        timestamp = rt;
+    } else {
+        next_direction_ = BOTH_NEXT;
+        timestamp = lt;
+    }
+    return E_OK;
 }
 
-// after calling @next_timestamp, @get_cur_timestamp will return next timestamp
+int64_t Node::get_cur_timestamp() {
+    int64_t timestamp;
+    return get_cur_timestamp(timestamp) == E_OK ? timestamp
+                                                : INVALID_NEXT_TIMESTAMP;
+}
+
 void Node::next_timestamp(int64_t beyond_this_time) {
-    if (type_ == AND_NODE) {
-#if DEBUG_SE
-        std::cout << "next_timestamp. AND_NODE. beyond_this_time="
-                  << beyond_this_time << std::endl;
-#endif
-        left_->next_timestamp(beyond_this_time);
-        right_->next_timestamp(beyond_this_time);
-    } else if (type_ == OR_NODE) {
-#if DEBUG_SE
-        std::cout << "next_timestamp.  OR_NODE. beyond_this_time="
-                  << beyond_this_time << ", next_direction_=" << next_direction_
-                  << std::endl;
-#endif
-        if (next_direction_ == STOP_NEXT) {
-            // do nothing
-        } else if (next_direction_ == BOTH_NEXT) {
-            left_->next_timestamp(beyond_this_time);
-            right_->next_timestamp(beyond_this_time);
-        } else if (next_direction_ == LEFT_NEXT) {
-            left_->next_timestamp(beyond_this_time);
-        } else if (next_direction_ == RIGHT_NEXT) {
-            right_->next_timestamp(beyond_this_time);
-        } else {
-            ASSERT(false);
-        }
-    } else {  // SERIES
-        sss_.pop_front(beyond_this_time);
+    advance(beyond_this_time);
+}
+
+int Node::advance(int64_t beyond_this_time) {
+    if (type_ == LEAF_NODE) {
+        return sss_.advance(beyond_this_time);
     }
+    if (type_ == AND_NODE || next_direction_ == BOTH_NEXT) {
+        const int ret = left_->advance(beyond_this_time);
+        return ret == E_OK ? right_->advance(beyond_this_time) : ret;
+    }
+    ASSERT(next_direction_ == LEFT_NEXT || next_direction_ == RIGHT_NEXT);
+    Node* child = next_direction_ == LEFT_NEXT ? left_ : right_;
+    return child->advance(beyond_this_time);
 }
 
 int QDSWithTimeGenerator::init(TsFileIOReader* io_reader, QueryExpression* qe) {
@@ -305,10 +259,12 @@ int QDSWithTimeGenerator::init(TsFileIOReader* io_reader, QueryExpression* qe) {
     for (const auto& path : paths) {
         column_names.push_back(path.full_path_);
     }
+    row_record_ = new SeriesRowBuffer(paths.size() + 1);
     index_lookup_.insert({"time", 0});
     for (size_t i = 0; i < paths.size(); i++) {
         ValueAt va;
-        index_lookup_.insert({paths[i].measurement_, i + 1});
+        add_series_column(paths[i].measurement_, i + 1);
+        add_series_column(paths[i].full_path_, i + 1);
         if (RET_FAIL(io_reader_->alloc_ssi(
                 paths[i].device_id_, paths[i].measurement_, va.ssi_, pa_))) {
             return ret;
@@ -320,10 +276,7 @@ int QDSWithTimeGenerator::init(TsFileIOReader* io_reader, QueryExpression* qe) {
     }
     result_set_metadata_ =
         std::make_shared<ResultSetMetadata>(column_names, data_types);
-    row_record_ = new RowRecord(value_at_vec_.size() + 1);
-    ret = construct_node_tree(qe->expression_, tree_);
-    if (ret == E_NO_MORE_DATA) return E_OK;
-    return ret;
+    return construct_node_tree(qe->expression_, tree_);
 }
 
 void destroy_node(Node* node) {
@@ -338,7 +291,7 @@ void destroy_node(Node* node) {
 
 void QDSWithTimeGenerator::close() {
     if (row_record_ != nullptr) {
-        delete row_record_;
+        delete static_cast<SeriesRowBuffer*>(row_record_);
         row_record_ = nullptr;
     }
     if (tree_ != nullptr) {
@@ -357,45 +310,46 @@ void QDSWithTimeGenerator::close() {
 }
 
 int QDSWithTimeGenerator::next(bool& has_next) {
-    if (tree_ == nullptr) {
-        has_next = false;
+    has_next = false;
+    if (!tree_) {
         return E_OK;
     }
-    int64_t timestamp = tree_->get_cur_timestamp();
-    if (timestamp == INVALID_NEXT_TIMESTAMP) {
-        has_next = false;
+    auto& row = *static_cast<SeriesRowBuffer*>(row_record_);
+    int& read_error = row.read_error_;
+    if (read_error != E_OK) {
+        return read_error;
+    }
+    row.reset();
+    int64_t timestamp;
+    const int ret = tree_->get_cur_timestamp(timestamp);
+    if (ret == E_NO_MORE_DATA) {
         return E_OK;
+    }
+    if (ret != E_OK) {
+        read_error = ret;
+        return ret;
     }
     row_record_->set_timestamp(timestamp);
-    row_record_->get_field(0)->set_value(TSDataType::INT64, &timestamp,
-                                         sizeof(timestamp), pa_);
-#if DEBUG_SE
-    std::cout << "QDSWithTimeGenerator::get_next: timestamp=" << timestamp
-              << ", will generate row at this timestamp." << std::endl;
-#endif
-
-    for (size_t i = 0; i < value_at_vec_.size(); i++) {
-        ValueAt& va = value_at_vec_[i];
-        void* val_obj_ptr = va.at(timestamp);
-        row_record_->get_field(i + 1)->set_value(va.data_type_, val_obj_ptr,
-                                                 get_len(va.data_type_), pa_);
+    row_record_->get_field(0)->set_value(INT64, &timestamp, sizeof(timestamp),
+                                         pa_);
+    for (size_t i = 0; i < value_at_vec_.size(); ++i) {
+        auto& series = value_at_vec_[i];
+        void* value = nullptr;
+        uint32_t length = 0;
+        read_error = series.read_at(timestamp, value, length);
+        if (read_error != E_OK) {
+            return read_error;
+        }
+        row.set_value(i + 1, series.data_type_, value, length);
     }
-
-    tree_->next_timestamp(timestamp);
-#if DEBUG_SE
-    std::cout << "\n\n" << std::endl;
-#endif
-    has_next = true;
-    return E_OK;
+    read_error = tree_->advance(timestamp);
+    has_next = read_error == E_OK;
+    return read_error;
 }
 
 bool QDSWithTimeGenerator::is_null(const std::string& column_name) {
-    auto iter = index_lookup_.find(column_name);
-    if (iter == index_lookup_.end()) {
-        return true;
-    } else {
-        return is_null(iter->second + 1);
-    }
+    const auto index = find_column_index(column_name);
+    return index == 0 || is_null(index);
 }
 
 bool QDSWithTimeGenerator::is_null(uint32_t column_index) {
@@ -431,13 +385,15 @@ int QDSWithTimeGenerator::construct_node_tree(Expression* expr, Node*& node) {
         ret = io_reader_->alloc_ssi(path.device_id_, path.measurement_,
                                     leaf->sss_.ssi_, pa_, expr->filter_);
         if (E_OK == ret) {
-            leaf->sss_.init();
+            ret = leaf->sss_.init();
+            if (ret == E_NO_MORE_DATA) {
+                ret = E_OK;
+            }
         } else if (ret == E_NO_MORE_DATA || ret == E_MEASUREMENT_NOT_EXIST ||
                    ret == E_DEVICE_NOT_EXIST || ret == E_NOT_EXIST) {
             // The filter pruned every chunk of this series, or the series does
             // not exist in this file. Keep the leaf so parent AND/OR nodes
-            // still have a child; its stream reports INVALID_NEXT_TIMESTAMP
-            // for every lookup.
+            // still have a child. Its stream always reports end of data.
             ret = E_OK;
         }
         if (ret == E_OK) {

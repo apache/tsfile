@@ -135,6 +135,9 @@ returns its `YYYY-MM-DD` representation. All three return `None` for a null fiel
 - For local paths, `set_file_read_backend(FileReadBackend.MMAP)`
   affects subsequently opened files; PREAD is default. See `advanced-apis.md`
   for backend semantics. File objects do not use this setting.
+- For tree query results, pass the exact measurement name or the full path
+  from the metadata to `get_value_by_name` and `is_null_by_name`. Table
+  columns and the built-in time column ignore case.
 - Current bindings expose `query_table` and `query_table_by_row`; do not reuse
   older `get_table_names` or `read_table` examples without checking the target
   version.
