@@ -18,11 +18,90 @@
 from datetime import date, datetime
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
 
 from tsfile import TableSchema, Tablet, TableNotExistError, ColumnCategory
 from tsfile import TsFileWriter, ColumnSchema
 from tsfile.constants import TSDataType
+from tsfile.date_utils import parse_date_to_int
+from tsfile.tsfile_writer import _valid_blob_values
 from tsfile.exceptions import TypeMismatchError, ColumnNotExistError
+
+_ARROW_TYPES = {
+    TSDataType.BOOLEAN: pa.bool_(),
+    TSDataType.INT32: pa.int32(),
+    TSDataType.INT64: pa.int64(),
+    TSDataType.FLOAT: pa.float32(),
+    TSDataType.DOUBLE: pa.float64(),
+    TSDataType.TEXT: pa.string(),
+    TSDataType.STRING: pa.string(),
+    TSDataType.BLOB: pa.binary(),
+    TSDataType.DATE: pa.date32(),
+    TSDataType.TIMESTAMP: pa.timestamp("ns"),
+}
+
+
+_OBJECT_KINDS = {
+    TSDataType.TEXT: ("string",),
+    TSDataType.STRING: ("string",),
+    TSDataType.BLOB: ("bytes",),
+    TSDataType.DATE: ("date", "datetime"),
+}
+
+
+def _column_array(values, dtype):
+    target = _ARROW_TYPES[dtype]
+    if isinstance(values.dtype, pd.CategoricalDtype):
+        # Preserve categorical ordering through sorting, then validate actual values.
+        values = values.astype(object)
+    if isinstance(values.dtype, pd.ArrowDtype):
+        # Older pandas may ignore the requested type when exporting Arrow data.
+        source = values.dtype.pyarrow_dtype
+        if (
+            source == target
+            or (source == pa.large_string() and target == pa.string())
+            or (pa.types.is_integer(source) and target == pa.int64())
+        ):
+            data = pa.array(values.array)
+            if source != target:
+                data = data.cast(target, safe=True)
+            return data
+
+    mask = None
+    expected = _OBJECT_KINDS.get(dtype)
+    needs_check = (
+        expected and pd.api.types.infer_dtype(values, skipna=True) not in expected
+    )
+    # Inference skips pandas nulls that Arrow may treat as values (e.g. float32 NaN).
+    if needs_check or (expected and values.dtype == object):
+        mask = values.isna().to_numpy(copy=False)
+    if needs_check:
+        if mask.all():
+            return pa.nulls(len(values), type=target)
+        if dtype == TSDataType.BLOB and values.dtype == object:
+            valid = _valid_blob_values(values.to_numpy(copy=False), mask.view("uint8"))
+        else:
+            # Some missing sentinels (e.g. NaT) cause mixed inference.
+            valid = pd.api.types.infer_dtype(values[~mask], skipna=False) in expected
+        if not valid:
+            raise TypeMismatchError(
+                code=27, context=f"{values.name}: expected {dtype.name}"
+            )
+    if dtype == TSDataType.TIMESTAMP:
+        return pa.array(values, type=pa.int64(), from_pandas=True).cast(target)
+    return pa.array(values, type=target, mask=mask, from_pandas=True)
+
+
+def _field_array(values, dtype):
+    result = _column_array(values, dtype)
+    if dtype == TSDataType.DATE and result.null_count < len(result):
+        parse_date_to_int(pc.min(result).as_py())
+    if dtype in (TSDataType.FLOAT, TSDataType.DOUBLE) and isinstance(
+        values.dtype, pd.api.extensions.ExtensionDtype
+    ):
+        result = pc.if_else(pc.is_nan(result), None, result)
+    return result
 
 
 def validate_dataframe_for_tsfile(df: pd.DataFrame) -> None:
@@ -69,10 +148,11 @@ def validate_dataframe_for_tsfile(df: pd.DataFrame) -> None:
 
 
 def infer_object_column_type(column_series: pd.Series) -> TSDataType:
-    first_valid_idx = column_series.first_valid_index()
-    if first_valid_idx is None:
+    # Labels can repeat even when the time column is unique.
+    present = column_series.notna().to_numpy()
+    if not present.any():
         return TSDataType.STRING
-    value = column_series[first_valid_idx]
+    value = column_series.iloc[present.argmax()]
     if isinstance(value, (bytes, bytearray)):
         return TSDataType.BLOB
     if isinstance(value, (date, datetime)):
@@ -209,11 +289,42 @@ class TsFileTableWriter:
                 )
             sort_by = [column.get_column_name() for column in tag_columns]
             sort_by.append(time_column_name)
+            # The renamed frame is local. Only the columns participate in sorting,
+            # even when an index level has the same name as a TAG or time column.
+            dataframe.index = pd.RangeIndex(len(dataframe))
             dataframe = dataframe.sort_values(by=sort_by)
 
-        self.writer.write_dataframe(
-            self.tableSchema.get_table_name(), dataframe, self.tableSchema
-        )
+        clock = time_column.get_column_name() if time_column else "time"
+        if time_column and len(dataframe.columns) == 1:
+            raise ValueError(
+                "DataFrame must have at least one data column besides 'time'"
+            )
+        times = dataframe[clock] if time_column else dataframe.index
+        integer_time = pd.api.types.is_integer_dtype(times.dtype)
+        if time_column is None and pd.api.types.is_object_dtype(times.dtype):
+            integer_time = pd.api.types.infer_dtype(times, skipna=False) == "integer"
+        if not integer_time or times.isna().any():
+            raise ValueError("Timestamps must be non-null integers")
+        arrays = {clock: _column_array(times, TSDataType.INT64)}
+        for col in self.tableSchema.get_columns():
+            if col.get_category() == ColumnCategory.TIME:
+                continue
+            name = col.get_column_name()
+            dtype = col.get_data_type()
+            if name == clock:
+                raise ValueError("Time column conflicts with a data column")
+            if name in dataframe:
+                arrays[name] = _field_array(dataframe[name], dtype)
+            else:
+                arrays[name] = pa.nulls(len(dataframe), type=_ARROW_TYPES[dtype])
+        # Concatenated Series can export multiple chunks, including pandas
+        # string[pyarrow]. A RecordBatch needs one array per column.
+        for name, data in arrays.items():
+            if isinstance(data, pa.ChunkedArray):
+                arrays[name] = (
+                    data.chunk(0) if data.num_chunks == 1 else data.combine_chunks()
+                )
+        self.write_arrow_batch(pa.record_batch(arrays))
 
     def write_arrow_batch(self, data):
         """
