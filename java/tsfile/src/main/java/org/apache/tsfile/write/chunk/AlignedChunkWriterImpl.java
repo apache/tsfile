@@ -61,6 +61,11 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
 
   // TestOnly
   public AlignedChunkWriterImpl(VectorMeasurementSchema schema) {
+    this(schema, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      VectorMeasurementSchema schema, boolean ignoreTimeForFirstLastValue) {
     this.encryptParam = EncryptUtils.getEncryptParameter();
     timeChunkWriter =
         new TimeChunkWriter(
@@ -84,7 +89,9 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               valueTSDataTypeList.get(i),
               valueTSEncodingList.get(i),
               valueEncoderList.get(i),
-              this.encryptParam));
+              this.encryptParam,
+              0,
+              ignoreTimeForFirstLastValue));
     }
 
     this.valueIndex = 0;
@@ -92,6 +99,13 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
   }
 
   public AlignedChunkWriterImpl(VectorMeasurementSchema schema, EncryptParameter encryptParam) {
+    this(schema, encryptParam, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      VectorMeasurementSchema schema,
+      EncryptParameter encryptParam,
+      boolean ignoreTimeForFirstLastValue) {
     this.encryptParam = encryptParam;
     timeChunkWriter =
         new TimeChunkWriter(
@@ -115,7 +129,9 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               valueTSDataTypeList.get(i),
               valueTSEncodingList.get(i),
               valueEncoderList.get(i),
-              this.encryptParam));
+              this.encryptParam,
+              0,
+              ignoreTimeForFirstLastValue));
     }
 
     this.valueIndex = 0;
@@ -131,6 +147,13 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
    */
   public AlignedChunkWriterImpl(
       IMeasurementSchema timeSchema, List<IMeasurementSchema> valueSchemaList) {
+    this(timeSchema, valueSchemaList, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      IMeasurementSchema timeSchema,
+      List<IMeasurementSchema> valueSchemaList,
+      boolean ignoreTimeForFirstLastValue) {
     this.encryptParam = EncryptUtils.getEncryptParameter();
     timeChunkWriter =
         new TimeChunkWriter(
@@ -149,7 +172,9 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               valueSchemaList.get(i).getType(),
               valueSchemaList.get(i).getEncodingType(),
               valueSchemaList.get(i).getValueEncoder(),
-              this.encryptParam));
+              this.encryptParam,
+              0,
+              ignoreTimeForFirstLastValue));
     }
 
     this.valueIndex = 0;
@@ -160,6 +185,14 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
       IMeasurementSchema timeSchema,
       List<IMeasurementSchema> valueSchemaList,
       EncryptParameter encryptParam) {
+    this(timeSchema, valueSchemaList, encryptParam, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      IMeasurementSchema timeSchema,
+      List<IMeasurementSchema> valueSchemaList,
+      EncryptParameter encryptParam,
+      boolean ignoreTimeForFirstLastValue) {
     this.encryptParam = encryptParam;
     timeChunkWriter =
         new TimeChunkWriter(
@@ -178,7 +211,9 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               valueSchemaList.get(i).getType(),
               valueSchemaList.get(i).getEncodingType(),
               valueSchemaList.get(i).getValueEncoder(),
-              this.encryptParam));
+              this.encryptParam,
+              0,
+              ignoreTimeForFirstLastValue));
     }
 
     this.valueIndex = 0;
@@ -193,6 +228,11 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
    * @param schemaList value schema list
    */
   public AlignedChunkWriterImpl(List<IMeasurementSchema> schemaList) {
+    this(schemaList, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList, boolean ignoreTimeForFirstLastValue) {
     this.encryptParam = EncryptUtils.getEncryptParameter();
     TSEncoding timeEncoding =
         TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder());
@@ -216,7 +256,9 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               schemaList.get(i).getType(),
               schemaList.get(i).getEncodingType(),
               schemaList.get(i).getValueEncoder(),
-              this.encryptParam));
+              this.encryptParam,
+              0,
+              ignoreTimeForFirstLastValue));
     }
 
     this.valueIndex = 0;
@@ -226,14 +268,34 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
 
   public AlignedChunkWriterImpl(
       List<IMeasurementSchema> schemaList, EncryptParameter encryptParam) {
-    this(schemaList, encryptParam, 0);
+    this(schemaList, encryptParam, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      boolean ignoreTimeForFirstLastValue) {
+    this(schemaList, encryptParam, 0, 0, ignoreTimeForFirstLastValue);
   }
 
   public AlignedChunkWriterImpl(
       List<IMeasurementSchema> schemaList,
       EncryptParameter encryptParam,
       int valueOutInitialCapacity) {
-    this(schemaList, encryptParam, valueOutInitialCapacity, 0);
+    this(schemaList, encryptParam, valueOutInitialCapacity, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      boolean ignoreTimeForFirstLastValue) {
+    this(
+        schemaList,
+        encryptParam,
+        valueOutInitialCapacity,
+        createEncoderInitialValueCounts(schemaList.size(), 0),
+        ignoreTimeForFirstLastValue);
   }
 
   /**
@@ -249,11 +311,21 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
       EncryptParameter encryptParam,
       int valueOutInitialCapacity,
       int encoderInitialValueCount) {
+    this(schemaList, encryptParam, valueOutInitialCapacity, encoderInitialValueCount, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      int encoderInitialValueCount,
+      boolean ignoreTimeForFirstLastValue) {
     this(
         schemaList,
         encryptParam,
         valueOutInitialCapacity,
-        createEncoderInitialValueCounts(schemaList.size(), encoderInitialValueCount));
+        createEncoderInitialValueCounts(schemaList.size(), encoderInitialValueCount),
+        ignoreTimeForFirstLastValue);
   }
 
   /**
@@ -269,11 +341,21 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
       EncryptParameter encryptParam,
       int valueOutInitialCapacity,
       int[] encoderInitialValueCounts) {
+    this(schemaList, encryptParam, valueOutInitialCapacity, encoderInitialValueCounts, false);
+  }
+
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      int[] encoderInitialValueCounts,
+      boolean ignoreTimeForFirstLastValue) {
     this(
         schemaList,
         encryptParam,
         createValueOutInitialCapacities(schemaList.size(), valueOutInitialCapacity),
-        encoderInitialValueCounts);
+        encoderInitialValueCounts,
+        ignoreTimeForFirstLastValue);
   }
 
   /**
@@ -289,6 +371,24 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
       EncryptParameter encryptParam,
       int[] valueOutInitialCapacities,
       int[] encoderInitialValueCounts) {
+    this(schemaList, encryptParam, valueOutInitialCapacities, encoderInitialValueCounts, false);
+  }
+
+  /**
+   * Creates an aligned chunk writer with per-column buffer reservations and write-order statistics.
+   *
+   * @param schemaList value measurement schemas
+   * @param encryptParam encryption parameters
+   * @param valueOutInitialCapacities initial encoded-value buffer capacities by schema column
+   * @param encoderInitialValueCounts expected value counts by schema column
+   * @param ignoreTimeForFirstLastValue whether page merge order determines first/last values
+   */
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int[] valueOutInitialCapacities,
+      int[] encoderInitialValueCounts,
+      boolean ignoreTimeForFirstLastValue) {
     if (valueOutInitialCapacities.length != schemaList.size()
         || encoderInitialValueCounts.length != schemaList.size()) {
       throw new IllegalArgumentException(
@@ -318,7 +418,8 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               schemaList.get(i).getEncodingType(),
               schemaList.get(i).getValueEncoder(encoderInitialValueCounts[i]),
               this.encryptParam,
-              valueOutInitialCapacities[i]));
+              valueOutInitialCapacities[i],
+              ignoreTimeForFirstLastValue));
     }
 
     this.valueIndex = 0;

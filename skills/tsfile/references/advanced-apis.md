@@ -160,6 +160,14 @@ and `isRangeAnyMarked`, `isRangeAllMarked`, or `isRangeNoneMarked` for range
 tests. Ranges are `(start, length)`, not `(start, end)`; empty ranges return
 `false`, `true`, and `true`, respectively. Out-of-bounds ranges throw.
 
+## Java Aligned-Chunk Statistics
+
+The `AlignedChunkWriterImpl` constructors that accept
+`ignoreTimeForFirstLastValue` can select each value measurement's first and
+last statistics by page merge order. Set it to `true` when timestamp order
+differs from write order. Timestamp bounds remain chronological. The default
+`false` preserves timestamp-based first/last selection.
+
 ## Source Anchors
 
 - Row queries: `cpp/src/reader/tsfile_reader.h`,

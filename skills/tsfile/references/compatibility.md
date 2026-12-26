@@ -31,6 +31,13 @@ Python to write ALP v1 FLOAT and DOUBLE series. Check that any Java readers
 support ALP v1 decoding. Check the file's
 [timestamp policy](properties-filters.md) if timestamps can repeat.
 
+For the current v4 file version, time statistics use a leading unsigned-varint
+`-1` marker when first and last timestamps are stored explicitly, and Java
+`Binary` / C++ `String` statistics encode null with a length of `-1`. New
+readers accept legacy time statistics without the marker, but older readers do
+not understand these new encodings. This compatibility change will be handled
+centrally in TsFile v5.
+
 ## Troubleshooting Order
 
 1. Confirm the library and file versions.

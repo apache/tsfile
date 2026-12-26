@@ -62,6 +62,7 @@ public class ValueChunkWriter {
   private final CompressionType compressionType;
 
   private final EncryptParameter encryptParam;
+  private final boolean ignoreTimeForFirstLastValue;
   private long chunkOrdinal = -1;
 
   /** all pages of this chunk. */
@@ -127,11 +128,32 @@ public class ValueChunkWriter {
       Encoder valueEncoder,
       EncryptParameter encryptParam,
       int valueOutInitialCapacity) {
+    this(
+        measurementId,
+        compressionType,
+        dataType,
+        encodingType,
+        valueEncoder,
+        encryptParam,
+        valueOutInitialCapacity,
+        false);
+  }
+
+  public ValueChunkWriter(
+      String measurementId,
+      CompressionType compressionType,
+      TSDataType dataType,
+      TSEncoding encodingType,
+      Encoder valueEncoder,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      boolean ignoreTimeForFirstLastValue) {
     this.measurementId = measurementId;
     this.encodingType = encodingType;
     this.dataType = dataType;
     this.compressionType = compressionType;
     this.encryptParam = encryptParam;
+    this.ignoreTimeForFirstLastValue = ignoreTimeForFirstLastValue;
     this.chunkOrdinal = nextChunkOrdinal();
     this.pageBuffer = new PublicBAOS();
     this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
@@ -257,7 +279,7 @@ public class ValueChunkWriter {
 
       // update statistics of this chunk
       numOfPages++;
-      this.statistics.mergeStatistics(pageWriter.getStatistics());
+      this.statistics.mergeStatistics(pageWriter.getStatistics(), ignoreTimeForFirstLastValue);
     } catch (IOException e) {
       logger.error(Messages.get("log.write.chunk_writer_page_error"), e);
     } finally {
@@ -350,7 +372,7 @@ public class ValueChunkWriter {
           Messages.get("log.write.page_header_flush_done_time"), header, pageBuffer.size());
 
       if (header.getStatistics() != null) {
-        statistics.mergeStatistics(header.getStatistics());
+        statistics.mergeStatistics(header.getStatistics(), ignoreTimeForFirstLastValue);
       }
     } catch (IOException e) {
       throw new PageException(Messages.get("error.write.page_write_header_io_exception"), e);

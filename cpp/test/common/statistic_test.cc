@@ -228,6 +228,8 @@ TEST(DoubleStatisticTest, BasicFunctionality) {
     EXPECT_DOUBLE_EQ(stat_deserialized.last_value_, stat.last_value_);
 }
 
+// Individual timestamp updates retain the initial and most recent values as
+// first and last.
 TEST(TimeStatisticTest, BasicFunctionality) {
     TimeStatistic stat;
     EXPECT_EQ(stat.count_, 0);
@@ -249,6 +251,8 @@ TEST(TimeStatisticTest, BasicFunctionality) {
     EXPECT_EQ(stat.count_, 2);
     EXPECT_EQ(stat.start_time_, 1000);
     EXPECT_EQ(stat.end_time_, 2000);
+    EXPECT_EQ(stat.first_value_, 1000);
+    EXPECT_EQ(stat.last_value_, 2000);
 }
 
 class StatisticConstructionTest : public ::testing::Test {
@@ -356,6 +360,69 @@ TEST(StatisticFactoryTest, SupportedDataTypesReturnAllocatedStatistics) {
         EXPECT_EQ(arena_stat->get_type(), dt);
         // The owning arena releases these statistics as a group.
     }
+}
+
+// A first [100, 200] batch initializes the chronological bounds and
+// preserves its first and last timestamps as the write-order endpoints.
+TEST(TimeStatisticTest, BatchUpdateInitializesTimeBounds) {
+    TimeStatistic stat;
+    const int64_t timestamps[] = {100, 200};
+
+    stat.update_time_batch(timestamps, 2);
+
+    EXPECT_EQ(stat.count_, 2);
+    EXPECT_EQ(stat.start_time_, 100);
+    EXPECT_EQ(stat.end_time_, 200);
+    EXPECT_EQ(stat.first_value_, 100);
+    EXPECT_EQ(stat.last_value_, 200);
+}
+
+// The extended time layout preserves write-order endpoints, while legacy
+// data uses its time bounds as first and last values.
+TEST(TimeStatisticTest, SerializationPreservesFirstLastAndReadsLegacyLayout) {
+    TimeStatistic stat;
+    stat.update(20);
+    stat.update(10);
+    stat.update(30);
+
+    common::ByteStream encoded(128, common::MOD_STATISTIC_OBJ);
+    ASSERT_EQ(stat.serialize_to(encoded), common::E_OK);
+    TimeStatistic restored;
+    ASSERT_EQ(restored.deserialize_from(encoded), common::E_OK);
+    EXPECT_EQ(restored.count_, 3);
+    EXPECT_EQ(restored.start_time_, 10);
+    EXPECT_EQ(restored.end_time_, 30);
+    EXPECT_EQ(restored.first_value_, 20);
+    EXPECT_EQ(restored.last_value_, 30);
+
+    common::ByteStream legacy(128, common::MOD_STATISTIC_OBJ);
+    ASSERT_EQ(common::SerializationUtil::write_var_uint(2, legacy),
+              common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_i64(10, legacy), common::E_OK);
+    ASSERT_EQ(common::SerializationUtil::write_i64(20, legacy), common::E_OK);
+    TimeStatistic legacy_restored;
+    ASSERT_EQ(legacy_restored.deserialize_from(legacy), common::E_OK);
+    EXPECT_EQ(legacy_restored.count_, 2);
+    EXPECT_EQ(legacy_restored.first_value_, 10);
+    EXPECT_EQ(legacy_restored.last_value_, 20);
+}
+
+// Merging time ranges out of order keeps chronological bounds and the
+// write-order endpoints.
+TEST(TimeStatisticTest, MergePreservesWriteOrderFirstAndLast) {
+    TimeStatistic accumulated;
+    accumulated.update(20);
+    accumulated.update(10);
+
+    TimeStatistic appended;
+    appended.update(1);
+    appended.update(3);
+
+    ASSERT_EQ(accumulated.merge_with(&appended), common::E_OK);
+    EXPECT_EQ(accumulated.start_time_, 1);
+    EXPECT_EQ(accumulated.end_time_, 20);
+    EXPECT_EQ(accumulated.first_value_, 20);
+    EXPECT_EQ(accumulated.last_value_, 3);
 }
 
 }  // namespace storage

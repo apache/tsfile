@@ -1,6 +1,6 @@
 -------------------------------- TsFile Sketch --------------------------------
 file path: tsfile_cli_empty_field_golden.tsfile
-file length: 451
+file length: 472
 
             POSITION|	CONTENT
             -------- 	-------
@@ -20,36 +20,36 @@ file length: 451
                   66|			[Page Data]  Size:0
 ||||||||||||||||||||| [ChunkGroup] of sensors.beijing.r1 ends
                   83|	[marker] 2
-                  84|	[TimeseriesMetadata] of sensors.beijing.r1., tsDataType:VECTOR, sizeWithoutChunkMetadata:21, startTime: 1000 endTime: 2000 count: 2
-                 105|		[ChunkMetadata] offset=28, size=8
-                 113|	[TimeseriesMetadata] of sensors.beijing.r1.temp, tsDataType:DOUBLE, sizeWithoutChunkMetadata:65, startTime: 0 endTime: 0 count: 0 [minValue:0.0,maxValue:0.0,firstValue:0.0,lastValue:0.0,sumValue:0.0]
-                 178|		[ChunkMetadata] offset=55, size=8
-                 186|	[MetadataIndexNode]
-                 186|		 childrenCnt=1
-                 187|		<, 84>
-                 196|		endOffset=186
-                 204|		nodeType=LEAF_MEASUREMENT
+                  84|	[TimeseriesMetadata] of sensors.beijing.r1., tsDataType:VECTOR, sizeWithoutChunkMetadata:42, startTime: 1000 endTime: 2000 count: 2
+                 126|		[ChunkMetadata] offset=28, size=8
+                 134|	[TimeseriesMetadata] of sensors.beijing.r1.temp, tsDataType:DOUBLE, sizeWithoutChunkMetadata:65, startTime: 0 endTime: 0 count: 0 [minValue:0.0,maxValue:0.0,firstValue:0.0,lastValue:0.0,sumValue:0.0]
+                 199|		[ChunkMetadata] offset=55, size=8
+                 207|	[MetadataIndexNode]
+                 207|		 childrenCnt=1
+                 208|		<, 84>
+                 217|		endOffset=207
+                 225|		nodeType=LEAF_MEASUREMENT
 ||||||||||||||||||||| [TsFileMetadata] begins
-                 205|	TableIndexRootCnt=1
-                 209|	[Table Name] sensors, size=11
-                 220|	[MetadataIndexNode]
-                 220|		 childrenCnt=1
-                 221|		<sensors.beijing.r1, 186>
-                 249|		endOffset=205
-                 257|		nodeType=LEAF_DEVICE
-                 258|	TableSchemaCnt=1
-                 262|	[TableSchema] TableSchema{tableName='sensors', columnSchemas=[[site,STRING,PLAIN,,UNCOMPRESSED], [room,STRING,PLAIN,,UNCOMPRESSED], [temp,DOUBLE,PLAIN,,UNCOMPRESSED]], columnTypes=[TAG, TAG, FIELD]}, size=58
-                 331|	[Meta Offset] 83
-                 339|	[Bloom Filter Size] bit vector byte array length=325
-                 343|	[Bloom Filter] , filterCapacity=256, hashFunctionSize=5
+                 226|	TableIndexRootCnt=1
+                 230|	[Table Name] sensors, size=11
+                 241|	[MetadataIndexNode]
+                 241|		 childrenCnt=1
+                 242|		<sensors.beijing.r1, 207>
+                 270|		endOffset=226
+                 278|		nodeType=LEAF_DEVICE
+                 279|	TableSchemaCnt=1
+                 283|	[TableSchema] TableSchema{tableName='sensors', columnSchemas=[[site,STRING,PLAIN,,UNCOMPRESSED], [room,STRING,PLAIN,,UNCOMPRESSED], [temp,DOUBLE,PLAIN,,UNCOMPRESSED]], columnTypes=[TAG, TAG, FIELD]}, size=58
+                 352|	[Meta Offset] 83
+                 360|	[Bloom Filter Size] bit vector byte array length=325
+                 364|	[Bloom Filter] , filterCapacity=256, hashFunctionSize=5
 ||||||||||||||||||||| [TsFileMetadata] ends
-                 441|	[TsFileMetadataSize] 236
-                 445|	[magic tail] TsFile
-                 451|	END of TsFile
+                 462|	[TsFileMetadataSize] 236
+                 466|	[magic tail] TsFile
+                 472|	END of TsFile
 ---------------------------- IndexOfTimerseriesIndex Tree -----------------------------
 sensors
 	[MetadataIndex:LEAF_DEVICE]
-	└──────[sensors.beijing.r1,186]
+	└──────[sensors.beijing.r1,207]
 			[MetadataIndex:LEAF_MEASUREMENT]
 			└──────[,84]
 ---------------------------------- TsFile Sketch End ----------------------------------

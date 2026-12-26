@@ -21,9 +21,12 @@ package org.apache.tsfile.write.writer;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encoding.encoder.PlainEncoder;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.exception.write.PageException;
 import org.apache.tsfile.file.MetaMarker;
+import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.file.metadata.statistics.IntegerStatistics;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
@@ -31,6 +34,7 @@ import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
+import org.apache.tsfile.write.chunk.ValueChunkWriter;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 
 import org.junit.Test;
@@ -148,6 +152,70 @@ public class AlignedChunkWriterImplTest {
         Arrays.asList(new MeasurementSchema("s1", TSDataType.INT32)), null, 0, new int[0]);
   }
 
+  // Values written at times 30, 20, then 10 keep 30/10 as first/last despite descending timestamps.
+  @Test
+  public void testFirstAndLastValuesIgnoreTimestampAcrossPages() {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT32);
+    AlignedChunkWriterImpl chunkWriter = new AlignedChunkWriterImpl(Arrays.asList(schema), true);
+    ValueChunkWriter valueChunkWriter = chunkWriter.getValueChunkWriterByIndex(0);
+
+    valueChunkWriter.write(30L, 30, false);
+    valueChunkWriter.write(20L, 20, false);
+    valueChunkWriter.writePageToPageBuffer();
+    valueChunkWriter.write(10L, 10, false);
+    valueChunkWriter.writePageToPageBuffer();
+
+    assertEquals(30, valueChunkWriter.getStatistics().getFirstValue());
+    assertEquals(10, valueChunkWriter.getStatistics().getLastValue());
+    assertEquals(10, valueChunkWriter.getStatistics().getStartTime());
+    assertEquals(30, valueChunkWriter.getStatistics().getEndTime());
+  }
+
+  // Without write-order statistics, pages at times 20 then 10 still select first/last by time.
+  @Test
+  public void testFirstAndLastValuesUseTimestampByDefault() {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT32);
+    AlignedChunkWriterImpl chunkWriter = new AlignedChunkWriterImpl(Arrays.asList(schema));
+    ValueChunkWriter valueChunkWriter = chunkWriter.getValueChunkWriterByIndex(0);
+
+    valueChunkWriter.write(20L, 20, false);
+    valueChunkWriter.writePageToPageBuffer();
+    valueChunkWriter.write(10L, 10, false);
+    valueChunkWriter.writePageToPageBuffer();
+
+    assertEquals(10, valueChunkWriter.getStatistics().getFirstValue());
+    assertEquals(20, valueChunkWriter.getStatistics().getLastValue());
+    assertEquals(10, valueChunkWriter.getStatistics().getStartTime());
+    assertEquals(20, valueChunkWriter.getStatistics().getEndTime());
+  }
+
+  // Raw pages with an earlier timestamp range must retain the first copied page's first value and
+  // the last copied page's last value when write-order statistics are enabled.
+  @Test
+  public void testRawPageCopyPreservesWriteOrderFirstAndLast() throws PageException {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.INT32);
+    AlignedChunkWriterImpl chunkWriter = new AlignedChunkWriterImpl(Arrays.asList(schema), true);
+
+    IntegerStatistics firstPageStatistics = new IntegerStatistics();
+    firstPageStatistics.update(20, 20);
+    firstPageStatistics.update(10, 10);
+    IntegerStatistics lastPageStatistics = new IntegerStatistics();
+    lastPageStatistics.update(1, 1);
+    lastPageStatistics.update(3, 3);
+
+    chunkWriter.writePageHeaderAndDataIntoValueBuff(
+        ByteBuffer.wrap(new byte[] {1}), new PageHeader(1, 1, firstPageStatistics), 0);
+    chunkWriter.writePageHeaderAndDataIntoValueBuff(
+        ByteBuffer.wrap(new byte[] {2}), new PageHeader(1, 1, lastPageStatistics), 0);
+
+    IntegerStatistics chunkStatistics =
+        (IntegerStatistics) chunkWriter.getValueChunkWriterByIndex(0).getStatistics();
+    assertEquals(Integer.valueOf(20), chunkStatistics.getFirstValue());
+    assertEquals(Integer.valueOf(3), chunkStatistics.getLastValue());
+    assertEquals(1, chunkStatistics.getStartTime());
+    assertEquals(20, chunkStatistics.getEndTime());
+  }
+
   @Test
   public void testBatchWrite() {
     AlignedChunkWriterImpl chunkWriter =
@@ -240,6 +308,7 @@ public class AlignedChunkWriterImplTest {
     }
   }
 
+  // Two-page aligned chunks include the extended time statistics in the chunk and page sizes.
   @Test
   public void testWrite2() {
     VectorMeasurementSchemaStub measurementSchema = new VectorMeasurementSchemaStub();
@@ -260,11 +329,11 @@ public class AlignedChunkWriterImplTest {
     }
     chunkWriter.sealCurrentPage();
 
-    // time chunk: 7 + (4 + 17 + 160) * 2
+    // time chunk: 7 + (4 + 38 + 160) * 2
     // value chunk 1: 9 + (2 + 41 + 4 + 3 + 80) * 2
     // value chunk 2: 9 + (2 + 41 + 4 + 3 + 20) * 2
     // value chunk 3: 9 + (4 + 57 + 4 + 3 + 160) * 2
-    assertEquals(1252, chunkWriter.getSerializedChunkSize());
+    assertEquals(1294, chunkWriter.getSerializedChunkSize());
 
     try {
       TestTsFileOutput testTsFileOutput = new TestTsFileOutput();
@@ -275,11 +344,11 @@ public class AlignedChunkWriterImplTest {
       // time chunk
       assertEquals(MetaMarker.TIME_CHUNK_HEADER, ReadWriteIOUtils.readByte(buffer));
       assertEquals("", ReadWriteIOUtils.readVarIntString(buffer));
-      assertEquals(362, ReadWriteForEncodingUtils.readUnsignedVarInt(buffer));
+      assertEquals(404, ReadWriteForEncodingUtils.readUnsignedVarInt(buffer));
       assertEquals(TSDataType.VECTOR.serialize(), ReadWriteIOUtils.readByte(buffer));
       assertEquals(CompressionType.UNCOMPRESSED.serialize(), ReadWriteIOUtils.readByte(buffer));
       assertEquals(TSEncoding.PLAIN.serialize(), ReadWriteIOUtils.readByte(buffer));
-      buffer.position(buffer.position() + 362);
+      buffer.position(buffer.position() + 404);
 
       // value chunk 1
       assertEquals(MetaMarker.VALUE_CHUNK_HEADER, ReadWriteIOUtils.readByte(buffer));

@@ -56,19 +56,47 @@ public class StringStatistics extends Statistics<Binary> {
   @Override
   public int getStatsSize() {
     return 4 * 4
-        + firstValue.getValues().length
-        + lastValue.getValues().length
-        + minValue.getValues().length
-        + maxValue.getValues().length;
+        + getValueLength(firstValue)
+        + getValueLength(lastValue)
+        + getValueLength(minValue)
+        + getValueLength(maxValue);
   }
 
   @Override
   public long getRetainedSizeInBytes() {
     return INSTANCE_SIZE
-        + sizeOfCharArray(firstValue.getLength())
-        + sizeOfCharArray(lastValue.getLength())
-        + sizeOfCharArray(minValue.getLength())
-        + sizeOfCharArray(maxValue.getLength());
+        + getValueRetainedSize(firstValue)
+        + getValueRetainedSize(lastValue)
+        + getValueRetainedSize(minValue)
+        + getValueRetainedSize(maxValue);
+  }
+
+  private static int getValueLength(Binary value) {
+    return value == null || value.getValues() == null ? 0 : value.getValues().length;
+  }
+
+  private static long getValueRetainedSize(Binary value) {
+    return value == null || value.getLength() <= 0 ? 0 : sizeOfCharArray(value.getLength());
+  }
+
+  // Null values sort below every non-null string, including the empty string.
+  private static int compareValues(Binary left, Binary right) {
+    boolean leftIsNull = left == null || left.getValues() == null;
+    boolean rightIsNull = right == null || right.getValues() == null;
+    if (leftIsNull && rightIsNull) {
+      return 0;
+    }
+    if (leftIsNull) {
+      return -1;
+    }
+    if (rightIsNull) {
+      return 1;
+    }
+    return left.compareTo(right);
+  }
+
+  private static int hashValue(Binary value) {
+    return value == null || value.getValues() == null ? 0 : value.hashCode();
   }
 
   public void initializeStats(Binary first, Binary last, Binary min, Binary max) {
@@ -79,10 +107,10 @@ public class StringStatistics extends Statistics<Binary> {
   }
 
   private void updateStats(Binary minValue, Binary maxValue, Binary lastValue) {
-    if (this.minValue.compareTo(minValue) > 0) {
+    if (compareValues(this.minValue, minValue) > 0) {
       this.minValue = minValue;
     }
-    if (this.maxValue.compareTo(maxValue) < 0) {
+    if (compareValues(this.maxValue, maxValue) < 0) {
       this.maxValue = maxValue;
     }
     this.lastValue = lastValue;
@@ -98,16 +126,16 @@ public class StringStatistics extends Statistics<Binary> {
     // only if endTime greater or equals to the current endTime need we update the last value
     // only if startTime less or equals to the current startTime need we update the first value
     // otherwise, just ignore
-    if (this.minValue.compareTo(minValue) > 0) {
+    if (compareValues(this.minValue, minValue) > 0) {
       this.minValue = minValue;
     }
-    if (this.maxValue.compareTo(maxValue) < 0) {
+    if (compareValues(this.maxValue, maxValue) < 0) {
       this.maxValue = maxValue;
     }
-    if (startTime <= this.getStartTime()) {
+    if (shouldUpdateFirstValue(startTime)) {
       this.firstValue = firstValue;
     }
-    if (endTime >= this.getEndTime()) {
+    if (shouldUpdateLastValue(endTime)) {
       this.lastValue = lastValue;
     }
   }
@@ -224,15 +252,16 @@ public class StringStatistics extends Statistics<Binary> {
       return false;
     }
     StringStatistics that = (StringStatistics) o;
-    return firstValue.equals(that.firstValue)
-        && lastValue.equals(that.lastValue)
-        && minValue.equals(that.minValue)
-        && maxValue.equals(that.maxValue);
+    return compareValues(firstValue, that.firstValue) == 0
+        && compareValues(lastValue, that.lastValue) == 0
+        && compareValues(minValue, that.minValue) == 0
+        && compareValues(maxValue, that.maxValue) == 0;
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(super.hashCode(), firstValue, lastValue, minValue, maxValue);
+    return Objects.hash(
+        hashValue(firstValue), hashValue(lastValue), hashValue(minValue), hashValue(maxValue));
   }
 
   @Override
