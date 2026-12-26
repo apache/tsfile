@@ -72,7 +72,8 @@ cdef ResultSet query_table_with_filters_c(
 cdef public api ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
                                             int64_t start_time, int64_t end_time)
 cdef public api ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object column_list,
-                                            int64_t start_time, int64_t end_time)
+                                            int64_t start_time, int64_t end_time,
+                                            int batch_size)
 cdef public api ResultSet tsfile_reader_query_table_batch_c(TsFileReader reader, object table_name, object column_list,
                                                  int64_t start_time, int64_t end_time,
                                                  void* tag_filter, int batch_size)

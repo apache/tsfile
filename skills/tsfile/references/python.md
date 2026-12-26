@@ -138,6 +138,9 @@ returns its `YYYY-MM-DD` representation. All three return `None` for a null fiel
 - Current bindings expose `query_table` and `query_table_by_row`; do not reuse
   older `get_table_names` or `read_table` examples without checking the target
   version.
+- `query_table_on_tree(column_names, start_time, end_time, batch_size=0)` returns
+  row-by-row results by default. A positive `batch_size` returns batches that
+  `read_arrow_record_batch()` and `read_arrow_batch()` consume.
 - Build `Expression` objects with `from tsfile import col`. Both table methods
   accept `tag_filter=col("site") == "east"` and `field_filter=col("temp") > 30`.
   Existing `tag_eq("site", "east")` is equivalent. Both forms lowercase column

@@ -913,6 +913,17 @@ ResultSet tsfile_query_table_on_tree(TsFileReader reader, char** columns,
                                      Timestamp end_time, ERRNO* err_code);
 
 /**
+ * Like tsfile_query_table_on_tree. A batch_size > 0 returns TsBlocks of up to
+ * batch_size rows, readable with tsfile_result_set_get_next_tsblock_as_arrow;
+ * batch_size <= 0 keeps the row-by-row mode.
+ */
+ResultSet tsfile_query_table_on_tree_batch(TsFileReader reader, char** columns,
+                                           uint32_t column_num,
+                                           Timestamp start_time,
+                                           Timestamp end_time, int batch_size,
+                                           ERRNO* err_code);
+
+/**
  * @brief Query exact tree-model full paths within a time range.
  *
  * @param reader [in] Valid reader handle.

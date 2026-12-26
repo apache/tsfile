@@ -198,9 +198,13 @@ class TsFileReader {
                    const Expression* field_filter = nullptr,
                    int batch_size = 0);
 
+    /**
+     * @param [in] batch_size <= 0 means row-by-row return mode, > 0 returns
+     * TsBlocks of up to batch_size rows (see get_next_tsblock).
+     */
     int query_table_on_tree(const std::vector<std::string>& measurement_names,
                             int64_t star_time, int64_t end_time,
-                            ResultSet*& result_set);
+                            ResultSet*& result_set, int batch_size = -1);
     /**
      * @brief destroy the result set, this method should be called after the
      * query is finished and result_set

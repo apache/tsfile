@@ -84,7 +84,7 @@ int TableQueryExecutor::query_on_tree(
     const std::vector<std::shared_ptr<IDeviceID>>& devices,
     const std::vector<std::string>& tag_columns,
     const std::vector<std::string>& field_columns, TimeFilter::Ptr time_filter,
-    ResultSet*& ret_qds) {
+    ResultSet*& ret_qds, int batch_size) {
     common::PageArena pa;
     pa.init(512, common::MOD_TSFILE_READER);
     int ret = common::E_OK;
@@ -179,7 +179,8 @@ int TableQueryExecutor::query_on_tree(
         case TableQueryOrdering::DEVICE:
             tsblock_reader = std::unique_ptr<DeviceOrderedTsBlockReader>(
                 new DeviceOrderedTsBlockReader(
-                    std::move(device_task_iterator), block_size_,
+                    std::move(device_task_iterator),
+                    batch_size > 0 ? batch_size : block_size_,
                     tsfile_io_reader_, std::move(time_filter), nullptr));
             break;
         case TableQueryOrdering::TIME:
@@ -187,9 +188,9 @@ int TableQueryExecutor::query_on_tree(
             return common::E_UNSUPPORTED_ORDER;
     }
     assert(tsblock_reader != nullptr);
-    ret_qds = new TableResultSet(std::move(tsblock_reader),
-                                 schema->get_measurement_names(),
-                                 schema->get_data_types());
+    ret_qds = new TableResultSet(
+        std::move(tsblock_reader), schema->get_measurement_names(),
+        schema->get_data_types(), batch_size > 0 ? RETURN_BATCH : RETURN_ROW);
     return ret;
 }
 

@@ -1206,7 +1206,8 @@ cdef ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_nam
 
 
 cdef ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object column_list,
-                                                   int64_t start_time, int64_t end_time):
+                                                   int64_t start_time, int64_t end_time,
+                                                   int batch_size):
     cdef ResultSet result
     cdef int column_num = len(column_list)
     cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
@@ -1219,7 +1220,8 @@ cdef ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object c
             columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
             if columns[i] == NULL:
                 raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_on_tree(reader, columns, column_num, start_time, end_time, &code)
+        result = tsfile_query_table_on_tree_batch(reader, columns, column_num, start_time,
+                                                  end_time, batch_size, &code)
         check_error(code)
         return result
     finally:
