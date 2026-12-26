@@ -149,8 +149,9 @@ public class BitInputStream extends BitStream {
     int shift = 0;
 
     while (true) {
-      int chunk = in.readInt(7);
-      boolean hasNext = in.readBit();
+      int group = in.readInt(Byte.SIZE);
+      int chunk = group >>> 1;
+      boolean hasNext = (group & 1) != 0;
       result |= chunk << shift;
       if (!hasNext) break;
       shift += 7;
@@ -165,10 +166,11 @@ public class BitInputStream extends BitStream {
     int shift = 0;
 
     while (true) {
-      long chunk = in.readInt(7);
-      boolean hasNext = in.readBit();
+      int group = in.readInt(Byte.SIZE);
+      long chunk = group >>> 1;
+      boolean hasNext = (group & 1) != 0;
 
-      result |= (chunk) << shift;
+      result |= chunk << shift;
       shift += 7;
 
       if (!hasNext) {

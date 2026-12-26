@@ -90,6 +90,53 @@ public abstract class Decoder {
         Messages.format("error.encoding.decoder_method_not_supported", "readBigDecimal"));
   }
 
+  /**
+   * Batch decode helpers. The default implementations keep the per-value behavior for decoders
+   * without a specialized batch path, so readers can dispatch to the batch API once per page
+   * instead of testing the decoder type.
+   */
+  public int readBooleans(ByteBuffer buffer, boolean[] values, int offset, int count) {
+    for (int i = 0; i < count; i++) {
+      values[offset + i] = readBoolean(buffer);
+    }
+    return count;
+  }
+
+  public int readInts(ByteBuffer buffer, int[] values, int offset, int count) {
+    for (int i = 0; i < count; i++) {
+      values[offset + i] = readInt(buffer);
+    }
+    return count;
+  }
+
+  public int readLongs(ByteBuffer buffer, long[] values, int offset, int count) {
+    for (int i = 0; i < count; i++) {
+      values[offset + i] = readLong(buffer);
+    }
+    return count;
+  }
+
+  public int readFloats(ByteBuffer buffer, float[] values, int offset, int count) {
+    for (int i = 0; i < count; i++) {
+      values[offset + i] = readFloat(buffer);
+    }
+    return count;
+  }
+
+  public int readDoubles(ByteBuffer buffer, double[] values, int offset, int count) {
+    for (int i = 0; i < count; i++) {
+      values[offset + i] = readDouble(buffer);
+    }
+    return count;
+  }
+
+  public int readBinaries(ByteBuffer buffer, Binary[] values, int offset, int count) {
+    for (int i = 0; i < count; i++) {
+      values[offset + i] = readBinary(buffer);
+    }
+    return count;
+  }
+
   public abstract boolean hasNext(ByteBuffer buffer) throws IOException;
 
   public abstract void reset();

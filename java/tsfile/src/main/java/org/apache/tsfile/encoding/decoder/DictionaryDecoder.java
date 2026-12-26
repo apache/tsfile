@@ -29,13 +29,11 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.List;
 
 public class DictionaryDecoder extends Decoder {
   private static final Logger logger = LoggerFactory.getLogger(DictionaryDecoder.class);
 
-  private List<Binary> entryIndex;
+  private Binary[] entryIndex;
   private IntRleDecoder valueDecoder;
 
   public DictionaryDecoder() {
@@ -65,17 +63,17 @@ public class DictionaryDecoder extends Decoder {
       initMap(buffer);
     }
     int code = valueDecoder.readInt(buffer);
-    return entryIndex.get(code);
+    return entryIndex[code];
   }
 
   private void initMap(ByteBuffer buffer) {
     int length = ReadWriteForEncodingUtils.readVarInt(buffer);
-    entryIndex = new ArrayList<>(length);
+    entryIndex = new Binary[length];
     for (int i = 0; i < length; i++) {
       int binaryLength = ReadWriteForEncodingUtils.readVarInt(buffer);
       byte[] buf = new byte[binaryLength];
       buffer.get(buf, 0, binaryLength);
-      entryIndex.add(new Binary(buf));
+      entryIndex[i] = new Binary(buf);
     }
   }
 

@@ -23,7 +23,6 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encoding.bitpacking.LongPacker;
 import org.apache.tsfile.encoding.fire.LongFire;
 import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -35,6 +34,8 @@ public class DoubleSprintzDecoder extends SprintzDecoder {
   private double preValue;
   private final double[] currentBuffer;
   private final long[] convertBuffer;
+  private final DoublePrecisionDecoderV2 rleDecoder = new DoublePrecisionDecoderV2();
+  private byte[] packScratch;
   private double currentValue;
   private final String predictScheme =
       TSFileDescriptor.getInstance().getConfig().getSprintzPredictScheme();
@@ -65,25 +66,29 @@ public class DoubleSprintzDecoder extends SprintzDecoder {
 
   @Override
   protected void decodeBlock(ByteBuffer in) throws IOException {
-    bitWidth = ReadWriteForEncodingUtils.readIntLittleEndianPaddedOnBitWidth(in, 1);
+    bitWidth = in.get() & 0xFF;
     if ((bitWidth & (1 << 7)) != 0) {
       decodeSize = bitWidth & ~(1 << 7);
-      DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+      rleDecoder.reset();
       for (int i = 0; i < decodeSize; i++) {
-        currentBuffer[i] = decoder.readDouble(in);
+        currentBuffer[i] = rleDecoder.readDouble(in);
       }
     } else {
       decodeSize = Block_size + 1;
       preValue = in.getDouble();
       currentBuffer[0] = preValue;
-      long[] tmpBuffer = new long[8];
-      packer = new LongPacker(bitWidth);
-      byte[] packcle = new byte[bitWidth];
-      for (int i = 0; i < bitWidth; i++) {
-        packcle[i] = in.get();
+      if (in.hasArray()) {
+        byte[] arr = in.array();
+        int base = in.arrayOffset() + in.position();
+        DecodingBitUtils.unpack8Longs(arr, base, convertBuffer, 0, bitWidth);
+        in.position(in.position() + bitWidth);
+      } else {
+        if (packScratch == null || packScratch.length < bitWidth) {
+          packScratch = new byte[bitWidth];
+        }
+        in.get(packScratch, 0, bitWidth);
+        DecodingBitUtils.unpack8Longs(packScratch, 0, convertBuffer, 0, bitWidth);
       }
-      packer.unpack8Values(packcle, 0, tmpBuffer);
-      for (int i = 0; i < 8; i++) convertBuffer[i] = tmpBuffer[i];
       recalculate();
     }
     isBlockReaded = true;

@@ -56,21 +56,20 @@ public class IntZigzagDecoder extends Decoder {
   public int readInt(ByteBuffer buffer) {
     if (currentCount == 0) {
       reset();
-      getLengthAndNumber(buffer);
+      this.length = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
+      this.number = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
       currentCount = number;
     }
-    int n = ReadWriteForEncodingUtils.readUnsignedVarInt(byteCache);
+    int b = buffer.get() & 0xFF;
+    int n = b & 0x7F;
+    int shift = 7;
+    while ((b & 0x80) != 0) {
+      b = buffer.get() & 0xFF;
+      n |= (b & 0x7F) << shift;
+      shift += 7;
+    }
     currentCount--;
     return (n >>> 1) ^ -(n & 1); // back to two's-complement
-  }
-
-  private void getLengthAndNumber(ByteBuffer buffer) {
-    this.length = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
-    this.number = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
-    // TODO maybe this.byteCache = buffer is faster, but not safe
-    byte[] tmp = new byte[length];
-    buffer.get(tmp, 0, length);
-    this.byteCache = ByteBuffer.wrap(tmp);
   }
 
   @Override

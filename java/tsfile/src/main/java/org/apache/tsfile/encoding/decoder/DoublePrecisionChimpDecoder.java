@@ -45,6 +45,7 @@ public class DoublePrecisionChimpDecoder extends LongChimpDecoder {
     if (storedValues[current] == CHIMP_ENCODING_ENDING) {
       hasNext = false;
     }
+    syncReader(in);
     return storedValues[current];
   }
 }
