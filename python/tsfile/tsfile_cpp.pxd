@@ -582,7 +582,6 @@ cdef extern from "common/config/config.h" namespace "common":
         uint8_t time_compress_type_
         int32_t chunk_group_size_threshold_
         int32_t record_count_for_next_mem_check_
-        cppbool encrypt_flag_
         uint8_t boolean_encoding_type_;
         uint8_t int32_encoding_type_;
         uint8_t int64_encoding_type_;

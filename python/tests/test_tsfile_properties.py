@@ -29,7 +29,16 @@ from tsfile import (
     TsFileReader,
     TsFileTableWriter,
     TsFileWriter,
+    get_tsfile_config,
+    set_tsfile_config,
 )
+
+
+def test_legacy_encryption_flag():
+    set_tsfile_config({"encrypt_flag_": False})
+    assert "encrypt_flag_" not in get_tsfile_config()
+    with pytest.raises(ValueError, match="encrypt_flag_"):
+        set_tsfile_config({"encrypt_flag_": True})
 
 
 def test_tsfile_writer_properties_round_trip(tmp_path):
@@ -57,9 +66,7 @@ def test_tsfile_writer_properties_round_trip(tmp_path):
         assert properties["overwritten"] == b"\x00\xff\x80\x00"
         assert properties["empty"] == b""
         assert properties["embedded\x00key"] == b"binary-key"
-        assert properties["encryptLevel"] == b"0"
-        assert properties["encryptType"] == b"org.apache.tsfile.encrypt.UNENCRYPTED"
-        assert properties["encryptKey"] is None
+        assert {"encryptLevel", "encryptType", "encryptKey"}.isdisjoint(properties)
 
 
 def test_tsfile_table_writer_property_delegation(tmp_path):

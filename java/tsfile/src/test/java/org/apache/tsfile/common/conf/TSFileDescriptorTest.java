@@ -20,6 +20,7 @@ package org.apache.tsfile.common.conf;
 
 import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.exception.encrypt.EncryptException;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 
@@ -33,6 +34,7 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.util.Properties;
 
 public class TSFileDescriptorTest {
 
@@ -57,6 +59,7 @@ public class TSFileDescriptorTest {
       writer.write("max_string_length=bad\n");
       writer.write("float_precision=4\n");
       writer.write("batch_size=100\n");
+      writer.write("encrypt_type=example.LegacyCipher\n");
     }
     String configDirectory = tempFolder.getRoot().getAbsolutePath();
 
@@ -84,6 +87,32 @@ public class TSFileDescriptorTest {
     Assert.assertEquals(100, tsFileConfig2.getBatchSize());
 
     Assert.assertEquals(tsFileConfig1.getMaxStringLength(), tsFileConfig2.getMaxStringLength());
+  }
+
+  @Test
+  public void testLegacyEncryptionIsNotLoaded() {
+    Assert.assertEquals("UNENCRYPTED", tsFileConfig2.getEncryptType());
+    Assert.assertNull(tsFileConfig2.getEncryptKey());
+    Assert.assertNull(tsFileConfig2.getEncryptSalt());
+    tsFileConfig2.setEncryptType("org.apache.tsfile.encrypt.UNENCRYPTED");
+    tsFileConfig2.setEncryptKeyFromToken("ignored");
+    Assert.assertNull(tsFileConfig2.getEncryptKey());
+    Assert.assertThrows(
+        EncryptException.class, () -> tsFileConfig2.setEncryptType("example.LegacyCipher"));
+  }
+
+  @Test
+  public void testRetiredEncryptTypeIsIgnoredOnReload() {
+    TSFileDescriptor descriptor = new TSFileDescriptor();
+    Properties properties = new Properties();
+    properties.setProperty("batch_size", "123");
+    for (String value : new String[] {"", "UNENCRYPTED", "example.LegacyCipher"}) {
+      properties.setProperty("encrypt_type", value);
+      descriptor.overwriteConfigByCustomSettings(properties);
+      Assert.assertEquals("UNENCRYPTED", descriptor.getConfig().getEncryptType());
+      Assert.assertNull(descriptor.getConfig().getEncryptKey());
+      Assert.assertEquals(123, descriptor.getConfig().getBatchSize());
+    }
   }
 
   @Test

@@ -23,7 +23,6 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
-import org.apache.tsfile.encrypt.IEncryptor;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.encrypt.EncryptException;
 import org.apache.tsfile.external.commons.io.FileUtils;
@@ -145,12 +144,6 @@ public class TsFileIOWriter implements AutoCloseable {
 
   private boolean generateTableSchema = false;
 
-  protected String encryptLevel;
-
-  protected String encryptType;
-
-  protected String encryptKey;
-
   protected EncryptParameter encryptParameter;
   private EncryptParameter ownedEncryptParameter;
   private boolean newFileContextClaimed;
@@ -173,8 +166,7 @@ public class TsFileIOWriter implements AutoCloseable {
 
   /** empty construct function. */
   protected TsFileIOWriter() {
-    setEncryptParam(
-        new EncryptParameter(TS_FILE_CONFIG.getEncryptType(), TS_FILE_CONFIG.getEncryptKey()));
+    setEncryptParam(EncryptUtils.getEncryptParameter());
   }
 
   protected TsFileIOWriter(EncryptParameter param) {
@@ -206,7 +198,7 @@ public class TsFileIOWriter implements AutoCloseable {
 
   /** for test only */
   public TsFileIOWriter(File file, TSFileConfig conf) throws IOException {
-    this(file, conf, new EncryptParameter(conf.getEncryptType(), conf.getEncryptKey()));
+    this(file, conf, EncryptUtils.getEncryptParameter());
   }
 
   public TsFileIOWriter(File file, TSFileConfig conf, EncryptParameter param) throws IOException {
@@ -231,8 +223,7 @@ public class TsFileIOWriter implements AutoCloseable {
    */
   public TsFileIOWriter(TsFileOutput output) throws IOException {
     this.out = output;
-    setEncryptParam(
-        new EncryptParameter(TS_FILE_CONFIG.getEncryptType(), TS_FILE_CONFIG.getEncryptKey()));
+    setEncryptParam(EncryptUtils.getEncryptParameter());
     startFile();
   }
 
@@ -284,8 +275,7 @@ public class TsFileIOWriter implements AutoCloseable {
   /** for test only */
   public TsFileIOWriter(TsFileOutput output, boolean test) {
     this.out = output;
-    setEncryptParam(
-        new EncryptParameter(TS_FILE_CONFIG.getEncryptType(), TS_FILE_CONFIG.getEncryptKey()));
+    setEncryptParam(EncryptUtils.getEncryptParameter());
   }
 
   /** for write with memory control */
@@ -302,43 +292,24 @@ public class TsFileIOWriter implements AutoCloseable {
     chunkMetadataTempFile = new File(file.getAbsolutePath() + CHUNK_METADATA_TEMP_FILE_SUFFIX);
   }
 
+  /**
+   * @deprecated Use a page AEAD file parameter for encryption.
+   */
+  @Deprecated
   public void setEncryptParam(String encryptLevel, String encryptType, String encryptKey) {
-    if (encryptionHeaderWritten) {
-      throw new EncryptException(Messages.get("error.write.encryption_context_immutable"));
+    if (!"0".equals(encryptLevel)
+        || !EncryptParameter.isUnencryptedType(encryptType)
+        || (encryptKey != null && !encryptKey.isEmpty())) {
+      throw new EncryptException(Messages.get("error.encrypt.legacy_write_unsupported"));
     }
-    this.encryptLevel = encryptLevel;
-    this.encryptType = encryptType;
-    this.encryptKey = encryptKey;
-    this.encryptParameter = new EncryptParameter(encryptType, null);
+    setEncryptParam(EncryptUtils.getEncryptParameter());
   }
 
   public void setEncryptParam(EncryptParameter param) {
     if (encryptionHeaderWritten && encryptParameter != param) {
       throw new EncryptException(Messages.get("error.write.encryption_context_immutable"));
     }
-    this.encryptParameter = param;
-    if (param == null) {
-      setEncryptParam("0", "org.apache.tsfile.encrypt.UNENCRYPTED", null);
-    } else if (param.isTdePageAead()) {
-      // File-level encryption metadata is persisted in FileEncryptionHeader. Legacy footer fields
-      // stay explicitly unencrypted so wrapped key material is not duplicated.
-      encryptLevel = "0";
-      encryptType = "org.apache.tsfile.encrypt.UNENCRYPTED";
-      encryptKey = "";
-    } else {
-      if (!Objects.equals(param.getType(), "UNENCRYPTED")
-          && !Objects.equals(param.getType(), "org.apache.tsfile.encrypt.UNENCRYPTED")) {
-        String encryptLevel = "2";
-        String encryptType = param.getType();
-        String encryptKey =
-            EncryptUtils.getKeyStr(
-                IEncryptor.getEncryptor(param.getType(), param.getKey())
-                    .encrypt(EncryptUtils.getEncryptParameter(param).getKey()));
-        setEncryptParam(encryptLevel, encryptType, encryptKey);
-      } else {
-        setEncryptParam("0", "org.apache.tsfile.encrypt.UNENCRYPTED", null);
-      }
-    }
+    EncryptParameter.requireWritable(param);
     this.encryptParameter = param;
   }
 
@@ -369,9 +340,15 @@ public class TsFileIOWriter implements AutoCloseable {
     encryptionHeaderWritten = true;
   }
 
-  /** Add a custom property to the TsFile metadata. */
+  /**
+   * Adds a custom property. Reserved legacy encryption keys ({@code encryptLevel}, {@code
+   * encryptType}, {@code encryptKey}) are ignored.
+   */
   public void addTsFileProperty(String key, byte[] value) {
-    tsFileProperties.put(key, value);
+    // Callers may copy properties from old files. Never copy their encryption metadata.
+    if (!"encryptLevel".equals(key) && !"encryptType".equals(key) && !"encryptKey".equals(key)) {
+      tsFileProperties.put(key, value);
+    }
   }
 
   public void addFlushListener(FlushChunkMetadataListener listener) {
@@ -512,6 +489,7 @@ public class TsFileIOWriter implements AutoCloseable {
       EncryptParameter chunkEncryptParameter)
       throws IOException {
 
+    EncryptParameter.requireWritable(chunkEncryptParameter);
     boolean pageAead = encryptParameter != null && encryptParameter.isTdePageAead();
     if (pageAead != (chunkOrdinal >= 0)) {
       throw new IOException(Messages.get("error.write.invalid_chunk_ordinal"));
@@ -828,11 +806,6 @@ public class TsFileIOWriter implements AutoCloseable {
                   TABLE_POINT_COUNT_PROPERTY_PREFIX + tableName,
                   BytesUtils.longToBytes(pointCount)));
     }
-    tsFileMetadata.addProperty("encryptLevel", encryptLevel.getBytes(TSFileConfig.STRING_CHARSET));
-    tsFileMetadata.addProperty("encryptType", encryptType.getBytes(TSFileConfig.STRING_CHARSET));
-    tsFileMetadata.addProperty(
-        "encryptKey", encryptKey == null ? null : encryptKey.getBytes(TSFileConfig.STRING_CHARSET));
-
     int size = tsFileMetadata.serializeTo(out.wrapAsStream());
 
     // write TsFileMetaData size
@@ -933,10 +906,8 @@ public class TsFileIOWriter implements AutoCloseable {
   }
 
   private void validateChunkEncryptionContext(Chunk chunk) throws IOException {
-    EncryptParameter sourceParameter = chunk.getEncryptParam();
-    boolean targetUsesPageAead = encryptParameter != null && encryptParameter.isTdePageAead();
-    boolean sourceUsesPageAead = sourceParameter != null && sourceParameter.isTdePageAead();
-    if (!targetUsesPageAead && !sourceUsesPageAead) {
+    if (EncryptParameter.isUnencrypted(encryptParameter)
+        && EncryptParameter.isUnencrypted(chunk.getEncryptParam())) {
       if (chunk.getHeader().getChunkOrdinal() >= 0) {
         throw new IOException(Messages.get("error.write.unencrypted_chunk_has_ordinal"));
       }

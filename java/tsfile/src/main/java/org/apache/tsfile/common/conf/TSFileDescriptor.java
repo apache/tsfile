@@ -20,6 +20,8 @@
 package org.apache.tsfile.common.conf;
 
 import org.apache.tsfile.common.constant.TsFileConstant;
+import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Loader;
 
 import org.slf4j.Logger;
@@ -66,6 +68,12 @@ public class TSFileDescriptor {
   public void overwriteConfigByCustomSettings(Properties properties) {
     PropertiesOverWriter writer = new PropertiesOverWriter(properties);
 
+    // A shared configuration file may still contain this retired setting after an upgrade.
+    String legacyType = properties.getProperty("encrypt_type");
+    if (legacyType != null && !EncryptParameter.isUnencryptedType(legacyType.trim())) {
+      logger.warn(Messages.get("log.conf.legacy_encrypt_type_ignored"));
+    }
+
     writer.setInt(conf::setGroupSizeInByte, "group_size_in_byte");
     writer.setInt(conf::setPageSizeInByte, "page_size_in_byte");
     if (conf.getPageSizeInByte() > conf.getGroupSizeInByte()) {
@@ -88,9 +96,7 @@ public class TSFileDescriptor {
     writer.setString(conf::setDoubleCompression, "double_compressor");
     writer.setString(conf::setTextCompression, "text_compressor");
     writer.setInt(conf::setBatchSize, "batch_size");
-    writer.setString(conf::setEncryptType, "encrypt_type");
     writer.setBoolean(conf::setLz4UseJni, "lz4_use_jni");
-    conf.setEncryptKeyFromToken(System.getenv("user_encrypt_token"));
   }
 
   private static class PropertiesOverWriter {

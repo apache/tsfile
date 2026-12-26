@@ -28,7 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.InvocationTargetException;
 
-/** encrypt data according to tsfileconfig. */
+/** Encrypts page data for a file encryption provider. */
 public interface IEncryptor {
 
   static final Logger logger = LoggerFactory.getLogger(IEncryptor.class);

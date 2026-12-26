@@ -24,7 +24,6 @@ import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
-import org.apache.tsfile.encrypt.IEncryptor;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.write.chunk.AlignedChunkGroupWriterImpl;
@@ -44,7 +43,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.TreeMap;
 
 abstract class AbstractTableModelTsFileWriter implements ITsFileWriter {
@@ -84,10 +82,7 @@ abstract class AbstractTableModelTsFileWriter implements ITsFileWriter {
   @TsFileApi
   protected AbstractTableModelTsFileWriter(File file, long chunkGroupSizeThreshold)
       throws IOException {
-    this(
-        new TsFileIOWriter(file),
-        chunkGroupSizeThreshold,
-        new EncryptParameter(config.getEncryptType(), config.getEncryptKey()));
+    this(new TsFileIOWriter(file), chunkGroupSizeThreshold, EncryptUtils.getEncryptParameter());
   }
 
   @TsFileApi
@@ -100,10 +95,7 @@ abstract class AbstractTableModelTsFileWriter implements ITsFileWriter {
   @TsFileApi
   protected AbstractTableModelTsFileWriter(TsFileOutput output, long chunkGroupSizeThreshold)
       throws IOException {
-    this(
-        new TsFileIOWriter(output),
-        chunkGroupSizeThreshold,
-        new EncryptParameter(config.getEncryptType(), config.getEncryptKey()));
+    this(new TsFileIOWriter(output), chunkGroupSizeThreshold, EncryptUtils.getEncryptParameter());
   }
 
   @TsFileApi
@@ -123,6 +115,7 @@ abstract class AbstractTableModelTsFileWriter implements ITsFileWriter {
       LOG.warn(Messages.get("log.write.page_size_warn"), pageSize, chunkGroupSizeThreshold);
     }
 
+    EncryptParameter.requireWritable(firstEncryptParam);
     EncryptParameter fileEncryptParameter = fileWriter.getEncryptParameter();
     EncryptParameter effectiveEncryptParameter =
         fileEncryptParameter != null && fileEncryptParameter.isTdePageAead()
@@ -136,22 +129,8 @@ abstract class AbstractTableModelTsFileWriter implements ITsFileWriter {
       fileWriter.setEncryptParam(this.secondEncryptParam);
       fileWriter.writeEncryptionHeaderIfNecessary();
     } else {
-      this.secondEncryptParam = EncryptUtils.getEncryptParameter(firstEncryptParam);
-      String encryptLevel;
-      if (firstEncryptParam != null
-          && !Objects.equals(firstEncryptParam.getType(), "UNENCRYPTED")
-          && !Objects.equals(
-              firstEncryptParam.getType(), "org.apache.tsfile.encrypt.UNENCRYPTED")) {
-        encryptLevel = "2";
-        String str =
-            EncryptUtils.getKeyStr(
-                IEncryptor.getEncryptor(firstEncryptParam.getType(), firstEncryptParam.getKey())
-                    .encrypt(secondEncryptParam.getKey()));
-        fileWriter.setEncryptParam(encryptLevel, secondEncryptParam.getType(), str);
-      } else {
-        encryptLevel = "0";
-        fileWriter.setEncryptParam(encryptLevel, "org.apache.tsfile.encrypt.UNENCRYPTED", "");
-      }
+      this.secondEncryptParam = EncryptUtils.getEncryptParameter();
+      fileWriter.setEncryptParam(this.secondEncryptParam);
     }
   }
 

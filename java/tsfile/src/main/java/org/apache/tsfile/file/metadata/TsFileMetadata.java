@@ -133,49 +133,25 @@ public class TsFileMetadata {
         propertiesMap.put(key, value);
       }
       String encryptLevel = getPropertyAsString(propertiesMap, "encryptLevel");
-      // if the file is not encrypted, set the default value(for compatible reason)
-      if (!propertiesMap.containsKey("encryptLevel") || encryptLevel == null) {
-        propertiesMap.put("encryptLevel", stringToBytes("0"));
-        propertiesMap.put("encryptType", stringToBytes("org.apache.tsfile.encrypt.UNENCRYPTED"));
-        propertiesMap.put("encryptKey", stringToBytes(""));
-      } else if (encryptLevel.equals("0")) {
-        propertiesMap.put("encryptType", stringToBytes("org.apache.tsfile.encrypt.UNENCRYPTED"));
-        propertiesMap.put("encryptKey", stringToBytes(""));
-      } else if (encryptLevel.equals("1")) {
+      if ("1".equals(encryptLevel) || "2".equals(encryptLevel)) {
+        int level = Integer.parseInt(encryptLevel);
         if (!propertiesMap.containsKey("encryptType")) {
           throw new EncryptException(
-              Messages.format("error.file.tsfile_metadata_no_encrypt_type", 1));
+              Messages.format("error.file.tsfile_metadata_no_encrypt_type", level));
         }
         if (!propertiesMap.containsKey("encryptKey")) {
           throw new EncryptException(
-              Messages.format("error.file.tsfile_metadata_no_encrypt_key", 1));
+              Messages.format("error.file.tsfile_metadata_no_encrypt_key", level));
         }
         String encryptKey = getPropertyAsString(propertiesMap, "encryptKey");
         if (encryptKey == null || encryptKey.isEmpty()) {
           throw new EncryptException(
-              Messages.format("error.file.tsfile_metadata_null_encrypt_key", 1));
+              Messages.format("error.file.tsfile_metadata_null_encrypt_key", level));
         }
-        fileMetaData.encryptLevel = 1;
+        fileMetaData.encryptLevel = level;
         fileMetaData.secondKey = EncryptUtils.getSecondKeyFromStr(encryptKey);
         fileMetaData.encryptType = getPropertyAsString(propertiesMap, "encryptType");
-      } else if (encryptLevel.equals("2")) {
-        if (!propertiesMap.containsKey("encryptType")) {
-          throw new EncryptException(
-              Messages.format("error.file.tsfile_metadata_no_encrypt_type", 2));
-        }
-        if (!propertiesMap.containsKey("encryptKey")) {
-          throw new EncryptException(
-              Messages.format("error.file.tsfile_metadata_no_encrypt_key", 2));
-        }
-        String encryptKey = getPropertyAsString(propertiesMap, "encryptKey");
-        if (encryptKey == null || encryptKey.isEmpty()) {
-          throw new EncryptException(
-              Messages.format("error.file.tsfile_metadata_null_encrypt_key", 2));
-        }
-        fileMetaData.encryptLevel = 2;
-        fileMetaData.secondKey = EncryptUtils.getSecondKeyFromStr(encryptKey);
-        fileMetaData.encryptType = getPropertyAsString(propertiesMap, "encryptType");
-      } else {
+      } else if (encryptLevel != null && !"0".equals(encryptLevel)) {
         throw new EncryptException(
             Messages.format("error.file.tsfile_metadata_unsupported_encrypt_level", encryptLevel));
       }
@@ -316,9 +292,5 @@ public class TsFileMetadata {
   private static String getPropertyAsString(Map<String, byte[]> properties, String key) {
     byte[] value = properties.get(key);
     return value == null ? null : new String(value, TSFileConfig.STRING_CHARSET);
-  }
-
-  private static byte[] stringToBytes(String value) {
-    return value.getBytes(TSFileConfig.STRING_CHARSET);
   }
 }

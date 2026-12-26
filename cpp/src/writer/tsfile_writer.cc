@@ -26,6 +26,7 @@
 #include <new>
 #include <set>
 #include <unordered_set>
+#include <utility>
 
 #include "chunk_writer.h"
 #include "common/config/config.h"
@@ -97,8 +98,9 @@ void TsFileWriter::destroy() {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (write_file_created_ && write_file_ != nullptr) {
         delete write_file_;
-        write_file_ = nullptr;
     }
+    write_file_ = nullptr;
+    write_file_created_ = false;
     if (io_writer_owned_ && io_writer_) {
         delete io_writer_;
     }
@@ -134,6 +136,12 @@ int TsFileWriter::init(RandomAccessWriteFile* write_file) {
     } else if (!write_file->is_opened()) {
         return E_INVALID_ARG;
     }
+    std::unique_ptr<TsFileIOWriter> io_writer(new TsFileIOWriter());
+    const int ret = io_writer->init(write_file);
+    if (ret != E_OK) {
+        return ret;
+    }
+    io_writer_ = io_writer.release();
     write_file_ = write_file;
     write_file_created_ = false;
     io_writer_owned_ = true;
@@ -150,8 +158,8 @@ int TsFileWriter::init(RandomAccessWriteFile* write_file) {
     unrecoverable_ = false;
     start_file_done_ = false;
     record_count_since_last_flush_ = 0;
-    io_writer_ = new TsFileIOWriter();
-    io_writer_->init(write_file_);
+    record_count_for_next_mem_check_ =
+        g_config_value_.record_count_for_next_mem_check_;
     return E_OK;
 }
 
@@ -188,6 +196,10 @@ int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (rw == nullptr || !rw->can_write()) {
         return E_INVALID_ARG;
+    }
+    // The setting may have changed since the recovery scan opened the file.
+    if (common::g_config_value_.encrypt_flag_) {
+        return E_NOT_SUPPORT;
     }
     write_file_ = rw->get_write_file();
     write_file_created_ = false;
@@ -272,13 +284,16 @@ int TsFileWriter::init(RestorableTsFileIOWriter* rw) {
 
 void TsFileWriter::set_generate_table_schema(bool generate_table_schema) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    io_writer_->set_generate_table_schema(generate_table_schema);
+    if (io_writer_ != nullptr) {
+        io_writer_->set_generate_table_schema(generate_table_schema);
+    }
 }
 
 int TsFileWriter::register_table(
     const std::shared_ptr<TableSchema>& table_schema) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (!table_schema) return E_INVALID_ARG;
+    if (io_writer_ == nullptr) return E_FILE_WRITE_ERR;
 
     // Empty table name or column name is not allowed.
     if (table_schema->get_table_name().empty()) {
@@ -311,30 +326,22 @@ int TsFileWriter::register_table(
 
 int TsFileWriter::open(const std::string& file_path, int flags, mode_t mode) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (common::g_config_value_.encrypt_flag_) {
+        return common::E_NOT_SUPPORT;
+    }
     if (write_file_ != nullptr || io_writer_ != nullptr) {
         return E_ALREADY_EXIST;
     }
 
     flags |= O_CREAT | O_EXCL;
-    auto* write_file = new WriteFile;
-    int ret = write_file->create(file_path, flags, mode);
+    std::unique_ptr<WriteFile> write_file(new WriteFile());
+    const int ret = write_file->create(file_path, flags, mode);
     if (ret != E_OK) {
-        delete write_file;
         return ret;
     }
 
-    auto* io_writer = new TsFileIOWriter;
-    ret = io_writer->init(write_file);
-    if (ret != E_OK) {
-        delete io_writer;
-        delete write_file;
-        return ret;
-    }
-
-    write_file_ = write_file;
-    write_file_created_ = true;
-    io_writer_ = io_writer;
-    return E_OK;
+    // Both entry points must reset the same state when reusing a writer.
+    return init(std::move(write_file));
 }
 
 int TsFileWriter::open(const std::string& file_path) {
@@ -565,6 +572,7 @@ int TsFileWriter::do_check_and_prepare_tablet(Tablet& tablet) {
 std::shared_ptr<TableSchema> TsFileWriter::get_table_schema(
     const std::string& table_name) const {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (io_writer_ == nullptr) return nullptr;
     auto& schema_map = io_writer_->get_schema()->table_schema_map_;
     auto it = schema_map.find(table_name);
     if (it == schema_map.end()) return nullptr;
@@ -817,7 +825,7 @@ int64_t TsFileWriter::calculate_mem_size_for_all_group() {
 
 int64_t TsFileWriter::calculate_meta_mem_size() const {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    return io_writer_->get_meta_size();
+    return io_writer_ == nullptr ? 0 : io_writer_->get_meta_size();
 }
 
 /**
@@ -862,16 +870,23 @@ bool TsFileWriter::recovered_last_time_order_violated(
                : timestamp <= schema_it->second->last_time_;
 }
 
+int TsFileWriter::check_write_state() const {
+    // A rejected open or init can be retried. Reserve E_DATA_INCONSISTENCY
+    // for an actual partial write that cannot be rolled back.
+    if (io_writer_ == nullptr) return E_FILE_WRITE_ERR;
+    return unrecoverable_ ? E_DATA_INCONSISTENCY : E_OK;
+}
+
 int TsFileWriter::write_record(const TsRecord& record) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
+    int ret = check_write_state();
+    if (UNLIKELY(ret != E_OK)) return ret;
     std::unordered_set<std::string> measurements;
     for (const auto& point : record.points_) {
         if (!measurements.insert(point.measurement_name_).second) {
             return E_INVALID_ARG;
         }
     }
-    int ret = E_OK;
     auto device_id = std::make_shared<StringArrayDeviceID>(record.device_id_);
     SimpleVector<ChunkWriter*> chunk_writers;
     SimpleVector<common::TSDataType> data_types;
@@ -909,14 +924,14 @@ int TsFileWriter::write_record(const TsRecord& record) {
 
 int TsFileWriter::write_record_aligned(const TsRecord& record) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
+    int ret = check_write_state();
+    if (UNLIKELY(ret != E_OK)) return ret;
     std::unordered_set<std::string> measurements;
     for (const auto& point : record.points_) {
         if (!measurements.insert(point.measurement_name_).second) {
             return E_INVALID_ARG;
         }
     }
-    int ret = E_OK;
     auto device_id = std::make_shared<StringArrayDeviceID>(record.device_id_);
     if (recovered_last_time_order_violated(device_id, record.timestamp_)) {
         return E_OUT_OF_ORDER;
@@ -1121,8 +1136,8 @@ int TsFileWriter::write_point_aligned(ValueChunkWriter* value_chunk_writer,
 
 int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
-    int ret = E_OK;
+    int ret = check_write_state();
+    if (UNLIKELY(ret != E_OK)) return ret;
     auto device_id =
         std::make_shared<StringArrayDeviceID>(tablet.insert_target_name_);
     const uint32_t total_rows = tablet.get_cur_row_size();
@@ -1265,8 +1280,8 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
 
 int TsFileWriter::write_tablet(const Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
-    int ret = E_OK;
+    int ret = check_write_state();
+    if (UNLIKELY(ret != E_OK)) return ret;
     auto device_id =
         std::make_shared<StringArrayDeviceID>(tablet.insert_target_name_);
     // Use the actual filled row count — max_row_num_ is the buffer capacity
@@ -1359,8 +1374,8 @@ int TsFileWriter::write_tree(const TsRecord& record) {
 
 int TsFileWriter::write_table(Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
-    int ret = E_OK;
+    int ret = check_write_state();
+    if (UNLIKELY(ret != E_OK)) return ret;
     if (RET_FAIL(do_check_and_prepare_tablet(tablet))) {
         return ret;
     }
@@ -2031,8 +2046,8 @@ int TsFileWriter::value_write_column_batch(ValueChunkWriter* value_chunk_writer,
 // TODO make sure ret is meaningful to SDK user
 int TsFileWriter::flush() {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
-    int ret = E_OK;
+    int ret = check_write_state();
+    if (UNLIKELY(ret != E_OK)) return ret;
     if (!start_file_done_) {
         if (RET_FAIL(io_writer_->start_file())) {
             return ret;
@@ -2212,7 +2227,6 @@ int TsFileWriter::flush_chunk_group(MeasurementSchemaGroup* chunk_group,
 
 int TsFileWriter::close() {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = flush();
     if (ret != E_OK) {
         return ret;
@@ -2228,20 +2242,16 @@ int TsFileWriter::add_tsfile_property(const std::string& key,
                                       const uint8_t* value,
                                       uint32_t value_len) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
-    if (io_writer_ == nullptr) {
-        return E_FILE_WRITE_ERR;
-    }
+    const int ret = check_write_state();
+    if (UNLIKELY(ret != E_OK)) return ret;
     return io_writer_->add_tsfile_property(key, value, value_len);
 }
 
 int TsFileWriter::add_tsfile_property(const std::string& key,
                                       const std::vector<uint8_t>& value) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
-    if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
-    if (io_writer_ == nullptr) {
-        return E_FILE_WRITE_ERR;
-    }
+    const int ret = check_write_state();
+    if (UNLIKELY(ret != E_OK)) return ret;
     return io_writer_->add_tsfile_property(key, value);
 }
 

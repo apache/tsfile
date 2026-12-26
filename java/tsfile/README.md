@@ -143,6 +143,25 @@ Read TsFile Example
 [Scan whole TsFile](../examples/src/main/java/org/apache/tsfile/TsFileSequenceRead.java)
 
 
+#### File encryption
+
+Writers default to plaintext. The SDK ignores the retired `encrypt_type`
+property and warns if its value differs from the plaintext default. It no
+longer reads the `user_encrypt_token` environment variable. To write an encrypted
+file, register an `IEncryptProvider` and pass a fresh `EncryptParameter.pageAeadBuilder()`
+result to the writer for each file. Use `TsFileSequenceReader.hasFileEncryptionHeader()`
+to check for page AEAD.
+
+New files omit the reserved footer properties `encryptLevel`, `encryptType` and
+`encryptKey`. A reader can still open a complete legacy file with its original
+cipher implementation on the classpath. For level 2, pass
+`new EncryptParameter(originalType, originalKey)` to `TsFileSequenceReader`.
+Lazy readers load the footer when resolving the encryption parameters, even
+with cached chunk metadata. To migrate, read the data and write a new file.
+Call `Chunk.decryptToPlaintext()` on encrypted chunks before merging pages.
+Writers reject explicit legacy encryption parameters and appends to legacy
+encrypted files.
+
 ## Building With Java
 
 ### Prerequisites

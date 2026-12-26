@@ -286,5 +286,12 @@ writer.add_tsfile_property("empty-property", std::vector<uint8_t>());
 storage::TsFileProperties properties = reader.get_tsfile_properties();
 ```
 
+新文件会忽略 `encryptLevel`、`encryptType` 和 `encryptKey` 三个保留属性，
+包括从旧文件复制的同名属性。C++ 写入器仅支持明文。将旧配置 `encrypt_flag_`
+设为 true 时，写入器初始化会返回 `E_NOT_SUPPORT`，绑定已打开的恢复写入器时也会检查此配置。
+`TsFileTreeWriter` 会在注册、写入、刷新和关闭时返回初始化错误。
+`open()` 或 `init()` 失败后，尚未完成初始化的 `TsFileWriter` 调用 `flush()` 和
+`close()` 会返回 `E_FILE_WRITE_ERR`，调用方可以重试初始化。
+
 Property value 本身不保存数据类型。整数、浮点数或结构体应由应用使用明确、可跨语言的
 字节编码进行转换。

@@ -141,6 +141,21 @@
 [全文件读取](../examples/src/main/java/org/apache/tsfile/TsFileSequenceRead.java)
 
 
+#### 文件加密
+
+写入器默认写明文。SDK 忽略已废弃的配置项 `encrypt_type`，值为明文默认值以外的内容时会记录警告。
+SDK 不再读取环境变量 `user_encrypt_token`。
+如需加密，请注册 `IEncryptProvider`，并为每个文件使用 `EncryptParameter.pageAeadBuilder()`
+构造独立的加密参数传给写入器。可以通过 `TsFileSequenceReader.hasFileEncryptionHeader()`
+判断文件是否采用页面级 AEAD 加密。
+
+新文件不再写入保留的文件尾属性 `encryptLevel`、`encryptType` 和 `encryptKey`。
+读取完整的旧版加密文件时，需在类路径中提供原加密实现。对于级别 2 的文件，
+还需向 `TsFileSequenceReader` 传入 `new EncryptParameter(originalType, originalKey)`。
+即使使用缓存的 Chunk 元数据，延迟读取器也会在确定加密参数时按需加载文件尾。
+写入器会拒绝显式传入的旧版加密参数和向旧版加密文件追加数据。如需迁移，请读取后写入新文件。
+合并页面前，请先对加密的 Chunk 调用 `decryptToPlaintext()`。
+
 ## 开发
 
 ### 前置条件

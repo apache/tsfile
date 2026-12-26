@@ -152,8 +152,7 @@ public class TsFileSequenceReader implements AutoCloseable {
   private DeserializeConfig deserializeConfig = new DeserializeConfig();
   private volatile boolean cacheTableSchemaMap = false;
 
-  private EncryptParameter firstEncryptParam =
-      new EncryptParameter(config.getEncryptType(), config.getEncryptKey());
+  private EncryptParameter firstEncryptParam = EncryptUtils.getEncryptParameter();
 
   private EncryptParameter dataEncryptParam = null;
 
@@ -577,24 +576,22 @@ public class TsFileSequenceReader implements AutoCloseable {
    * @param ioSizeRecorder can be null
    */
   public void loadMetadataSize(LongConsumer ioSizeRecorder) throws IOException {
-    int readSize = Integer.BYTES;
-    ByteBuffer metadataSize = ByteBuffer.allocate(readSize);
     if (readTailMagic().equals(TSFileConfig.MAGIC_STRING)) {
-      if (ioSizeRecorder != null) {
-        ioSizeRecorder.accept(readSize);
-      }
-      tsFileInput.read(
-          metadataSize,
-          tsFileInput.size() - TSFileConfig.MAGIC_STRING.getBytes().length - Integer.BYTES);
-      metadataSize.flip();
-      // read file metadata size and position
-      fileMetadataSize = ReadWriteIOUtils.readInt(metadataSize);
-      fileMetadataPos =
-          tsFileInput.size()
-              - TSFileConfig.MAGIC_STRING.getBytes().length
-              - Integer.BYTES
-              - fileMetadataSize;
+      readMetadataSizeFromFooter(ioSizeRecorder);
     }
+  }
+
+  private void readMetadataSizeFromFooter(LongConsumer ioSizeRecorder) throws IOException {
+    long sizeOffset =
+        tsFileInput.size() - TSFileConfig.MAGIC_STRING.getBytes().length - Integer.BYTES;
+    ByteBuffer metadataSize = ByteBuffer.allocate(Integer.BYTES);
+    if (ioSizeRecorder != null) {
+      ioSizeRecorder.accept(Integer.BYTES);
+    }
+    tsFileInput.read(metadataSize, sizeOffset);
+    metadataSize.flip();
+    fileMetadataSize = ReadWriteIOUtils.readInt(metadataSize);
+    fileMetadataPos = sizeOffset - fileMetadataSize;
   }
 
   public long getFileMetadataPos() {
@@ -742,12 +739,8 @@ public class TsFileSequenceReader implements AutoCloseable {
   }
 
   /**
-   * Retrieves the decryptor for the TsFile. This method reads the file metadata to obtain the
-   * decryptor information. If an error occurs while reading the metadata, it logs the error and
-   * attempts to retrieve the decryptor based on the configuration settings.
-   *
-   * @return the decryptor for the TsFile
-   * @throws IOException if an I/O error occurs while reading the file metadata
+   * Resolves page AEAD from the file header or reads legacy encryption metadata from the footer.
+   * Legacy level 2 files require the caller to supply the original type and key.
    */
   public EncryptParameter getEncryptParam() throws IOException {
     return getEncryptParam(null);
@@ -756,38 +749,45 @@ public class TsFileSequenceReader implements AutoCloseable {
   /**
    * @param ioSizeRecorder can be null
    */
-  public EncryptParameter getEncryptParam(LongConsumer ioSizeRecorder) throws IOException {
+  public synchronized EncryptParameter getEncryptParam(LongConsumer ioSizeRecorder)
+      throws IOException {
     ensureFileEncryptionHeaderLoaded(ioSizeRecorder);
     if (dataEncryptParam != null) {
       return dataEncryptParam;
-    } else if (fileEncryptionParam != null) {
+    }
+    if (fileEncryptionParam != null) {
       dataEncryptParam = fileEncryptionParam;
       return dataEncryptParam;
-    } else {
-      if (fileMetadataSize != 0) {
-        readFileMetadata(ioSizeRecorder);
-        int encryptLevel = tsFileMetaData.getEncryptLevel();
-        byte[] secondKey = tsFileMetaData.getSecondKey();
-        String encryptType = tsFileMetaData.getEncryptType();
-        if (secondKey == null) {
-          dataEncryptParam = new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
-          return dataEncryptParam;
-        }
-        if (encryptLevel == 1) {
-          dataEncryptParam = new EncryptParameter(encryptType, secondKey);
-          return dataEncryptParam;
-        } else if (encryptLevel == 2) {
-          IDecryptor decryptor = IDecryptor.getDecryptor(firstEncryptParam);
-          byte[] dataEncryptKey = decryptor.decrypt(secondKey);
-          dataEncryptParam = new EncryptParameter(encryptType, dataEncryptKey);
-          return dataEncryptParam;
-        }
-      }
-      return EncryptUtils.getEncryptParameter(
-          firstEncryptParam != null && firstEncryptParam.isTdePageAead()
-              ? new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null)
-              : firstEncryptParam);
     }
+    if (fileMetadataSize == 0) {
+      // Cached chunk metadata can bypass footer loading on a lazy reader.
+      if (!isComplete()) {
+        if (!EncryptParameter.isUnencrypted(firstEncryptParam)
+            && !firstEncryptParam.isTdePageAead()) {
+          throw new EncryptException(Messages.get("error.encrypt.legacy_footer_required"));
+        }
+        // An incomplete file may have a footer later. Do not cache the plaintext default.
+        return EncryptUtils.getEncryptParameter();
+      }
+      readMetadataSizeFromFooter(ioSizeRecorder);
+    }
+
+    readFileMetadata(ioSizeRecorder);
+    byte[] key = tsFileMetaData.getSecondKey();
+    if (key == null) {
+      dataEncryptParam = EncryptUtils.getEncryptParameter();
+    } else {
+      if (tsFileMetaData.getEncryptLevel() == 2) {
+        if (EncryptParameter.isUnencrypted(firstEncryptParam)
+            || firstEncryptParam.isTdePageAead()
+            || firstEncryptParam.getKey() == null) {
+          throw new EncryptException(Messages.get("error.encrypt.legacy_key_required"));
+        }
+        key = IDecryptor.getDecryptor(firstEncryptParam).decrypt(key);
+      }
+      dataEncryptParam = new EncryptParameter(tsFileMetaData.getEncryptType(), key);
+    }
+    return dataEncryptParam;
   }
 
   public EncryptParameter getFirstEncryptParam() {
