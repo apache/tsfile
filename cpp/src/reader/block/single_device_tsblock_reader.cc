@@ -154,6 +154,23 @@ int SingleDeviceTsBlockReader::init(DeviceQueryTask* device_query_task,
             time_series_indexs, pa_))) {
         return ret;
     }
+    for (const auto* ts_idx : time_series_indexs) {
+        if (ts_idx == nullptr || !ts_idx->is_aligned()) {
+            continue;
+        }
+        const auto* aligned =
+            dynamic_cast<const AlignedTimeseriesIndex*>(ts_idx);
+        if (aligned != nullptr && (aligned->time_ts_idx_ == nullptr ||
+                                   aligned->value_ts_idx_ == nullptr)) {
+            return common::E_TSFILE_CORRUPTED;
+        }
+        auto* time_list = ts_idx->get_time_chunk_meta_list();
+        auto* value_list = ts_idx->get_value_chunk_meta_list();
+        if (time_list == nullptr || value_list == nullptr ||
+            time_list->size() != value_list->size()) {
+            return common::E_TSFILE_CORRUPTED;
+        }
+    }
     dense_row_count_ = compute_dense_row_count(time_series_indexs);
     if (time_filter == nullptr && field_filter == nullptr &&
         dense_row_count_ >= 0 && remaining_offset_ >= dense_row_count_) {
@@ -911,12 +928,6 @@ int SingleDeviceTsBlockReader::construct_column_context(
          (time_series_index->get_chunk_meta_list() == nullptr ||
           time_series_index->get_chunk_meta_list()->empty()))) {
     } else if (time_series_index->is_aligned()) {
-        auto* time_list = time_series_index->get_time_chunk_meta_list();
-        auto* value_list = time_series_index->get_value_chunk_meta_list();
-        if (time_list == nullptr || value_list == nullptr ||
-            time_list->size() != value_list->size()) {
-            return common::E_TSFILE_CORRUPTED;
-        }
         const int effective_ssi_offset = dense_row_count_ >= 0 ? ssi_offset : 0;
         const int effective_ssi_limit = dense_row_count_ >= 0 ? ssi_limit : -1;
         const AlignedTimeseriesIndex* aligned_time_series_index =

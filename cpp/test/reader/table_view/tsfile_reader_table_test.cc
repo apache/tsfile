@@ -29,6 +29,7 @@
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "file/local_random_access_read_file.h"
+#include "file/tsfile_io_reader.h"
 #include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/expression.h"
@@ -1954,9 +1955,10 @@ TEST_F(TsFileTableReaderTest, AlignedMissingFirstValueChunkReportsError) {
     }
 
     // Direct single-column aligned scan (tree-view path) must also reject the
-    // chunk-count mismatch instead of pairing by position.
+    // chunk-count mismatch instead of pairing by position or pruning via value
+    // column statistics.
     for (const auto& range :
-         std::vector<std::pair<int64_t, int64_t>>{{1, 2}, {2, 2}}) {
+         std::vector<std::pair<int64_t, int64_t>>{{1, 2}, {2, 2}, {1, 1}}) {
         SCOPED_TRACE(::testing::Message() << "tree range=[" << range.first
                                           << "," << range.second << "]");
         std::vector<std::string> paths{"t.v"};
@@ -1964,6 +1966,29 @@ TEST_F(TsFileTableReaderTest, AlignedMissingFirstValueChunkReportsError) {
         int rc = reader.query(paths, range.first, range.second, rows);
         if (rows != nullptr) reader.destroy_query_data_set(rows);
         EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+        EXPECT_EQ(nullptr, rows);
+    }
+
+    // Direct SSI allocation entry points (single- and multi-column) must also
+    // reject the mismatch on [1, 1] without leaking iterators.
+    {
+        TsFileIOReader io_reader;
+        ASSERT_EQ(E_OK, io_reader.init(file_name_));
+        PageArena pa;
+        pa.init(512, MOD_TSFILE_READER);
+        TimeBetween range_1(1, 1, false);
+
+        TsFileSeriesScanIterator* ssi = nullptr;
+        EXPECT_EQ(E_TSFILE_CORRUPTED,
+                  io_reader.alloc_ssi(device, "v", ssi, pa, &range_1));
+        EXPECT_EQ(nullptr, ssi);
+
+        TsFileSeriesScanIterator* multi_ssi = nullptr;
+        EXPECT_EQ(
+            E_TSFILE_CORRUPTED,
+            io_reader.alloc_multi_ssi(device, {"v"}, multi_ssi, pa, &range_1));
+        EXPECT_EQ(nullptr, multi_ssi);
+        io_reader.reset();
     }
 
     ASSERT_EQ(E_OK, reader.close());
@@ -1983,27 +2008,44 @@ TEST_F(TsFileTableReaderTest, AlignedExtraValueChunkReportsError) {
     std::string table = "t";
     std::vector<std::string*> id{&table};
     auto device = std::make_shared<StringArrayDeviceID>(id);
-    // Group 1 has 1 time chunk and 2 value chunks for "v" (value > time).
-    ASSERT_NO_FATAL_FAILURE(WriteTestAlignedChunkGroup(
-        io, device, {1}, {{"v", 10, false}, {"v", 20, false}}));
+    // Group 1 has an extra value chunk at timestamp 0 without a time chunk;
+    // Groups 2 and 3 have time chunks at 1 and 2 so multi-chunk time stats
+    // cover [1, 2] while value stats cover [0, 2] (value > time).
+    ASSERT_NO_FATAL_FAILURE(
+        WriteTestAlignedChunkGroup(io, device, {}, {{"v", 5, false}}));
+    ASSERT_NO_FATAL_FAILURE(
+        WriteTestAlignedChunkGroup(io, device, {1}, {{"v", 10, false}}));
+    ASSERT_NO_FATAL_FAILURE(
+        WriteTestAlignedChunkGroup(io, device, {2}, {{"v", 20, false}}));
     ASSERT_EQ(E_OK, io.end_file());
 
     TsFileReader reader;
     ASSERT_EQ(E_OK, reader.open(file_name_));
 
-    for (const auto& cols :
-         std::vector<std::vector<std::string>>{{"v"}, {"v", "missing"}}) {
-        std::vector<std::pair<int64_t, int64_t>> values;
-        EXPECT_EQ(E_TSFILE_CORRUPTED,
-                  DrainTableQuery(reader, "t", cols, 1, 2, 0, nullptr, values));
-        EXPECT_TRUE(values.empty());
-    }
+    for (const auto& range :
+         std::vector<std::pair<int64_t, int64_t>>{{1, 2}, {0, 0}}) {
+        for (const auto& cols :
+             std::vector<std::vector<std::string>>{{"v"}, {"v", "missing"}}) {
+            SCOPED_TRACE(::testing::Message()
+                         << "extra value table range=[" << range.first << ","
+                         << range.second << "] cols=" << cols.size());
+            std::vector<std::pair<int64_t, int64_t>> values;
+            EXPECT_EQ(E_TSFILE_CORRUPTED,
+                      DrainTableQuery(reader, "t", cols, range.first,
+                                      range.second, 0, nullptr, values));
+            EXPECT_TRUE(values.empty());
+        }
 
-    std::vector<std::string> paths{"t.v"};
-    ResultSet* rows = nullptr;
-    int rc = reader.query(paths, 1, 2, rows);
-    if (rows != nullptr) reader.destroy_query_data_set(rows);
-    EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+        SCOPED_TRACE(::testing::Message()
+                     << "extra value tree range=[" << range.first << ","
+                     << range.second << "]");
+        std::vector<std::string> paths{"t.v"};
+        ResultSet* rows = nullptr;
+        int rc = reader.query(paths, range.first, range.second, rows);
+        if (rows != nullptr) reader.destroy_query_data_set(rows);
+        EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+        EXPECT_EQ(nullptr, rows);
+    }
 
     ASSERT_EQ(E_OK, reader.close());
 }
@@ -2060,6 +2102,43 @@ TEST_F(TsFileTableReaderTest,
             E_TSFILE_CORRUPTED,
             DrainTableQuery(reader, "t", {"v", "w"}, 1, 2, 0, nullptr, values));
         EXPECT_TRUE(values.empty());
+    }
+
+    // Tree-view queries on the same file: valid "v" still prunes [1, 1] as
+    // empty, while selecting or filtering on mismatched "w" fails and cleans
+    // up already allocated sibling iterators.
+    {
+        std::vector<std::string> valid_paths{"t.v"};
+        ResultSet* rows = nullptr;
+        ASSERT_EQ(E_OK, reader.query(valid_paths, 1, 1, rows));
+        ASSERT_NE(nullptr, rows);
+        bool more = true;
+        EXPECT_EQ(E_OK, rows->next(more));
+        EXPECT_FALSE(more);
+        reader.destroy_query_data_set(rows);
+    }
+    for (const auto& range :
+         std::vector<std::pair<int64_t, int64_t>>{{1, 2}, {1, 1}}) {
+        SCOPED_TRACE(::testing::Message()
+                     << "tree sibling range=[" << range.first << ","
+                     << range.second << "]");
+        std::vector<std::string> paths{"t.v", "t.w"};
+        ResultSet* rows = nullptr;
+        int rc = reader.query(paths, range.first, range.second, rows);
+        if (rows != nullptr) reader.destroy_query_data_set(rows);
+        EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+        EXPECT_EQ(nullptr, rows);
+    }
+    {
+        std::vector<Path> selected{Path("t.v")};
+        Expression* pred = new Expression(SERIES_EXPR, Path("t.w"),
+                                          new TimeBetween(1, 1, false));
+        QueryExpression* qe = QueryExpression::create(selected, pred);
+        ResultSet* rows = nullptr;
+        int rc = reader.query(qe, rows);
+        if (rows != nullptr) reader.destroy_query_data_set(rows);
+        EXPECT_EQ(E_TSFILE_CORRUPTED, rc);
+        EXPECT_EQ(nullptr, rows);
     }
 
     ASSERT_EQ(E_OK, reader.close());
