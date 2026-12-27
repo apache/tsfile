@@ -173,7 +173,9 @@ class TsFileTableReaderTest : public ::testing::Test {
         ret = reader.query(table_schema->get_table_name(),
                            table_schema->get_measurement_names(), 0, end_time,
                            tmp_result_set, tag_filter.get(), nullptr);
+        ASSERT_EQ(ret, common::E_OK);
         auto* table_result_set = (TableResultSet*)tmp_result_set;
+        ASSERT_NE(table_result_set, nullptr);
         char* literal = new char[std::strlen("device_id") + 1];
         std::strcpy(literal, "device_id");
         String literal_str(literal, std::strlen("device_id"));
@@ -756,8 +758,11 @@ TEST_F(TsFileTableReaderTest, TableModelResultMetadata) {
     ret = reader.query(table_schema->get_table_name(),
                        table_schema->get_measurement_names(), 0, 1000000000000,
                        tmp_result_set);
+    ASSERT_EQ(ret, common::E_OK);
     auto* table_result_set = (TableResultSet*)tmp_result_set;
+    ASSERT_NE(table_result_set, nullptr);
     auto result_set_metadata = table_result_set->get_metadata();
+    ASSERT_NE(result_set_metadata, nullptr);
     ASSERT_EQ(result_set_metadata->get_column_count(), 11);
     ASSERT_EQ(result_set_metadata->get_column_name(1), "time");
     ASSERT_EQ(result_set_metadata->get_column_type(1), INT64);
@@ -863,7 +868,9 @@ TEST_F(TsFileTableReaderTest, TableModelQueryWithMultiTabletsMultiFlush) {
     storage::ResultSet* tmp_result_set = nullptr;
     ret = reader.query("testtable0", tmp_table_schema->get_measurement_names(),
                        0, 1000000000000, tmp_result_set);
+    ASSERT_EQ(ret, common::E_OK);
     auto* table_result_set = (storage::TableResultSet*)tmp_result_set;
+    ASSERT_NE(table_result_set, nullptr);
     bool has_next = false;
     char* literal = new char[std::strlen("device_id") + 1];
     std::strcpy(literal, "device_id");
@@ -1050,9 +1057,12 @@ void test_null_table(WriteFile* write_file, int max_rows,
     std::int64_t start_time = INT64_MIN;
     std::int64_t end_time = INT64_MAX;
     storage::ResultSet* temp_ret = nullptr;
-    reader.query(table_name, {"id1", "id2", "s1", "s2", "s3", "s4", "s5"},
-                 start_time, end_time, temp_ret);
+    ASSERT_EQ(
+        reader.query(table_name, {"id1", "id2", "s1", "s2", "s3", "s4", "s5"},
+                     start_time, end_time, temp_ret),
+        common::E_OK);
     auto ret = dynamic_cast<storage::TableResultSet*>(temp_ret);
+    ASSERT_NE(ret, nullptr);
     std::cout << std::endl;
     check(ret, max_rows);
     ret->close();

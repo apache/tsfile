@@ -53,14 +53,16 @@ TEST_F(GZIPTest, TestBytes1) {
     std::vector<char> uncompressed(input.begin(), input.end());
 
     storage::GZIPCompressor compressor;
-    compressor.reset(true);
+    ASSERT_EQ(compressor.reset(true), common::E_OK);
 
     char* compressed_buf = nullptr;
     uint32_t compressed_buf_len = 0;
     auto start_time = std::chrono::high_resolution_clock::now();
-    compressor.compress(uncompressed.data(), uncompressed.size(),
-                        compressed_buf, compressed_buf_len);
+    int ret = compressor.compress(uncompressed.data(), uncompressed.size(),
+                                  compressed_buf, compressed_buf_len);
     auto end_time = std::chrono::high_resolution_clock::now();
+    ASSERT_EQ(ret, common::E_OK);
+    ASSERT_NE(compressed_buf, nullptr);
     auto compression_duration =
         std::chrono::duration_cast<std::chrono::milliseconds>(end_time -
                                                               start_time)
@@ -74,11 +76,13 @@ TEST_F(GZIPTest, TestBytes1) {
 
     char* decompressed_buf = nullptr;
     uint32_t decompressed_buf_len = uncompressed.size();
-    compressor.reset(false);
+    ASSERT_EQ(compressor.reset(false), common::E_OK);
     start_time = std::chrono::high_resolution_clock::now();
-    compressor.uncompress(compressed_buf, compressed_buf_len, decompressed_buf,
-                          decompressed_buf_len);
+    ret = compressor.uncompress(compressed_buf, compressed_buf_len,
+                                decompressed_buf, decompressed_buf_len);
     end_time = std::chrono::high_resolution_clock::now();
+    ASSERT_EQ(ret, common::E_OK);
+    ASSERT_NE(decompressed_buf, nullptr);
     auto decompression_duration =
         std::chrono::duration_cast<std::chrono::milliseconds>(end_time -
                                                               start_time)
@@ -104,21 +108,28 @@ TEST_F(GZIPTest, TestBytes2) {
     char* compressed_buf = nullptr;
     uint32_t compressed_buf_len = 0;
     uint32_t compressed_buf_len_new = 0;
-    compressor.reset(true);
-    compressor.compress(uncompressed.data(), uncompressed.size(),
-                        compressed_buf, compressed_buf_len);
+    ASSERT_EQ(compressor.reset(true), common::E_OK);
+    ASSERT_EQ(compressor.compress(uncompressed.data(), uncompressed.size(),
+                                  compressed_buf, compressed_buf_len),
+              common::E_OK);
+    ASSERT_NE(compressed_buf, nullptr);
     compressor.after_compress(compressed_buf);
+    compressed_buf = nullptr;
 
-    compressor.reset(true);
-    compressor.compress(uncompressed.data(), uncompressed.size(),
-                        compressed_buf, compressed_buf_len_new);
+    ASSERT_EQ(compressor.reset(true), common::E_OK);
+    ASSERT_EQ(compressor.compress(uncompressed.data(), uncompressed.size(),
+                                  compressed_buf, compressed_buf_len_new),
+              common::E_OK);
+    ASSERT_NE(compressed_buf, nullptr);
     EXPECT_EQ(compressed_buf_len_new, compressed_buf_len);
 
     char* decompressed_buf = nullptr;
     uint32_t decompressed_buf_len = uncompressed.size();
-    compressor.reset(false);
-    compressor.uncompress(compressed_buf, compressed_buf_len, decompressed_buf,
-                          decompressed_buf_len);
+    ASSERT_EQ(compressor.reset(false), common::E_OK);
+    ASSERT_EQ(compressor.uncompress(compressed_buf, compressed_buf_len,
+                                    decompressed_buf, decompressed_buf_len),
+              common::E_OK);
+    ASSERT_NE(decompressed_buf, nullptr);
 
     std::vector<char> decompressed(decompressed_buf,
                                    decompressed_buf + decompressed_buf_len);
