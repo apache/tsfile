@@ -36,6 +36,59 @@ TEST(PlainEncoderDecoderTest, EncodeDecodeBool) {
     EXPECT_EQ(original, decoded);
 }
 
+TEST(PlainEncoderDecoderTest, EncodeBatchBoolPageBoundaries) {
+    PlainEncoder plain;
+    Encoder& encoder = plain;
+    const bool values[] = {false, true,  true, false, false,
+                           true,  false, true, true,  false};
+
+    // The scalar prefix leaves three bytes free in the first page.
+    for (uint32_t count : {0u, 1u, 2u, 3u, 4u, 10u}) {
+        SCOPED_TRACE(count);
+        common::ByteStream stream(4, common::MOD_DEFAULT);
+        ASSERT_EQ(common::E_OK, encoder.encode(true, stream));
+        ASSERT_EQ(common::E_OK, encoder.encode_batch(values, count, stream));
+        ASSERT_EQ(common::E_OK, encoder.encode(false, stream));
+        ASSERT_EQ(common::E_OK, encoder.flush(stream));
+        ASSERT_EQ(count + 2, stream.total_size());
+
+        uint8_t bytes[12];
+        uint32_t n = 0;
+        ASSERT_EQ(common::E_OK, stream.read_buf(bytes, count + 2, n));
+        ASSERT_EQ(count + 2, n);
+        EXPECT_EQ(1, bytes[0]);
+        for (uint32_t i = 0; i < count; ++i) {
+            EXPECT_EQ(values[i] ? 1 : 0, bytes[i + 1]) << i;
+        }
+        EXPECT_EQ(0, bytes[count + 1]);
+    }
+}
+
+TEST(PlainEncoderDecoderTest, EncodeBatchBoolAllocationFailure) {
+    PlainEncoder plain;
+    Encoder& encoder = plain;
+    const bool values[] = {false, true, true, false};
+    common::ByteStream stream(4, common::MOD_PAGE_WRITER_OUTPUT_STREAM);
+
+    common::TEST_fail_next_mem_alloc(common::MOD_PAGE_WRITER_OUTPUT_STREAM);
+    EXPECT_EQ(common::E_OK, encoder.encode_batch(values, 0, stream));
+    EXPECT_EQ(common::E_OOM, encoder.encode_batch(values, 4, stream));
+    ASSERT_EQ(0u, stream.total_size());
+
+    ASSERT_EQ(common::E_OK, encoder.encode(true, stream));
+    common::TEST_fail_next_mem_alloc(common::MOD_PAGE_WRITER_OUTPUT_STREAM);
+    EXPECT_EQ(common::E_OOM, encoder.encode_batch(values, 4, stream));
+    ASSERT_EQ(4u, stream.total_size());
+    uint8_t bytes[4];
+    uint32_t n = 0;
+    ASSERT_EQ(common::E_OK, stream.read_buf(bytes, 4, n));
+    ASSERT_EQ(4u, n);
+    const uint8_t expected[] = {1, 0, 1, 1};
+    for (uint32_t i = 0; i < n; ++i) {
+        EXPECT_EQ(expected[i], bytes[i]) << i;
+    }
+}
+
 TEST(PlainEncoderDecoderTest, EncodeDecodeInt32) {
     PlainEncoder encoder;
     PlainDecoder decoder;
