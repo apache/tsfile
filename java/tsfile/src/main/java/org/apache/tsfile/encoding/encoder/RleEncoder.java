@@ -25,6 +25,7 @@ import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.slf4j.Logger;
@@ -33,8 +34,6 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * Encodes values using a combination of run length encoding and bit packing, according to the
@@ -62,9 +61,6 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
 
   private static final Logger logger = LoggerFactory.getLogger(RleEncoder.class);
 
-  /** we save all value in a list and calculate its bitwidth. */
-  protected List<T> values;
-
   /** the bit width used for bit-packing and rle. */
   protected int bitWidth;
 
@@ -78,10 +74,14 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
   protected int numBufferedValues;
 
   /**
-   * we will write all bytes using bit-packing to OutputStream once. Before that, all bytes are
-   * saved in list.
+   * Buffers the packed bytes of the current bit-packing run. It is allocated lazily so the
+   * primitive IntRleEncoder/LongRleEncoder fast paths do not pay for the generic RleEncoder scratch
+   * buffers they never use.
    */
-  protected List<byte[]> bytesBuffer;
+  protected PublicBAOS bitPackedBuffer;
+
+  /** Lazy scratch array for packing one group of {@code RLE_MIN_REPEATED_NUM} values. */
+  private byte[] packScratch;
 
   /** flag which indicate encoding mode false -- rle true -- bit-packing. */
   protected boolean isBitPackRun;
@@ -95,28 +95,35 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
   protected boolean isBitWidthSaved;
 
   /** output stream to buffer {@code <bitwidth> <encoded-data>}. */
-  protected ByteArrayOutputStream byteCache;
+  protected PublicBAOS byteCache;
 
   protected TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
 
   /** constructor. */
   protected RleEncoder() {
     super(TSEncoding.RLE);
-    bytesBuffer = new ArrayList<>();
     isBitPackRun = false;
     isBitWidthSaved = false;
-    byteCache = new ByteArrayOutputStream();
+  }
+
+  private void ensureSharedBuffers() {
+    if (bitPackedBuffer == null) {
+      bitPackedBuffer = new PublicBAOS();
+    }
+    if (byteCache == null) {
+      byteCache = new PublicBAOS();
+    }
   }
 
   protected void reset() {
+    ensureSharedBuffers();
     numBufferedValues = 0;
     repeatCount = 0;
     bitPackedGroupCount = 0;
-    bytesBuffer.clear();
+    bitPackedBuffer.reset();
     isBitPackRun = false;
     isBitWidthSaved = false;
     byteCache.reset();
-    values.clear();
   }
 
   /**
@@ -127,6 +134,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
    */
   @Override
   public void flush(ByteArrayOutputStream out) throws IOException {
+    ensureSharedBuffers();
     int lastBitPackedNum = numBufferedValues;
     if (repeatCount >= TSFileConfig.RLE_MIN_REPEATED_NUM) {
       try {
@@ -165,6 +173,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
 
   /** Start a bit-packing run transform values to bytes and buffer them in cache. */
   public void writeOrAppendBitPackedRun() {
+    ensureSharedBuffers();
     if (bitPackedGroupCount >= TSFileConfig.RLE_MAX_BIT_PACKED_NUM) {
       // we've packed as many values as we can for this run,
       // end it and start a new one
@@ -183,8 +192,8 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
 
   /**
    * End a bit-packing run write all bit-packing group to OutputStream bit-packing format: {@code
-   * [header][lastBitPackedNum][bit-packing group]+ [bit-packing group]+ are saved in List<byte[]>
-   * bytesBuffer }.
+   * [header][lastBitPackedNum][bit-packing group]+ [bit-packing group]+ are appended to the reusable
+   * bit-packing buffer.
    *
    * @param lastBitPackedNum - in last bit-packing group, it may have useful values less than 8.
    *     This param indicates how many values are useful
@@ -193,15 +202,31 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
     if (!isBitPackRun) {
       return;
     }
+    ensureSharedBuffers();
     byte bitPackHeader = (byte) ((bitPackedGroupCount << 1) | 1);
     byteCache.write(bitPackHeader);
     byteCache.write(lastBitPackedNum);
-    for (byte[] bytes : bytesBuffer) {
-      byteCache.write(bytes, 0, bytes.length);
-    }
-    bytesBuffer.clear();
+    byteCache.write(bitPackedBuffer.getBuf(), 0, bitPackedBuffer.size());
+    bitPackedBuffer.reset();
     isBitPackRun = false;
     bitPackedGroupCount = 0;
+  }
+
+  /**
+   * Returns a scratch array with at least {@code length} bytes for packing one group, then appends
+   * the packed bytes to the current bit-packing run.
+   */
+  protected byte[] packScratch(int length) {
+    if (packScratch == null || packScratch.length < length) {
+      packScratch = new byte[length];
+    }
+    return packScratch;
+  }
+
+  /** Appends one packed group to the current bit-packing run. */
+  protected void appendBitPackedGroup(byte[] bytes, int length) {
+    ensureSharedBuffers();
+    bitPackedBuffer.write(bytes, 0, length);
   }
 
   /**
@@ -211,6 +236,7 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
    */
   @SuppressWarnings("squid:S3776") // Suppress high Cognitive Complexity warning
   protected void encodeValue(T value) {
+    ensureSharedBuffers();
     if (!isBitWidthSaved) {
       // save bit width in header,
       // prepare for read
@@ -232,7 +258,9 @@ public abstract class RleEncoder<T extends Comparable<T>> extends Encoder {
         repeatCount = TSFileConfig.RLE_MAX_REPEATED_NUM;
         try {
           writeRleRun();
-          logger.debug(Messages.get("log.encoding.rle_write_full_rle_run"));
+          if (logger.isDebugEnabled()) {
+            logger.debug(Messages.get("log.encoding.rle_write_full_rle_run"));
+          }
         } catch (IOException e) {
           logger.error(
               Messages.get("log.encoding.rle_full_rle_run_error"),

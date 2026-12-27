@@ -23,64 +23,55 @@ import org.apache.tsfile.common.conf.TSFileConfig;
 
 import java.io.ByteArrayOutputStream;
 
-/** Encoder for int value using gorilla encoding. */
+/** Single-precision Gorilla V1 encoder with single-call merged bit writes across all branches. */
 public class SinglePrecisionEncoderV1 extends GorillaEncoderV1 {
+
+  private static final int NEW_WINDOW_HEADER_BITS =
+      2 + TSFileConfig.LEADING_ZERO_BITS_LENGTH_32BIT + TSFileConfig.FLOAT_VALUE_LENGTH;
+  private static final int NEW_WINDOW_CONTROL_SHIFT =
+      TSFileConfig.LEADING_ZERO_BITS_LENGTH_32BIT + TSFileConfig.FLOAT_VALUE_LENGTH;
 
   private int preValue;
 
-  public SinglePrecisionEncoderV1() {
-    // allowed do nothing
-  }
+  public SinglePrecisionEncoderV1() {}
 
   @Override
   public void encode(float value, ByteArrayOutputStream out) {
+    int nextValue = Float.floatToIntBits(value);
     if (!flag) {
       flag = true;
-      preValue = Float.floatToIntBits(value);
-      leadingZeroNum = Integer.numberOfLeadingZeros(preValue);
-      tailingZeroNum = Integer.numberOfTrailingZeros(preValue);
-      out.write(preValue & 0xFF);
-      out.write((preValue >> 8) & 0xFF);
-      out.write((preValue >> 16) & 0xFF);
-      out.write((preValue >> 24) & 0xFF);
-    } else {
-      int nextValue = Float.floatToIntBits(value);
-      int tmp = nextValue ^ preValue;
-      if (tmp == 0) {
-        // case: write '0'
-        writeBit(false, out);
-      } else {
-        int leadingZeroNumTmp = Integer.numberOfLeadingZeros(tmp);
-        int tailingZeroNumTmp = Integer.numberOfTrailingZeros(tmp);
-        if (leadingZeroNumTmp >= leadingZeroNum && tailingZeroNumTmp >= tailingZeroNum) {
-          // case: write '10' and effective bits without first leadingZeroNum '0' and
-          // last tailingZeroNum '0'
-          writeBit(true, out);
-          writeBit(false, out);
-          writeBits(
-              tmp, out, TSFileConfig.VALUE_BITS_LENGTH_32BIT - 1 - leadingZeroNum, tailingZeroNum);
-        } else {
-          // case: write '11', leading zero num of value, effective bits len and effective
-          // bit value
-          writeBit(true, out);
-          writeBit(true, out);
-          writeBits(leadingZeroNumTmp, out, TSFileConfig.LEADING_ZERO_BITS_LENGTH_32BIT - 1, 0);
-          writeBits(
-              TSFileConfig.VALUE_BITS_LENGTH_32BIT - leadingZeroNumTmp - tailingZeroNumTmp,
-              out,
-              TSFileConfig.FLOAT_VALUE_LENGTH - 1,
-              0);
-          writeBits(
-              tmp,
-              out,
-              TSFileConfig.VALUE_BITS_LENGTH_32BIT - 1 - leadingZeroNumTmp,
-              tailingZeroNumTmp);
-        }
-      }
       preValue = nextValue;
-      leadingZeroNum = Integer.numberOfLeadingZeros(preValue);
-      tailingZeroNum = Integer.numberOfTrailingZeros(preValue);
+      leadingZeroNum = Integer.numberOfLeadingZeros(nextValue);
+      tailingZeroNum = Integer.numberOfTrailingZeros(nextValue);
+      writeFirstIntLE(nextValue);
+      return;
     }
+
+    int xor = nextValue ^ preValue;
+    if (xor == 0) {
+      writeBit(false, out);
+      return;
+    }
+
+    int lzTmp = Integer.numberOfLeadingZeros(xor);
+    int tzTmp = Integer.numberOfTrailingZeros(xor);
+    if (lzTmp >= leadingZeroNum && tzTmp >= tailingZeroNum) {
+      int sigBits = TSFileConfig.VALUE_BITS_LENGTH_32BIT - leadingZeroNum - tailingZeroNum;
+      long payload = Integer.toUnsignedLong(xor) >>> tailingZeroNum;
+      writeCleanBits((2L << sigBits) | payload, sigBits + 2, out);
+    } else {
+      int sigBits = TSFileConfig.VALUE_BITS_LENGTH_32BIT - lzTmp - tzTmp;
+      long header =
+          (3L << NEW_WINDOW_CONTROL_SHIFT)
+              | ((long) lzTmp << TSFileConfig.FLOAT_VALUE_LENGTH)
+              | sigBits;
+      long payload = Integer.toUnsignedLong(xor) >>> tzTmp;
+      writeCleanBits((header << sigBits) | payload, NEW_WINDOW_HEADER_BITS + sigBits, out);
+    }
+
+    preValue = nextValue;
+    leadingZeroNum = Integer.numberOfLeadingZeros(nextValue);
+    tailingZeroNum = Integer.numberOfTrailingZeros(nextValue);
   }
 
   @Override
@@ -90,24 +81,13 @@ public class SinglePrecisionEncoderV1 extends GorillaEncoderV1 {
     reset();
   }
 
-  private void writeBits(int num, ByteArrayOutputStream out, int start, int end) {
-    for (int i = start; i >= end; i--) {
-      int bit = num & (1 << i);
-      writeBit(bit, out);
-    }
-  }
-
   @Override
   public int getOneItemMaxSize() {
-    // case '11'
-    // 2bit + 5bit + 6bit + 32bit = 45bit
     return 6;
   }
 
   @Override
   public long getMaxByteSize() {
-    // max(first 4 byte, case '11' bit + 5bit + 6bit + 32bit = 45bit) +
-    // NaN(case '11' bit + 5bit + 6bit + 32bit = 45bit) = 90bit
     return 12;
   }
 }

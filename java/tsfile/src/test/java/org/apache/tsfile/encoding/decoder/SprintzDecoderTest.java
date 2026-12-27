@@ -37,6 +37,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class SprintzDecoderTest {
@@ -823,5 +824,16 @@ public class SprintzDecoderTest {
     if (decoder.hasNext(buffer)) {
       fail("extra values remain");
     }
+  }
+
+  @Test
+  public void testStagedBytesAreReportedForPageSizingAndRetention() throws IOException {
+    Encoder encoder = new IntSprintzEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (int i = 0; i < 9; i++) {
+      encoder.encode(i, out);
+    }
+    assertTrue(encoder.getPendingByteCount() > 0);
+    assertTrue(encoder.getRetainedByteSize() >= encoder.getPendingByteCount());
   }
 }

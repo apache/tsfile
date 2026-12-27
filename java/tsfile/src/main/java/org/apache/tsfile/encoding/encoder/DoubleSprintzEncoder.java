@@ -19,33 +19,26 @@
 
 package org.apache.tsfile.encoding.encoder;
 
-import org.apache.tsfile.encoding.bitpacking.LongPacker;
 import org.apache.tsfile.encoding.fire.LongFire;
 import org.apache.tsfile.exception.encoding.TsFileEncodingException;
 import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.Vector;
 
+/** High-throughput 64-bit double Sprintz encoder with single-conversion bit prediction. */
 public class DoubleSprintzEncoder extends SprintzEncoder {
 
-  // bit packer
-  LongPacker packer;
-
-  // Long Fire Predictor
   LongFire firePred;
-
-  // we save all value in a list and calculate its bitWidth
-  protected Vector<Double> values;
-
-  // convert to Long Buffer
+  protected double[] values;
   long[] convertBuffer;
+
+  private int valueCount;
+  private final DoublePrecisionEncoderV2 rleEncoder = new DoublePrecisionEncoderV2();
 
   public DoubleSprintzEncoder() {
     super();
-    values = new Vector<>();
+    values = new double[Block_size + 1];
     firePred = new LongFire(3);
     convertBuffer = new long[Block_size];
   }
@@ -53,7 +46,7 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
   @Override
   protected void reset() {
     super.reset();
-    values.clear();
+    valueCount = 0;
   }
 
   @Override
@@ -63,37 +56,32 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
 
   @Override
   public long getMaxByteSize() {
-    return 1 + (long) (values.size() + 1) * Double.BYTES;
-  }
-
-  protected long predict(Double value, Double preVlaue) throws TsFileEncodingException {
-    long pred;
-    if (predictMethod.equals("delta")) {
-      pred = delta(value, preVlaue);
-    } else if (predictMethod.equals("fire")) {
-      pred = fire(value, preVlaue);
-    } else {
-      throw new TsFileEncodingException(
-          Messages.get("error.encoding.sprintz_encoder_unsupported_predict_method"));
-    }
-    return encodeResidual(pred);
+    return 1 + (long) (valueCount + 1) * Double.BYTES;
   }
 
   @Override
-  protected void bitPack() throws IOException {
-    final double preValue = values.get(0);
-    values.remove(0);
-    Vector<Long> convertBufferList = new Vector<>();
-    for (long itemBuffer : convertBuffer) {
-      convertBufferList.add(itemBuffer);
+  public int getPendingByteCount() {
+    return super.getPendingByteCount() + rleEncoder.getPendingByteCount();
+  }
+
+  @Override
+  public long getRetainedByteSize() {
+    return super.getRetainedByteSize() + rleEncoder.getRetainedByteSize();
+  }
+
+  protected long predict(Double value, Double preValue) throws TsFileEncodingException {
+    int scheme = resolvePredictScheme();
+    long curBits = Double.doubleToLongBits(value);
+    long prevBits = Double.doubleToLongBits(preValue);
+    long err = scheme == PREDICT_DELTA ? (curBits - prevBits) : fireBits(curBits, prevBits);
+    return mapError(err);
+  }
+
+  private static long mapError(long err) {
+    if (err == Long.MIN_VALUE) {
+      return -1L;
     }
-    this.bitWidth = ReadWriteForEncodingUtils.getLongMaxBitWidth(convertBufferList);
-    packer = new LongPacker(this.bitWidth);
-    byte[] bytes = new byte[bitWidth];
-    packer.pack8Values(convertBuffer, 0, bytes);
-    ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(bitWidth, byteCache, 1);
-    writeBigEndian(Double.doubleToRawLongBits(preValue), Double.BYTES);
-    byteCache.write(bytes, 0, bytes.length);
+    return err <= 0L ? (-err << 1) : ((err << 1) - 1L);
   }
 
   protected long delta(Double value, Double preValue) {
@@ -101,28 +89,50 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
   }
 
   protected long fire(Double value, Double preValue) {
-    long prev = Double.doubleToLongBits(preValue);
-    long val = Double.doubleToLongBits(value);
-    long pred = firePred.predict(prev);
-    long err = val - pred;
-    firePred.train(prev, val, err);
+    return fireBits(Double.doubleToLongBits(value), Double.doubleToLongBits(preValue));
+  }
+
+  private long fireBits(long valBits, long prevBits) {
+    long pred = firePred.predict(prevBits);
+    long err = valBits - pred;
+    firePred.train(prevBits, valBits, err);
     return err;
   }
 
   @Override
-  public void flush(ByteArrayOutputStream out) throws IOException {
-    if (byteCache.size() > 0) {
-      byteCache.writeTo(out);
+  protected void bitPack() throws IOException {
+    long orAll = 0L;
+    long[] cb = convertBuffer;
+    for (int i = 0; i < Block_size; i++) {
+      orAll |= cb[i];
     }
-    if (!values.isEmpty()) {
-      int size = values.size();
-      size |= (1 << 7);
-      ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(size, out, 1);
-      DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
-      for (double val : values) {
-        encoder.encode(val, out);
+    packPreparedBlock(Double.doubleToRawLongBits(values[0]), orAll);
+  }
+
+  private void packPreparedBlock(long firstBits, long orAll) {
+    int width = orAll == 0L ? 1 : Long.SIZE - Long.numberOfLeadingZeros(orAll);
+    this.bitWidth = width;
+    ensureRawCapacity(81);
+    byte[] dst = rawBuf;
+    int pos = rawPos;
+    dst[pos++] = (byte) width;
+    EncodingBitUtils.LONG_BE.set(dst, pos, firstBits);
+    pos += Double.BYTES;
+    EncodingBitUtils.pack8Longs(convertBuffer, 0, dst, pos, width);
+    rawPos = pos + width;
+  }
+
+  @Override
+  public void flush(ByteArrayOutputStream out) throws IOException {
+    if (rawPos > 0) {
+      out.write(rawBuf, 0, rawPos);
+    }
+    if (valueCount > 0) {
+      out.write(valueCount | (1 << 7));
+      for (int i = 0; i < valueCount; i++) {
+        rleEncoder.encode(values[i], out);
       }
-      encoder.flush(out);
+      rleEncoder.flush(out);
     }
     reset();
   }
@@ -130,27 +140,49 @@ public class DoubleSprintzEncoder extends SprintzEncoder {
   @Override
   public void encode(double value, ByteArrayOutputStream out) {
     if (!isFirstCached) {
-      values.add(value);
+      values[0] = value;
+      valueCount = 1;
       isFirstCached = true;
       return;
-    } else {
-      values.add(value);
     }
-    if (values.size() == Block_size + 1) {
-      try {
-        firePred.reset();
+    double[] v = values;
+    v[valueCount++] = value;
+    if (valueCount == Block_size + 1) {
+      int scheme = resolvePredictScheme();
+      long firstBits = Double.doubleToRawLongBits(v[0]);
+      long prevBits = Double.doubleToLongBits(v[0]);
+      long[] cb = convertBuffer;
+      long orAll = 0L;
+      if (scheme == PREDICT_DELTA) {
         for (int i = 1; i <= Block_size; i++) {
-          convertBuffer[i - 1] = predict(values.get(i), values.get(i - 1));
+          long curBits = Double.doubleToLongBits(v[i]);
+          long mapped = mapError(curBits - prevBits);
+          cb[i - 1] = mapped;
+          orAll |= mapped;
+          prevBits = curBits;
         }
-        bitPack();
-        isFirstCached = false;
-        values.clear();
-        groupNum++;
-        if (groupNum == groupMax) {
+      } else {
+        LongFire fire = firePred;
+        fire.reset();
+        for (int i = 1; i <= Block_size; i++) {
+          long curBits = Double.doubleToLongBits(v[i]);
+          long err = curBits - fire.predict(prevBits);
+          fire.train(prevBits, curBits, err);
+          long mapped = mapError(err);
+          cb[i - 1] = mapped;
+          orAll |= mapped;
+          prevBits = curBits;
+        }
+      }
+      packPreparedBlock(firstBits, orAll);
+      isFirstCached = false;
+      valueCount = 0;
+      if (++groupNum == groupMax) {
+        try {
           flush(out);
+        } catch (IOException e) {
+          logger.error(Messages.get("log.encoding.sprintz_double_encode_error"), e);
         }
-      } catch (IOException e) {
-        logger.error(Messages.get("log.encoding.sprintz_double_encode_error"), e);
       }
     }
   }

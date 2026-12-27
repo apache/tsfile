@@ -19,6 +19,8 @@
 
 package org.apache.tsfile.encoding.encoder;
 
+import org.apache.tsfile.utils.BitMap;
+
 import java.io.ByteArrayOutputStream;
 
 import static org.apache.tsfile.common.conf.TSFileConfig.GORILLA_ENCODING_ENDING_FLOAT;
@@ -39,6 +41,40 @@ public class SinglePrecisionEncoderV2 extends IntGorillaEncoder {
     encode(Float.floatToRawIntBits(value), out);
   }
 
+  public void encodeBatch(float[] values, int offset, int count, ByteArrayOutputStream out) {
+    int end = offset + count;
+    for (int i = offset; i < end; i++) {
+      encode(values[i], out);
+    }
+  }
+
+  public void encodeBatch(
+      float[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset,
+      ByteArrayOutputStream out) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        continue;
+      }
+      encode(values[i], out);
+    }
+  }
+
+  public void encodeBatch(
+      float[] values, boolean[] isNull, int batchSize, int arrayOffset, ByteArrayOutputStream out) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNull[i]) {
+        continue;
+      }
+      encode(Float.floatToRawIntBits(values[i]), out);
+    }
+  }
+
   @Override
   public void flush(ByteArrayOutputStream out) {
     // ending stream
@@ -46,8 +82,7 @@ public class SinglePrecisionEncoderV2 extends IntGorillaEncoder {
 
     // flip the byte no matter it is empty or not
     // the empty ending byte is necessary when decoding
-    bitsLeft = 0;
-    flipByte(out);
+    flushRemainingBits(out);
 
     // the encoder may be reused, so let us reset it
     reset();
