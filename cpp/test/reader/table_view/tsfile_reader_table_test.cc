@@ -18,6 +18,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <random>
@@ -1768,9 +1769,16 @@ namespace {
 
 struct AlignedTestValueSpec {
     std::string name;
-    int64_t value = 0;
-    bool is_null = false;
-    int row_count = 1;
+    int64_t value;
+    bool is_null;
+    int row_count;
+
+    AlignedTestValueSpec(const std::string& col_name, int64_t col_value,
+                         bool col_is_null, int col_row_count = 1)
+        : name(col_name),
+          value(col_value),
+          is_null(col_is_null),
+          row_count(col_row_count) {}
 };
 
 void WriteTestAlignedChunkGroup(
