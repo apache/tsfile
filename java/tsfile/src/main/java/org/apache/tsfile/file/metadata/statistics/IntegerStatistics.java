@@ -21,6 +21,7 @@ package org.apache.tsfile.file.metadata.statistics;
 
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.filter.StatisticsClassException;
+import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
@@ -114,10 +115,128 @@ public class IntegerStatistics extends Statistics<Integer> {
   }
 
   @Override
-  void updateStats(int[] values, int batchSize) {
-    for (int i = 0; i < batchSize; i++) {
-      updateStats(values[i]);
+  public void updateBatch(
+      long[] timestamps, int[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    updateTimeBatch(timestamps, isNull, batchSize, arrayOffset);
+    boolean localEmpty = isEmpty;
+    int localMin = minValue;
+    int localMax = maxValue;
+    int localFirst = firstValue;
+    int localLast = lastValue;
+    long localSum = sumValue;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNull[i]) {
+        continue;
+      }
+      int value = values[i];
+      if (localEmpty) {
+        localMin = value;
+        localMax = value;
+        localFirst = value;
+        localLast = value;
+        localSum = value;
+        localEmpty = false;
+      } else {
+        if (value < localMin) {
+          localMin = value;
+        }
+        if (value > localMax) {
+          localMax = value;
+        }
+        localSum += value;
+        localLast = value;
+      }
     }
+    isEmpty = localEmpty;
+    minValue = localMin;
+    maxValue = localMax;
+    firstValue = localFirst;
+    lastValue = localLast;
+    sumValue = localSum;
+  }
+
+  @Override
+  public void updateBatch(
+      long[] timestamps,
+      int[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    updateTimeBatch(timestamps, bitMap, bitMapOffset, batchSize, arrayOffset);
+    boolean localEmpty = isEmpty;
+    int localMin = minValue;
+    int localMax = maxValue;
+    int localFirst = firstValue;
+    int localLast = lastValue;
+    long localSum = sumValue;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        continue;
+      }
+      int value = values[i];
+      if (localEmpty) {
+        localMin = value;
+        localMax = value;
+        localFirst = value;
+        localLast = value;
+        localSum = value;
+        localEmpty = false;
+      } else {
+        if (value < localMin) {
+          localMin = value;
+        }
+        if (value > localMax) {
+          localMax = value;
+        }
+        localSum += value;
+        localLast = value;
+      }
+    }
+    isEmpty = localEmpty;
+    minValue = localMin;
+    maxValue = localMax;
+    firstValue = localFirst;
+    lastValue = localLast;
+    sumValue = localSum;
+  }
+
+  @Override
+  void updateStats(int[] values, int batchSize) {
+    boolean localEmpty = isEmpty;
+    int localMin = minValue;
+    int localMax = maxValue;
+    int localFirst = firstValue;
+    int localLast = lastValue;
+    long localSum = sumValue;
+    for (int i = 0; i < batchSize; i++) {
+      int value = values[i];
+      if (localEmpty) {
+        localMin = value;
+        localMax = value;
+        localFirst = value;
+        localLast = value;
+        localSum = value;
+        localEmpty = false;
+      } else {
+        if (value < localMin) {
+          localMin = value;
+        }
+        if (value > localMax) {
+          localMax = value;
+        }
+        localSum += value;
+        localLast = value;
+      }
+    }
+    isEmpty = localEmpty;
+    minValue = localMin;
+    maxValue = localMax;
+    firstValue = localFirst;
+    lastValue = localLast;
+    sumValue = localSum;
   }
 
   @Override

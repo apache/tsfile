@@ -40,6 +40,7 @@ import java.nio.ByteBuffer;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class ValuePageWriterTest {
@@ -137,6 +138,23 @@ public class ValuePageWriterTest {
     assertEquals((byte) 0x40, buffer.get());
     assertEquals(1.0f, buffer.getFloat(), 0.0f);
     assertEquals(0, buffer.remaining());
+  }
+
+  @Test
+  public void testLastPageDataSizeResetsForNullOnlyPage() throws IOException {
+    ValuePageWriter pageWriter =
+        new ValuePageWriter(
+            new PlainEncoder(TSDataType.FLOAT, 0),
+            ICompressor.getCompressor(CompressionType.UNCOMPRESSED),
+            TSDataType.FLOAT);
+    pageWriter.write(1L, 1.0f, false);
+    pageWriter.writePageHeaderAndDataIntoBuff(new PublicBAOS(), true);
+    assertTrue(pageWriter.getLastPageDataSize() > 0);
+
+    pageWriter.reset(TSDataType.FLOAT);
+    pageWriter.writeNull(8);
+    pageWriter.writePageHeaderAndDataIntoBuff(new PublicBAOS(), true);
+    assertEquals(0, pageWriter.getLastPageDataSize());
   }
 
   @Test
@@ -403,5 +421,20 @@ public class ValuePageWriterTest {
       e.printStackTrace();
       fail();
     }
+  }
+
+  @Test
+  public void testRetainedBufferBytesIncludesPageBodyScratch() throws IOException {
+    ValuePageWriter pageWriter =
+        new ValuePageWriter(
+            new PlainEncoder(TSDataType.FLOAT, 0),
+            ICompressor.getCompressor(CompressionType.UNCOMPRESSED),
+            TSDataType.FLOAT);
+    pageWriter.write(1L, 1.0f, false);
+    long retainedBeforePageBody = pageWriter.retainedBufferBytes();
+
+    pageWriter.writePageHeaderAndDataIntoBuff(new PublicBAOS(), true);
+
+    assertTrue(pageWriter.retainedBufferBytes() > retainedBeforePageBody);
   }
 }

@@ -26,15 +26,7 @@ import static org.apache.tsfile.common.conf.TSFileConfig.LEADING_ZERO_BITS_LENGT
 import static org.apache.tsfile.common.conf.TSFileConfig.MEANINGFUL_XOR_BITS_LENGTH_64BIT;
 import static org.apache.tsfile.common.conf.TSFileConfig.VALUE_BITS_LENGTH_64BIT;
 
-/**
- * This class includes code modified from Michael Burman's gorilla-tsc project.
- *
- * <p>Copyright: 2016-2018 Michael Burman and/or other contributors
- *
- * <p>Project page: https://github.com/burmanm/gorilla-tsc
- *
- * <p>License: http://www.apache.org/licenses/LICENSE-2.0
- */
+/** 64-bit Gorilla V2 encoder with merged control/metadata/payload bit writes. */
 public class LongGorillaEncoder extends GorillaEncoderV2 {
 
   private static final int ONE_ITEM_MAX_SIZE =
@@ -44,8 +36,16 @@ public class LongGorillaEncoder extends GorillaEncoderV2 {
                   + VALUE_BITS_LENGTH_64BIT)
               / Byte.SIZE
           + 1;
+  private static final int NEW_WINDOW_CONTROL_SHIFT =
+      LEADING_ZERO_BITS_LENGTH_64BIT + MEANINGFUL_XOR_BITS_LENGTH_64BIT;
+  private static final int NEW_WINDOW_HEADER_BITS = 2 + NEW_WINDOW_CONTROL_SHIFT;
+  private static final int NEW_WINDOW_MAX_MERGED_PAYLOAD = Long.SIZE - NEW_WINDOW_HEADER_BITS;
 
-  private long storedValue = 0;
+  private long storedValue = 0L;
+
+  // Bit mask of the currently stored Gorilla window. A non-zero xor that is a subset of this
+  // mask reuses the window without computing leading/trailing zero counts.
+  private long storedMask;
 
   @Override
   public final int getOneItemMaxSize() {
@@ -57,102 +57,63 @@ public class LongGorillaEncoder extends GorillaEncoderV2 {
     if (firstValueWasWritten) {
       compressValue(value, out);
     } else {
-      writeFirst(value, out);
+      storedValue = value;
+      writeCleanBits(value, VALUE_BITS_LENGTH_64BIT, out);
       firstValueWasWritten = true;
     }
   }
 
   @Override
   public void flush(ByteArrayOutputStream out) {
-    // ending stream
     encode(GORILLA_ENCODING_ENDING_LONG, out);
-
-    // flip the byte no matter it is empty or not
-    // the empty ending byte is necessary when decoding
-    bitsLeft = 0;
-    flipByte(out);
-
-    // the encoder may be reused, so let us reset it
+    flushRemainingBits(out);
     reset();
   }
 
   @Override
   protected void reset() {
     super.reset();
-    storedValue = 0;
-  }
-
-  private void writeFirst(long value, ByteArrayOutputStream out) {
-    storedValue = value;
-    writeBits(value, VALUE_BITS_LENGTH_64BIT, out);
+    storedValue = 0L;
+    storedMask = 0L;
   }
 
   private void compressValue(long value, ByteArrayOutputStream out) {
     long xor = storedValue ^ value;
     storedValue = value;
 
-    if (xor == 0) {
+    if (xor == 0L) {
       skipBit(out);
-    } else {
-      writeBit(out);
+      return;
+    }
 
+    if ((xor & ~storedMask) == 0L) {
+      int sigBits = VALUE_BITS_LENGTH_64BIT - storedLeadingZeros - storedTrailingZeros;
+      long payload = xor >>> storedTrailingZeros;
+      if (sigBits <= Long.SIZE - 2) {
+        writeCleanBits((2L << sigBits) | payload, sigBits + 2, out);
+      } else {
+        writeCleanBits(2L, 2, out);
+        writeCleanBits(payload, sigBits, out);
+      }
+    } else {
       int leadingZeros = Long.numberOfLeadingZeros(xor);
       int trailingZeros = Long.numberOfTrailingZeros(xor);
-      if (leadingZeros >= storedLeadingZeros && trailingZeros >= storedTrailingZeros) {
-        writeExistingLeading(xor, out);
+      int sigBits = VALUE_BITS_LENGTH_64BIT - leadingZeros - trailingZeros;
+      long header =
+          (3L << NEW_WINDOW_CONTROL_SHIFT)
+              | ((long) leadingZeros << MEANINGFUL_XOR_BITS_LENGTH_64BIT)
+              | (sigBits - 1);
+      long payload = xor >>> trailingZeros;
+      if (sigBits <= NEW_WINDOW_MAX_MERGED_PAYLOAD) {
+        writeCleanBits((header << sigBits) | payload, NEW_WINDOW_HEADER_BITS + sigBits, out);
       } else {
-        writeNewLeading(xor, leadingZeros, trailingZeros, out);
+        writeCleanBits(header, NEW_WINDOW_HEADER_BITS, out);
+        writeCleanBits(payload, sigBits, out);
       }
+      storedLeadingZeros = leadingZeros;
+      storedTrailingZeros = trailingZeros;
+      storedMask =
+          sigBits == VALUE_BITS_LENGTH_64BIT ? -1L : ((1L << sigBits) - 1L) << trailingZeros;
     }
-  }
-
-  /**
-   * If there at least as many leading zeros and as many trailing zeros as previous value, control
-   * bit = 0 (type a).
-   *
-   * <p>store the meaningful XORed value
-   *
-   * @param xor XOR between previous value and current
-   */
-  private void writeExistingLeading(long xor, ByteArrayOutputStream out) {
-    skipBit(out);
-
-    int significantBits = VALUE_BITS_LENGTH_64BIT - storedLeadingZeros - storedTrailingZeros;
-    writeBits(xor >>> storedTrailingZeros, significantBits, out);
-  }
-
-  /**
-   * Stores the length of the number of leading zeros in the next 6 bits.
-   *
-   * <p>Stores the length of the meaningful XORed value in the next 6 bits
-   *
-   * <p>Stores the meaningful bits of the XORed value
-   *
-   * <p>(type b)
-   *
-   * @param xor XOR between previous value and current
-   * @param leadingZeros New leading zeros
-   * @param trailingZeros New trailing zeros
-   */
-  private void writeNewLeading(
-      long xor, int leadingZeros, int trailingZeros, ByteArrayOutputStream out) {
-    writeBit(out);
-
-    int significantBits = VALUE_BITS_LENGTH_64BIT - leadingZeros - trailingZeros;
-
-    // Number of leading zeros in the next 6 bits
-    // Different from original, maximum number of leadingZeros is stored with 6 (original 5) bits to
-    // allow up to 63 leading zeros, which are necessary when storing long values
-    // Note that in this method the number of leading zeros won't be 64
-    writeBits(leadingZeros, LEADING_ZERO_BITS_LENGTH_64BIT, out);
-    // Length of meaningful bits in the next 6 bits
-    // Note that in this method the number of meaningful bits is always positive and could be 64,
-    // so we have to use (significantBits - 1) in storage
-    writeBits((long) significantBits - 1, MEANINGFUL_XOR_BITS_LENGTH_64BIT, out);
-    // Store the meaningful bits of XOR
-    writeBits(xor >>> trailingZeros, significantBits, out);
-
-    storedLeadingZeros = leadingZeros;
-    storedTrailingZeros = trailingZeros;
   }
 }

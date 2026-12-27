@@ -26,6 +26,7 @@ import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
@@ -271,6 +272,243 @@ public abstract class Statistics<T extends Serializable> {
       endTime = time;
     }
     count++;
+  }
+
+  /**
+   * Batch versions of {@link #update(long, java.io.Serializable)}. Subclasses that can update
+   * statistics without one virtual call per value override these methods.
+   */
+  protected final void updateTimeBatch(
+      long[] timestamps, boolean[] isNull, int batchSize, int arrayOffset) {
+    long localStart = startTime;
+    long localEnd = endTime;
+    int localCount = count;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (isNull[i]) {
+        continue;
+      }
+      long time = timestamps[i];
+      if (time < localStart) {
+        localStart = time;
+      }
+      if (time > localEnd) {
+        localEnd = time;
+      }
+      localCount++;
+    }
+    startTime = localStart;
+    endTime = localEnd;
+    count = localCount;
+  }
+
+  /**
+   * Bitmap variant of {@link #updateTimeBatch(long[], boolean[], int, int)}. Keeps start/end/count
+   * in local variables just like the {@code isNull} path so a page of values does not pay one field
+   * access per timestamp.
+   */
+  protected final void updateTimeBatch(
+      long[] timestamps, BitMap bitMap, int bitMapOffset, int batchSize, int arrayOffset) {
+    long localStart = startTime;
+    long localEnd = endTime;
+    int localCount = count;
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap != null && bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        continue;
+      }
+      long time = timestamps[i];
+      if (time < localStart) {
+        localStart = time;
+      }
+      if (time > localEnd) {
+        localEnd = time;
+      }
+      localCount++;
+    }
+    startTime = localStart;
+    endTime = localEnd;
+    count = localCount;
+  }
+
+  public void updateBatch(
+      long[] timestamps, int[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, long[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, float[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, double[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, boolean[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void updateBatch(
+      long[] timestamps, Binary[] values, boolean[] isNull, int batchSize, int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (!isNull[i]) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  /**
+   * Batch update where null positions are stored in a {@link BitMap}. A marked bit means the value
+   * is null. The base implementation loops and calls {@link #update(long, java.io.Serializable)};
+   * concrete statistics override it with a field-hoisted loop.
+   */
+  public void updateBatch(
+      long[] timestamps,
+      boolean[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  /**
+   * Batch update where null positions are stored in a {@link BitMap}. A marked bit means the value
+   * is null. The base implementation loops and calls {@link #update(long, java.io.Serializable)};
+   * concrete statistics override it with a field-hoisted loop.
+   */
+  public void updateBatch(
+      long[] timestamps,
+      int[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  /**
+   * Batch update where null positions are stored in a {@link BitMap}. A marked bit means the value
+   * is null. The base implementation loops and calls {@link #update(long, java.io.Serializable)};
+   * concrete statistics override it with a field-hoisted loop.
+   */
+  public void updateBatch(
+      long[] timestamps,
+      long[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  /**
+   * Batch update where null positions are stored in a {@link BitMap}. A marked bit means the value
+   * is null. The base implementation loops and calls {@link #update(long, java.io.Serializable)};
+   * concrete statistics override it with a field-hoisted loop.
+   */
+  public void updateBatch(
+      long[] timestamps,
+      float[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  /**
+   * Batch update where null positions are stored in a {@link BitMap}. A marked bit means the value
+   * is null. The base implementation loops and calls {@link #update(long, java.io.Serializable)};
+   * concrete statistics override it with a field-hoisted loop.
+   */
+  public void updateBatch(
+      long[] timestamps,
+      double[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  /**
+   * Batch update where null positions are stored in a {@link BitMap}. A marked bit means the value
+   * is null. The base implementation loops and calls {@link #update(long, java.io.Serializable)};
+   * concrete statistics override it with a field-hoisted loop.
+   */
+  public void updateBatch(
+      long[] timestamps,
+      Binary[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    int end = arrayOffset + batchSize;
+    for (int i = arrayOffset; i < end; i++) {
+      if (bitMap == null || !bitMap.isMarked(bitMapOffset + i - arrayOffset)) {
+        update(timestamps[i], values[i]);
+      }
+    }
   }
 
   public void update(long[] time, boolean[] values, int batchSize) {

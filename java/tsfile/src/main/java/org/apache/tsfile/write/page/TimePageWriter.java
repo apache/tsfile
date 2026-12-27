@@ -49,6 +49,10 @@ public class TimePageWriter {
   private Encoder timeEncoder;
   private final PublicBAOS timeOut;
 
+  // Reused across the pages of a chunk so that encoding and compression do not allocate the page
+  // body buffers for every page.
+  private final PageBodyBuffer pageBodyBuffer = new PageBodyBuffer();
+
   /**
    * statistic of current page. It will be reset after calling {@code
    * writePageHeaderAndDataIntoBuff()}
@@ -82,9 +86,7 @@ public class TimePageWriter {
 
   /** write time series into encoder */
   public void write(long[] timestamps, int batchSize, int arrayOffset) {
-    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
-      timeEncoder.encode(timestamps[i], timeOut);
-    }
+    timeEncoder.encodeBatch(timestamps, arrayOffset, batchSize, timeOut);
     if (batchSize != 0) {
       statistics.update(timestamps, batchSize, arrayOffset);
     }
@@ -109,6 +111,22 @@ public class TimePageWriter {
     return buffer;
   }
 
+  /** Retained heap bytes of this page writer's buffers, for the global flush threshold. */
+  public long retainedBufferBytes() {
+    long encoderBytes = timeEncoder == null ? 0 : timeEncoder.getRetainedByteSize();
+    return (long) timeOut.getBuf().length + pageBodyBuffer.retainedBytes() + encoderBytes;
+  }
+
+  /** Same as {@link #getUncompressedBytes()} but reuses the writer's scratch buffer. */
+  private ByteBuffer getUncompressedBytesForWriting() throws IOException {
+    prepareEndWriteOnePage();
+    int timeSize = timeOut.size();
+    ByteBuffer buffer = pageBodyBuffer.uncompressed(timeSize);
+    buffer.put(timeOut.getBuf(), 0, timeSize);
+    buffer.flip();
+    return buffer;
+  }
+
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first)
       throws IOException {
@@ -118,16 +136,33 @@ public class TimePageWriter {
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first, int pageIndex)
       throws IOException {
+    return writePageHeaderAndDataIntoBuff(pageBuffer, first, pageIndex, false);
+  }
+
+  /**
+   * @param includeFirstPageStatistics when {@code first} is true, serialize the first page
+   *     statistics after the page header. Multi-page chunks need them; writing them up front avoids
+   *     copying the whole chunk buffer when the second page arrives.
+   */
+  public int writePageHeaderAndDataIntoBuff(
+      PublicBAOS pageBuffer, boolean first, int pageIndex, boolean includeFirstPageStatistics)
+      throws IOException {
     lastPageDataSize = 0;
     if (statistics.getCount() == 0) {
       return 0;
     }
 
-    ByteBuffer pageData = getUncompressedBytes();
+    ByteBuffer pageData = getUncompressedBytesForWriting();
     int uncompressedSize = pageData.remaining();
     ByteBuffer pageBody =
         PageBodyEncoder.encode(
-            pageData, uncompressedSize, compressor, encryptParam, pageIndex, chunkOrdinal);
+            pageData,
+            uncompressedSize,
+            compressor,
+            encryptParam,
+            pageIndex,
+            chunkOrdinal,
+            pageBodyBuffer);
     int pageBodySize = pageBody.remaining();
     lastPageDataSize = pageBodySize;
 
@@ -138,6 +173,9 @@ public class TimePageWriter {
           ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
       sizeWithoutStatistic +=
           ReadWriteForEncodingUtils.writeUnsignedVarInt(pageBodySize, pageBuffer);
+      if (includeFirstPageStatistics) {
+        statistics.serialize(pageBuffer);
+      }
     } else {
       ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
       ReadWriteForEncodingUtils.writeUnsignedVarInt(pageBodySize, pageBuffer);
@@ -145,11 +183,15 @@ public class TimePageWriter {
     }
 
     // write page content to temp PBAOS
-    logger.trace(
-        "start to flush a time page data into buffer, buffer position {} ", pageBuffer.size());
+    if (logger.isTraceEnabled()) {
+      logger.trace(
+          "start to flush a time page data into buffer, buffer position {} ", pageBuffer.size());
+    }
     pageBuffer.write(pageBody.array(), pageBody.arrayOffset() + pageBody.position(), pageBodySize);
-    logger.trace(
-        "finish flushing a time page data into buffer, buffer position {} ", pageBuffer.size());
+    if (logger.isTraceEnabled()) {
+      logger.trace(
+          "finish flushing a time page data into buffer, buffer position {} ", pageBuffer.size());
+    }
     return sizeWithoutStatistic;
   }
 
@@ -164,7 +206,7 @@ public class TimePageWriter {
    * @return allocated size in time, value and outputStream
    */
   public long estimateMaxMemSize() {
-    return timeOut.size() + timeEncoder.getMaxByteSize();
+    return timeOut.size() + timeEncoder.getPendingByteCount() + timeEncoder.getMaxByteSize();
   }
 
   /** reset this page */

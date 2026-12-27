@@ -37,7 +37,9 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -178,5 +180,29 @@ public class ValueChunkWriterTest {
       e.printStackTrace();
       fail();
     }
+  }
+
+  @Test
+  public void testDirectWriteAllPagesCompactsSinglePageStatistics() throws IOException {
+    assertArrayEquals(writeChunk(false), writeChunk(true));
+  }
+
+  private static byte[] writeChunk(boolean hinted) throws IOException {
+    Encoder valueEncoder = new PlainEncoder(TSDataType.FLOAT, 0);
+    ValueChunkWriter chunkWriter =
+        new ValueChunkWriter(
+            "s1", CompressionType.UNCOMPRESSED, TSDataType.FLOAT, TSEncoding.PLAIN, valueEncoder);
+    if (hinted) {
+      chunkWriter.setExpectedPageCount(2);
+    }
+    for (int time = 1; time <= 20; time++) {
+      chunkWriter.write(time, (float) time, time % 4 == 0);
+    }
+    chunkWriter.sealCurrentPage();
+
+    TestTsFileOutput output = new TestTsFileOutput();
+    TsFileIOWriter writer = new TsFileIOWriter(output, true);
+    chunkWriter.writeAllPagesOfChunkToTsFile(writer);
+    return Arrays.copyOf(output.publicBAOS.getBuf(), output.publicBAOS.size());
   }
 }
