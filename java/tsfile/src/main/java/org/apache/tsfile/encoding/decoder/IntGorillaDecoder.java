@@ -67,6 +67,21 @@ public class IntGorillaDecoder extends GorillaDecoderV2 {
     return storedValue;
   }
 
+  @Override
+  protected byte readNextClearBit(int maxBits, ByteBuffer in) {
+    if (maxBits == 2) {
+      ensureReader(in);
+      long bits = reader.peekBits(2);
+      if ((bits & 2L) == 0L) {
+        reader.consume(1);
+        return 0;
+      }
+      reader.consume(2);
+      return (byte) bits;
+    }
+    return super.readNextClearBit(maxBits, in);
+  }
+
   @SuppressWarnings("squid:S128")
   protected int readNext(ByteBuffer in) {
     byte controlBits = readNextClearBit(2, in);
