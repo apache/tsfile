@@ -18,10 +18,15 @@
  */
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.encoding.encoder.CamelEncoder;
 import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
+import org.apache.tsfile.encoding.encoder.DoublePrecisionChimpEncoder;
 import org.apache.tsfile.encoding.encoder.DoublePrecisionEncoderV2;
+import org.apache.tsfile.encoding.encoder.IntChimpEncoder;
 import org.apache.tsfile.encoding.encoder.IntRleEncoder;
+import org.apache.tsfile.encoding.encoder.LongChimpEncoder;
 import org.apache.tsfile.encoding.encoder.LongRleEncoder;
+import org.apache.tsfile.encoding.encoder.SinglePrecisionChimpEncoder;
 import org.apache.tsfile.encoding.encoder.SinglePrecisionEncoderV2;
 import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 
@@ -239,6 +244,209 @@ public class DecoderBatchReadTest {
     assertEquals(COUNT - mid, batch.readLongs(batchBuffer, batchValues, mid, COUNT - mid));
     assertArrayEquals(scalarValues, batchValues);
     assertArrayEquals(expected, batchValues);
+    assertEquals(scalarBuffer.position(), batchBuffer.position());
+  }
+
+  @Test
+  public void intChimpBatchMatchesPerValue() throws IOException {
+    int[] expected = new int[COUNT];
+    Random random = new Random(SEED + 4);
+    for (int i = 0; i < COUNT; i++) {
+      expected[i] = (i % 997 == 0) ? random.nextInt() : i * 3 - i * 7;
+    }
+    IntChimpEncoder encoder = new IntChimpEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (int value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
+    IntChimpDecoder scalar = new IntChimpDecoder();
+    int[] scalarValues = new int[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
+    for (int i = 0; i < COUNT; i++) {
+      scalarValues[i] = scalar.readInt(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
+    }
+    assertArrayEquals(expected, scalarValues);
+
+    ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
+    IntChimpDecoder batch = new IntChimpDecoder();
+    int[] batchValues = new int[COUNT];
+    assertEquals(mid, batch.readInts(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid));
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readInts(batchBuffer, batchValues, mid, COUNT - mid));
+    assertArrayEquals(scalarValues, batchValues);
+    assertArrayEquals(expected, batchValues);
+    assertEquals(scalarBuffer.position(), batchBuffer.position());
+  }
+
+  @Test
+  public void longChimpBatchMatchesPerValue() throws IOException {
+    long[] expected = new long[COUNT];
+    Random random = new Random(SEED + 5);
+    for (int i = 0; i < COUNT; i++) {
+      expected[i] = (i % 991 == 0) ? random.nextLong() : i * 1_000_003L - i * 7L;
+    }
+    LongChimpEncoder encoder = new LongChimpEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (long value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
+    LongChimpDecoder scalar = new LongChimpDecoder();
+    long[] scalarValues = new long[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
+    for (int i = 0; i < COUNT; i++) {
+      scalarValues[i] = scalar.readLong(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
+    }
+    assertArrayEquals(expected, scalarValues);
+
+    ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
+    LongChimpDecoder batch = new LongChimpDecoder();
+    long[] batchValues = new long[COUNT];
+    assertEquals(mid, batch.readLongs(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid));
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readLongs(batchBuffer, batchValues, mid, COUNT - mid));
+    assertArrayEquals(scalarValues, batchValues);
+    assertArrayEquals(expected, batchValues);
+    assertEquals(scalarBuffer.position(), batchBuffer.position());
+  }
+
+  @Test
+  public void floatChimpBatchMatchesPerValue() throws IOException {
+    float[] expected = new float[COUNT];
+    Random random = new Random(SEED + 6);
+    for (int i = 0; i < COUNT; i++) {
+      expected[i] = (i % 89 == 0) ? random.nextFloat() : i / 7.0f;
+    }
+    SinglePrecisionChimpEncoder encoder = new SinglePrecisionChimpEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (float value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
+    SinglePrecisionChimpDecoder scalar = new SinglePrecisionChimpDecoder();
+    float[] scalarValues = new float[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
+    for (int i = 0; i < COUNT; i++) {
+      scalarValues[i] = scalar.readFloat(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
+    }
+    assertArrayEquals(expected, scalarValues, 0.0f);
+
+    ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
+    SinglePrecisionChimpDecoder batch = new SinglePrecisionChimpDecoder();
+    float[] batchValues = new float[COUNT];
+    assertEquals(mid, batch.readFloats(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid), 0.0f);
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readFloats(batchBuffer, batchValues, mid, COUNT - mid));
+    assertArrayEquals(scalarValues, batchValues, 0.0f);
+    assertArrayEquals(expected, batchValues, 0.0f);
+    assertEquals(scalarBuffer.position(), batchBuffer.position());
+  }
+
+  @Test
+  public void doubleChimpBatchMatchesPerValue() throws IOException {
+    double[] expected = new double[COUNT];
+    Random random = new Random(SEED + 7);
+    for (int i = 0; i < COUNT; i++) {
+      expected[i] = (i % 97 == 0) ? random.nextDouble() : i / 7.0;
+    }
+    DoublePrecisionChimpEncoder encoder = new DoublePrecisionChimpEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (double value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionChimpDecoder scalar = new DoublePrecisionChimpDecoder();
+    double[] scalarValues = new double[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
+    for (int i = 0; i < COUNT; i++) {
+      scalarValues[i] = scalar.readDouble(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
+    }
+    assertArrayEquals(expected, scalarValues, 0.0);
+
+    ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionChimpDecoder batch = new DoublePrecisionChimpDecoder();
+    double[] batchValues = new double[COUNT];
+    assertEquals(mid, batch.readDoubles(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid), 0.0);
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readDoubles(batchBuffer, batchValues, mid, COUNT - mid));
+    assertArrayEquals(scalarValues, batchValues, 0.0);
+    assertArrayEquals(expected, batchValues, 0.0);
+    assertEquals(scalarBuffer.position(), batchBuffer.position());
+  }
+
+  @Test
+  public void camelDoubleBatchMatchesPerValue() throws IOException {
+    double[] expected = new double[COUNT];
+    Random random = new Random(SEED + 8);
+    for (int i = 0; i < COUNT; i++) {
+      expected[i] = (i % 97 == 0) ? random.nextDouble() : i / 7.0;
+    }
+    CamelEncoder encoder = new CamelEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (int i = 0; i < COUNT; i++) {
+      encoder.encode(expected[i], out);
+      if ((i + 1) % 1000 == 0) {
+        encoder.flush(out);
+      }
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
+    CamelDecoder scalar = new CamelDecoder();
+    double[] scalarValues = new double[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
+    for (int i = 0; i < COUNT; i++) {
+      scalarValues[i] = scalar.readDouble(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
+    }
+    assertArrayEquals(expected, scalarValues, 0.0);
+
+    ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
+    CamelDecoder batch = new CamelDecoder();
+    double[] batchValues = new double[COUNT];
+    assertEquals(mid, batch.readDoubles(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid), 0.0);
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readDoubles(batchBuffer, batchValues, mid, COUNT - mid));
+    assertArrayEquals(scalarValues, batchValues, 0.0);
+    assertArrayEquals(expected, batchValues, 0.0);
     assertEquals(scalarBuffer.position(), batchBuffer.position());
   }
 
