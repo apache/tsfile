@@ -41,7 +41,6 @@ final class FastBitReader {
   private int bytePos;
   private long bitBuf;
   private int bitsAvailable;
-  private long consumedBits;
   private ByteBuffer source;
   private int sourceStart;
   private int sourceLimit;
@@ -52,7 +51,6 @@ final class FastBitReader {
     this.sourceStart = in.position();
     this.sourceLimit = in.limit();
     this.lastSyncedPosition = in.position();
-    this.consumedBits = 0L;
     this.bitBuf = 0L;
     this.bitsAvailable = 0;
     if (in.hasArray()) {
@@ -138,7 +136,6 @@ final class FastBitReader {
         bitBuf <<= n;
       }
       bitsAvailable -= n;
-      consumedBits += n;
       return value;
     }
     long value = 0L;
@@ -162,7 +159,6 @@ final class FastBitReader {
       }
       value = (value << take) | part;
       bitsAvailable -= take;
-      consumedBits += take;
       remaining -= take;
     }
     return value;
@@ -189,7 +185,6 @@ final class FastBitReader {
       bitBuf <<= n;
     }
     bitsAvailable -= n;
-    consumedBits += n;
   }
 
   int readBit() {
@@ -208,6 +203,9 @@ final class FastBitReader {
     if (in != source) {
       return;
     }
+    // Bits already consumed can be derived from bytes loaded minus bits still buffered; this
+    // avoids updating a counter on every readBits/consume for values that perform several reads.
+    long consumedBits = ((long) (bytePos - baseOffset) << 3) - bitsAvailable;
     int consumedBytes = (int) ((consumedBits + 7L) >>> 3);
     int pos = sourceStart + consumedBytes;
     if (eager && (consumedBits & 7L) == 0L && consumedBits > 0L && pos < sourceLimit) {
@@ -224,7 +222,7 @@ final class FastBitReader {
 
   /** Discards padding bits up to the next byte boundary. */
   void alignToByte() {
-    int rem = (int) (consumedBits & 7L);
+    int rem = (int) ((((long) (bytePos - baseOffset) << 3) - bitsAvailable) & 7L);
     if (rem != 0) {
       readBits(Byte.SIZE - rem);
     }
