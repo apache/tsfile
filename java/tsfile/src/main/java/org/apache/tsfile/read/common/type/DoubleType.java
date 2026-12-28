@@ -459,9 +459,9 @@ public class DoubleType extends AbstractType {
   @Override
   public Object deserializeArray(ByteBuffer buffer, int rowSize) {
     double[] values = new double[rowSize];
-    for (int i = 0; i < rowSize; i++) {
-      values[i] = ReadWriteIOUtils.readDouble(buffer);
-    }
+    int start = buffer.position();
+    buffer.asDoubleBuffer().get(values, 0, rowSize);
+    buffer.position(start + rowSize * Double.BYTES);
     return values;
   }
 

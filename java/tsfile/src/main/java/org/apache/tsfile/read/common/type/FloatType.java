@@ -457,9 +457,9 @@ public class FloatType extends AbstractType {
   @Override
   public Object deserializeArray(ByteBuffer buffer, int rowSize) {
     float[] values = new float[rowSize];
-    for (int i = 0; i < rowSize; i++) {
-      values[i] = ReadWriteIOUtils.readFloat(buffer);
-    }
+    int start = buffer.position();
+    buffer.asFloatBuffer().get(values, 0, rowSize);
+    buffer.position(start + rowSize * Float.BYTES);
     return values;
   }
 
