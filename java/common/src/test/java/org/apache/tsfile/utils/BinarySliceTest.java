@@ -72,6 +72,17 @@ public class BinarySliceTest {
   }
 
   @Test
+  public void testSliceUnchecked() {
+    byte[] source = "abcdef".getBytes(StandardCharsets.UTF_8);
+    Binary slice = Binary.sliceUnchecked(source, 1, 3);
+    assertEquals("bcd", slice.toString());
+    assertEquals(3, slice.getLength());
+
+    Binary full = Binary.sliceUnchecked(source, 0, source.length);
+    assertEquals("abcdef", full.toString());
+  }
+
+  @Test
   public void testSerializationUsesVisibleValue() throws Exception {
     byte[] source = "0123456789".getBytes(StandardCharsets.UTF_8);
     Binary slice = Binary.slice(source, 2, 3);

@@ -55,6 +55,15 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
   public static Binary slice(byte[] values, int offset, int length) {
     Objects.requireNonNull(values);
     Objects.checkFromIndexSize(offset, length, values.length);
+    return sliceUnchecked(values, offset, length);
+  }
+
+  /**
+   * Returns a zero-copy view without validating {@code offset} and {@code length}. The caller must
+   * ensure that the range is valid and that {@code values} is non-null; decoders use this after
+   * validating the source buffer themselves.
+   */
+  public static Binary sliceUnchecked(byte[] values, int offset, int length) {
     if (offset == 0 && length == values.length) {
       return new Binary(values);
     }

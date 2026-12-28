@@ -80,7 +80,7 @@ public class PlainDecoder extends Decoder {
       int arrayOffset = buffer.arrayOffset() + start;
       buffer.position(start + length);
       // Pages are read-only while decoding, so a view avoids allocating a byte[] for every value.
-      return Binary.slice(array, arrayOffset, length);
+      return Binary.sliceUnchecked(array, arrayOffset, length);
     }
     byte[] buf = new byte[length];
     buffer.get(buf);
