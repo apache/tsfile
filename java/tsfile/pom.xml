@@ -253,8 +253,8 @@
                                         <Embed-Transitive>true</Embed-Transitive>
                                         <Export-Package>org.apache.tsfile.*;-split-package:=merge-first</Export-Package>
                                         <Private-Package/>
-                                        <!-- Use the host logger when available. ANTLR only needs its GUI for tree inspection. -->
-                                        <Import-Package>org.slf4j;resolution:=optional,org.antlr.v4.gui;resolution:=optional,*</Import-Package>
+                                        <!-- Share public API types with the host, falling back to embedded classes. -->
+                                        <Import-Package>org.antlr.v4.runtime; org.antlr.v4.runtime.atn; org.antlr.v4.runtime.dfa; org.antlr.v4.runtime.misc; org.antlr.v4.runtime.tree; org.antlr.v4.runtime.tree.pattern; org.antlr.v4.runtime.tree.xpath;version="[4.13.2,5)";resolution:=optional, net.jpountz.lz4;net.jpountz.util;net.jpountz.xxhash;version="[1.11.4,2)";resolution:=optional, org.slf4j;resolution:=optional, org.antlr.v4.gui;resolution:=optional, *</Import-Package>
                                         <_removeheaders>Bnd-LastModified,Built-By,Include-Resource,Embed-Dependency,Embed-Transitive</_removeheaders>
                                     </instructions>
                                 </configuration>

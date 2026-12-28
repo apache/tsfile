@@ -128,11 +128,11 @@ python_template="syntax-valid"
 java_template="skipped-no-dependency"
 cpp_template="skipped-no-headers"
 
-compile_java_with_jar() {
-    local jar="$1"
+compile_java_with_classpath() {
+    local classpath="$1"
     command_required javac
     mkdir -p "${temp_dir}/java-classes"
-    javac -cp "${jar}" -d "${temp_dir}/java-classes" \
+    javac -cp "${classpath}" -d "${temp_dir}/java-classes" \
         "${ASSETS_DIR}/TsFileExample.java"
     java_template="compiled"
 }
@@ -167,7 +167,7 @@ if [[ -n "${TSFILE_VERSION}" && -n "${JAVA_JAR}" ]]; then
     fail "use only one of --tsfile-version and --java-jar"
 elif [[ -n "${JAVA_JAR}" ]]; then
     [[ -f "${JAVA_JAR}" ]] || fail "Java artifact not found: ${JAVA_JAR}"
-    compile_java_with_jar "${JAVA_JAR}"
+    compile_java_with_classpath "${JAVA_JAR}"
 elif [[ -n "${TSFILE_VERSION}" ]]; then
     command_required mvn
     mkdir -p "${temp_dir}/java-template"
@@ -183,12 +183,14 @@ elif [[ -n "${CHECKOUT_ROOT}" ]]; then
             awk -F= '$1 == "java_artifact_version" { print $2; exit }'
     )"
     java_jar="${CHECKOUT_ROOT}/java/tsfile/target/tsfile-${java_version}.jar"
-    if [[ ! -f "${java_jar}" ]]; then
+    common_jar="${CHECKOUT_ROOT}/java/common/target/common-${java_version}.jar"
+    if [[ ! -f "${java_jar}" || ! -f "${common_jar}" ]]; then
         [[ -x "${CHECKOUT_ROOT}/mvnw" ]] || fail "Maven wrapper not found"
-        "${CHECKOUT_ROOT}/mvnw" -pl java/tsfile -am package -DskipTests
+        "${CHECKOUT_ROOT}/mvnw" -f "${CHECKOUT_ROOT}/pom.xml" -Pwith-java -pl java/tsfile -am package -DskipTests
     fi
     [[ -f "${java_jar}" ]] || fail "Java artifact not found after build: ${java_jar}"
-    compile_java_with_jar "${java_jar}"
+    [[ -f "${common_jar}" ]] || fail "Java artifact not found after build: ${common_jar}"
+    compile_java_with_classpath "${java_jar}:${common_jar}"
 fi
 
 if [[ -n "${CPP_INCLUDE}" ]]; then

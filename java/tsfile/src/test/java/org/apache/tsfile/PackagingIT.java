@@ -19,6 +19,7 @@
 
 package org.apache.tsfile;
 
+import org.junit.Assume;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -45,15 +46,18 @@ public class PackagingIT {
   @Test
   public void testBundleWithDependencies() throws IOException {
     String bundle = System.getProperty("tsfile.bundle");
-    if (bundle == null) {
-      return;
-    }
+    Assume.assumeNotNull(bundle);
     try (JarFile jar = new JarFile(bundle)) {
       assertNotNull(jar.getEntry(READER));
       assertNotNull(jar.getEntry(COMMON_CLASS));
       assertNotNull(jar.getEntry("org/antlr/v4/runtime/Parser.class"));
+      assertNotNull(jar.getEntry("net/jpountz/lz4/LZ4Factory.class"));
       Attributes headers = jar.getManifest().getMainAttributes();
       assertEquals("org.apache.tsfile", headers.getValue("Bundle-SymbolicName"));
+      String imports = headers.getValue("Import-Package");
+      assertTrue(
+          imports.contains("org.antlr.v4.runtime;version=\"[4.13.2,5)\";resolution:=optional"));
+      assertTrue(imports.contains("net.jpountz.lz4;version=\"[1.11.4,2)\";resolution:=optional"));
       String exports = headers.getValue("Export-Package");
       assertTrue(exports.contains("org.apache.tsfile.enums;"));
       assertTrue(exports.contains("org.apache.tsfile.block;"));
