@@ -64,6 +64,7 @@ import org.apache.tsfile.file.metadata.enums.EncryptionType;
 import org.apache.tsfile.file.metadata.enums.MetadataIndexNodeType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.fileSystem.FSFactoryProducer;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.BatchData;
@@ -73,6 +74,7 @@ import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.controller.CachedChunkLoaderImpl;
 import org.apache.tsfile.read.controller.MetadataQuerierByFileImpl;
 import org.apache.tsfile.read.reader.TsFileInput;
+import org.apache.tsfile.read.reader.chunk.ChunkReader;
 import org.apache.tsfile.read.reader.page.PageReader;
 import org.apache.tsfile.read.reader.page.TimePageReader;
 import org.apache.tsfile.read.reader.page.ValuePageReader;
@@ -3026,7 +3028,7 @@ public class TsFileSequenceReader implements AutoCloseable {
     // if not a complete file, we will recover it...
     long truncatedSize = headerLength;
     byte marker;
-    List<long[]> timeBatch = new ArrayList<>();
+    List<long[]> timeChunks = new ArrayList<>();
     IDeviceID lastDeviceId = null;
     List<IMeasurementSchema> measurementSchemaList = new ArrayList<>();
     Map<String, Integer> valueColumn2TimeBatchIndex = new HashMap<>();

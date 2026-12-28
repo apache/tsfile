@@ -265,17 +265,19 @@ public class TsFileLastReader
 
   private static int findAlignedTimeChunkIndex(
       List<IChunkMetadata> timeChunks, IChunkMetadata valueChunk) {
-    int matchingTimeChunkIndex = -1;
-    long matchingTimeChunkOffset = Long.MIN_VALUE;
     long valueChunkOffset = valueChunk.getOffsetOfChunkHeader();
-    for (int i = 0; i < timeChunks.size(); i++) {
-      long timeChunkOffset = timeChunks.get(i).getOffsetOfChunkHeader();
-      if (timeChunkOffset < valueChunkOffset && timeChunkOffset > matchingTimeChunkOffset) {
-        matchingTimeChunkIndex = i;
-        matchingTimeChunkOffset = timeChunkOffset;
+    int low = 0;
+    int high = timeChunks.size();
+    while (low < high) {
+      int middle = (low + high) >>> 1;
+      if (timeChunks.get(middle).getOffsetOfChunkHeader() < valueChunkOffset) {
+        low = middle + 1;
+      } else {
+        high = middle;
       }
     }
-    return matchingTimeChunkIndex;
+    // Chunk metadata is in file order, so the preceding entry is the time chunk for this value.
+    return low == 0 ? -1 : low - 1;
   }
 
   private static TimeValuePair pointFromStatistics(TimeseriesMetadata series, long time) {
