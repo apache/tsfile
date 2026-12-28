@@ -79,6 +79,10 @@ public class BatchData {
   protected List<Binary[]> binaryRet;
   protected List<TsPrimitiveType[][]> vectorRet;
 
+  // Cached current write arrays; avoids an ArrayList lookup for every value.
+  private long[] writeTimeArray;
+  private Object writeValueArray;
+
   public BatchData() {
     dataType = null;
   }
@@ -156,6 +160,7 @@ public class BatchData {
 
     timeRet = new ArrayList<>();
     timeRet.add(new long[capacity]);
+    writeTimeArray = timeRet.get(0);
     count = 0;
 
     Type.fromTsDataType(dataType).init(this);
@@ -168,36 +173,43 @@ public class BatchData {
   public void initBooleanValues() {
     booleanRet = createValueList();
     booleanRet.add(new boolean[capacity]);
+    writeValueArray = booleanRet.get(0);
   }
 
   public void initIntValues() {
     intRet = createValueList();
     intRet.add(new int[capacity]);
+    writeValueArray = intRet.get(0);
   }
 
   public void initLongValues() {
     longRet = createValueList();
     longRet.add(new long[capacity]);
+    writeValueArray = longRet.get(0);
   }
 
   public void initFloatValues() {
     floatRet = createValueList();
     floatRet.add(new float[capacity]);
+    writeValueArray = floatRet.get(0);
   }
 
   public void initDoubleValues() {
     doubleRet = createValueList();
     doubleRet.add(new double[capacity]);
+    writeValueArray = doubleRet.get(0);
   }
 
   public void initBinaryValues() {
     binaryRet = createValueList();
     binaryRet.add(new Binary[capacity]);
+    writeValueArray = binaryRet.get(0);
   }
 
   public void initVectorValues() {
     vectorRet = createValueList();
     vectorRet.add(new TsPrimitiveType[capacity][]);
+    writeValueArray = vectorRet.get(0);
   }
 
   /**
@@ -213,6 +225,8 @@ public class BatchData {
         booleanRet.add(new boolean[capacity]);
         writeCurListIndex++;
         writeCurArrayIndex = 0;
+        writeTimeArray = timeRet.get(writeCurListIndex);
+        writeValueArray = booleanRet.get(writeCurListIndex);
       } else {
         int newCapacity = capacity << 1;
 
@@ -224,12 +238,14 @@ public class BatchData {
 
         timeRet.set(0, newTimeData);
         booleanRet.set(0, newValueData);
+        writeTimeArray = newTimeData;
+        writeValueArray = newValueData;
 
         capacity = newCapacity;
       }
     }
-    timeRet.get(writeCurListIndex)[writeCurArrayIndex] = t;
-    booleanRet.get(writeCurListIndex)[writeCurArrayIndex] = v;
+    writeTimeArray[writeCurArrayIndex] = t;
+    ((boolean[]) writeValueArray)[writeCurArrayIndex] = v;
 
     writeCurArrayIndex++;
     count++;
@@ -248,6 +264,8 @@ public class BatchData {
         intRet.add(new int[capacity]);
         writeCurListIndex++;
         writeCurArrayIndex = 0;
+        writeTimeArray = timeRet.get(writeCurListIndex);
+        writeValueArray = intRet.get(writeCurListIndex);
       } else {
         int newCapacity = capacity << 1;
 
@@ -259,12 +277,14 @@ public class BatchData {
 
         timeRet.set(0, newTimeData);
         intRet.set(0, newValueData);
+        writeTimeArray = newTimeData;
+        writeValueArray = newValueData;
 
         capacity = newCapacity;
       }
     }
-    timeRet.get(writeCurListIndex)[writeCurArrayIndex] = t;
-    intRet.get(writeCurListIndex)[writeCurArrayIndex] = v;
+    writeTimeArray[writeCurArrayIndex] = t;
+    ((int[]) writeValueArray)[writeCurArrayIndex] = v;
 
     writeCurArrayIndex++;
     count++;
@@ -283,6 +303,8 @@ public class BatchData {
         longRet.add(new long[capacity]);
         writeCurListIndex++;
         writeCurArrayIndex = 0;
+        writeTimeArray = timeRet.get(writeCurListIndex);
+        writeValueArray = longRet.get(writeCurListIndex);
       } else {
         int newCapacity = capacity << 1;
 
@@ -294,12 +316,14 @@ public class BatchData {
 
         timeRet.set(0, newTimeData);
         longRet.set(0, newValueData);
+        writeTimeArray = newTimeData;
+        writeValueArray = newValueData;
 
         capacity = newCapacity;
       }
     }
-    timeRet.get(writeCurListIndex)[writeCurArrayIndex] = t;
-    longRet.get(writeCurListIndex)[writeCurArrayIndex] = v;
+    writeTimeArray[writeCurArrayIndex] = t;
+    ((long[]) writeValueArray)[writeCurArrayIndex] = v;
 
     writeCurArrayIndex++;
     count++;
@@ -318,6 +342,8 @@ public class BatchData {
         floatRet.add(new float[capacity]);
         writeCurListIndex++;
         writeCurArrayIndex = 0;
+        writeTimeArray = timeRet.get(writeCurListIndex);
+        writeValueArray = floatRet.get(writeCurListIndex);
       } else {
         int newCapacity = capacity << 1;
 
@@ -329,12 +355,14 @@ public class BatchData {
 
         timeRet.set(0, newTimeData);
         floatRet.set(0, newValueData);
+        writeTimeArray = newTimeData;
+        writeValueArray = newValueData;
 
         capacity = newCapacity;
       }
     }
-    timeRet.get(writeCurListIndex)[writeCurArrayIndex] = t;
-    floatRet.get(writeCurListIndex)[writeCurArrayIndex] = v;
+    writeTimeArray[writeCurArrayIndex] = t;
+    ((float[]) writeValueArray)[writeCurArrayIndex] = v;
 
     writeCurArrayIndex++;
     count++;
@@ -353,6 +381,8 @@ public class BatchData {
         doubleRet.add(new double[capacity]);
         writeCurListIndex++;
         writeCurArrayIndex = 0;
+        writeTimeArray = timeRet.get(writeCurListIndex);
+        writeValueArray = doubleRet.get(writeCurListIndex);
       } else {
         int newCapacity = capacity << 1;
 
@@ -364,11 +394,13 @@ public class BatchData {
 
         timeRet.set(0, newTimeData);
         doubleRet.set(0, newValueData);
+        writeTimeArray = newTimeData;
+        writeValueArray = newValueData;
         capacity = newCapacity;
       }
     }
-    timeRet.get(writeCurListIndex)[writeCurArrayIndex] = t;
-    doubleRet.get(writeCurListIndex)[writeCurArrayIndex] = v;
+    writeTimeArray[writeCurArrayIndex] = t;
+    ((double[]) writeValueArray)[writeCurArrayIndex] = v;
 
     writeCurArrayIndex++;
     count++;
@@ -387,6 +419,8 @@ public class BatchData {
         binaryRet.add(new Binary[capacity]);
         writeCurListIndex++;
         writeCurArrayIndex = 0;
+        writeTimeArray = timeRet.get(writeCurListIndex);
+        writeValueArray = binaryRet.get(writeCurListIndex);
       } else {
         int newCapacity = capacity << 1;
 
@@ -398,12 +432,14 @@ public class BatchData {
 
         timeRet.set(0, newTimeData);
         binaryRet.set(0, newValueData);
+        writeTimeArray = newTimeData;
+        writeValueArray = newValueData;
 
         capacity = newCapacity;
       }
     }
-    timeRet.get(writeCurListIndex)[writeCurArrayIndex] = t;
-    binaryRet.get(writeCurListIndex)[writeCurArrayIndex] = v;
+    writeTimeArray[writeCurArrayIndex] = t;
+    ((Binary[]) writeValueArray)[writeCurArrayIndex] = v;
 
     writeCurArrayIndex++;
     count++;
@@ -422,6 +458,8 @@ public class BatchData {
         vectorRet.add(new TsPrimitiveType[capacity][]);
         writeCurListIndex++;
         writeCurArrayIndex = 0;
+        writeTimeArray = timeRet.get(writeCurListIndex);
+        writeValueArray = vectorRet.get(writeCurListIndex);
       } else {
         int newCapacity = capacity << 1;
 
@@ -433,12 +471,14 @@ public class BatchData {
 
         timeRet.set(0, newTimeData);
         vectorRet.set(0, newValueData);
+        writeTimeArray = newTimeData;
+        writeValueArray = newValueData;
 
         capacity = newCapacity;
       }
     }
-    timeRet.get(writeCurListIndex)[writeCurArrayIndex] = t;
-    vectorRet.get(writeCurListIndex)[writeCurArrayIndex] = v;
+    writeTimeArray[writeCurArrayIndex] = t;
+    ((TsPrimitiveType[][]) writeValueArray)[writeCurArrayIndex] = v;
 
     writeCurArrayIndex++;
     count++;

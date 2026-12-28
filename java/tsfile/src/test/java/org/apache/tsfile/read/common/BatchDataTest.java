@@ -187,6 +187,43 @@ public class BatchDataTest {
   }
 
   @Test
+  public void testAscendingExpansion() {
+    TSDataType[] dataTypes = {
+      TSDataType.BOOLEAN, TSDataType.INT32, TSDataType.DATE, TSDataType.INT64,
+      TSDataType.TIMESTAMP, TSDataType.FLOAT, TSDataType.DOUBLE, TSDataType.TEXT,
+      TSDataType.STRING, TSDataType.BLOB, TSDataType.OBJECT, TSDataType.VECTOR
+    };
+    int[] sizes = {
+      1,
+      BatchData.CAPACITY_THRESHOLD - 1,
+      BatchData.CAPACITY_THRESHOLD,
+      BatchData.CAPACITY_THRESHOLD + 1,
+      2 * BatchData.CAPACITY_THRESHOLD + 1
+    };
+    for (TSDataType dataType : dataTypes) {
+      for (int size : sizes) {
+        BatchData batchData = new BatchData(dataType);
+        for (int i = 1; i <= size; i++) {
+          batchData.putAnObject(i, expansionValue(dataType, i));
+        }
+        assertEquals(size, batchData.length());
+        for (int i = 1; i <= size; i++) {
+          assertTrue(batchData.hasCurrent());
+          assertEquals(i, batchData.currentTime());
+          Object expected = expansionValue(dataType, i);
+          if (expected instanceof TsPrimitiveType[] vector) {
+            assertArrayEquals(vector, (TsPrimitiveType[]) batchData.currentValue());
+          } else {
+            assertEquals(expected, batchData.currentValue());
+          }
+          batchData.next();
+        }
+        assertFalse(batchData.hasCurrent());
+      }
+    }
+  }
+
+  @Test
   public void testDescReadWriteExpansion() {
     TSDataType[] dataTypes = {
       TSDataType.BOOLEAN, TSDataType.INT32, TSDataType.DATE, TSDataType.INT64,
