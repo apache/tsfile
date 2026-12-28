@@ -76,33 +76,79 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
   public void readBatch(Decoder timeDecoder, ByteBuffer timeBuffer, Decoder decoder,
       ByteBuffer buffer, Filter filter, BatchData output, boolean allSatisfy,
       LongPredicate isDeleted, int count) throws IOException {
-    if (count >= 0 && timeDecoder.supportsBatch() && decoder.supportsBatch()) {
-      if (count == 0) {
-        return;
-      }
-      int chunk = Math.min(count, BATCH_SIZE);
-      long[] times = new long[chunk];
-      ${primitive}[] values = new ${primitive}[chunk];
-      int remaining = count;
-      while (remaining > 0) {
-        int n = Math.min(remaining, chunk);
-        int timeCount = timeDecoder.readLongs(timeBuffer, times, 0, n);
-        int valueCount = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, n);
-        int produced = Math.min(timeCount, valueCount);
-        for (int i = 0; i < produced; i++) {
-          long timestamp = times[i];
-          ${primitive} value = values[i];
-          if (!isDeleted.test(timestamp)
-              && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
-            output.put${suffix}(timestamp, value);
+    if (count == 0) {
+      return;
+    }
+    if (count > 0) {
+      if (timeDecoder.supportsBatch() && decoder.supportsBatch()) {
+        int chunk = Math.min(count, BATCH_SIZE);
+        long[] times = new long[chunk];
+        ${primitive}[] values = new ${primitive}[chunk];
+        int remaining = count;
+        while (remaining > 0) {
+          int n = Math.min(remaining, chunk);
+          int timeCount = timeDecoder.readLongs(timeBuffer, times, 0, n);
+          int valueCount = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, n);
+          int produced = Math.min(timeCount, valueCount);
+          for (int i = 0; i < produced; i++) {
+            long timestamp = times[i];
+            ${primitive} value = values[i];
+            if (!isDeleted.test(timestamp)
+                && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+              output.put${suffix}(timestamp, value);
+            }
+          }
+          remaining -= produced;
+          if (produced < n) {
+            break;
           }
         }
-        remaining -= produced;
-        if (produced < n) {
-          break;
-        }
+        return;
       }
-      return;
+      if (timeDecoder.supportsBatch()) {
+        int chunk = Math.min(count, BATCH_SIZE);
+        long[] times = new long[chunk];
+        int remaining = count;
+        while (remaining > 0) {
+          int n = Math.min(remaining, chunk);
+          int timeCount = timeDecoder.readLongs(timeBuffer, times, 0, n);
+          for (int i = 0; i < timeCount; i++) {
+            long timestamp = times[i];
+            ${primitive} value = decoder.read${suffix}(buffer);
+            if (!isDeleted.test(timestamp)
+                && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+              output.put${suffix}(timestamp, value);
+            }
+          }
+          remaining -= timeCount;
+          if (timeCount < n) {
+            break;
+          }
+        }
+        return;
+      }
+      if (decoder.supportsBatch()) {
+        int chunk = Math.min(count, BATCH_SIZE);
+        ${primitive}[] values = new ${primitive}[chunk];
+        int remaining = count;
+        while (remaining > 0) {
+          int n = Math.min(remaining, chunk);
+          int valueCount = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, n);
+          for (int i = 0; i < valueCount; i++) {
+            long timestamp = timeDecoder.readLong(timeBuffer);
+            ${primitive} value = values[i];
+            if (!isDeleted.test(timestamp)
+                && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+              output.put${suffix}(timestamp, value);
+            }
+          }
+          remaining -= valueCount;
+          if (valueCount < n) {
+            break;
+          }
+        }
+        return;
+      }
     }
     readBatch(timeDecoder, timeBuffer, decoder, buffer, filter, output, allSatisfy, isDeleted);
   }
