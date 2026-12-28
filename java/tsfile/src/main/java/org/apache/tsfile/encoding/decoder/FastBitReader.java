@@ -36,6 +36,7 @@ final class FastBitReader {
 
   private byte[] array;
   private int baseOffset;
+  private int arrayOffset;
   private int byteLimit;
   private int bytePos;
   private long bitBuf;
@@ -44,16 +45,19 @@ final class FastBitReader {
   private ByteBuffer source;
   private int sourceStart;
   private int sourceLimit;
+  private int lastSyncedPosition;
 
   void reset(ByteBuffer in) {
     this.source = in;
     this.sourceStart = in.position();
     this.sourceLimit = in.limit();
+    this.lastSyncedPosition = in.position();
     this.consumedBits = 0L;
     this.bitBuf = 0L;
     this.bitsAvailable = 0;
     if (in.hasArray()) {
       this.array = in.array();
+      this.arrayOffset = in.arrayOffset();
       this.baseOffset = in.arrayOffset() + in.position();
       this.byteLimit = in.arrayOffset() + in.limit();
       this.bytePos = this.baseOffset;
@@ -62,10 +66,30 @@ final class FastBitReader {
       ByteBuffer dup = in.duplicate();
       dup.get(copy);
       this.array = copy;
+      this.arrayOffset = 0;
       this.baseOffset = 0;
       this.byteLimit = copy.length;
       this.bytePos = 0;
     }
+  }
+
+  /**
+   * Retargets the reader to a different view of the same backing segment while preserving unread
+   * bits. Returns false when the view is not an equivalent continuation and a full reset is
+   * required.
+   */
+  boolean tryRetarget(ByteBuffer in) {
+    if (source == null
+        || !in.hasArray()
+        || array == null
+        || in.array() != array
+        || in.arrayOffset() != arrayOffset
+        || in.limit() != sourceLimit
+        || in.position() != lastSyncedPosition) {
+      return false;
+    }
+    source = in;
+    return true;
   }
 
   private void refill(int needed) {
@@ -189,6 +213,7 @@ final class FastBitReader {
     if (pos > sourceLimit) {
       pos = sourceLimit;
     }
+    lastSyncedPosition = pos;
     if (in.position() != pos) {
       in.position(pos);
     }

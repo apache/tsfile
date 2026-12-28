@@ -91,11 +91,18 @@ public class LongRleDecoder extends RleDecoder {
     return result;
   }
 
-  /** Batch version of {@link #readLong(ByteBuffer)} mirroring the int RLE batch path. */
+  /**
+   * Batch version of {@link #readLong(ByteBuffer)} mirroring the int RLE batch path. Stops at the
+   * end of the encoded stream and returns the number of values actually decoded, which may be less
+   * than {@code count}.
+   */
   public int readLongs(ByteBuffer buffer, long[] values, int offset, int count) {
     int produced = 0;
     while (produced < count) {
       if (!isLengthAndBitWidthReaded) {
+        if (buffer.remaining() == 0) {
+          break;
+        }
         readLengthAndBitWidth(buffer);
       }
       if (currentCount == 0) {
@@ -105,6 +112,10 @@ public class LongRleDecoder extends RleDecoder {
           logger.error(
               Messages.get("log.encoding.long_rle_decoder_read_error"), length, bitWidth, e);
         }
+      }
+      if (currentCount <= 0) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_no_progress"));
       }
       int n = Math.min(currentCount, count - produced);
       if (mode == Mode.RLE) {

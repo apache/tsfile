@@ -23,16 +23,19 @@ import org.apache.tsfile.encoding.encoder.DoublePrecisionEncoderV2;
 import org.apache.tsfile.encoding.encoder.IntRleEncoder;
 import org.apache.tsfile.encoding.encoder.LongRleEncoder;
 import org.apache.tsfile.encoding.encoder.SinglePrecisionEncoderV2;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Random;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.fail;
 
 /**
  * Verifies that the batch decoder entry points consume exactly the same stream as the per-value
@@ -63,15 +66,25 @@ public class DecoderBatchReadTest {
     ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
     IntRleDecoder scalar = new IntRleDecoder();
     int[] scalarValues = new int[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
     for (int i = 0; i < COUNT; i++) {
       scalarValues[i] = scalar.readInt(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
     }
+    assertArrayEquals(expected, scalarValues);
 
     ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
     IntRleDecoder batch = new IntRleDecoder();
     int[] batchValues = new int[COUNT];
-    assertEquals(COUNT, batch.readInts(batchBuffer, batchValues, 0, COUNT));
+    assertEquals(mid, batch.readInts(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid));
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readInts(batchBuffer, batchValues, mid, COUNT - mid));
     assertArrayEquals(scalarValues, batchValues);
+    assertArrayEquals(expected, batchValues);
     assertEquals(scalarBuffer.position(), batchBuffer.position());
   }
 
@@ -90,15 +103,25 @@ public class DecoderBatchReadTest {
     ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
     IntRleDecoder scalar = new IntRleDecoder();
     boolean[] scalarValues = new boolean[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
     for (int i = 0; i < COUNT; i++) {
       scalarValues[i] = scalar.readBoolean(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
     }
+    assertArrayEquals(expected, scalarValues);
 
     ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
     IntRleDecoder batch = new IntRleDecoder();
     boolean[] batchValues = new boolean[COUNT];
-    assertEquals(COUNT, batch.readBooleans(batchBuffer, batchValues, 0, COUNT));
+    assertEquals(mid, batch.readBooleans(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid));
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readBooleans(batchBuffer, batchValues, mid, COUNT - mid));
     assertArrayEquals(scalarValues, batchValues);
+    assertArrayEquals(expected, batchValues);
     assertEquals(scalarBuffer.position(), batchBuffer.position());
   }
 
@@ -117,15 +140,25 @@ public class DecoderBatchReadTest {
     ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
     LongRleDecoder scalar = new LongRleDecoder();
     long[] scalarValues = new long[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
     for (int i = 0; i < COUNT; i++) {
       scalarValues[i] = scalar.readLong(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
     }
+    assertArrayEquals(expected, scalarValues);
 
     ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
     LongRleDecoder batch = new LongRleDecoder();
     long[] batchValues = new long[COUNT];
-    assertEquals(COUNT, batch.readLongs(batchBuffer, batchValues, 0, COUNT));
+    assertEquals(mid, batch.readLongs(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid));
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readLongs(batchBuffer, batchValues, mid, COUNT - mid));
     assertArrayEquals(scalarValues, batchValues);
+    assertArrayEquals(expected, batchValues);
     assertEquals(scalarBuffer.position(), batchBuffer.position());
   }
 
@@ -147,15 +180,25 @@ public class DecoderBatchReadTest {
     ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
     DeltaBinaryDecoder.IntDeltaDecoder scalar = new DeltaBinaryDecoder.IntDeltaDecoder();
     int[] scalarValues = new int[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
     for (int i = 0; i < COUNT; i++) {
       scalarValues[i] = scalar.readInt(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
     }
+    assertArrayEquals(expected, scalarValues);
 
     ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
     DeltaBinaryDecoder.IntDeltaDecoder batch = new DeltaBinaryDecoder.IntDeltaDecoder();
     int[] batchValues = new int[COUNT];
-    assertEquals(COUNT, batch.readInts(batchBuffer, batchValues, 0, COUNT));
+    assertEquals(mid, batch.readInts(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid));
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readInts(batchBuffer, batchValues, mid, COUNT - mid));
     assertArrayEquals(scalarValues, batchValues);
+    assertArrayEquals(expected, batchValues);
     assertEquals(scalarBuffer.position(), batchBuffer.position());
   }
 
@@ -177,15 +220,25 @@ public class DecoderBatchReadTest {
     ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
     DeltaBinaryDecoder.LongDeltaDecoder scalar = new DeltaBinaryDecoder.LongDeltaDecoder();
     long[] scalarValues = new long[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
     for (int i = 0; i < COUNT; i++) {
       scalarValues[i] = scalar.readLong(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
     }
+    assertArrayEquals(expected, scalarValues);
 
     ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
     DeltaBinaryDecoder.LongDeltaDecoder batch = new DeltaBinaryDecoder.LongDeltaDecoder();
     long[] batchValues = new long[COUNT];
-    assertEquals(COUNT, batch.readLongs(batchBuffer, batchValues, 0, COUNT));
+    assertEquals(mid, batch.readLongs(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid));
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readLongs(batchBuffer, batchValues, mid, COUNT - mid));
     assertArrayEquals(scalarValues, batchValues);
+    assertArrayEquals(expected, batchValues);
     assertEquals(scalarBuffer.position(), batchBuffer.position());
   }
 
@@ -207,15 +260,25 @@ public class DecoderBatchReadTest {
     ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
     DoublePrecisionDecoderV2 scalar = new DoublePrecisionDecoderV2();
     double[] scalarValues = new double[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
     for (int i = 0; i < COUNT; i++) {
       scalarValues[i] = scalar.readDouble(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
     }
+    assertArrayEquals(expected, scalarValues, 0.0);
 
     ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
     DoublePrecisionDecoderV2 batch = new DoublePrecisionDecoderV2();
     double[] batchValues = new double[COUNT];
-    assertEquals(COUNT, batch.readDoubles(batchBuffer, batchValues, 0, COUNT));
+    assertEquals(mid, batch.readDoubles(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid), 0.0);
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readDoubles(batchBuffer, batchValues, mid, COUNT - mid));
     assertArrayEquals(scalarValues, batchValues, 0.0);
+    assertArrayEquals(expected, batchValues, 0.0);
     assertEquals(scalarBuffer.position(), batchBuffer.position());
   }
 
@@ -237,15 +300,25 @@ public class DecoderBatchReadTest {
     ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
     SinglePrecisionDecoderV2 scalar = new SinglePrecisionDecoderV2();
     float[] scalarValues = new float[COUNT];
+    int mid = COUNT / 2;
+    int midPosition = 0;
     for (int i = 0; i < COUNT; i++) {
       scalarValues[i] = scalar.readFloat(scalarBuffer);
+      if (i == mid - 1) {
+        midPosition = scalarBuffer.position();
+      }
     }
+    assertArrayEquals(expected, scalarValues, 0.0f);
 
     ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
     SinglePrecisionDecoderV2 batch = new SinglePrecisionDecoderV2();
     float[] batchValues = new float[COUNT];
-    assertEquals(COUNT, batch.readFloats(batchBuffer, batchValues, 0, COUNT));
+    assertEquals(mid, batch.readFloats(batchBuffer, batchValues, 0, mid));
+    assertArrayEquals(Arrays.copyOf(expected, mid), Arrays.copyOf(batchValues, mid), 0.0f);
+    assertEquals(midPosition, batchBuffer.position());
+    assertEquals(COUNT - mid, batch.readFloats(batchBuffer, batchValues, mid, COUNT - mid));
     assertArrayEquals(scalarValues, batchValues, 0.0f);
+    assertArrayEquals(expected, batchValues, 0.0f);
     assertEquals(scalarBuffer.position(), batchBuffer.position());
   }
 
@@ -276,6 +349,7 @@ public class DecoderBatchReadTest {
       IntRleDecoder batch = new IntRleDecoder();
       int[] batchValues = new int[expected.length];
       assertEquals(expected.length, batch.readInts(batchBuffer, batchValues, 0, expected.length));
+      assertArrayEquals("width=" + width, expected, batchValues);
       assertArrayEquals("width=" + width, scalarValues, batchValues);
       assertEquals("width=" + width, scalarBuffer.position(), batchBuffer.position());
     }
@@ -308,8 +382,152 @@ public class DecoderBatchReadTest {
       LongRleDecoder batch = new LongRleDecoder();
       long[] batchValues = new long[expected.length];
       assertEquals(expected.length, batch.readLongs(batchBuffer, batchValues, 0, expected.length));
+      assertArrayEquals("width=" + width, expected, batchValues);
       assertArrayEquals("width=" + width, scalarValues, batchValues);
       assertEquals("width=" + width, scalarBuffer.position(), batchBuffer.position());
+    }
+  }
+
+  @Test
+  public void intRleBatchStopsAtEndOfStream() throws IOException {
+    int[] expected = {1, 0, 1};
+    IntRleEncoder encoder = new IntRleEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (int value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    IntRleDecoder decoder = new IntRleDecoder();
+    int[] values = new int[4];
+    assertEquals(expected.length, decoder.readInts(buffer, values, 0, values.length));
+    assertArrayEquals(expected, Arrays.copyOf(values, expected.length));
+    assertEquals(bytes.length, buffer.position());
+    // Once the stream is exhausted a short batch must stop rather than spin at EOF.
+    assertEquals(0, decoder.readInts(buffer, values, 0, values.length));
+  }
+
+  @Test
+  public void intRleBooleanBatchStopsAtEndOfStream() throws IOException {
+    boolean[] expected = {true, false, true};
+    IntRleEncoder encoder = new IntRleEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (boolean value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    IntRleDecoder decoder = new IntRleDecoder();
+    boolean[] values = new boolean[4];
+    assertEquals(expected.length, decoder.readBooleans(buffer, values, 0, values.length));
+    assertArrayEquals(expected, Arrays.copyOf(values, expected.length));
+    assertEquals(bytes.length, buffer.position());
+    assertEquals(0, decoder.readBooleans(buffer, values, 0, values.length));
+  }
+
+  @Test
+  public void longRleBatchStopsAtEndOfStream() throws IOException {
+    long[] expected = {1L, 0L, 1L};
+    LongRleEncoder encoder = new LongRleEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (long value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    LongRleDecoder decoder = new LongRleDecoder();
+    long[] values = new long[4];
+    assertEquals(expected.length, decoder.readLongs(buffer, values, 0, values.length));
+    assertArrayEquals(expected, Arrays.copyOf(values, expected.length));
+    assertEquals(bytes.length, buffer.position());
+    assertEquals(0, decoder.readLongs(buffer, values, 0, values.length));
+  }
+
+  @Test
+  public void intRleBatchRejectsZeroProgressRun() {
+    // length=3, bitWidth=1, then a zero-count RLE run header plus its value byte. Decoding must
+    // reject the malformed run instead of spinning on it.
+    byte[] bytes = {3, 1, 0, 0};
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    IntRleDecoder decoder = new IntRleDecoder();
+    try {
+      decoder.readInts(buffer, new int[1], 0, 1);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // expected
+    }
+  }
+
+  @Test
+  public void gorillaDoubleBatchPreservesEmbeddedNaN() throws IOException {
+    double[] expected = {1.0, Double.NaN, 2.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (double value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionDecoderV2 scalar = new DoublePrecisionDecoderV2();
+    double[] scalarValues = new double[expected.length];
+    for (int i = 0; i < expected.length; i++) {
+      scalarValues[i] = scalar.readDouble(scalarBuffer);
+    }
+    assertRawBits(expected, scalarValues);
+
+    ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionDecoderV2 batch = new DoublePrecisionDecoderV2();
+    double[] batchValues = new double[expected.length];
+    assertEquals(expected.length, batch.readDoubles(batchBuffer, batchValues, 0, expected.length));
+    assertRawBits(expected, batchValues);
+    assertEquals(15, scalarBuffer.position());
+    assertEquals(scalarBuffer.position(), batchBuffer.position());
+  }
+
+  @Test
+  public void gorillaFloatBatchPreservesEmbeddedNaN() throws IOException {
+    float[] expected = {1.0f, Float.NaN, 2.0f};
+    SinglePrecisionEncoderV2 encoder = new SinglePrecisionEncoderV2();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (float value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
+    SinglePrecisionDecoderV2 scalar = new SinglePrecisionDecoderV2();
+    float[] scalarValues = new float[expected.length];
+    for (int i = 0; i < expected.length; i++) {
+      scalarValues[i] = scalar.readFloat(scalarBuffer);
+    }
+    assertRawBits(expected, scalarValues);
+
+    ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
+    SinglePrecisionDecoderV2 batch = new SinglePrecisionDecoderV2();
+    float[] batchValues = new float[expected.length];
+    assertEquals(expected.length, batch.readFloats(batchBuffer, batchValues, 0, expected.length));
+    assertRawBits(expected, batchValues);
+    assertEquals(scalarBuffer.position(), batchBuffer.position());
+  }
+
+  private static void assertRawBits(double[] expected, double[] actual) {
+    for (int i = 0; i < expected.length; i++) {
+      assertEquals(Double.doubleToRawLongBits(expected[i]), Double.doubleToRawLongBits(actual[i]));
+    }
+  }
+
+  private static void assertRawBits(float[] expected, float[] actual) {
+    for (int i = 0; i < expected.length; i++) {
+      assertEquals(Float.floatToRawIntBits(expected[i]), Float.floatToRawIntBits(actual[i]));
     }
   }
 

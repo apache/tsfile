@@ -544,6 +544,37 @@ public class GorillaDecoderV2Test {
     }
   }
 
+  @Test
+  public void testDoubleDecoderSurvivesBufferViewSwitch() throws IOException {
+    double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    byte[] bytes = baos.toByteArray();
+
+    ByteBuffer referenceBuffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionDecoderV2 referenceDecoder = new DoublePrecisionDecoderV2();
+    double[] referenceValues = new double[values.length];
+    for (int i = 0; i < values.length; i++) {
+      referenceValues[i] = referenceDecoder.readDouble(referenceBuffer);
+    }
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (int i = 0; i < values.length; i++) {
+      double actual = decoder.readDouble(buffer);
+      assertEquals(values[i], actual, 0.0);
+      assertEquals(referenceValues[i], actual, 0.0);
+      // Callers may hand the decoder a fresh view between reads. Unread bits from the previous
+      // byte must survive the switch to the duplicate.
+      buffer = buffer.duplicate();
+    }
+    assertEquals(referenceBuffer.position(), buffer.position());
+  }
+
   private void testDouble(int repeatCount) throws Exception {
     Encoder encoder = new DoublePrecisionEncoderV2();
     ByteArrayOutputStream baos = new ByteArrayOutputStream();

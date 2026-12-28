@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /** Decoder for value value using gorilla. */
 public class DoublePrecisionDecoderV1 extends GorillaDecoderV1 {
@@ -43,7 +44,10 @@ public class DoublePrecisionDecoderV1 extends GorillaDecoderV1 {
     if (!flag) {
       flag = true;
       try {
-        preValue = Long.reverseBytes(buffer.getLong());
+        // The first value is stored little-endian regardless of the caller's byte order. Read it
+        // through a little-endian view so the source buffer's order is left untouched.
+        preValue = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).getLong();
+        buffer.position(buffer.position() + Long.BYTES);
         double tmp = Double.longBitsToDouble(preValue);
         leadingZeroNum = Long.numberOfLeadingZeros(preValue);
         tailingZeroNum = Long.numberOfTrailingZeros(preValue);

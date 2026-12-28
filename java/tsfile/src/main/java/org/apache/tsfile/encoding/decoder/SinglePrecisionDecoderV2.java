@@ -46,6 +46,10 @@ public class SinglePrecisionDecoderV2 extends IntGorillaDecoder {
     return value == GORILLA_ENCODING_ENDING;
   }
 
+  /**
+   * Direct batch Gorilla decode. {@code count} is authoritative, mirroring {@link
+   * DoublePrecisionDecoderV2#readDoubles}; an embedded canonical NaN is decoded as data.
+   */
   public int readFloats(ByteBuffer in, float[] values, int offset, int count) {
     if (count <= 0) {
       return 0;
@@ -74,7 +78,6 @@ public class SinglePrecisionDecoderV2 extends IntGorillaDecoder {
       }
       if (isEndingValue(storedValue)) {
         hasNext = false;
-        break;
       }
     }
     syncReader(in);

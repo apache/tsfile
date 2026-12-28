@@ -329,6 +329,26 @@ public class TestBitStream {
   }
 
   @Test
+  public void testVarIntTruncatedGroupThrowsEOF() throws IOException {
+    BitInputStream in = new BitInputStream(new ByteArrayInputStream(new byte[] {4}), 7);
+    try {
+      BitInputStream.readVarInt(in);
+      Assert.fail("Expected EOFException");
+    } catch (EOFException ignored) {
+    }
+  }
+
+  @Test
+  public void testVarLongTruncatedGroupThrowsEOF() throws IOException {
+    BitInputStream in = new BitInputStream(new ByteArrayInputStream(new byte[] {4}), 7);
+    try {
+      readVarLong(in);
+      Assert.fail("Expected EOFException");
+    } catch (EOFException ignored) {
+    }
+  }
+
+  @Test
   public void testBitLengthGrowth() throws IOException {
     int[] values = {0, 1, 2, 64, 128, 1024, 16384, 1 << 20};
     int lastBits = 0;

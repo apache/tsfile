@@ -105,7 +105,12 @@ public abstract class GorillaDecoderV2 extends Decoder {
 
   protected final void ensureReader(ByteBuffer in) {
     if (readerSource != in) {
-      reader.reset(in);
+      // A duplicate/slice of the same stream may start at the last synced position while unread
+      // bits of the previous byte still live in the reader. Preserve them for that case and only
+      // reset for a genuinely new stream.
+      if (readerSource == null || !reader.tryRetarget(in)) {
+        reader.reset(in);
+      }
       readerSource = in;
     }
   }

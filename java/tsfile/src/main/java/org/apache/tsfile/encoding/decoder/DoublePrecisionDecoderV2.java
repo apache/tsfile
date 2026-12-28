@@ -48,7 +48,9 @@ public class DoublePrecisionDecoderV2 extends LongGorillaDecoder {
 
   /**
    * Direct batch Gorilla decode. Uses the shared bit reader without re-checking the source and
-   * without syncing the ByteBuffer for every value.
+   * without syncing the ByteBuffer for every value. {@code count} is authoritative: the ending
+   * marker only updates {@link #hasNext}, so a canonical NaN embedded in the stream is decoded like
+   * any other value until {@code count} values have been produced.
    */
   public int readDoubles(ByteBuffer in, double[] values, int offset, int count) {
     if (count <= 0) {
@@ -78,7 +80,6 @@ public class DoublePrecisionDecoderV2 extends LongGorillaDecoder {
       }
       if (isEndingValue(storedValue)) {
         hasNext = false;
-        break;
       }
     }
     syncReader(in);

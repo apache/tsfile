@@ -74,6 +74,28 @@ public class IntZigzagDecoderTest {
     }
   }
 
+  @Test
+  public void testBufferPositionAdvancesPastFlushedPackage() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new IntZigzagEncoder();
+    encoder.encode(1, out);
+    encoder.encode(2, out);
+    encoder.encode(3, out);
+    encoder.flush(out);
+    int firstPackageLength = out.size();
+    encoder.encode(9, out);
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    Decoder decoder = new IntZigzagDecoder();
+    assertEquals(1, decoder.readInt(buffer));
+    assertEquals(firstPackageLength, buffer.position());
+    decoder.reset();
+    assertEquals(9, decoder.readInt(buffer));
+    assertEquals(bytes.length, buffer.position());
+  }
+
   private void testInt(List<Integer> list, boolean isDebug, int repeatCount) throws Exception {
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
     Encoder encoder = new IntZigzagEncoder();

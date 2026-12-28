@@ -51,7 +51,9 @@ public class IntRLBEDecoder extends Decoder {
 
   private void ensureReader(ByteBuffer buffer) {
     if (readerSource != buffer) {
-      reader.reset(buffer);
+      if (readerSource == null || !reader.tryRetarget(buffer)) {
+        reader.reset(buffer);
+      }
       readerSource = buffer;
     }
   }

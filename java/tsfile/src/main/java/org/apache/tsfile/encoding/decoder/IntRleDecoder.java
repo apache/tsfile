@@ -53,12 +53,17 @@ public class IntRleDecoder extends RleDecoder {
 
   /**
    * Batch version of {@link #readInt(ByteBuffer)}. The per-value method's bit-packing index
-   * calculation is hoisted out of the loop.
+   * calculation is hoisted out of the loop. Stops at the end of the encoded stream and returns the
+   * number of values actually decoded, which may be less than {@code count}. A malformed run that
+   * yields no values fails instead of spinning.
    */
   public int readInts(ByteBuffer buffer, int[] values, int offset, int count) {
     int produced = 0;
     while (produced < count) {
       if (!isLengthAndBitWidthReaded) {
+        if (buffer.remaining() == 0) {
+          break;
+        }
         readLengthAndBitWidth(buffer);
       }
       if (currentCount == 0) {
@@ -68,6 +73,10 @@ public class IntRleDecoder extends RleDecoder {
           logger.error(
               Messages.get("log.encoding.int_rle_decoder_read_error"), length, bitWidth, e);
         }
+      }
+      if (currentCount <= 0) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_no_progress"));
       }
       int n = Math.min(currentCount, count - produced);
       if (mode == Mode.RLE) {
@@ -86,10 +95,14 @@ public class IntRleDecoder extends RleDecoder {
     return produced;
   }
 
+  /** Batch version of {@link #readBoolean(ByteBuffer)} with the same short-batch semantics. */
   public int readBooleans(ByteBuffer buffer, boolean[] values, int offset, int count) {
     int produced = 0;
     while (produced < count) {
       if (!isLengthAndBitWidthReaded) {
+        if (buffer.remaining() == 0) {
+          break;
+        }
         readLengthAndBitWidth(buffer);
       }
       if (currentCount == 0) {
@@ -99,6 +112,10 @@ public class IntRleDecoder extends RleDecoder {
           logger.error(
               Messages.get("log.encoding.int_rle_decoder_read_error"), length, bitWidth, e);
         }
+      }
+      if (currentCount <= 0) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_no_progress"));
       }
       int n = Math.min(currentCount, count - produced);
       if (mode == Mode.RLE) {

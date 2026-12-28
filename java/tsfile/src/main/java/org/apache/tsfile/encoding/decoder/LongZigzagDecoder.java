@@ -59,11 +59,16 @@ public class LongZigzagDecoder extends Decoder {
       this.length = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
       this.number = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
       currentCount = number;
+      // Bound the payload to this package and advance the source past it up front. This keeps the
+      // original decoder's buffer-position semantics without copying the payload.
+      this.byteCache = buffer.slice();
+      this.byteCache.limit(length);
+      buffer.position(buffer.position() + length);
     }
     long n = 0L;
     int shift = 0;
     while (true) {
-      int b = buffer.get() & 0xFF;
+      int b = byteCache.get() & 0xFF;
       n |= (long) (b & 0x7F) << shift;
       if ((b & 0x80) == 0) {
         break;

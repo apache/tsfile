@@ -69,6 +69,28 @@ public class LongZigzagDecoderTest {
     }
   }
 
+  @Test
+  public void testBufferPositionAdvancesPastFlushedPackage() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new LongZigzagEncoder();
+    encoder.encode(1L, out);
+    encoder.encode(2L, out);
+    encoder.encode(3L, out);
+    encoder.flush(out);
+    int firstPackageLength = out.size();
+    encoder.encode(9L, out);
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    Decoder decoder = new LongZigzagDecoder();
+    assertEquals(1L, decoder.readLong(buffer));
+    assertEquals(firstPackageLength, buffer.position());
+    decoder.reset();
+    assertEquals(9L, decoder.readLong(buffer));
+    assertEquals(bytes.length, buffer.position());
+  }
+
   private void testLong(List<Long> list, boolean isDebug, int repeatCount) throws Exception {
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
     Encoder encoder = new LongZigzagEncoder();

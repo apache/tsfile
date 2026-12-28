@@ -113,7 +113,9 @@ public abstract class GorillaDecoderV1 extends Decoder {
 
   private void ensureReader(ByteBuffer buffer) {
     if (readerSource != buffer) {
-      reader.reset(buffer);
+      if (readerSource == null || !reader.tryRetarget(buffer)) {
+        reader.reset(buffer);
+      }
       readerSource = buffer;
     }
   }

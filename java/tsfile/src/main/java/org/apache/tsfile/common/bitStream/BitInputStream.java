@@ -149,6 +149,12 @@ public class BitInputStream extends BitStream {
     int shift = 0;
 
     while (true) {
+      // A varint group is seven payload bits plus one continuation bit. Require the whole byte
+      // before consuming it, so a truncated trailing group fails instead of being decoded as a
+      // final group with a missing continuation bit.
+      if (in.availableBits() < Byte.SIZE) {
+        throw new EOFException();
+      }
       int group = in.readInt(Byte.SIZE);
       int chunk = group >>> 1;
       boolean hasNext = (group & 1) != 0;
@@ -166,6 +172,9 @@ public class BitInputStream extends BitStream {
     int shift = 0;
 
     while (true) {
+      if (in.availableBits() < Byte.SIZE) {
+        throw new EOFException();
+      }
       int group = in.readInt(Byte.SIZE);
       long chunk = group >>> 1;
       boolean hasNext = (group & 1) != 0;

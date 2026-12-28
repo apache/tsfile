@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -195,6 +196,46 @@ public class GorillaDecoderV1Test {
         continue;
       }
       fail();
+    }
+  }
+
+  @Test
+  public void testDoubleFirstValueIndependentOfBufferByteOrder() throws IOException {
+    double[] values = {1.0, 2.5};
+    DoublePrecisionEncoderV1 encoder = new DoublePrecisionEncoderV1();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    byte[] bytes = baos.toByteArray();
+
+    for (ByteOrder order : new ByteOrder[] {ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN}) {
+      ByteBuffer buffer = ByteBuffer.wrap(bytes).order(order);
+      DoublePrecisionDecoderV1 decoder = new DoublePrecisionDecoderV1();
+      assertEquals(values[0], decoder.readDouble(buffer), 0.0);
+      assertEquals(values[1], decoder.readDouble(buffer), 0.0);
+      assertEquals(order, buffer.order());
+    }
+  }
+
+  @Test
+  public void testFloatFirstValueIndependentOfBufferByteOrder() throws IOException {
+    float[] values = {1.0f, 2.5f};
+    SinglePrecisionEncoderV1 encoder = new SinglePrecisionEncoderV1();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (float value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    byte[] bytes = baos.toByteArray();
+
+    for (ByteOrder order : new ByteOrder[] {ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN}) {
+      ByteBuffer buffer = ByteBuffer.wrap(bytes).order(order);
+      SinglePrecisionDecoderV1 decoder = new SinglePrecisionDecoderV1();
+      assertEquals(values[0], decoder.readFloat(buffer), 0.0f);
+      assertEquals(values[1], decoder.readFloat(buffer), 0.0f);
+      assertEquals(order, buffer.order());
     }
   }
 
