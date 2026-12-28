@@ -93,12 +93,15 @@ final class FastBitReader {
   }
 
   private void refill(int needed) {
-    while (bitsAvailable < needed && bytePos < byteLimit) {
+    // The 64-bit window cannot accept another full byte after one refill: loading
+    // floor((64 - bitsAvailable) / 8) bytes leaves fewer than 8 free bits. A loop is unnecessary
+    // and keeping this method small lets the JIT inline it into readBits.
+    if (bitsAvailable < needed && bytePos < byteLimit) {
       int maxBytes = (Long.SIZE - bitsAvailable) >>> 3;
       int availBytes = byteLimit - bytePos;
       int takeBytes = Math.min(maxBytes, availBytes);
       if (takeBytes <= 0) {
-        break;
+        return;
       }
       long word;
       if (availBytes >= Long.BYTES) {
