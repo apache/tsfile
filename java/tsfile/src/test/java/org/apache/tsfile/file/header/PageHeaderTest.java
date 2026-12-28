@@ -21,18 +21,30 @@ package org.apache.tsfile.file.header;
 
 import org.apache.tsfile.constant.TestConstant;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.metadata.statistics.BinaryStatistics;
+import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.file.metadata.statistics.StringStatistics;
 import org.apache.tsfile.file.metadata.utils.TestHelper;
 import org.apache.tsfile.file.metadata.utils.Utils;
+import org.apache.tsfile.utils.Binary;
 
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.Serializable;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 public class PageHeaderTest {
   public static final int UNCOMPRESSED_SIZE = 123456;
@@ -61,6 +73,73 @@ public class PageHeaderTest {
     PageHeader readHeader = deSerialized();
     Utils.isPageHeaderEqual(header, readHeader);
     serialized(readHeader);
+  }
+
+  @Test
+  public void testDeserializeBinaryStatisticsFromInputStream() throws IOException {
+    BinaryStatistics textStats = new BinaryStatistics();
+    textStats.update(1L, new Binary(new byte[] {65, 66}));
+    textStats.update(2L, new Binary(new byte[] {65, 66, 67, 68}));
+    assertTruncatedBinaryPageHeaderRejected(textStats, TSDataType.TEXT, 4);
+
+    StringStatistics stringStats = new StringStatistics();
+    stringStats.update(1L, new Binary(new byte[] {65, 65, 65}));
+    stringStats.update(2L, new Binary(new byte[] {65, 65}));
+    stringStats.update(3L, new Binary(new byte[] {65, 66, 67, 68}));
+    assertTruncatedBinaryPageHeaderRejected(stringStats, TSDataType.STRING, 4);
+
+    BinaryStatistics emptyTextStats = new BinaryStatistics();
+    emptyTextStats.update(1L, Binary.EMPTY_VALUE);
+    assertCompleteBinaryPageHeaderRoundTrip(emptyTextStats, TSDataType.TEXT);
+
+    StringStatistics emptyStringStats = new StringStatistics();
+    emptyStringStats.update(1L, Binary.EMPTY_VALUE);
+    assertCompleteBinaryPageHeaderRoundTrip(emptyStringStats, TSDataType.STRING);
+  }
+
+  private void assertTruncatedBinaryPageHeaderRejected(
+      Statistics<? extends Serializable> stats, TSDataType dataType, int finalValueLength)
+      throws IOException {
+    byte[] encoded = assertCompleteBinaryPageHeaderRoundTrip(stats, dataType);
+    for (int missing = 1; missing <= finalValueLength; missing++) {
+      byte[] truncated = Arrays.copyOf(encoded, encoded.length - missing);
+      Assert.assertThrows(
+          EOFException.class,
+          () -> PageHeader.deserializeFrom(new ByteArrayInputStream(truncated), dataType, true));
+      Assert.assertThrows(
+          BufferUnderflowException.class,
+          () -> PageHeader.deserializeFrom(ByteBuffer.wrap(truncated), dataType));
+    }
+  }
+
+  private byte[] assertCompleteBinaryPageHeaderRoundTrip(
+      Statistics<? extends Serializable> stats, TSDataType dataType) throws IOException {
+    PageHeader header = new PageHeader(10, 10, stats);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    header.serializeTo(out);
+    byte[] encoded = out.toByteArray();
+
+    InputStream oneByteAtATime =
+        new ByteArrayInputStream(encoded) {
+          @Override
+          public synchronized int read(byte[] b, int off, int len) {
+            return super.read(b, off, Math.min(len, 1));
+          }
+        };
+    PageHeader fromStream = PageHeader.deserializeFrom(oneByteAtATime, dataType, true);
+    PageHeader fromBuffer = PageHeader.deserializeFrom(ByteBuffer.wrap(encoded), dataType);
+    assertBinaryPageHeaderEqual(header, fromStream);
+    assertBinaryPageHeaderEqual(header, fromBuffer);
+    return encoded;
+  }
+
+  private void assertBinaryPageHeaderEqual(PageHeader expected, PageHeader actual) {
+    Assert.assertEquals(expected.getUncompressedSize(), actual.getUncompressedSize());
+    Assert.assertEquals(expected.getCompressedSize(), actual.getCompressedSize());
+    Assert.assertEquals(expected.getNumOfValues(), actual.getNumOfValues());
+    Assert.assertEquals(expected.getStartTime(), actual.getStartTime());
+    Assert.assertEquals(expected.getEndTime(), actual.getEndTime());
+    Assert.assertEquals(expected.getStatistics(), actual.getStatistics());
   }
 
   private PageHeader deSerialized() {

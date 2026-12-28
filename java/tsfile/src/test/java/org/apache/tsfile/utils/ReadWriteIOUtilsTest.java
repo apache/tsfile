@@ -19,6 +19,7 @@
 package org.apache.tsfile.utils;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.reader.TsFileInput;
 
 import org.junit.Assert;
@@ -346,6 +347,99 @@ public class ReadWriteIOUtilsTest {
     byte[] expected = new byte[] {1, 2, 3, 4};
     Assert.assertArrayEquals(
         expected, ReadWriteIOUtils.readBytes(new FragmentedInputStream(expected, 2), 4));
+  }
+
+  @Test
+  public void testReadBytesRejectsTruncatedStream() throws IOException {
+    for (int actual = 0; actual < 4; actual++) {
+      byte[] truncated = new byte[actual];
+      String expectedMessage = Messages.format("error.utils.rwio_short_read", 4, actual);
+
+      EOFException directError =
+          Assert.assertThrows(
+              EOFException.class,
+              () -> ReadWriteIOUtils.readBytes(new ByteArrayInputStream(truncated), 4));
+      Assert.assertEquals(expectedMessage, directError.getMessage());
+
+      EOFException fragmentedError =
+          Assert.assertThrows(
+              EOFException.class,
+              () -> ReadWriteIOUtils.readBytes(new FragmentedInputStream(truncated, 1), 4));
+      Assert.assertEquals(expectedMessage, fragmentedError.getMessage());
+    }
+
+    Assert.assertArrayEquals(
+        new byte[0], ReadWriteIOUtils.readBytes(new ByteArrayInputStream(new byte[0]), 0));
+    Assert.assertThrows(
+        NegativeArraySizeException.class,
+        () -> ReadWriteIOUtils.readBytes(new ByteArrayInputStream(new byte[0]), -1));
+  }
+
+  @Test
+  public void testReadBinaryAndSelfDescribedBytesFromStream() throws IOException {
+    byte[] payload = new byte[] {65, 66, 67, 68};
+    ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+    ReadWriteIOUtils.write(Binary.EMPTY_VALUE, encoded);
+    ReadWriteIOUtils.write(new Binary(payload), encoded);
+    byte[] encodedBytes = encoded.toByteArray();
+
+    InputStream binaryInput = new FragmentedInputStream(encodedBytes, 1);
+    Assert.assertArrayEquals(new byte[0], ReadWriteIOUtils.readBinary(binaryInput).getValues());
+    Assert.assertArrayEquals(payload, ReadWriteIOUtils.readBinary(binaryInput).getValues());
+    Assert.assertEquals(-1, binaryInput.read());
+
+    InputStream selfDescribedInput = new FragmentedInputStream(encodedBytes, 1);
+    Assert.assertArrayEquals(
+        new byte[0], ReadWriteIOUtils.readBytesWithSelfDescriptionLength(selfDescribedInput));
+    Assert.assertArrayEquals(
+        payload, ReadWriteIOUtils.readBytesWithSelfDescriptionLength(selfDescribedInput));
+    Assert.assertEquals(-1, selfDescribedInput.read());
+
+    ByteArrayOutputStream single = new ByteArrayOutputStream();
+    ReadWriteIOUtils.write(new Binary(payload), single);
+    byte[] singleBytes = single.toByteArray();
+
+    for (int actual = 0; actual < payload.length; actual++) {
+      byte[] truncated = Arrays.copyOf(singleBytes, Integer.BYTES + actual);
+      String expectedMessage =
+          Messages.format("error.utils.rwio_short_read", payload.length, actual);
+
+      EOFException binaryError =
+          Assert.assertThrows(
+              EOFException.class,
+              () -> ReadWriteIOUtils.readBinary(new FragmentedInputStream(truncated, 1)));
+      Assert.assertEquals(expectedMessage, binaryError.getMessage());
+
+      EOFException selfDescribedError =
+          Assert.assertThrows(
+              EOFException.class,
+              () ->
+                  ReadWriteIOUtils.readBytesWithSelfDescriptionLength(
+                      new FragmentedInputStream(truncated, 1)));
+      Assert.assertEquals(expectedMessage, selfDescribedError.getMessage());
+    }
+
+    for (int prefixLen = 0; prefixLen < Integer.BYTES; prefixLen++) {
+      byte[] truncatedPrefix = Arrays.copyOf(singleBytes, prefixLen);
+      Assert.assertThrows(
+          IOException.class,
+          () -> ReadWriteIOUtils.readBinary(new ByteArrayInputStream(truncatedPrefix)));
+      Assert.assertThrows(
+          IOException.class,
+          () ->
+              ReadWriteIOUtils.readBytesWithSelfDescriptionLength(
+                  new ByteArrayInputStream(truncatedPrefix)));
+    }
+
+    byte[] negativeLength = ByteBuffer.allocate(Integer.BYTES).putInt(-1).array();
+    Assert.assertThrows(
+        NegativeArraySizeException.class,
+        () -> ReadWriteIOUtils.readBinary(new ByteArrayInputStream(negativeLength)));
+    Assert.assertThrows(
+        NegativeArraySizeException.class,
+        () ->
+            ReadWriteIOUtils.readBytesWithSelfDescriptionLength(
+                new ByteArrayInputStream(negativeLength)));
   }
 
   @Test
