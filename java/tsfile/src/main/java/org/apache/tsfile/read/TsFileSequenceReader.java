@@ -3064,7 +3064,6 @@ public class TsFileSequenceReader implements AutoCloseable {
             boolean isValueColumn = (marker & TsFileConstant.VALUE_COLUMN_MASK) != 0;
             int timeChunkIndex = 0;
             if (isValueColumn) {
-              chunkStatistics.setFirstLastValueInWriteOrder(true);
               timeChunkIndex = valueColumn2TimeBatchIndex.getOrDefault(measurementID, 0);
               valueColumn2TimeBatchIndex.put(measurementID, timeChunkIndex + 1);
             }
@@ -3079,7 +3078,7 @@ public class TsFileSequenceReader implements AutoCloseable {
                   PageHeader pageHeader = this.readPageHeader(chunkHeader.getDataType(), true);
                   if (pageHeader.getUncompressedSize() != 0) {
                     // not empty page
-                    chunkStatistics.mergeStatistics(pageHeader.getStatistics());
+                    chunkStatistics.mergeStatistics(pageHeader.getStatistics(), true);
                   }
                   this.skipPageData(pageHeader);
                   dataSize -= pageHeader.getSerializedPageSize();
@@ -3335,7 +3334,7 @@ public class TsFileSequenceReader implements AutoCloseable {
               Messages.format(
                   "error.read.stats_mistakes_chunk", chunkMetadata.getOffsetOfChunkHeader()));
         }
-        chunkMetadatasSta.mergeStatistics(chunkMetadata.getStatistics());
+        chunkMetadatasSta.mergeStatistics(chunkMetadata.getStatistics(), true);
       }
       if (!statisticsMatch(timeseriesMetadataSta, chunkMetadatasSta)) {
         long timeseriesMetadataPos = entry.getKey();
@@ -3365,7 +3364,7 @@ public class TsFileSequenceReader implements AutoCloseable {
         // a new Page
         PageHeader pageHeader = this.readPageHeader(chunkHeader.getDataType(), true);
         if (pageHeader.getStatistics() != null) {
-          chunkStatistics.mergeStatistics(pageHeader.getStatistics());
+          chunkStatistics.mergeStatistics(pageHeader.getStatistics(), true);
         }
         this.skipPageData(pageHeader);
         dataSize -= pageHeader.getSerializedPageSize();
@@ -3417,10 +3416,6 @@ public class TsFileSequenceReader implements AutoCloseable {
         }
       }
       chunkHeader.increasePageNums(1);
-    }
-    boolean alignedValue = (marker & TsFileConstant.VALUE_COLUMN_MASK) != 0;
-    if (alignedValue) {
-      chunkStatistics.setFirstLastValueInWriteOrder(true);
     }
     if (statisticsMatch(chunkMetadata.getStatistics(), chunkStatistics)) {
       return TsFileCheckStatus.COMPLETE_FILE;
@@ -3494,7 +3489,7 @@ public class TsFileSequenceReader implements AutoCloseable {
         chunkData.position(chunkData.position() + pageHeader.getCompressedSize());
       }
     }
-    throw new IOException("Aligned time page is missing for the corresponding value page");
+    throw new IOException(Messages.get("error.read.aligned_time_page_missing"));
   }
 
   private static boolean statisticsMatch(Statistics<?> expected, Statistics<?> actual) {

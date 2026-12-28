@@ -69,9 +69,6 @@ public abstract class Statistics<T extends Serializable> {
   // Scoped to mergeStatisticsValue so value ordering can change without altering timestamp bounds.
   private boolean ignoreTimeForFirstLastValue;
 
-  // Kept in memory so metadata aggregation can preserve the writer's first/last policy.
-  private boolean firstLastValueInWriteOrder;
-
   static final String STATS_UNSUPPORTED_MSG = "%s statistics does not support: %s";
 
   private static final Set<Pair<TSDataType, TSDataType>> CAN_NOT_MERGE_PAIRS;
@@ -235,7 +232,6 @@ public abstract class Statistics<T extends Serializable> {
         this.ignoreTimeForFirstLastValue = ignoreTimeForFirstLastValue;
         try {
           mergeStatisticsValue(stats);
-          firstLastValueInWriteOrder |= ignoreTimeForFirstLastValue;
         } finally {
           this.ignoreTimeForFirstLastValue = previousIgnoreTimeForFirstLastValue;
         }
@@ -258,20 +254,11 @@ public abstract class Statistics<T extends Serializable> {
     return ignoreTimeForFirstLastValue || endTime >= this.endTime;
   }
 
-  public void setFirstLastValueInWriteOrder(boolean firstLastValueInWriteOrder) {
-    this.firstLastValueInWriteOrder = firstLastValueInWriteOrder;
-  }
-
-  public boolean isFirstLastValueInWriteOrder() {
-    return firstLastValueInWriteOrder;
-  }
-
   /**
    * Compares statistics fields that are independent of the first and last value ordering.
    *
-   * <p>Readers use this when validating a chunk rebuilt from pages. A writer may intentionally keep
-   * first and last values in page write order while the page merge used for validation follows time
-   * bounds.
+   * <p>Readers use this to validate legacy time statistics, which did not retain the physical first
+   * and last timestamps.
    */
   public boolean equalsIgnoringFirstLastValue(Statistics<?> other) {
     if (other == null

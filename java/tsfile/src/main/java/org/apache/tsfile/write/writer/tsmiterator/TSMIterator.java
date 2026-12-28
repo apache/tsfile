@@ -99,8 +99,10 @@ public class TSMIterator {
       }
       chunkMetadataListLength += chunkMetadata.serializeTo(publicBAOS, serializeStatistic);
       Statistics chunkStatistics = chunkMetadata.getStatistics();
-      seriesStatistics.mergeStatistics(
-          chunkStatistics, chunkStatistics.isFirstLastValueInWriteOrder());
+      // Timestamps are written in order, so chunk append order and timestamp order are equivalent.
+      // Merge in append order to preserve first/last values, including endpoints collected without
+      // timestamps.
+      seriesStatistics.mergeStatistics(chunkStatistics, true);
     }
 
     TimeseriesMetadata timeseriesMetadata =

@@ -163,7 +163,6 @@ public class ValueChunkWriter {
 
     // init statistics for this chunk and page
     this.statistics = Statistics.getStatsByType(dataType);
-    this.statistics.setFirstLastValueInWriteOrder(ignoreTimeForFirstLastValue);
 
     this.pageWriter =
         valueOutInitialCapacity > 0
@@ -405,7 +404,6 @@ public class ValueChunkWriter {
     sizeWithoutStatistic = 0;
     firstPageStatistics = null;
     this.statistics = Statistics.getStatsByType(dataType);
-    this.statistics.setFirstLastValueInWriteOrder(ignoreTimeForFirstLastValue);
     this.chunkOrdinal = nextChunkOrdinal();
     if (pageWriter != null) {
       pageWriter.setChunkOrdinal(chunkOrdinal);

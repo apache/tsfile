@@ -162,6 +162,45 @@ public class TsFileSequenceReaderTest {
     }
   }
 
+  // Rebuilding page statistics in page order must preserve the same first/last values as the
+  // aligned writer when page timestamps are appended out of timestamp order.
+  @Test
+  public void testMultiPageAlignedValueStatisticsAreCheckedInWriteOrder() throws IOException {
+    File file =
+        Files.createTempFile(
+                new File("target").toPath(), "aligned-page-order-statistics", ".tsfile")
+            .toFile();
+    IDeviceID device = Factory.DEFAULT_FACTORY.create("root.db.d1");
+    try {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file)) {
+        writer.startChunkGroup(device);
+        AlignedChunkWriterImpl chunk =
+            new AlignedChunkWriterImpl(
+                List.of(new MeasurementSchema("s1", TSDataType.INT64)), true);
+        Type type = Type.fromTsDataType(TSDataType.INT64);
+        for (long timestamp : new long[] {30, 20, 10}) {
+          chunk.write(timestamp, new TsPrimitiveType[] {type.getTsPrimitiveType(timestamp)});
+          chunk.sealCurrentPage();
+        }
+        chunk.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        IChunkMetadata metadata =
+            reader
+                .readTimeseriesMetadataForMeasurements(device, List.of("s1"), true)
+                .get("s1")
+                .getChunkMetadataList()
+                .get(0);
+        Assert.assertEquals(
+            TsFileCheckStatus.COMPLETE_FILE, reader.checkChunkAndPagesStatistics(metadata));
+      }
+    } finally {
+      Files.deleteIfExists(file.toPath());
+    }
+  }
+
   // Aligned TEXT statistics only contain first and last values, so corrupted endpoints must fail.
   @Test
   public void testSinglePageAlignedTextStatisticsAreChecked() throws IOException {

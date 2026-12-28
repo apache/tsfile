@@ -31,6 +31,7 @@ import org.apache.tsfile.file.metadata.statistics.IntegerStatistics;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
+import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
@@ -191,6 +192,37 @@ public class AlignedChunkWriterImplTest {
     assertEquals(20, valueChunkWriter.getStatistics().getEndTime());
   }
 
+  // Value statistics omit null rows, so their write-order endpoints are the first and last
+  // non-null values, including when null-only pages occur at either edge.
+  @Test
+  public void testWriteOrderStatisticsSkipNullRowsAtPageBoundaries() {
+    MeasurementSchema schema = new MeasurementSchema("s1", TSDataType.STRING);
+    AlignedChunkWriterImpl chunkWriter = new AlignedChunkWriterImpl(Arrays.asList(schema), true);
+    ValueChunkWriter valueChunkWriter = chunkWriter.getValueChunkWriterByIndex(0);
+
+    chunkWriter.write(10L, (Binary) null, true);
+    chunkWriter.write(10L);
+    chunkWriter.write(20L, (Binary) null, true);
+    chunkWriter.write(20L);
+    chunkWriter.sealCurrentPage();
+
+    Binary first = new Binary(new byte[] {'b'});
+    chunkWriter.write(30L, first, false);
+    chunkWriter.write(30L);
+    chunkWriter.sealCurrentPage();
+
+    Binary last = new Binary(new byte[] {'c'});
+    chunkWriter.write(40L, last, false);
+    chunkWriter.write(40L);
+    chunkWriter.write(50L, (Binary) null, true);
+    chunkWriter.write(50L);
+    chunkWriter.sealCurrentPage();
+
+    assertEquals(2, valueChunkWriter.getStatistics().getCount());
+    assertEquals(first, valueChunkWriter.getStatistics().getFirstValue());
+    assertEquals(last, valueChunkWriter.getStatistics().getLastValue());
+  }
+
   // Raw pages with an earlier timestamp range must retain the first copied page's first value and
   // the last copied page's last value when write-order statistics are enabled.
   @Test
@@ -218,16 +250,16 @@ public class AlignedChunkWriterImplTest {
     assertEquals(20, chunkStatistics.getEndTime());
   }
 
+  // Series statistics take first/last from chunks in append order, even when chunk time ranges are
+  // not ordered.
   @Test
   public void testTimeseriesMetadataPreservesWriteOrderFirstAndLast() throws IOException {
     IntegerStatistics firstChunkStatistics = new IntegerStatistics();
     firstChunkStatistics.update(20, 20);
     firstChunkStatistics.update(10, 10);
-    firstChunkStatistics.setFirstLastValueInWriteOrder(true);
     IntegerStatistics secondChunkStatistics = new IntegerStatistics();
     secondChunkStatistics.update(1, 1);
     secondChunkStatistics.update(3, 3);
-    secondChunkStatistics.setFirstLastValueInWriteOrder(true);
 
     ChunkMetadata firstChunk =
         new ChunkMetadata(
