@@ -3060,20 +3060,19 @@ public class TsFileSequenceReader implements AutoCloseable {
             Statistics<? extends Serializable> chunkStatistics =
                 Statistics.getStatsByType(dataType);
             int dataSize = chunkHeader.getDataSize();
+            boolean isTimeColumn = (marker & TsFileConstant.TIME_COLUMN_MASK) != 0;
+            boolean isValueColumn = (marker & TsFileConstant.VALUE_COLUMN_MASK) != 0;
+            int timeChunkIndex = 0;
+            if (isValueColumn) {
+              chunkStatistics.setFirstLastValueInWriteOrder(true);
+              timeChunkIndex = valueColumn2TimeBatchIndex.getOrDefault(measurementID, 0);
+              valueColumn2TimeBatchIndex.put(measurementID, timeChunkIndex + 1);
+            }
 
             if (dataSize > 0) {
-              if (marker == MetaMarker.TIME_CHUNK_HEADER) {
-                timeBatch.add(null);
-              }
               if (((byte) (chunkHeader.getChunkType() & 0x3F))
                   == MetaMarker
                       .CHUNK_HEADER) { // more than one page, we could use page statistics to
-                if (marker == MetaMarker.VALUE_CHUNK_HEADER) {
-                  int timeBatchIndex =
-                      valueColumn2TimeBatchIndex.getOrDefault(chunkHeader.getMeasurementID(), 0);
-                  valueColumn2TimeBatchIndex.put(
-                      chunkHeader.getMeasurementID(), timeBatchIndex + 1);
-                }
                 // generate chunk statistic
                 while (dataSize > 0) {
                   // a new Page
@@ -3085,6 +3084,10 @@ public class TsFileSequenceReader implements AutoCloseable {
                   this.skipPageData(pageHeader);
                   dataSize -= pageHeader.getSerializedPageSize();
                   chunkHeader.increasePageNums(1);
+                }
+                if (isTimeColumn) {
+                  // Keep the index aligned with single-page time chunks that require decoding.
+                  timeChunks.add(null);
                 }
               } else { // only one page without statistic, we need to iterate each point to generate
                 // chunk statistic
@@ -3100,36 +3103,25 @@ public class TsFileSequenceReader implements AutoCloseable {
                         chunkHeader.getChunkOrdinal());
                 TSEncoding configuredTimeEncoding =
                     TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder());
-                boolean isTimeColumn =
-                    (chunkHeader.getChunkType() & TsFileConstant.TIME_COLUMN_MASK)
-                        == TsFileConstant.TIME_COLUMN_MASK;
                 TSEncoding selectedTimeEncoding =
                     isTimeColumn ? chunkHeader.getEncodingType() : configuredTimeEncoding;
                 Decoder timeDecoder =
                     Decoder.getDecoderByType(selectedTimeEncoding, TSDataType.INT64);
 
-                if ((chunkHeader.getChunkType() & TsFileConstant.TIME_COLUMN_MASK)
-                    == TsFileConstant.TIME_COLUMN_MASK) { // Time Chunk with only one page
+                if (isTimeColumn) { // Time Chunk with only one page
 
                   TimePageReader timePageReader =
                       new TimePageReader(pageHeader, pageData, timeDecoder);
                   long[] currentTimeBatch = timePageReader.getNextTimeBatch();
-                  timeBatch.add(currentTimeBatch);
-                  for (long currentTime : currentTimeBatch) {
-                    chunkStatistics.update(currentTime);
-                  }
-                } else if ((chunkHeader.getChunkType() & TsFileConstant.VALUE_COLUMN_MASK)
-                    == TsFileConstant.VALUE_COLUMN_MASK) { // Value Chunk with only one page
+                  timeChunks.add(currentTimeBatch);
+                  chunkStatistics.update(currentTimeBatch, currentTimeBatch.length);
+                } else if (isValueColumn) { // Value Chunk with only one page
 
                   ValuePageReader valuePageReader =
                       new ValuePageReader(
                           pageHeader, pageData, chunkHeader.getDataType(), valueDecoder);
-                  int timeBatchIndex =
-                      valueColumn2TimeBatchIndex.getOrDefault(chunkHeader.getMeasurementID(), 0);
-                  valueColumn2TimeBatchIndex.put(
-                      chunkHeader.getMeasurementID(), timeBatchIndex + 1);
-                  TsPrimitiveType[] valueBatch =
-                      valuePageReader.nextValueBatch(timeBatch.get(timeBatchIndex));
+                  long[] timestamps = timeChunks.get(timeChunkIndex);
+                  TsPrimitiveType[] valueBatch = valuePageReader.nextValueBatch(timestamps);
 
                   if (valueBatch != null && valueBatch.length != 0) {
                     for (int i = 0; i < valueBatch.length; i++) {
@@ -3137,8 +3129,7 @@ public class TsFileSequenceReader implements AutoCloseable {
                       if (value == null) {
                         continue;
                       }
-                      long timeStamp = timeBatch.get(timeBatchIndex)[i];
-                      valueType.update(chunkStatistics, timeStamp, value);
+                      valueType.update(chunkStatistics, timestamps[i], value);
                     }
                   }
 
@@ -3158,11 +3149,6 @@ public class TsFileSequenceReader implements AutoCloseable {
                 }
                 chunkHeader.increasePageNums(1);
               }
-            } else if (marker == MetaMarker.ONLY_ONE_PAGE_VALUE_CHUNK_HEADER
-                || marker == MetaMarker.VALUE_CHUNK_HEADER) {
-              int timeBatchIndex =
-                  valueColumn2TimeBatchIndex.getOrDefault(chunkHeader.getMeasurementID(), 0);
-              valueColumn2TimeBatchIndex.put(chunkHeader.getMeasurementID(), timeBatchIndex + 1);
             }
             currentChunk =
                 new ChunkMetadata(
@@ -3172,6 +3158,10 @@ public class TsFileSequenceReader implements AutoCloseable {
                     chunkHeader.getCompressionType(),
                     fileOffsetOfChunk,
                     chunkStatistics);
+            currentChunk.setMask(
+                (byte)
+                    (marker
+                        & (TsFileConstant.TIME_COLUMN_MASK | TsFileConstant.VALUE_COLUMN_MASK)));
             chunkMetadataList.add(currentChunk);
             break;
           case MetaMarker.CHUNK_GROUP_HEADER:
@@ -3193,7 +3183,7 @@ public class TsFileSequenceReader implements AutoCloseable {
             chunkMetadataList = new ArrayList<>();
             ChunkGroupHeader chunkGroupHeader = this.readChunkGroupHeader();
             lastDeviceId = chunkGroupHeader.getDeviceID();
-            timeBatch.clear();
+            timeChunks.clear();
             valueColumn2TimeBatchIndex.clear();
             break;
           case MetaMarker.OPERATION_INDEX_RANGE:
@@ -3297,15 +3287,43 @@ public class TsFileSequenceReader implements AutoCloseable {
       logger.error(Messages.get("log.read.sequence_reader_fast_check_error"));
       throw e;
     }
+    // Every aligned value series for a device shares its time chunks, so load them once per device.
+    Map<IDeviceID, List<IChunkMetadata>> alignedTimeChunksByDevice = new HashMap<>();
     for (Map.Entry<Long, Pair<Path, TimeseriesMetadata>> entry : timeseriesMetadataMap.entrySet()) {
       TimeseriesMetadata timeseriesMetadata = entry.getValue().right;
       TSDataType dataType = timeseriesMetadata.getTsDataType();
       Statistics<? extends Serializable> timeseriesMetadataSta = timeseriesMetadata.getStatistics();
       Statistics<? extends Serializable> chunkMetadatasSta = Statistics.getStatsByType(dataType);
-      for (IChunkMetadata chunkMetadata : getChunkMetadataList(entry.getValue().left)) {
+      boolean alignedValue =
+          (timeseriesMetadata.getTimeSeriesMetadataType() & TsFileConstant.VALUE_COLUMN_MASK) != 0;
+      List<IChunkMetadata> chunks = timeseriesMetadata.getChunkMetadataList();
+      if (chunks == null) {
+        chunks =
+            readTimeseriesMetadata(
+                    entry.getValue().left.getIDeviceID(),
+                    timeseriesMetadata.getMeasurementId(),
+                    false)
+                .getChunkMetadataList();
+      }
+      List<IChunkMetadata> alignedTimeChunks = null;
+      if (alignedValue) {
+        IDeviceID deviceId = entry.getValue().left.getIDeviceID();
+        alignedTimeChunks = alignedTimeChunksByDevice.get(deviceId);
+        if (alignedTimeChunks == null) {
+          TimeseriesMetadata timeSeriesMetadata = readTimeseriesMetadata(deviceId, "", true);
+          alignedTimeChunks =
+              timeSeriesMetadata == null
+                  ? Collections.emptyList()
+                  : timeSeriesMetadata.getChunkMetadataList();
+          alignedTimeChunksByDevice.put(deviceId, alignedTimeChunks);
+        }
+      }
+      for (IChunkMetadata chunkMetadata : chunks) {
         long tscheckStatus = TsFileCheckStatus.COMPLETE_FILE;
         try {
-          tscheckStatus = checkChunkAndPagesStatistics(chunkMetadata);
+          IChunkMetadata timeChunkMetadata =
+              alignedValue ? findAlignedTimeChunk(alignedTimeChunks, chunkMetadata) : null;
+          tscheckStatus = checkChunkAndPagesStatistics(chunkMetadata, timeChunkMetadata);
         } catch (StopReadTsFileByInterruptException e) {
           throw e;
         } catch (IOException e) {
@@ -3319,7 +3337,7 @@ public class TsFileSequenceReader implements AutoCloseable {
         }
         chunkMetadatasSta.mergeStatistics(chunkMetadata.getStatistics());
       }
-      if (!timeseriesMetadataSta.equals(chunkMetadatasSta)) {
+      if (!statisticsMatch(timeseriesMetadataSta, chunkMetadatasSta)) {
         long timeseriesMetadataPos = entry.getKey();
         throw new TsFileStatisticsMistakesException(
             Messages.format("error.read.stats_mistakes_tsm", timeseriesMetadataPos));
@@ -3329,6 +3347,11 @@ public class TsFileSequenceReader implements AutoCloseable {
   }
 
   public long checkChunkAndPagesStatistics(IChunkMetadata chunkMetadata) throws IOException {
+    return checkChunkAndPagesStatistics(chunkMetadata, null);
+  }
+
+  private long checkChunkAndPagesStatistics(
+      IChunkMetadata chunkMetadata, IChunkMetadata timeChunkMetadata) throws IOException {
     long offsetOfChunkHeader = chunkMetadata.getOffsetOfChunkHeader();
     tsFileInput.position(offsetOfChunkHeader);
     byte marker = this.readMarker();
@@ -3341,12 +3364,14 @@ public class TsFileSequenceReader implements AutoCloseable {
       while (dataSize > 0) {
         // a new Page
         PageHeader pageHeader = this.readPageHeader(chunkHeader.getDataType(), true);
-        chunkStatistics.mergeStatistics(pageHeader.getStatistics());
+        if (pageHeader.getStatistics() != null) {
+          chunkStatistics.mergeStatistics(pageHeader.getStatistics());
+        }
         this.skipPageData(pageHeader);
         dataSize -= pageHeader.getSerializedPageSize();
         chunkHeader.increasePageNums(1);
       }
-    } else {
+    } else if (dataSize > 0) {
       // only one page without statistic, we need to iterate each point to generate
       // statistic
       PageHeader pageHeader = this.readPageHeader(chunkHeader.getDataType(), false);
@@ -3358,20 +3383,128 @@ public class TsFileSequenceReader implements AutoCloseable {
           Decoder.getDecoderByType(
               TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder()),
               TSDataType.INT64);
-      PageReader reader =
-          new PageReader(
-              pageHeader, pageData, chunkHeader.getDataType(), valueDecoder, timeDecoder);
-      BatchData batchData = reader.getAllSatisfiedPageData();
-      while (batchData.hasCurrent()) {
-        valueType.update(chunkStatistics, batchData);
-        batchData.next();
+      if ((marker & TsFileConstant.TIME_COLUMN_MASK) != 0) {
+        TimePageReader reader =
+            new TimePageReader(
+                pageData,
+                Decoder.getDecoderByType(chunkHeader.getEncodingType(), TSDataType.INT64));
+        while (reader.hasNextTime()) {
+          chunkStatistics.update(reader.nextTime());
+        }
+      } else if ((marker & TsFileConstant.VALUE_COLUMN_MASK) != 0) {
+        if (timeChunkMetadata == null) {
+          timeChunkMetadata = findAlignedTimeChunk(chunkMetadata);
+        }
+        if (timeChunkMetadata == null) {
+          return TsFileCheckStatus.FILE_EXISTS_MISTAKES;
+        }
+        long[] timestamps = readAlignedTimePage(timeChunkMetadata, 0);
+        ValuePageReader reader = new ValuePageReader(pageHeader, pageData, dataType, valueDecoder);
+        TsPrimitiveType[] values = reader.nextValueBatch(timestamps);
+        for (int i = 0; i < values.length; i++) {
+          if (values[i] != null) {
+            valueType.update(chunkStatistics, timestamps[i], values[i]);
+          }
+        }
+      } else {
+        PageReader reader =
+            new PageReader(
+                pageHeader, pageData, chunkHeader.getDataType(), valueDecoder, timeDecoder);
+        BatchData batchData = reader.getAllSatisfiedPageData();
+        while (batchData.hasCurrent()) {
+          valueType.update(chunkStatistics, batchData);
+          batchData.next();
+        }
       }
       chunkHeader.increasePageNums(1);
     }
-    if (chunkMetadata.getStatistics().equals(chunkStatistics)) {
+    boolean alignedValue = (marker & TsFileConstant.VALUE_COLUMN_MASK) != 0;
+    if (alignedValue) {
+      chunkStatistics.setFirstLastValueInWriteOrder(true);
+    }
+    if (statisticsMatch(chunkMetadata.getStatistics(), chunkStatistics)) {
       return TsFileCheckStatus.COMPLETE_FILE;
     }
     return TsFileCheckStatus.FILE_EXISTS_MISTAKES;
+  }
+
+  private IChunkMetadata findAlignedTimeChunk(IChunkMetadata valueChunk) throws IOException {
+    IChunkMetadata matchingTimeChunk = null;
+    for (IDeviceID device : getAllDevices()) {
+      TimeseriesMetadata timeSeriesMetadata = readTimeseriesMetadata(device, "", true);
+      if (timeSeriesMetadata != null) {
+        IChunkMetadata candidate =
+            findAlignedTimeChunk(timeSeriesMetadata.getChunkMetadataList(), valueChunk);
+        if (candidate != null
+            && (matchingTimeChunk == null
+                || candidate.getOffsetOfChunkHeader()
+                    > matchingTimeChunk.getOffsetOfChunkHeader())) {
+          matchingTimeChunk = candidate;
+        }
+      }
+    }
+    return matchingTimeChunk;
+  }
+
+  private static IChunkMetadata findAlignedTimeChunk(
+      List<IChunkMetadata> timeChunks, IChunkMetadata valueChunk) {
+    long valueChunkOffset = valueChunk.getOffsetOfChunkHeader();
+    // Chunk metadata is stored in file order, so binary search finds the nearest preceding time
+    // chunk.
+    int low = 0;
+    int high = timeChunks.size() - 1;
+    int matchingTimeChunkIndex = -1;
+    while (low <= high) {
+      int middle = (low + high) >>> 1;
+      if (timeChunks.get(middle).getOffsetOfChunkHeader() < valueChunkOffset) {
+        matchingTimeChunkIndex = middle;
+        low = middle + 1;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return matchingTimeChunkIndex < 0 ? null : timeChunks.get(matchingTimeChunkIndex);
+  }
+
+  private long[] readAlignedTimePage(IChunkMetadata timeChunkMetadata, int requestedPageIndex)
+      throws IOException {
+    try (Chunk chunk = readMemChunk((ChunkMetadata) timeChunkMetadata)) {
+      ByteBuffer chunkData = chunk.getData();
+      for (int pageIndex = 0; chunkData.hasRemaining(); pageIndex++) {
+        PageHeader pageHeader =
+            chunk.isSinglePageChunk()
+                ? PageHeader.deserializeFrom(chunkData, chunk.getChunkStatistic())
+                : PageHeader.deserializeFrom(chunkData, chunk.getHeader().getDataType());
+        if (pageIndex == requestedPageIndex) {
+          ByteBuffer pageData =
+              ChunkReader.deserializePageData(
+                  pageHeader,
+                  chunkData,
+                  chunk.getHeader(),
+                  IDecryptor.getDecryptor(chunk.getEncryptParam()),
+                  chunk.getEncryptParam(),
+                  pageIndex);
+          TimePageReader reader =
+              new TimePageReader(
+                  pageHeader,
+                  pageData,
+                  Decoder.getDecoderByType(chunk.getHeader().getEncodingType(), TSDataType.INT64));
+          return reader.getNextTimeBatch();
+        }
+        chunkData.position(chunkData.position() + pageHeader.getCompressedSize());
+      }
+    }
+    throw new IOException("Aligned time page is missing for the corresponding value page");
+  }
+
+  private static boolean statisticsMatch(Statistics<?> expected, Statistics<?> actual) {
+    if (expected.equals(actual)) {
+      return true;
+    }
+    // Legacy time statistics did not retain the physical first and last timestamps.
+    return expected instanceof TimeStatistics timeStatistics
+        && !timeStatistics.hasExplicitFirstLast()
+        && expected.equalsIgnoringFirstLastValue(actual);
   }
 
   /**
@@ -3865,20 +3998,20 @@ public class TsFileSequenceReader implements AutoCloseable {
       implements Iterator<Pair<IDeviceID, List<TimeseriesMetadata>>> {
 
     private final Deque<MetadataIndexNode> nodeStack = new ArrayDeque<>();
-    private final boolean needChunkMetadataForDataTypeWithValuesInStatistics;
     private final boolean needChunkMetadataForDataTypeWithoutValuesInStatistics;
+    private final boolean needChunkMetadataForDataTypeWithValuesInStatistics;
     private Pair<IDeviceID, List<TimeseriesMetadata>> nextValue;
     private MetadataIndexNode currentLeafDeviceNode;
     private int currentLeafDeviceNodeIndex;
 
     public TimeseriesMetadataIterator(
-        boolean needChunkMetadataForDataTypeWithValuesInStatistics,
-        boolean needChunkMetadataForDataTypeWithoutValuesInStatistics)
+        boolean needChunkMetadataForDataTypeWithoutValuesInStatistics,
+        boolean needChunkMetadataForDataTypeWithValuesInStatistics)
         throws IOException {
-      this.needChunkMetadataForDataTypeWithValuesInStatistics =
-          needChunkMetadataForDataTypeWithValuesInStatistics;
       this.needChunkMetadataForDataTypeWithoutValuesInStatistics =
           needChunkMetadataForDataTypeWithoutValuesInStatistics;
+      this.needChunkMetadataForDataTypeWithValuesInStatistics =
+          needChunkMetadataForDataTypeWithValuesInStatistics;
       if (tsFileMetaData == null) {
         readFileMetadata();
       }

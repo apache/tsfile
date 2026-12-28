@@ -162,6 +162,47 @@ public class TsFileSequenceReaderTest {
     }
   }
 
+  // Aligned TEXT statistics only contain first and last values, so corrupted endpoints must fail.
+  @Test
+  public void testSinglePageAlignedTextStatisticsAreChecked() throws IOException {
+    File file =
+        Files.createTempFile(new File("target").toPath(), "aligned-text-statistics", ".tsfile")
+            .toFile();
+    IDeviceID device = Factory.DEFAULT_FACTORY.create("root.db.d1");
+    try {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file)) {
+        writer.startChunkGroup(device);
+        AlignedChunkWriterImpl chunk =
+            new AlignedChunkWriterImpl(List.of(new MeasurementSchema("s1", TSDataType.TEXT)), true);
+        Type type = Type.fromTsDataType(TSDataType.TEXT);
+        chunk.write(
+            10,
+            new TsPrimitiveType[] {
+              type.getTsPrimitiveType(new Binary("value", TSFileConfig.STRING_CHARSET))
+            });
+        chunk.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(file.getPath())) {
+        IChunkMetadata metadata =
+            reader
+                .readTimeseriesMetadataForMeasurements(device, List.of("s1"), true)
+                .get("s1")
+                .getChunkMetadataList()
+                .get(0);
+        Assert.assertEquals(
+            TsFileCheckStatus.COMPLETE_FILE, reader.checkChunkAndPagesStatistics(metadata));
+        Binary wrong = new Binary("wrong", TSFileConfig.STRING_CHARSET);
+        ((BinaryStatistics) metadata.getStatistics()).initializeStats(wrong, wrong);
+        Assert.assertEquals(
+            TsFileCheckStatus.FILE_EXISTS_MISTAKES, reader.checkChunkAndPagesStatistics(metadata));
+      }
+    } finally {
+      Files.deleteIfExists(file.toPath());
+    }
+  }
+
   @Test
   public void testReadTsFileSequentially() throws IOException {
     TsFileSequenceReader reader = new TsFileSequenceReader(FILE_PATH);
