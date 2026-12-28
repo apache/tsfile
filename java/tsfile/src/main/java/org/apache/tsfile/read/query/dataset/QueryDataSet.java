@@ -20,16 +20,17 @@
 package org.apache.tsfile.read.query.dataset;
 
 import org.apache.tsfile.enums.TSDataType;
-import org.apache.tsfile.read.common.Field;
 import org.apache.tsfile.read.common.Path;
 import org.apache.tsfile.read.common.RowRecord;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Set;
 
 public abstract class QueryDataSet implements AutoCloseable {
   private boolean closed;
+  private RowRecord cachedRow;
 
   protected List<Path> paths;
   protected List<TSDataType> dataTypes;
@@ -146,6 +147,7 @@ public abstract class QueryDataSet implements AutoCloseable {
   /** Releases query-owned resources; the underlying file remains owned by its file reader. */
   @Override
   public void close() throws IOException {
+    cachedRow = null;
     closed = true;
   }
 
@@ -156,8 +158,8 @@ public abstract class QueryDataSet implements AutoCloseable {
   private boolean hasNextRow() throws IOException {
     // proceed to the OFFSET row by skipping rows
     while (rowOffset > 0) {
-      if (hasNextWithoutConstraint()) {
-        RowRecord rowRecord = nextWithoutConstraint(); // DO NOT use next()
+      if (cachedRow != null || hasNextWithoutConstraint()) {
+        RowRecord rowRecord = takeCandidateRow(); // DO NOT use next()
         // filter rows whose columns are null according to the rule
         if (withoutNullFilter(rowRecord)) {
           continue;
@@ -169,11 +171,46 @@ public abstract class QueryDataSet implements AutoCloseable {
     }
 
     // make sure within the LIMIT constraint if exists
-    if (rowLimit > 0 && alreadyReturnedRowNum >= rowLimit) {
+    if (isRowLimitReached()) {
       return false;
     }
 
-    return hasNextWithoutConstraint();
+    if (cachedRow != null) {
+      if (!withoutNullFilter(cachedRow)) {
+        return true;
+      }
+      cachedRow = null;
+    }
+
+    if (!hasNullFilter()) {
+      return hasNextWithoutConstraint();
+    }
+
+    while (hasNextWithoutConstraint()) {
+      RowRecord rowRecord = nextWithoutConstraint();
+      if (!withoutNullFilter(rowRecord)) {
+        cachedRow = rowRecord;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean hasNullFilter() {
+    return withoutAnyNull || withoutAllNull;
+  }
+
+  private boolean isRowLimitReached() {
+    return rowLimit > 0 && alreadyReturnedRowNum >= rowLimit;
+  }
+
+  private RowRecord takeCandidateRow() throws IOException {
+    if (cachedRow != null) {
+      RowRecord rowRecord = cachedRow;
+      cachedRow = null;
+      return rowRecord;
+    }
+    return nextWithoutConstraint();
   }
 
   /**
@@ -183,43 +220,47 @@ public abstract class QueryDataSet implements AutoCloseable {
    * @return true satisfy false don't satisfy
    */
   public boolean withoutNullFilter(RowRecord rowRecord) {
-    boolean anyNullFlag =
-        (withoutNullColumnsIndex == null)
-            ? rowRecord.hasNullField()
-            : (withoutNullColumnsIndex.isEmpty() && rowRecord.hasNullField());
-    boolean allNullFlag = (withoutNullColumnsIndex != null) || rowRecord.isAllNull();
-
-    if (withoutNullColumnsIndex != null) {
+    if (!hasNullFilter()) {
+      return false;
+    }
+    if (withoutNullColumnsIndex == null || withoutNullColumnsIndex.isEmpty()) {
+      return (withoutAllNull && rowRecord.isAllNull())
+          || (withoutAnyNull && rowRecord.hasNullField());
+    }
+    if (withoutAnyNull) {
       for (int index : withoutNullColumnsIndex) {
-        Field field = rowRecord.getFields().get(index);
-        if (field == null || field.getDataType() == null) {
-          anyNullFlag = true;
-          if (withoutAnyNull) {
-            break;
-          }
-        } else {
-          allNullFlag = false;
-          if (withoutAllNull) {
-            break;
-          }
+        if (rowRecord.isNull(index)) {
+          return true;
         }
       }
+      return false;
     }
-
-    if (withoutNullColumnsIndex != null && withoutNullColumnsIndex.isEmpty()) {
-      allNullFlag = rowRecord.isAllNull();
+    for (int index : withoutNullColumnsIndex) {
+      if (!rowRecord.isNull(index)) {
+        return false;
+      }
     }
-    return (withoutAllNull && allNullFlag) || (withoutAnyNull && anyNullFlag);
+    return true;
   }
 
   public abstract boolean hasNextWithoutConstraint() throws IOException;
 
   /** This method is used for batch query, return RowRecord. */
   public RowRecord next() throws IOException {
+    RowRecord rowRecord;
+    if (hasNullFilter()) {
+      if (!hasNext()) {
+        throw new NoSuchElementException();
+      }
+      rowRecord = cachedRow;
+      cachedRow = null;
+    } else {
+      rowRecord = takeCandidateRow();
+    }
     if (rowLimit > 0) {
       alreadyReturnedRowNum++;
     }
-    return nextWithoutConstraint();
+    return rowRecord;
   }
 
   public void setFetchSize(int fetchSize) {
