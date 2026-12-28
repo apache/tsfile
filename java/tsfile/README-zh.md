@@ -44,6 +44,15 @@
 ```
 
 
+### OSGi 和 Eclipse RCP
+
+使用本分支构建的版本时，请将 `tsfile-<version>-jar-with-dependencies.jar` 作为
+`org.apache.tsfile` Bundle 安装。如果之前使用普通 JAR 作为 Bundle，请在目标平台中替换它。
+该 Bundle 已包含 `common` 和运行时依赖。使用普通 Java 类路径的 Maven 应用可以继续使用上面的依赖配置。
+
+在仓库根目录运行 `./mvnw -P with-java,get-jar-with-dependencies -pl java/tsfile -am package`，
+即可在 `java/tsfile/target/` 下生成 Bundle。
+
 ### TsFile Java API
 
 #### 数据写入
