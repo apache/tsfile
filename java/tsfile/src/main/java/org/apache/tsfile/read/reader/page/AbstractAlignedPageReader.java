@@ -128,25 +128,28 @@ public abstract class AbstractAlignedPageReader implements IPageReader {
   @Override
   public BatchData getAllSatisfiedPageData(boolean ascending) throws IOException {
     BatchData pageData = BatchDataFactory.createBatchData(TSDataType.VECTOR, ascending, false);
-    int timeIndex = -1;
+    long[] timeBatch = timePageReader.getNextTimeBatch();
+    if (timeBatch.length == 0) {
+      return pageData.flip();
+    }
+    TsPrimitiveType[][] valueBatches = new TsPrimitiveType[valueCount][];
+    for (int i = 0; i < valueCount; i++) {
+      ValuePageReader pageReader = valuePageReaderList.get(i);
+      if (pageReader != null) {
+        valueBatches[i] = pageReader.nextValueBatch(timeBatch);
+      }
+    }
     // Without record filters, only the presence of each value is needed. Avoid boxing every
     // primitive just to check whether the row is all null.
     Object[] rowValues =
         globalTimeFilter == null && pushDownFilter == null ? null : new Object[valueCount];
-    while (timePageReader.hasNextTime()) {
-      long timestamp = timePageReader.nextTime();
-      timeIndex++;
-
+    for (int row = 0; row < timeBatch.length; row++) {
+      long timestamp = timeBatch[row];
       TsPrimitiveType[] v = new TsPrimitiveType[valueCount];
-      // if all the sub sensors' value are null in current row, just discard it
       boolean hasNotNullValues = false;
       for (int i = 0; i < valueCount; i++) {
-        ValuePageReader pageReader = valuePageReaderList.get(i);
-        if (pageReader != null) {
-          v[i] = pageReader.nextValue(timestamp, timeIndex);
-        } else {
-          v[i] = null;
-        }
+        TsPrimitiveType[] column = valueBatches[i];
+        v[i] = column == null || row >= column.length ? null : column[row];
         if (rowValues == null) {
           hasNotNullValues |= v[i] != null;
         } else {

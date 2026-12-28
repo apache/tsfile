@@ -87,6 +87,11 @@ public class DoublePrecisionDecoderV2 extends LongGorillaDecoder {
   }
 
   @Override
+  public boolean supportsBatch() {
+    return true;
+  }
+
+  @Override
   protected long cacheNext(ByteBuffer in) {
     readNext(in);
     if (storedValue == GORILLA_ENCODING_ENDING) {

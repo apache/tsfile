@@ -85,6 +85,11 @@ public class SinglePrecisionDecoderV2 extends IntGorillaDecoder {
   }
 
   @Override
+  public boolean supportsBatch() {
+    return true;
+  }
+
+  @Override
   protected int cacheNext(ByteBuffer in) {
     readNext(in);
     if (storedValue == GORILLA_ENCODING_ENDING) {

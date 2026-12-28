@@ -63,10 +63,15 @@ public class TimePageReader {
   }
 
   public long[] nextTimeBatch() throws IOException {
-    long[] timeBatch = new long[(int) pageHeader.getStatistics().getCount()];
-    int index = 0;
-    while (timeDecoder.hasNext(timeBuffer)) {
-      timeBatch[index++] = timeDecoder.readLong(timeBuffer);
+    int count = (int) pageHeader.getStatistics().getCount();
+    long[] timeBatch = new long[count];
+    if (timeDecoder.supportsBatch()) {
+      timeDecoder.readLongs(timeBuffer, timeBatch, 0, count);
+    } else {
+      int index = 0;
+      while (timeDecoder.hasNext(timeBuffer)) {
+        timeBatch[index++] = timeDecoder.readLong(timeBuffer);
+      }
     }
     return timeBatch;
   }

@@ -208,4 +208,9 @@ public class IntRleDecoder extends RleDecoder {
     }
     packer.unpackAllValues(bytes, bytesToRead, currentBuffer);
   }
+
+  @Override
+  public boolean supportsBatch() {
+    return true;
+  }
 }

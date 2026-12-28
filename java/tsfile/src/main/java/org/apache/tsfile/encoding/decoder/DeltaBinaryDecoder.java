@@ -184,6 +184,11 @@ public abstract class DeltaBinaryDecoder extends Decoder {
     public void reset() {
       // do nothing
     }
+
+    @Override
+    public boolean supportsBatch() {
+      return true;
+    }
   }
 
   public static class LongDeltaDecoder extends DeltaBinaryDecoder {
@@ -273,6 +278,11 @@ public abstract class DeltaBinaryDecoder extends Decoder {
     @Override
     public void reset() {
       // do nothing
+    }
+
+    @Override
+    public boolean supportsBatch() {
+      return true;
     }
   }
 }

@@ -158,6 +158,13 @@ public class PageReader implements IPageReader {
     uncompressDataIfNecessary();
     BatchData pageData = BatchDataFactory.createBatchData(dataType, ascending, false);
     boolean allSatisfy = recordFilter == null || recordFilter.allSatisfy(this);
+    int count = -1;
+    if (pageHeader != null && pageHeader.getStatistics() != null) {
+      long pageCount = pageHeader.getStatistics().getCount();
+      if (pageCount >= 0 && pageCount <= Integer.MAX_VALUE) {
+        count = (int) pageCount;
+      }
+    }
     getBatchReader()
         .readBatch(
             timeDecoder,
@@ -167,7 +174,8 @@ public class PageReader implements IPageReader {
             recordFilter,
             pageData,
             allSatisfy,
-            deletePredicate);
+            deletePredicate,
+            count);
     return pageData.flip();
   }
 

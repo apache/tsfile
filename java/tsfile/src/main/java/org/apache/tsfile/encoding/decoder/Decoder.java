@@ -91,6 +91,15 @@ public abstract class Decoder {
   }
 
   /**
+   * Whether this decoder has a specialized implementation for the batch decode methods. The default
+   * batch methods already produce correct results, but callers use this flag to avoid paying the
+   * extra copy loop for decoders without a fast batch path.
+   */
+  public boolean supportsBatch() {
+    return false;
+  }
+
+  /**
    * Batch decode helpers. The default implementations keep the per-value behavior for decoders
    * without a specialized batch path, so readers can dispatch to the batch API once per page
    * instead of testing the decoder type.
