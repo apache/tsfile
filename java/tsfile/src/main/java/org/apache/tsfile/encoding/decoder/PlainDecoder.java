@@ -26,6 +26,7 @@ import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import java.math.BigDecimal;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 
 public class PlainDecoder extends Decoder {
@@ -66,9 +67,23 @@ public class PlainDecoder extends Decoder {
 
   @Override
   public Binary readBinary(ByteBuffer buffer) {
-    int length = readInt(buffer);
+    int length = ReadWriteForEncodingUtils.readVarInt(buffer);
+    if (length < 0) {
+      throw new NegativeArraySizeException();
+    }
+    if (length > buffer.remaining()) {
+      throw new BufferUnderflowException();
+    }
+    int start = buffer.position();
+    if (buffer.hasArray()) {
+      byte[] array = buffer.array();
+      int arrayOffset = buffer.arrayOffset() + start;
+      buffer.position(start + length);
+      // Pages are read-only while decoding, so a view avoids allocating a byte[] for every value.
+      return Binary.slice(array, arrayOffset, length);
+    }
     byte[] buf = new byte[length];
-    buffer.get(buf, 0, buf.length);
+    buffer.get(buf);
     return new Binary(buf);
   }
 

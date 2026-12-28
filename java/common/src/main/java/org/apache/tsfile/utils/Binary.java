@@ -22,6 +22,7 @@ import java.io.Serializable;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Objects;
 
 import static org.apache.tsfile.utils.RamUsageEstimator.shallowSizeOfInstance;
 import static org.apache.tsfile.utils.RamUsageEstimator.sizeOf;
@@ -47,23 +48,47 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
     this.values = (s == null) ? null : s.getBytes(charset);
   }
 
+  /**
+   * Returns a zero-copy view of a slice of {@code values}. The backing array must not be mutated
+   * while the view is in use; callers that need an owned copy can call {@link #getValues()}.
+   */
+  public static Binary slice(byte[] values, int offset, int length) {
+    Objects.requireNonNull(values);
+    Objects.checkFromIndexSize(offset, length, values.length);
+    if (offset == 0 && length == values.length) {
+      return new Binary(values);
+    }
+    return new BinarySlice(values, offset, length);
+  }
+
   @Override
   public int compareTo(Binary other) {
     if (other == null) {
-      if (this.values == null) {
-        return 0;
-      } else {
-        return 1;
-      }
+      return this.values == null ? 0 : 1;
     }
-
-    // copied from StringLatin1.compareT0
-    int len1 = getLength();
-    int len2 = other.getLength();
+    if (getClass() == Binary.class && other.getClass() == Binary.class) {
+      // copied from StringLatin1.compareT0
+      int len1 = getLength();
+      int len2 = other.getLength();
+      int lim = Math.min(len1, len2);
+      for (int k = 0; k < lim; k++) {
+        if (this.values[k] != other.values[k]) {
+          return getChar(values, k) - getChar(other.values, k);
+        }
+      }
+      return len1 - len2;
+    }
+    byte[] left = getValues();
+    byte[] right = other.getValues();
+    int len1 = left == null ? -1 : left.length;
+    int len2 = right == null ? -1 : right.length;
+    if (len1 < 0 || len2 < 0) {
+      return len1 - len2;
+    }
     int lim = Math.min(len1, len2);
     for (int k = 0; k < lim; k++) {
-      if (this.values[k] != other.values[k]) {
-        return getChar(values, k) - getChar(other.values, k);
+      if (left[k] != right[k]) {
+        return getChar(left, k) - getChar(right, k);
       }
     }
     return len1 - len2;
@@ -79,11 +104,13 @@ public class Binary implements Comparable<Binary>, Serializable, Accountable {
     if (this == o) {
       return true;
     }
-    if (o == null || getClass() != o.getClass()) {
+    if (!(o instanceof Binary binary)) {
       return false;
     }
-    Binary binary = (Binary) o;
-    return Arrays.equals(values, binary.values);
+    if (getClass() == Binary.class && binary.getClass() == Binary.class) {
+      return Arrays.equals(values, binary.values);
+    }
+    return getLength() == binary.getLength() && Arrays.equals(getValues(), binary.getValues());
   }
 
   @Override
