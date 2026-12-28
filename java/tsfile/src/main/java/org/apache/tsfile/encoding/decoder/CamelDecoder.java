@@ -110,65 +110,38 @@ public class CamelDecoder extends Decoder {
   @Override
   public double readDouble(ByteBuffer buffer) {
     try {
-      ensureCache(buffer);
+      if (cacheIndex >= cacheSize) {
+        if (in == null || in.availableBits() == 0) {
+          if (!buffer.hasRemaining()) {
+            throw new TsFileDecodingException(Messages.get("error.encoding.camel_no_more_data"));
+          }
+          // read next chunk
+          ByteBuffer slice = buffer.slice();
+          ByteBufferBackedInputStream bais = new ByteBufferBackedInputStream(slice);
+          int blockBits = ReadWriteForEncodingUtils.readVarInt(bais);
+          this.in = new BitInputStream(bais, blockBits);
+          // reset state
+          this.isFirst = true;
+          this.storedVal = 0L;
+          this.previousValue = 0L;
+          this.gorillaDecoder.leadingZeros = Integer.MAX_VALUE;
+          this.gorillaDecoder.trailingZeros = 0;
+          // decode current block
+          double[] newValues = getValues();
+          if (newValues.length == 0) {
+            throw new TsFileDecodingException(
+                Messages.get("error.encoding.camel_unexpected_empty_block"));
+          }
+          valueCache = newValues;
+          cacheSize = newValues.length;
+          cacheIndex = 0;
+          int consumed = bais.getConsumed();
+          buffer.position(buffer.position() + consumed);
+        }
+      }
       return valueCache[cacheIndex++];
     } catch (IOException e) {
       throw new TsFileDecodingException(e.getMessage());
-    }
-  }
-
-  @Override
-  public int readDoubles(ByteBuffer buffer, double[] values, int offset, int count) {
-    if (count <= 0) {
-      return 0;
-    }
-    try {
-      int produced = 0;
-      while (produced < count) {
-        ensureCache(buffer);
-        int n = Math.min(count - produced, cacheSize - cacheIndex);
-        System.arraycopy(valueCache, cacheIndex, values, offset + produced, n);
-        cacheIndex += n;
-        produced += n;
-      }
-      return produced;
-    } catch (IOException e) {
-      throw new TsFileDecodingException(e.getMessage());
-    }
-  }
-
-  @Override
-  public boolean supportsBatch() {
-    return true;
-  }
-
-  private void ensureCache(ByteBuffer buffer) throws IOException {
-    if (cacheIndex >= cacheSize && (in == null || in.availableBits() == 0)) {
-      if (!buffer.hasRemaining()) {
-        throw new TsFileDecodingException(Messages.get("error.encoding.camel_no_more_data"));
-      }
-      // read next chunk
-      ByteBuffer slice = buffer.slice();
-      ByteBufferBackedInputStream bais = new ByteBufferBackedInputStream(slice);
-      int blockBits = ReadWriteForEncodingUtils.readVarInt(bais);
-      this.in = new BitInputStream(bais, blockBits);
-      // reset state
-      this.isFirst = true;
-      this.storedVal = 0L;
-      this.previousValue = 0L;
-      this.gorillaDecoder.leadingZeros = Integer.MAX_VALUE;
-      this.gorillaDecoder.trailingZeros = 0;
-      // decode current block
-      double[] newValues = getValues();
-      if (newValues.length == 0) {
-        throw new TsFileDecodingException(
-            Messages.get("error.encoding.camel_unexpected_empty_block"));
-      }
-      valueCache = newValues;
-      cacheSize = newValues.length;
-      cacheIndex = 0;
-      int consumed = bais.getConsumed();
-      buffer.position(buffer.position() + consumed);
     }
   }
 
@@ -245,10 +218,12 @@ public class CamelDecoder extends Decoder {
 
   /** Decode according to Camel vs Gorilla path. */
   private double nextValue() throws IOException {
-    // Read the sign and encoding-type bits together.
-    int signAndType = in.readInt(BITS_FOR_SIGN + BITS_FOR_TYPE);
-    double sign = (signAndType & (1 << BITS_FOR_TYPE)) != 0 ? -1.0 : 1.0;
-    boolean useCamel = (signAndType & 1) != 0;
+    // Read sign bit
+    int signBit = in.readInt(BITS_FOR_SIGN);
+    double sign = signBit == 1 ? -1.0 : 1.0;
+    // Read encoding type bit
+    int typeBit = in.readInt(BITS_FOR_TYPE);
+    boolean useCamel = typeBit == 1;
 
     if (useCamel) {
       long intPart = readLong();
@@ -273,9 +248,8 @@ public class CamelDecoder extends Decoder {
 
   /** Read and reconstruct decimal component. */
   private double readDecimal() throws IOException {
-    int countAndFlag = in.readInt(BITS_FOR_DECIMAL_COUNT + 1);
-    int count = (countAndFlag >>> 1) + 1;
-    boolean hasXor = (countAndFlag & 1) != 0;
+    int count = in.readInt(BITS_FOR_DECIMAL_COUNT) + 1;
+    boolean hasXor = in.readBit();
     long xor = 0;
     if (hasXor) {
       long bits = in.readLong(count);

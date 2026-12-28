@@ -67,31 +67,24 @@ public class LongGorillaDecoder extends GorillaDecoderV2 {
     return storedValue;
   }
 
+  @SuppressWarnings("squid:S128")
   protected long readNext(ByteBuffer in) {
-    ensureReader(in);
-    long control = reader.peekBits(2);
-    if ((control & 2L) == 0L) {
-      reader.consume(1);
-      return storedValue;
+    byte controlBits = readNextClearBit(2, in);
+
+    switch (controlBits) {
+      case 3: // case '11': use new leading and trailing zeros
+        storedLeadingZeros = (int) readLong(LEADING_ZERO_BITS_LENGTH_64BIT, in);
+        byte significantBits = (byte) readLong(MEANINGFUL_XOR_BITS_LENGTH_64BIT, in);
+        significantBits++;
+        storedTrailingZeros = VALUE_BITS_LENGTH_64BIT - significantBits - storedLeadingZeros;
+      // missing break is intentional, we want to overflow to next one
+      case 2: // case '10': use stored leading and trailing zeros
+        long xor = readLong(VALUE_BITS_LENGTH_64BIT - storedLeadingZeros - storedTrailingZeros, in);
+        xor <<= storedTrailingZeros;
+        storedValue ^= xor;
+      // missing break is intentional, we want to overflow to next one
+      default: // case '0': use stored value
+        return storedValue;
     }
-    if ((control & 3L) == 2L) {
-      reader.consume(2);
-      long xor =
-          reader.readBits(VALUE_BITS_LENGTH_64BIT - storedLeadingZeros - storedTrailingZeros);
-      xor <<= storedTrailingZeros;
-      storedValue ^= xor;
-      return storedValue;
-    }
-    int header =
-        (int)
-            (reader.readBits(LEADING_ZERO_BITS_LENGTH_64BIT + MEANINGFUL_XOR_BITS_LENGTH_64BIT + 2)
-                & 0xFFF);
-    storedLeadingZeros = header >>> MEANINGFUL_XOR_BITS_LENGTH_64BIT;
-    int significantBits = (header & ((1 << MEANINGFUL_XOR_BITS_LENGTH_64BIT) - 1)) + 1;
-    storedTrailingZeros = VALUE_BITS_LENGTH_64BIT - significantBits - storedLeadingZeros;
-    long xor = reader.readBits(VALUE_BITS_LENGTH_64BIT - storedLeadingZeros - storedTrailingZeros);
-    xor <<= storedTrailingZeros;
-    storedValue ^= xor;
-    return storedValue;
   }
 }

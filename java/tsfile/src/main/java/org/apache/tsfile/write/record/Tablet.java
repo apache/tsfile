@@ -854,9 +854,9 @@ public class Tablet implements Accountable {
     long[] times = new long[rowSize];
     boolean isTimesNotNull = BytesUtils.byteToBool(ReadWriteIOUtils.readByte(byteBuffer));
     if (isTimesNotNull) {
-      int start = byteBuffer.position();
-      byteBuffer.asLongBuffer().get(times, 0, rowSize);
-      byteBuffer.position(start + rowSize * Long.BYTES);
+      for (int i = 0; i < rowSize; i++) {
+        times[i] = ReadWriteIOUtils.readLong(byteBuffer);
+      }
     }
 
     // deserialize bitmaps

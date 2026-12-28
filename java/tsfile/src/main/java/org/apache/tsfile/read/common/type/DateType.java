@@ -43,7 +43,6 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.IntBuffer;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.Optional;
@@ -235,12 +234,9 @@ public class DateType extends AbstractIntType {
   @Override
   public Object deserializeArray(ByteBuffer buffer, int rowSize) {
     LocalDate[] values = new LocalDate[rowSize];
-    int start = buffer.position();
-    IntBuffer raw = buffer.asIntBuffer();
     for (int i = 0; i < rowSize; i++) {
-      values[i] = DateUtils.parseIntToLocalDate(raw.get(i));
+      values[i] = DateUtils.parseIntToLocalDate(ReadWriteIOUtils.readInt(buffer));
     }
-    buffer.position(start + rowSize * Integer.BYTES);
     return values;
   }
 

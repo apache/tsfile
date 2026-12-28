@@ -41,6 +41,7 @@ final class FastBitReader {
   private int bytePos;
   private long bitBuf;
   private int bitsAvailable;
+  private long consumedBits;
   private ByteBuffer source;
   private int sourceStart;
   private int sourceLimit;
@@ -51,6 +52,7 @@ final class FastBitReader {
     this.sourceStart = in.position();
     this.sourceLimit = in.limit();
     this.lastSyncedPosition = in.position();
+    this.consumedBits = 0L;
     this.bitBuf = 0L;
     this.bitsAvailable = 0;
     if (in.hasArray()) {
@@ -91,15 +93,12 @@ final class FastBitReader {
   }
 
   private void refill(int needed) {
-    // The 64-bit window cannot accept another full byte after one refill: loading
-    // floor((64 - bitsAvailable) / 8) bytes leaves fewer than 8 free bits. A loop is unnecessary
-    // and keeping this method small lets the JIT inline it into readBits.
-    if (bitsAvailable < needed && bytePos < byteLimit) {
+    while (bitsAvailable < needed && bytePos < byteLimit) {
       int maxBytes = (Long.SIZE - bitsAvailable) >>> 3;
       int availBytes = byteLimit - bytePos;
       int takeBytes = Math.min(maxBytes, availBytes);
       if (takeBytes <= 0) {
-        return;
+        break;
       }
       long word;
       if (availBytes >= Long.BYTES) {
@@ -136,6 +135,7 @@ final class FastBitReader {
         bitBuf <<= n;
       }
       bitsAvailable -= n;
+      consumedBits += n;
       return value;
     }
     long value = 0L;
@@ -159,15 +159,10 @@ final class FastBitReader {
       }
       value = (value << take) | part;
       bitsAvailable -= take;
+      consumedBits += take;
       remaining -= take;
     }
     return value;
-  }
-
-  /** Returns the number of unread bits remaining in the backing buffer. */
-  int remainingBits() {
-    long bits = ((long) (byteLimit - bytePos) << 3) + bitsAvailable;
-    return bits > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) bits;
   }
 
   long peekBits(int n) {
@@ -191,6 +186,7 @@ final class FastBitReader {
       bitBuf <<= n;
     }
     bitsAvailable -= n;
+    consumedBits += n;
   }
 
   int readBit() {
@@ -209,9 +205,6 @@ final class FastBitReader {
     if (in != source) {
       return;
     }
-    // Bits already consumed can be derived from bytes loaded minus bits still buffered; this
-    // avoids updating a counter on every readBits/consume for values that perform several reads.
-    long consumedBits = ((long) (bytePos - baseOffset) << 3) - bitsAvailable;
     int consumedBytes = (int) ((consumedBits + 7L) >>> 3);
     int pos = sourceStart + consumedBytes;
     if (eager && (consumedBits & 7L) == 0L && consumedBits > 0L && pos < sourceLimit) {
@@ -228,7 +221,7 @@ final class FastBitReader {
 
   /** Discards padding bits up to the next byte boundary. */
   void alignToByte() {
-    int rem = (int) ((((long) (bytePos - baseOffset) << 3) - bitsAvailable) & 7L);
+    int rem = (int) (consumedBits & 7L);
     if (rem != 0) {
       readBits(Byte.SIZE - rem);
     }

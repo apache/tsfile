@@ -88,7 +88,7 @@ public class IntRleDecoder extends RleDecoder {
       }
       currentCount -= n;
       produced += n;
-      if (currentCount == 0 && byteCache.remaining() == 0) {
+      if (!hasNextPackage()) {
         isLengthAndBitWidthReaded = false;
       }
     }
@@ -127,7 +127,7 @@ public class IntRleDecoder extends RleDecoder {
       }
       currentCount -= n;
       produced += n;
-      if (currentCount == 0 && byteCache.remaining() == 0) {
+      if (!hasNextPackage()) {
         isLengthAndBitWidthReaded = false;
       }
     }
@@ -136,7 +136,7 @@ public class IntRleDecoder extends RleDecoder {
 
   @Override
   public boolean readBoolean(ByteBuffer buffer) {
-    return this.readInt(buffer) != 0;
+    return this.readInt(buffer) == 0 ? false : true;
   }
 
   /**
@@ -147,11 +147,12 @@ public class IntRleDecoder extends RleDecoder {
    */
   @Override
   public int readInt(ByteBuffer buffer) {
+    if (!isLengthAndBitWidthReaded) {
+      // start to read a new rle+bit-packing pattern
+      readLengthAndBitWidth(buffer);
+    }
+
     if (currentCount == 0) {
-      if (!isLengthAndBitWidthReaded) {
-        // start to read a new rle+bit-packing pattern
-        readLengthAndBitWidth(buffer);
-      }
       try {
         readNext();
       } catch (IOException e) {
@@ -159,9 +160,20 @@ public class IntRleDecoder extends RleDecoder {
       }
     }
     --currentCount;
-    int result = mode == Mode.RLE ? currentValue : currentBuffer[bitPackingNum - currentCount - 1];
+    int result;
+    switch (mode) {
+      case RLE:
+        result = currentValue;
+        break;
+      case BIT_PACKED:
+        result = currentBuffer[bitPackingNum - currentCount - 1];
+        break;
+      default:
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_invalid_mode_int", mode));
+    }
 
-    if (currentCount == 0 && byteCache.remaining() == 0) {
+    if (!hasNextPackage()) {
       isLengthAndBitWidthReaded = false;
     }
     return result;

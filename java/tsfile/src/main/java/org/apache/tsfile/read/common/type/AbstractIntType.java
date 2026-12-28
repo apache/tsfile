@@ -447,9 +447,9 @@ public abstract class AbstractIntType extends AbstractType {
   @Override
   public Object deserializeArray(ByteBuffer buffer, int rowSize) {
     int[] values = new int[rowSize];
-    int start = buffer.position();
-    buffer.asIntBuffer().get(values, 0, rowSize);
-    buffer.position(start + rowSize * Integer.BYTES);
+    for (int i = 0; i < rowSize; i++) {
+      values[i] = ReadWriteIOUtils.readInt(buffer);
+    }
     return values;
   }
 

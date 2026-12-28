@@ -40,38 +40,11 @@ public class SinglePrecisionChimpDecoder extends IntChimpDecoder {
   }
 
   @Override
-  public int readFloats(ByteBuffer in, float[] values, int offset, int count) {
-    if (count <= 0 || !hasNext) {
-      return 0;
-    }
-    ensureReader(in);
-    if (!firstValueWasRead) {
-      storedValue = (int) reader.readBits(32);
-      storedValues[current] = storedValue;
-      firstValueWasRead = true;
-    }
-    int produced = 0;
-    while (produced < count) {
-      values[offset + produced++] = Float.intBitsToFloat(storedValue);
-      storedValue = readNextDirect();
-    }
-    syncReader(in);
-    return produced;
-  }
-
-  @Override
-  protected boolean isEndingValue(int value) {
-    return value == CHIMP_ENCODING_ENDING;
-  }
-
-  @Override
-  protected boolean useWindowFastPath() {
-    return true;
-  }
-
-  @Override
   protected int cacheNext(ByteBuffer in) {
     readNext(in);
+    if (storedValues[current] == CHIMP_ENCODING_ENDING) {
+      hasNext = false;
+    }
     syncReader(in);
     return storedValues[current];
   }

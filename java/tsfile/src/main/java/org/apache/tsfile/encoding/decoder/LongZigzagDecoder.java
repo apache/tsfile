@@ -26,7 +26,6 @@ import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 
 public class LongZigzagDecoder extends Decoder {
@@ -42,13 +41,9 @@ public class LongZigzagDecoder extends Decoder {
   private int currentCount;
 
   /**
-   * Payload bytes of the current package. For heap buffers this is a view into the source array;
-   * for other buffers the package is copied once when it starts.
+   * each time decoder receives a inputstream, decoder creates a buffer to save all encoded data.
    */
-  private byte[] payload;
-
-  private int payloadPos;
-  private int payloadLimit;
+  private ByteBuffer byteCache;
 
   public LongZigzagDecoder() {
     super(TSEncoding.ZIGZAG);
@@ -64,37 +59,22 @@ public class LongZigzagDecoder extends Decoder {
       this.length = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
       this.number = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
       currentCount = number;
-      int start = buffer.position();
-      if (buffer.hasArray()) {
-        this.payload = buffer.array();
-        this.payloadPos = buffer.arrayOffset() + start;
-        this.payloadLimit = this.payloadPos + length;
-        buffer.position(start + length);
-      } else {
-        byte[] copy = new byte[length];
-        buffer.get(copy, 0, length);
-        this.payload = copy;
-        this.payloadPos = 0;
-        this.payloadLimit = length;
-      }
+      // Bound the payload to this package and advance the source past it up front. This keeps the
+      // original decoder's buffer-position semantics without copying the payload.
+      this.byteCache = buffer.slice();
+      this.byteCache.limit(length);
+      buffer.position(buffer.position() + length);
     }
-    byte[] arr = this.payload;
-    int pos = this.payloadPos;
-    int limit = this.payloadLimit;
     long n = 0L;
     int shift = 0;
     while (true) {
-      if (pos >= limit) {
-        throw new BufferUnderflowException();
-      }
-      int b = arr[pos++] & 0xFF;
+      int b = byteCache.get() & 0xFF;
       n |= (long) (b & 0x7F) << shift;
       if ((b & 0x80) == 0) {
         break;
       }
       shift += 7;
     }
-    this.payloadPos = pos;
     currentCount--;
     return (n >>> 1) ^ -(n & 1); // back to two's-complement
   }
@@ -112,8 +92,10 @@ public class LongZigzagDecoder extends Decoder {
     this.length = 0;
     this.number = 0;
     this.currentCount = 0;
-    this.payload = null;
-    this.payloadPos = 0;
-    this.payloadLimit = 0;
+    if (this.byteCache == null) {
+      this.byteCache = ByteBuffer.allocate(0);
+    } else {
+      this.byteCache.position(0);
+    }
   }
 }

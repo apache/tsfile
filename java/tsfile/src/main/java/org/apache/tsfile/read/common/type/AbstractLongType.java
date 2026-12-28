@@ -446,9 +446,9 @@ public abstract class AbstractLongType extends AbstractType {
   @Override
   public Object deserializeArray(ByteBuffer buffer, int rowSize) {
     long[] values = new long[rowSize];
-    int start = buffer.position();
-    buffer.asLongBuffer().get(values, 0, rowSize);
-    buffer.position(start + rowSize * Long.BYTES);
+    for (int i = 0; i < rowSize; i++) {
+      values[i] = ReadWriteIOUtils.readLong(buffer);
+    }
     return values;
   }
 

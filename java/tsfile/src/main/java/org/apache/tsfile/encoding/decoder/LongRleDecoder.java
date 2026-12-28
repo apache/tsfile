@@ -59,11 +59,12 @@ public class LongRleDecoder extends RleDecoder {
    */
   @Override
   public long readLong(ByteBuffer buffer) {
+    if (!isLengthAndBitWidthReaded) {
+      // start to read a new rle+bit-packing pattern
+      readLengthAndBitWidth(buffer);
+    }
+
     if (currentCount == 0) {
-      if (!isLengthAndBitWidthReaded) {
-        // start to read a new rle+bit-packing pattern
-        readLengthAndBitWidth(buffer);
-      }
       try {
         readNext();
       } catch (IOException e) {
@@ -71,9 +72,20 @@ public class LongRleDecoder extends RleDecoder {
       }
     }
     --currentCount;
-    long result = mode == Mode.RLE ? currentValue : currentBuffer[bitPackingNum - currentCount - 1];
+    long result;
+    switch (mode) {
+      case RLE:
+        result = currentValue;
+        break;
+      case BIT_PACKED:
+        result = currentBuffer[bitPackingNum - currentCount - 1];
+        break;
+      default:
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_invalid_mode_long", mode));
+    }
 
-    if (currentCount == 0 && byteCache.remaining() == 0) {
+    if (!hasNextPackage()) {
       isLengthAndBitWidthReaded = false;
     }
     return result;
@@ -115,7 +127,7 @@ public class LongRleDecoder extends RleDecoder {
       }
       currentCount -= n;
       produced += n;
-      if (currentCount == 0 && byteCache.remaining() == 0) {
+      if (!hasNextPackage()) {
         isLengthAndBitWidthReaded = false;
       }
     }

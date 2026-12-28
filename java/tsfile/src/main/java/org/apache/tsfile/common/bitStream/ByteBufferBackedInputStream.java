@@ -41,19 +41,6 @@ public class ByteBufferBackedInputStream extends InputStream {
   }
 
   @Override
-  public int read(byte[] b, int off, int len) throws IOException {
-    if (len == 0) {
-      return 0;
-    }
-    if (!buf.hasRemaining()) {
-      return -1;
-    }
-    int n = Math.min(len, buf.remaining());
-    buf.get(b, off, n);
-    return n;
-  }
-
-  @Override
   public int available() {
     return buf.remaining();
   }
