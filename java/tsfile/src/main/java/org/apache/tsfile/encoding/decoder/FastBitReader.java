@@ -164,6 +164,12 @@ final class FastBitReader {
     return value;
   }
 
+  /** Returns the number of unread bits remaining in the backing buffer. */
+  int remainingBits() {
+    long bits = ((long) (byteLimit - bytePos) << 3) + bitsAvailable;
+    return bits > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) bits;
+  }
+
   long peekBits(int n) {
     if (n == 0) {
       return 0L;

@@ -32,6 +32,14 @@ public class BitInputStream extends BitStream {
   protected final long totalBits; // Total valid bits
   protected long bitsRead = 0; // Number of bits read so far
 
+  // Fast path for in-memory ByteBuffer-backed blocks. It reads whole words instead of one byte
+  // per refill, while preserving the logical bit count and block boundary.
+  private final boolean fastPath;
+  private final byte[] fastReadBuffer = new byte[Long.BYTES];
+  private long fastBitBuffer;
+  private int fastBitCount;
+  private long fastInputBytesRead;
+
   protected int markedBuffer = 0;
   protected int markedBufferBitCount = 0;
   protected long markedBitsRead = 0;
@@ -46,6 +54,7 @@ public class BitInputStream extends BitStream {
     this.in = in;
     this.totalBits = totalBits;
     this.bufferBitCount = 0;
+    this.fastPath = in instanceof ByteBufferBackedInputStream;
   }
 
   /**
@@ -58,6 +67,9 @@ public class BitInputStream extends BitStream {
    * @throws IOException if an I/O error occurs
    */
   public int readInt(int numBits) throws IOException {
+    if (fastPath) {
+      return readIntFast(numBits);
+    }
     if (availableBits() <= 0) {
       throw new EOFException();
     }
@@ -103,6 +115,9 @@ public class BitInputStream extends BitStream {
    * @throws IOException if an I/O error occurs
    */
   public long readLong(int numBits) throws IOException {
+    if (fastPath) {
+      return readLongFast(numBits);
+    }
     if (availableBits() <= 0) {
       throw new EOFException();
     }
@@ -168,6 +183,9 @@ public class BitInputStream extends BitStream {
   }
 
   public static long readVarLong(BitInputStream in) throws IOException {
+    if (in.fastPath) {
+      return in.readVarLongFast();
+    }
     long result = 0;
     int shift = 0;
 
@@ -195,6 +213,34 @@ public class BitInputStream extends BitStream {
     return (result >>> 1) ^ -(result & 1);
   }
 
+  private long readVarLongFast() throws IOException {
+    long result = 0;
+    int shift = 0;
+    while (true) {
+      if (totalBits - bitsRead < Byte.SIZE) {
+        throw new EOFException();
+      }
+      int group;
+      if (fastBitCount >= Byte.SIZE) {
+        group = (int) ((fastBitBuffer >>> (fastBitCount - Byte.SIZE)) & 0xFFL);
+        fastBitCount -= Byte.SIZE;
+        bitsRead += Byte.SIZE;
+      } else {
+        group = readIntFast(Byte.SIZE);
+      }
+      long chunk = group >>> 1;
+      result |= chunk << shift;
+      shift += 7;
+      if ((group & 1) == 0) {
+        break;
+      }
+      if (shift >= 64) {
+        throw new IOException("VarLong too long: overflow");
+      }
+    }
+    return (result >>> 1) ^ -(result & 1);
+  }
+
   /**
    * Reads a single bit from the stream.
    *
@@ -203,6 +249,9 @@ public class BitInputStream extends BitStream {
    * @throws IOException if an I/O error occurs
    */
   public boolean readBit() throws IOException {
+    if (fastPath) {
+      return readBitFast();
+    }
     if (availableBits() <= 0) {
       throw new EOFException();
     }
@@ -253,6 +302,101 @@ public class BitInputStream extends BitStream {
     bitsRead = markedBitsRead;
   }
 
+  private boolean refillFast() throws IOException {
+    long blockBytes = (totalBits + 7L) >>> 3;
+    long remainingBytes = blockBytes - fastInputBytesRead;
+    if (remainingBytes <= 0) {
+      return false;
+    }
+    int toRead = (int) Math.min(fastReadBuffer.length, remainingBytes);
+    int read = in.read(fastReadBuffer, 0, toRead);
+    if (read <= 0) {
+      return false;
+    }
+    long value = 0L;
+    for (int i = 0; i < read; i++) {
+      value = (value << 8) | (fastReadBuffer[i] & 0xFFL);
+    }
+    fastBitBuffer = value;
+    fastBitCount = read * BITS_PER_BYTE;
+    fastInputBytesRead += read;
+    return true;
+  }
+
+  private int readIntFast(int numBits) throws IOException {
+    if (availableBits() <= 0) {
+      throw new EOFException();
+    }
+    bitsRead += numBits;
+    if (numBits == 0) {
+      return 0;
+    }
+    int result = 0;
+    boolean hasReadData = false;
+    int remaining = numBits;
+    while (remaining > 0) {
+      if (fastBitCount == 0 && !refillFast()) {
+        if (!hasReadData) {
+          throw new EOFException();
+        }
+        return result << remaining;
+      }
+      int take = Math.min(remaining, fastBitCount);
+      long mask = take == Long.SIZE ? -1L : (1L << take) - 1L;
+      int part = (int) ((fastBitBuffer >>> (fastBitCount - take)) & mask);
+      result = (result << take) | part;
+      fastBitCount -= take;
+      remaining -= take;
+      hasReadData = true;
+    }
+    return result;
+  }
+
+  private long readLongFast(int numBits) throws IOException {
+    if (availableBits() <= 0) {
+      throw new EOFException();
+    }
+    if (numBits > Long.SIZE || numBits < 0) {
+      throw new IllegalArgumentException("numBits must be between 0 and 64");
+    }
+    bitsRead += numBits;
+    if (numBits == 0) {
+      return 0L;
+    }
+    long result = 0L;
+    boolean hasReadData = false;
+    int remaining = numBits;
+    while (remaining > 0) {
+      if (fastBitCount == 0 && !refillFast()) {
+        if (!hasReadData) {
+          throw new EOFException();
+        }
+        return result;
+      }
+      int take = Math.min(remaining, fastBitCount);
+      long mask = take == Long.SIZE ? -1L : (1L << take) - 1L;
+      long part = (fastBitBuffer >>> (fastBitCount - take)) & mask;
+      result = (result << take) | part;
+      fastBitCount -= take;
+      remaining -= take;
+      hasReadData = true;
+    }
+    return result;
+  }
+
+  private boolean readBitFast() throws IOException {
+    if (availableBits() <= 0) {
+      throw new EOFException();
+    }
+    bitsRead += 1;
+    if (fastBitCount == 0 && !refillFast()) {
+      throw new EOFException();
+    }
+    boolean bit = ((fastBitBuffer >>> (fastBitCount - 1)) & 1L) != 0;
+    fastBitCount--;
+    return bit;
+  }
+
   /**
    * Returns the number of bits still available to read.
    *
@@ -260,8 +404,9 @@ public class BitInputStream extends BitStream {
    * @throws IOException if an I/O error occurs
    */
   public int availableBits() throws IOException {
+    int bufferedBits = fastPath ? fastBitCount : bufferBitCount;
     return (int)
-        Math.min(((long) in.available() * BITS_PER_BYTE) + bufferBitCount, totalBits - bitsRead);
+        Math.min(((long) in.available() * BITS_PER_BYTE) + bufferedBits, totalBits - bitsRead);
   }
 
   /**

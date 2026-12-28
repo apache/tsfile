@@ -40,11 +40,38 @@ public class DoublePrecisionChimpDecoder extends LongChimpDecoder {
   }
 
   @Override
+  public int readDoubles(ByteBuffer in, double[] values, int offset, int count) {
+    if (count <= 0 || !hasNext) {
+      return 0;
+    }
+    ensureReader(in);
+    if (!firstValueWasRead) {
+      storedValue = reader.readBits(64);
+      storedValues[current] = storedValue;
+      firstValueWasRead = true;
+    }
+    int produced = 0;
+    while (produced < count) {
+      values[offset + produced++] = Double.longBitsToDouble(storedValue);
+      storedValue = readNextDirect();
+    }
+    syncReader(in);
+    return produced;
+  }
+
+  @Override
+  protected boolean isEndingValue(long value) {
+    return value == CHIMP_ENCODING_ENDING;
+  }
+
+  @Override
+  protected boolean useWindowFastPath() {
+    return true;
+  }
+
+  @Override
   protected long cacheNext(ByteBuffer in) {
     readNext(in);
-    if (storedValues[current] == CHIMP_ENCODING_ENDING) {
-      hasNext = false;
-    }
     syncReader(in);
     return storedValues[current];
   }
