@@ -51,7 +51,7 @@ from tsfile import (
     col,
     tag_eq,
 )
-from tsfile.exceptions import TypeMismatchError
+from tsfile.exceptions import InvalidArgumentError, TypeMismatchError
 
 ROWS = 1024
 BATCH_SIZE = 64
@@ -351,7 +351,6 @@ def table_full(base):
 
         frame = reader.query_table("measures", columns, 0, ROWS + 1)
         try:
-            assert frame.next()
             dataframe = frame.read_data_frame(max_row_num=ROWS)
         finally:
             frame.close()
@@ -522,6 +521,17 @@ def exception_cleanup(base):
         pass
     else:
         raise AssertionError("invalid timeseries schema was accepted")
+    writer.register_timeseries("root.ok", TimeseriesSchema("s", TSDataType.INT64))
+    bad_tablet = Tablet(["s"], [TSDataType.INT64], 2)
+    bad_tablet.set_table_name("root.ok")
+    bad_tablet.add_value_by_index(0, 0, 10)
+    bad_tablet.add_timestamp(1, 5)
+    try:
+        writer.write_tablet(bad_tablet)
+    except InvalidArgumentError:
+        pass
+    else:
+        raise AssertionError("tablet with missing timestamp was accepted")
     writer.close()
 
     bad_table_path = str(base / "bad_table.tsfile")

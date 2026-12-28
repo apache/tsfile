@@ -31,17 +31,6 @@ class BitMapArrayImpl extends BitMapImpl {
               + Integer.BYTES
               + RamUsageEstimator.NUM_BYTES_OBJECT_REF);
   private static final byte[] BIT_UTIL = new byte[] {1, 2, 4, 8, 16, 32, 64, -128};
-  private static final byte[] UNMARK_BIT_UTIL =
-      new byte[] {
-        (byte) 0XFE, // 11111110
-        (byte) 0XFD, // 11111101
-        (byte) 0XFB, // 11111011
-        (byte) 0XF7, // 11110111
-        (byte) 0XEF, // 11101111
-        (byte) 0XDF, // 11011111
-        (byte) 0XBF, // 10111111
-        (byte) 0X7F // 01111111
-      };
 
   private byte[] bits;
 
@@ -82,7 +71,7 @@ class BitMapArrayImpl extends BitMapImpl {
 
   @Override
   boolean isMarked(int position) {
-    return (bits[position / Byte.SIZE] & BIT_UTIL[position % Byte.SIZE]) != 0;
+    return (bits[position >>> 3] & (1 << (position & 7))) != 0;
   }
 
   @Override
@@ -133,7 +122,7 @@ class BitMapArrayImpl extends BitMapImpl {
 
   @Override
   void mark(int position) {
-    bits[position / Byte.SIZE] |= BIT_UTIL[position % Byte.SIZE];
+    bits[position >>> 3] |= (byte) (1 << (position & 7));
   }
 
   @Override
@@ -169,7 +158,7 @@ class BitMapArrayImpl extends BitMapImpl {
 
   @Override
   void unmark(int position) {
-    bits[position / Byte.SIZE] &= UNMARK_BIT_UTIL[position % Byte.SIZE];
+    bits[position >>> 3] &= (byte) ~(1 << (position & 7));
   }
 
   @Override
