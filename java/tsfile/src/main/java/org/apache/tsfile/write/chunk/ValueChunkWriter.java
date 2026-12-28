@@ -163,6 +163,7 @@ public class ValueChunkWriter {
 
     // init statistics for this chunk and page
     this.statistics = Statistics.getStatsByType(dataType);
+    this.statistics.setFirstLastValueInWriteOrder(ignoreTimeForFirstLastValue);
 
     this.pageWriter =
         valueOutInitialCapacity > 0
@@ -262,7 +263,7 @@ public class ValueChunkWriter {
         }
         this.sizeWithoutStatistic =
             pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, true, numOfPages);
-      } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
+      } else if (numOfPages == 1) {
         if (firstPageStatistics != null) { // Consider previous page is an empty page
           byte[] b = pageBuffer.toByteArray();
           pageBuffer.reset();
@@ -334,7 +335,7 @@ public class ValueChunkWriter {
     try {
       logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
       // serialize pageHeader  see writePageToPageBuffer method
-      if (numOfPages == 0) { // record the firstPageStatistics
+      if (numOfPages == 0) {
 
         this.sizeWithoutStatistic +=
             ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
@@ -346,7 +347,7 @@ public class ValueChunkWriter {
           this.sizeWithoutStatistic +=
               ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
         }
-      } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
+      } else if (numOfPages == 1) {
         if (firstPageStatistics != null) {
           byte[] b = pageBuffer.toByteArray();
           pageBuffer.reset();
@@ -404,6 +405,7 @@ public class ValueChunkWriter {
     sizeWithoutStatistic = 0;
     firstPageStatistics = null;
     this.statistics = Statistics.getStatsByType(dataType);
+    this.statistics.setFirstLastValueInWriteOrder(ignoreTimeForFirstLastValue);
     this.chunkOrdinal = nextChunkOrdinal();
     if (pageWriter != null) {
       pageWriter.setChunkOrdinal(chunkOrdinal);

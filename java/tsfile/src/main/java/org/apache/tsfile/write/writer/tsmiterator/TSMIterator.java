@@ -98,7 +98,9 @@ public class TSMIterator {
         continue;
       }
       chunkMetadataListLength += chunkMetadata.serializeTo(publicBAOS, serializeStatistic);
-      seriesStatistics.mergeStatistics(chunkMetadata.getStatistics());
+      Statistics chunkStatistics = chunkMetadata.getStatistics();
+      seriesStatistics.mergeStatistics(
+          chunkStatistics, chunkStatistics.isFirstLastValueInWriteOrder());
     }
 
     TimeseriesMetadata timeseriesMetadata =
