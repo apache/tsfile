@@ -159,9 +159,11 @@ public class PageReader implements IPageReader {
     BatchData pageData = BatchDataFactory.createBatchData(dataType, ascending, false);
     boolean allSatisfy = recordFilter == null || recordFilter.allSatisfy(this);
     int count = -1;
+    // Zero can come from a page whose statistics were not populated. Keep the scalar path in
+    // that case so old files continue to be decoded from hasNext rather than returning early.
     if (pageHeader != null && pageHeader.getStatistics() != null) {
       long pageCount = pageHeader.getStatistics().getCount();
-      if (pageCount >= 0 && pageCount <= Integer.MAX_VALUE) {
+      if (pageCount > 0 && pageCount <= Integer.MAX_VALUE) {
         count = (int) pageCount;
       }
     }

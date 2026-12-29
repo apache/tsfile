@@ -26,6 +26,7 @@ import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 
 public class IntZigzagDecoder extends Decoder {
@@ -61,6 +62,9 @@ public class IntZigzagDecoder extends Decoder {
       currentCount = number;
       // Bound the payload to this package and advance the source past it up front. This keeps the
       // original decoder's buffer-position semantics without copying the payload.
+      if (length > buffer.remaining()) {
+        throw new BufferUnderflowException();
+      }
       this.byteCache = buffer.slice();
       this.byteCache.limit(length);
       buffer.position(buffer.position() + length);

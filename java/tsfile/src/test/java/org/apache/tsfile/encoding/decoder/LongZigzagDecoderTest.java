@@ -29,12 +29,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 public class LongZigzagDecoderTest {
   private static final Logger logger = LoggerFactory.getLogger(LongZigzagDecoderTest.class);
@@ -59,6 +61,18 @@ public class LongZigzagDecoderTest {
   public void tearDown() {
     randomLongList.clear();
     longList.clear();
+  }
+
+  @Test
+  public void testTruncatedPackageThrowsBufferUnderflow() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new LongZigzagEncoder();
+    encoder.encode(1L, out);
+    encoder.encode(2L, out);
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+    ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, bytes.length - 1);
+    assertThrows(BufferUnderflowException.class, () -> new LongZigzagDecoder().readLong(buffer));
   }
 
   @Test

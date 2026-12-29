@@ -19,11 +19,13 @@
 package org.apache.tsfile.encoding.decoder;
 
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.i18n.Messages;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 
 public abstract class GorillaDecoderV1 extends Decoder {
@@ -69,7 +71,11 @@ public abstract class GorillaDecoderV1 extends Decoder {
 
   protected boolean readBit(ByteBuffer buffer) throws IOException {
     ensureReader(buffer);
-    return reader.readBit() != 0;
+    try {
+      return reader.readBit() != 0;
+    } catch (BufferUnderflowException e) {
+      throw new IOException(Messages.get("error.encoding.gorilla_empty_buffer"));
+    }
   }
 
   /**
@@ -91,7 +97,11 @@ public abstract class GorillaDecoderV1 extends Decoder {
    */
   protected int readIntFromStream(ByteBuffer buffer, int len) throws IOException {
     ensureReader(buffer);
-    return (int) reader.readBits(len);
+    try {
+      return (int) reader.readBits(len);
+    } catch (BufferUnderflowException e) {
+      throw new IOException(Messages.get("error.encoding.gorilla_empty_buffer"));
+    }
   }
 
   /**
@@ -104,7 +114,11 @@ public abstract class GorillaDecoderV1 extends Decoder {
    */
   protected long readLongFromStream(ByteBuffer buffer, int len) throws IOException {
     ensureReader(buffer);
-    return reader.readBits(len);
+    try {
+      return reader.readBits(len);
+    } catch (BufferUnderflowException e) {
+      throw new IOException(Messages.get("error.encoding.gorilla_empty_buffer"));
+    }
   }
 
   protected final void syncReader(ByteBuffer buffer) {

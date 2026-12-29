@@ -77,11 +77,11 @@ public class TimePageReader {
   }
 
   /**
-   * In case that we use sequence read, and the page doesn't have statistics, so we won't know time
-   * array's length at first
+   * In case that we use sequence read, and the page doesn't have statistics or the statistics count
+   * is not positive, we won't know time array's length at first.
    */
   public long[] getNextTimeBatch() throws IOException {
-    if (pageHeader.getStatistics() != null) {
+    if (pageHeader.getStatistics() != null && pageHeader.getStatistics().getCount() > 0) {
       return nextTimeBatch();
     } else {
       List<Long> timeList = new ArrayList<>();

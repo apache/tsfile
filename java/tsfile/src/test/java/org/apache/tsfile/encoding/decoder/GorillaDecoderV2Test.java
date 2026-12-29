@@ -30,11 +30,13 @@ import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 public class GorillaDecoderV2Test {
@@ -178,6 +180,13 @@ public class GorillaDecoderV2Test {
         assertEquals(value, decoder.readInt(buffer), DELTA);
       }
     }
+  }
+
+  @Test
+  public void testTruncatedStreamThrowsBufferUnderflow() {
+    ByteBuffer buffer = ByteBuffer.wrap(new byte[] {0});
+    assertThrows(
+        BufferUnderflowException.class, () -> new DoublePrecisionDecoderV2().readDouble(buffer));
   }
 
   @Test

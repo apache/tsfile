@@ -63,6 +63,25 @@ public class PageDataBatchReaderTest {
   };
 
   @Test
+  public void zeroStatisticsCountFallsBackToScalar() throws Exception {
+    PageDataTestSupport expectedSupport = new PageDataTestSupport(TSDataType.INT32, 8, true);
+    BatchData expected = expectedSupport.pageReader(null, true).getAllSatisfiedPageData(true);
+
+    PageDataTestSupport actualSupport = new PageDataTestSupport(TSDataType.INT32, 8, true);
+    actualSupport.header.getStatistics().setCount(0);
+    BatchData actual = actualSupport.pageReader(null, true).getAllSatisfiedPageData(true);
+
+    while (expected.hasCurrent()) {
+      assertTrue(actual.hasCurrent());
+      assertEquals(expected.currentTime(), actual.currentTime());
+      assertEquals(expected.currentValue(), actual.currentValue());
+      expected.next();
+      actual.next();
+    }
+    assertFalse(actual.hasCurrent());
+  }
+
+  @Test
   public void columnsMatchScalarReaders() throws Exception {
     for (TSDataType type : TYPES) {
       for (int size : new int[] {0, 1, 7, 8, 9, 65}) {

@@ -21,6 +21,7 @@ package org.apache.tsfile.encoding.decoder;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -145,8 +146,7 @@ final class FastBitReader {
         refill(remaining);
       }
       if (bitsAvailable == 0) {
-        throw new IndexOutOfBoundsException(
-            "Not enough bits: requested " + n + ", remaining " + remaining);
+        throw new BufferUnderflowException();
       }
       int take = Math.min(remaining, bitsAvailable);
       long part;
@@ -178,8 +178,7 @@ final class FastBitReader {
       refill(n);
     }
     if (bitsAvailable < n) {
-      throw new IndexOutOfBoundsException(
-          "Not enough bits: requested " + n + ", available " + bitsAvailable);
+      throw new BufferUnderflowException();
     }
     return n == Long.SIZE ? bitBuf : bitBuf >>> (Long.SIZE - n);
   }

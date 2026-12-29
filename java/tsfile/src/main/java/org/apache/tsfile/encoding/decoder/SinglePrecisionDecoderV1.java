@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -55,7 +56,7 @@ public class SinglePrecisionDecoderV1 extends GorillaDecoderV1 {
         getNextValue(buffer);
         syncReader(buffer);
         return tmp;
-      } catch (IOException e) {
+      } catch (IOException | BufferUnderflowException e) {
         logger.error(Messages.get("log.encoding.single_precision_v1_first_float_error"), e);
       }
     } else {
@@ -64,7 +65,7 @@ public class SinglePrecisionDecoderV1 extends GorillaDecoderV1 {
         getNextValue(buffer);
         syncReader(buffer);
         return tmp;
-      } catch (IOException e) {
+      } catch (IOException | BufferUnderflowException e) {
         logger.error(Messages.get("log.encoding.single_precision_v1_following_float_error"), e);
       }
     }

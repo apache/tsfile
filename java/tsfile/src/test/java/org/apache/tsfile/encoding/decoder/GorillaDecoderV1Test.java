@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class GorillaDecoderV1Test {
@@ -197,6 +198,12 @@ public class GorillaDecoderV1Test {
       }
       fail();
     }
+  }
+
+  @Test
+  public void testTruncatedFirstValueReturnsNaN() {
+    ByteBuffer buffer = ByteBuffer.wrap(new byte[0]);
+    assertTrue(Float.isNaN(new SinglePrecisionDecoderV1().readFloat(buffer)));
   }
 
   @Test
