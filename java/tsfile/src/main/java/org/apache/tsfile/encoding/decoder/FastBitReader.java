@@ -43,14 +43,10 @@ final class FastBitReader {
   private long bitBuf;
   private int bitsAvailable;
   private ByteBuffer source;
-  private int sourceStart;
-  private int sourceLimit;
   private int lastSyncedPosition;
 
   void reset(ByteBuffer in) {
     this.source = in;
-    this.sourceStart = in.position();
-    this.sourceLimit = in.limit();
     this.lastSyncedPosition = in.position();
     this.bitBuf = 0L;
     this.bitsAvailable = 0;
@@ -82,12 +78,13 @@ final class FastBitReader {
         || !in.hasArray()
         || array == null
         || in.array() != array
-        || in.arrayOffset() != arrayOffset
-        || in.limit() != sourceLimit
-        || in.position() != lastSyncedPosition) {
+        || in.arrayOffset() + in.position() != arrayOffset + lastSyncedPosition
+        || in.arrayOffset() + in.limit() != byteLimit) {
       return false;
     }
     source = in;
+    arrayOffset = in.arrayOffset();
+    lastSyncedPosition = in.position();
     return true;
   }
 
@@ -212,12 +209,12 @@ final class FastBitReader {
     // avoids updating a counter on every readBits/consume for values that perform several reads.
     long consumedBits = ((long) (bytePos - baseOffset) << 3) - bitsAvailable;
     int consumedBytes = (int) ((consumedBits + 7L) >>> 3);
-    int pos = sourceStart + consumedBytes;
-    if (eager && (consumedBits & 7L) == 0L && consumedBits > 0L && pos < sourceLimit) {
+    int pos = baseOffset + consumedBytes - in.arrayOffset();
+    if (eager && (consumedBits & 7L) == 0L && consumedBits > 0L && pos < in.limit()) {
       pos++;
     }
-    if (pos > sourceLimit) {
-      pos = sourceLimit;
+    if (pos > in.limit()) {
+      pos = in.limit();
     }
     lastSyncedPosition = pos;
     if (in.position() != pos) {

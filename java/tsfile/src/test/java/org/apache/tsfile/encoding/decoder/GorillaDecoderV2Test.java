@@ -584,6 +584,26 @@ public class GorillaDecoderV2Test {
     assertEquals(referenceBuffer.position(), buffer.position());
   }
 
+  @Test
+  public void testDoubleDecoderSurvivesSliceViewSwitch() throws IOException {
+    double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    byte[] bytes = baos.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (double value : values) {
+      assertEquals(value, decoder.readDouble(buffer), 0.0);
+      // A slice of the remaining stream must preserve unread bits just like a duplicate.
+      buffer = buffer.slice();
+    }
+  }
+
   private void testDouble(int repeatCount) throws Exception {
     Encoder encoder = new DoublePrecisionEncoderV2();
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
