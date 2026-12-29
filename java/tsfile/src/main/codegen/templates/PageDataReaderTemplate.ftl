@@ -56,7 +56,30 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
 
   private static final int BATCH_SIZE = 4096;
 
+  private static final ThreadLocal<long[]> TIME_SCRATCH =
+      ThreadLocal.withInitial(() -> new long[0]);
+  private static final ThreadLocal<${primitive}[]> VALUE_SCRATCH =
+      ThreadLocal.withInitial(() -> new ${primitive}[0]);
+
   private ${name}PageDataReader() {}
+
+  private static long[] timeScratch(int size) {
+    long[] values = TIME_SCRATCH.get();
+    if (values.length < size) {
+      values = new long[size];
+      TIME_SCRATCH.set(values);
+    }
+    return values;
+  }
+
+  private static ${primitive}[] valueScratch(int size) {
+    ${primitive}[] values = VALUE_SCRATCH.get();
+    if (values.length < size) {
+      values = new ${primitive}[size];
+      VALUE_SCRATCH.set(values);
+    }
+    return values;
+  }
 
   @Override
   public void readBatch(Decoder timeDecoder, ByteBuffer timeBuffer, Decoder decoder,
@@ -82,8 +105,8 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
     if (count > 0) {
       if (timeDecoder.supportsBatch() && decoder.supportsBatch()) {
         int chunk = Math.min(count, BATCH_SIZE);
-        long[] times = new long[chunk];
-        ${primitive}[] values = new ${primitive}[chunk];
+        long[] times = timeScratch(chunk);
+        ${primitive}[] values = valueScratch(chunk);
         int remaining = count;
         while (remaining > 0) {
           int n = Math.min(remaining, chunk);
@@ -107,7 +130,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
       }
       if (timeDecoder.supportsBatch()) {
         int chunk = Math.min(count, BATCH_SIZE);
-        long[] times = new long[chunk];
+        long[] times = timeScratch(chunk);
         int remaining = count;
         while (remaining > 0) {
           int n = Math.min(remaining, chunk);
@@ -129,7 +152,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
       }
       if (decoder.supportsBatch()) {
         int chunk = Math.min(count, BATCH_SIZE);
-        ${primitive}[] values = new ${primitive}[chunk];
+        ${primitive}[] values = valueScratch(chunk);
         int remaining = count;
         while (remaining > 0) {
           int n = Math.min(remaining, chunk);
@@ -213,7 +236,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
       if (present == 0) {
         return;
       }
-      ${primitive}[] values = new ${primitive}[present];
+      ${primitive}[] values = valueScratch(present);
       int produced = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, present);
       int valueIndex = 0;
       for (int i = 0; i < rows; i++) {
