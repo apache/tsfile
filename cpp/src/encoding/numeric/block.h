@@ -102,7 +102,13 @@ class Writer {
         }
     }
 
-    void octet(uint8_t value) { put(value, 8); }
+    void octet(uint8_t value) {
+        if (offset_ == 0) {
+            data_.push_back(value);
+        } else {
+            put(value, 8);
+        }
+    }
     void varint(uint64_t value) {
         while (value >= 128) {
             octet(static_cast<uint8_t>(value | 128));
@@ -141,7 +147,13 @@ class Reader {
         return v;
     }
 
-    uint8_t octet() { return static_cast<uint8_t>(get(8)); }
+    uint8_t octet() {
+        if (offset_ & 7) return static_cast<uint8_t>(get(8));
+        size_t index = offset_ >> 3;
+        require(index < data_.size());
+        offset_ += 8;
+        return data_[index];
+    }
     uint64_t varint() {
         uint64_t v = 0;
         for (int shift = 0;; shift += 7) {
@@ -188,7 +200,7 @@ void encode_adaptive(common::TSEncoding, const Words&, common::TSDataType,
 void decode_adaptive(common::TSEncoding, Reader&, Words&, common::TSDataType);
 void encode_bos(const Words&, Writer&);
 void decode_bos(Reader&, Words&);
-void encode_rans(const Words&, Writer&);
+bool encode_rans(const Words&, Writer&, size_t budget);
 void decode_rans(Reader&, Words&);
 
 }  // namespace numeric

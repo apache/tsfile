@@ -53,7 +53,13 @@ final class BitInput {
   }
 
   int octet() {
-    return (int) get(8);
+    if ((bits & 7) != 0) {
+      return (int) get(8);
+    }
+    int index = bits >>> 3;
+    require(index < data.length);
+    bits += 8;
+    return Byte.toUnsignedInt(data[index]);
   }
 
   long varint() {

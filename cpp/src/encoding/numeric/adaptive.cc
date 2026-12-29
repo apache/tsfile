@@ -26,11 +26,10 @@ namespace {
 enum Representation { WORDS = 0, GRID = 1, DICTIONARY = 2 };
 constexpr int FACTORS[] = {2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 24, 36, 48, 72};
 
-void pack(const Words& words, bool ans, Writer& out) {
-    if (ans)
-        encode_rans(words, out);
-    else
-        encode_bos(words, out);
+bool pack(const Words& words, bool ans, Writer& out, size_t budget) {
+    if (ans) return encode_rans(words, out, budget);
+    encode_bos(words, out);
+    return out.size() <= budget;
 }
 
 int cost(const Words& x, bool single, uint64_t den, int samples) {
@@ -130,33 +129,36 @@ void encode_adaptive(common::TSEncoding codec, const Words& x,
     bool single = type == common::FLOAT;
     bool floating = single || type == common::DOUBLE;
     bool ans = codec == common::RANS8_NATIVE;
-    uint64_t all = 0;
-    for (uint64_t word : x) all |= word;
-    int shift = floating && all != 0 ? bits(all & (0 - all)) - 1 : 0;
     Words words(x.size());
-    for (size_t i = 0; i < x.size(); i++) words[i] = x[i] >> shift;
-    Writer best(x.size());
-    best.octet(WORDS);
-    best.octet(static_cast<uint8_t>(shift));
-    pack(words, ans, best);
+    // Use the size of a grid or dictionary to bound the raw word search.
+    // Ties still prefer WORDS, then GRID.
+    Writer best;
     if (floating) {
         decimal::ScopedEnvironment environment;
         uint64_t den = denominator(x, single, ans);
         Writer candidate;
-        if (den != 0 && grid(x, words, single, den, candidate) &&
-            candidate.size() < best.size()) {
-            pack(words, ans, candidate);
-            if (candidate.size() < best.size()) best = std::move(candidate);
+        if (den != 0 && grid(x, words, single, den, candidate)) {
+            pack(words, ans, candidate, SIZE_MAX);
+            best = std::move(candidate);
         }
     }
     if (ans && x.size() >= 8) {
         Writer candidate;
-        if (dictionary(x, words, candidate) && candidate.size() < best.size()) {
-            pack(words, true, candidate);
-            if (candidate.size() < best.size()) best = std::move(candidate);
+        if (dictionary(x, words, candidate) &&
+            pack(words, true, candidate,
+                 best.size() ? best.size() - 1 : SIZE_MAX)) {
+            best = std::move(candidate);
         }
     }
-    out.append(best.bytes());
+    uint64_t all = 0;
+    for (uint64_t word : x) all |= word;
+    int shift = floating && all != 0 ? bits(all & (0 - all)) - 1 : 0;
+    for (size_t i = 0; i < x.size(); i++) words[i] = x[i] >> shift;
+    Writer raw(x.size());
+    raw.octet(WORDS);
+    raw.octet(static_cast<uint8_t>(shift));
+    bool fits = pack(words, ans, raw, best.size() ? best.size() : SIZE_MAX);
+    out.append(fits ? raw.bytes() : best.bytes());
 }
 
 void decode_adaptive(common::TSEncoding codec, Reader& in, Words& x,

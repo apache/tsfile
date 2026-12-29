@@ -28,6 +28,20 @@ using namespace common;
 
 class ValuePageWriterTest : public ::testing::Test {};
 
+TEST_F(ValuePageWriterTest, RetainedNumericBufferDoesNotFillNextPage) {
+    ValuePageWriter writer;
+    ASSERT_EQ(E_OK, writer.init(INT64, DBP, UNCOMPRESSED));
+    for (int64_t i = 0; i < 1024; ++i) {
+        ASSERT_EQ(E_OK, writer.write(i, i, false));
+    }
+    writer.reset();
+    ASSERT_EQ(E_OK, writer.write(1024, int64_t(42), false));
+    EXPECT_EQ(1U, writer.get_point_numer());
+    // Page sealing uses logical bytes. Memory pressure includes the allocation.
+    EXPECT_LT(writer.get_page_memory_size(), 4096U);
+    EXPECT_GE(writer.estimate_max_mem_size(), 1024U * sizeof(uint64_t));
+}
+
 TEST_F(ValuePageWriterTest, WriteBooleanSuccess) {
     ValuePageWriter value_page_writer;
     value_page_writer.init(TSDataType::BOOLEAN, TSEncoding::PLAIN,

@@ -69,6 +69,19 @@ to reconstruct arbitrary binary64 values. No bounded-error mode is enabled.
 
 ## Select an encoding
 
+Start with a sample of the column and measure write throughput, read throughput
+and final page size with the intended page compressor.
+
+* For counters and timestamps stored as values, try **DBP** when deltas are
+  small, **FASTPFOR** for narrow values with occasional spikes, and **BOS**
+  for a steady trend with outliers.
+* For sensors with a fixed decimal scale, **BUFF** has a simple write path.
+  Compare **BOS** when changes are small. For repeating floating-point
+  patterns, try **FPC** or **FPCMP_S** before spending more CPU on **FPZIP**.
+* **RANS8_NATIVE** spends more time on writes comparing representations and
+  predictors. The reader only decodes the chosen representation. This trade-off
+  can suit archival data or frequently read columns with repeated values.
+
 In Java, check the combination before constructing the measurement schema.
 
 ```java

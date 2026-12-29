@@ -165,10 +165,14 @@ final class FpCompress {
       if (from == end) {
         continue;
       }
+      // Keep the reductions separate. Combining them can crash the JDK 17
+      // C2 SuperWord pass when this method becomes hot.
       long direct = 0;
-      long mapped = 0;
       for (int i = from; i < end; i++) {
         direct |= v[i];
+      }
+      long mapped = 0;
+      for (int i = from; i < end; i++) {
         mapped |= zigzag(v[i]);
       }
       boolean remap = bits(mapped) < bits(direct);

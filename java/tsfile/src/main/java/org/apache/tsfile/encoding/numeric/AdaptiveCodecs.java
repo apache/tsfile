@@ -43,50 +43,48 @@ final class AdaptiveCodecs {
     boolean single = type == TSDataType.FLOAT;
     boolean floating = single || type == TSDataType.DOUBLE;
     boolean ans = codec == TSEncoding.RANS8_NATIVE;
-    long all = 0;
-    for (int i = 0; i < n; i++) {
-      all |= x[i];
-    }
-    int shift = floating && all != 0 ? Long.numberOfTrailingZeros(all) : 0;
     long[] words = new long[n];
-    for (int i = 0; i < n; i++) {
-      words[i] = x[i] >>> shift;
-    }
-    BitOutput best = new BitOutput(n);
-    best.octet(WORDS);
-    best.octet(shift);
-    pack(words, ans, best);
-
+    // Price the structured representations first. Their sizes bound the
+    // work on raw IEEE words. Ties still prefer WORDS, then GRID.
+    BitOutput best = null;
     if (floating) {
       long den = denominator(x, n, single, ans);
       if (den != 0) {
-        BitOutput grid = grid(x, words, single, den);
-        if (grid != null && grid.size() < best.size()) {
-          pack(words, ans, grid);
-          if (grid.size() < best.size()) {
-            best = grid;
-          }
+        best = grid(x, words, single, den);
+        if (best != null) {
+          pack(words, ans, best, Integer.MAX_VALUE);
         }
       }
     }
     if (ans && n >= 8) {
       BitOutput dictionary = dictionary(x, words);
-      if (dictionary != null && dictionary.size() < best.size()) {
-        pack(words, true, dictionary);
-        if (dictionary.size() < best.size()) {
-          best = dictionary;
-        }
+      if (dictionary != null
+          && pack(words, true, dictionary, best == null ? Integer.MAX_VALUE : best.size() - 1)) {
+        best = dictionary;
       }
     }
-    out.append(best.bytes());
+
+    long all = 0;
+    for (int i = 0; i < n; i++) {
+      all |= x[i];
+    }
+    int shift = floating && all != 0 ? Long.numberOfTrailingZeros(all) : 0;
+    for (int i = 0; i < n; i++) {
+      words[i] = x[i] >>> shift;
+    }
+    BitOutput raw = new BitOutput(n);
+    raw.octet(WORDS);
+    raw.octet(shift);
+    boolean fits = pack(words, ans, raw, best == null ? Integer.MAX_VALUE : best.size());
+    out.append((fits ? raw : best).bytes());
   }
 
-  private static void pack(long[] words, boolean ans, BitOutput out) {
+  private static boolean pack(long[] words, boolean ans, BitOutput out, int budget) {
     if (ans) {
-      Rans8.encode(words, out);
-    } else {
-      Bos.encode(words, words.length, out);
+      return Rans8.encode(words, out, budget);
     }
+    Bos.encode(words, words.length, out);
+    return out.size() <= budget;
   }
 
   // Price candidate grids on a small stratified sample. Every coordinate is

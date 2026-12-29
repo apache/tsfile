@@ -56,7 +56,16 @@ final class BitOutput {
   }
 
   void octet(int value) {
-    put(value, 8);
+    if ((bits & 7) != 0) {
+      put(value, 8);
+      return;
+    }
+    int index = bits >>> 3;
+    if (index == data.length) {
+      data = Arrays.copyOf(data, data.length * 2);
+    }
+    data[index] = (byte) value;
+    bits += 8;
   }
 
   void varint(long value) {

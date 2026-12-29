@@ -33,6 +33,11 @@ constexpr int ENTROPY = 128;
 
 using Model = std::array<int, 32>;
 
+struct Scratch {
+    Bytes symbols;
+    Bytes stack;
+};
+
 // Assign each present symbol one slot and apportion the remaining slots by
 // largest remainder. A stable tie break avoids floating-point cost estimates.
 Model frequencies(const Bytes& symbols) {
@@ -60,7 +65,8 @@ Model frequencies(const Bytes& symbols) {
     return freq;
 }
 
-void entropy(const Bytes& symbols, Writer& out) {
+bool entropy(const Bytes& symbols, Writer& out, size_t limit, Bytes& stack) {
+    if (out.size() + 4 + 1 + 2 * LANES > limit) return false;
     Model freq = frequencies(symbols);
     Model start = {};
     uint32_t present = 0;
@@ -72,15 +78,20 @@ void entropy(const Bytes& symbols, Writer& out) {
     for (int f : freq) {
         if (f != 0) out.octet(static_cast<uint8_t>(f - 1));
     }
+    // The model, final states and emitted bytes can only grow. Stop
+    // renormalizing when this candidate can no longer fit.
+    if (out.size() + 2 * LANES > limit) return false;
+    size_t available = limit - out.size() - 2 * LANES;
     std::array<int, LANES> states;
     states.fill(256);
-    Bytes stack;
-    stack.reserve(symbols.size());
+    stack.clear();
+    stack.reserve(std::min(symbols.size(), available));
     for (size_t i = symbols.size(); i-- > 0;) {
         uint8_t s = symbols[i];
         int f = freq[s];
         int& state = states[i % LANES];
         if (state >= 256 * f) {
+            if (stack.size() == available) return false;
             stack.push_back(static_cast<uint8_t>(state));
             state >>= 8;
         }
@@ -88,6 +99,7 @@ void entropy(const Bytes& symbols, Writer& out) {
     }
     for (int state : states) out.put(state, 16);
     for (auto it = stack.rbegin(); it != stack.rend(); ++it) out.octet(*it);
+    return true;
 }
 
 Bytes read_symbols(Reader& in, size_t n) {
@@ -123,14 +135,22 @@ Bytes read_symbols(Reader& in, size_t n) {
     return result;
 }
 
-Writer quotients(const Words& codes, int low) {
+Writer quotients(const Words& codes, int low, size_t limit, Scratch& scratch) {
     Writer out(codes.size());
     out.octet(static_cast<uint8_t>(ENTROPY + low));
-    Bytes symbols(codes.size());
+    Bytes& symbols = scratch.symbols;
+    symbols.resize(codes.size());
+    size_t tail = low * codes.size();
     for (size_t i = 0; i < codes.size(); i++) {
-        symbols[i] = static_cast<uint8_t>(std::min(codes[i] >> low, ESCAPE));
+        uint64_t q = codes[i] >> low;
+        symbols[i] = static_cast<uint8_t>(std::min(q, ESCAPE));
+        if (q >= ESCAPE) {
+            tail += 8 * std::max(1, (bits(q - ESCAPE) + 6) / 7);
+        }
     }
-    entropy(symbols, out);
+    size_t bytes = (tail + 7) / 8;
+    if (bytes >= limit || !entropy(symbols, out, limit - bytes, scratch.stack))
+        return Writer();
     for (size_t i = 0; i < codes.size(); i++) {
         out.put(codes[i], low);
         if (symbols[i] == ESCAPE) out.varint((codes[i] >> low) - ESCAPE);
@@ -138,7 +158,8 @@ Writer quotients(const Words& codes, int low) {
     return out;
 }
 
-Writer patched(const Words& codes) {
+Writer patched(const Words& codes, size_t limit) {
+    if (limit < 1 + (codes.size() + 127) / 128) return Writer();
     Writer out(codes.size());
     out.octet(PATCHED);
     for (size_t start = 0; start < codes.size(); start += 128) {
@@ -163,6 +184,7 @@ Writer patched(const Words& codes) {
                 patches = high;
             }
         }
+        if (out.size() + 1 + (cost + 7) / 8 > limit) return Writer();
         out.octet(static_cast<uint8_t>(width | (patches == 0 ? 0 : 128)));
         for (size_t i = start; i < end; i++) out.put(codes[i], width);
         if (patches != 0) {
@@ -179,7 +201,8 @@ Writer patched(const Words& codes) {
     return out;
 }
 
-Writer choose(const Words& codes) {
+// An empty writer marks a candidate that could not fit the byte budget.
+Writer choose(const Words& codes, size_t budget, Scratch& scratch) {
     size_t histogram[65] = {};
     uint64_t all = 0;
     for (uint64_t v : codes) {
@@ -187,28 +210,47 @@ Writer choose(const Words& codes) {
         all |= v;
     }
     int width = bits(all);
-    Writer best(codes.size());
-    best.octet(static_cast<uint8_t>(width));
-    for (uint64_t v : codes) best.put(v, width);
-    if (width == 0) return best;
-    Writer trial = patched(codes);
-    if (trial.size() < best.size()) best = std::move(trial);
-    if (codes.size() < 64 || best.size() <= 22) return best;
+    // Preserve the plane heuristic's one-byte-per-value threshold even
+    // when the best model so far is smaller.
+    size_t limit = std::max(codes.size(), budget);
+    Writer best;
+    size_t size = 1 + (width * codes.size() + 7) / 8;
+    if (size <= limit) {
+        best = Writer(size);
+        best.octet(static_cast<uint8_t>(width));
+        for (uint64_t v : codes) best.put(v, width);
+        limit = size - 1;
+    }
+    Writer trial = patched(codes, limit);
+    if (trial.size()) {
+        best = std::move(trial);
+        limit = best.size() - 1;
+    }
+    if (codes.size() < 64 || limit < 22) {
+        if (best.size() > budget) return Writer();
+        return best;
+    }
 
     int median = 0;
     size_t count = histogram[0];
     while (count < codes.size() / 2) count += histogram[++median];
     for (int cut = 3; cut >= 0; cut--) {
         int low = median - cut;
-        if (low < 0 || low >= 64 || 22 + low * codes.size() / 8 >= best.size())
+        if (low < 0 || low >= 64 || 22 + low * codes.size() / 8 > limit)
             continue;
-        trial = quotients(codes, low);
-        if (trial.size() < best.size()) best = std::move(trial);
+        trial = quotients(codes, low, limit, scratch);
+        if (trial.size()) {
+            best = std::move(trial);
+            limit = best.size() - 1;
+        }
     }
     // Keep the plane alternative independent of optional compression libraries.
-    if (width > 8 && best.size() > codes.size()) {
+    limit = std::min(limit, budget);
+    if (width > 8 && limit >= 23 &&
+        (!best.size() || best.size() > codes.size())) {
         int planes = (width + 7) / 8;
-        Bytes symbols;
+        Bytes& symbols = scratch.symbols;
+        symbols.clear();
         symbols.reserve(codes.size() * 2 * planes);
         for (int b = 0; b < planes * 8; b += 4) {
             for (uint64_t v : codes)
@@ -217,9 +259,10 @@ Writer choose(const Words& codes) {
         Writer plane(codes.size());
         plane.octet(PLANES);
         plane.octet(static_cast<uint8_t>(planes));
-        entropy(symbols, plane);
-        if (plane.size() < best.size()) best = std::move(plane);
+        if (entropy(symbols, plane, limit, scratch.stack))
+            best = std::move(plane);
     }
+    if (best.size() > budget) return Writer();
     return best;
 }
 
@@ -246,16 +289,19 @@ void unpatch(Reader& in, Words& x) {
 
 }  // namespace
 
-void encode_rans(const Words& x, Writer& out) {
+bool encode_rans(const Words& x, Writer& out, size_t budget) {
+    if (out.size() >= budget) return false;
     uint64_t minimum = *std::min_element(x.begin(), x.end());
     if (std::all_of(x.begin(), x.end(),
                     [minimum](uint64_t v) { return v == minimum; })) {
         out.octet(4);
         out.varint(minimum);
-        return;
+        return out.size() <= budget;
     }
     Writer best;
     Words codes(x.size());
+    Scratch scratch;
+    size_t limit = budget - out.size();
     for (int predictor = 0; predictor <= 3; predictor++) {
         uint64_t seed = predictor == 0 ? minimum : predictor == 3 ? 0 : x[0];
         uint64_t last = seed, stride = 0;
@@ -281,11 +327,17 @@ void encode_rans(const Words& x, Writer& out) {
         Writer candidate(x.size());
         candidate.octet(static_cast<uint8_t>(predictor));
         candidate.varint(seed);
-        candidate.append(choose(codes).bytes());
-        if (!best.size() || candidate.size() < best.size())
+        if (candidate.size() >= limit) continue;
+        Writer payload = choose(codes, limit - candidate.size(), scratch);
+        if (payload.size()) {
+            candidate.append(payload.bytes());
+            limit = candidate.size() - 1;
             best = std::move(candidate);
+        }
     }
+    if (!best.size()) return false;
     out.append(best.bytes());
+    return true;
 }
 
 void decode_rans(Reader& in, Words& x) {

@@ -25,9 +25,13 @@
 #include <memory>
 #include <random>
 #include <vector>
+#if defined(__SSE__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 #include "encoding/decoder_factory.h"
 #include "encoding/encoder_factory.h"
+#include "encoding/numeric/decimal.h"
 
 namespace storage {
 namespace {
@@ -353,12 +357,42 @@ TEST(NumericBlockCodecTest, CorruptAndTruncatedBlocks) {
     }
 }
 
+TEST(NumericBlockCodecTest, ExactDecimalLimitsAndByteBoundaries) {
+    using numeric::decimal::places;
+    EXPECT_EQ(-1, places(UINT64_C(1700000000000)));
+    EXPECT_EQ(-1, places(cast_bits<uint64_t>(std::nextafter(1e-16, 0.0))));
+    EXPECT_EQ(16, places(cast_bits<uint64_t>(1e-16)));
+    EXPECT_EQ(16, places(cast_bits<uint64_t>(-1e-16)));
+    EXPECT_EQ(-1, places(cast_bits<uint64_t>(9007199254740992.0)));
+    for (int offset = 0; offset < 8; ++offset) {
+        numeric::Writer out;
+        out.put(0, offset);
+        for (int i = 0; i < 256; ++i) out.octet(static_cast<uint8_t>(i));
+        numeric::Reader in(out.bytes());
+        EXPECT_EQ(0U, in.get(offset));
+        for (int i = 0; i < 256; ++i) EXPECT_EQ(i, in.octet());
+        in.finish();
+        EXPECT_THROW(in.octet(), numeric::InvalidBlock);
+    }
+}
+
+struct SavedEnvironment {
+#if defined(__SSE__) || defined(_M_X64)
+    const unsigned mxcsr = _mm_getcsr();
+#endif
+    std::fenv_t saved;
+    const int status = std::fegetenv(&saved);
+    ~SavedEnvironment() {
+        if (status == 0) std::fesetenv(&saved);
+#if defined(__SSE__) || defined(_M_X64)
+        _mm_setcsr(mxcsr);
+#endif
+    }
+};
+
 TEST(NumericBlockCodecTest, IsolatesFloatingPointEnvironment) {
-    struct Restore {
-        std::fenv_t saved;
-        ~Restore() { std::fesetenv(&saved); }
-    } restore;
-    ASSERT_EQ(0, std::fegetenv(&restore.saved));
+    SavedEnvironment restore;
+    ASSERT_EQ(0, restore.status);
     ASSERT_EQ(0, std::fesetenv(FE_DFL_ENV));
     Values values(512);
     for (size_t i = 0; i < values.size(); i++) {
@@ -389,6 +423,47 @@ TEST(NumericBlockCodecTest, IsolatesFloatingPointEnvironment) {
         }
     }
 }
+
+#if defined(__SSE__) || defined(_M_X64)
+TEST(NumericBlockCodecTest, IsolatesSimdControlsIndependentOfX87) {
+    SavedEnvironment restore;
+    ASSERT_EQ(0, restore.status);
+    ASSERT_EQ(0, std::fesetround(FE_TONEAREST));
+    const unsigned host = _MM_MASK_MASK | _MM_ROUND_UP | _MM_FLUSH_ZERO_ON;
+    const unsigned controls =
+        _MM_MASK_MASK | _MM_ROUND_MASK | _MM_FLUSH_ZERO_MASK;
+    for (auto encoding : {BUFF, CORAD}) {
+        SCOPED_TRACE(get_encoding_name(encoding));
+        Codec codec(encoding, DOUBLE);
+        // BUFF reconstructs 0.3 as 3000 / 10000, one ULP higher with round-up.
+        // CORAD needs gradual underflow for the subnormal values below.
+        Values values(512, UINT64_C(0x3fd3333333333333));
+        if (encoding == CORAD) {
+            for (size_t i = 0; i < values.size(); i++) {
+                values[i] = 8 * (i % 4 + 1);
+            }
+        }
+        Payload canonical;
+        _mm_setcsr(_MM_MASK_MASK | _MM_ROUND_NEAREST);
+        ASSERT_NO_FATAL_FAILURE(codec.encode(values, canonical));
+        ASSERT_EQ(0, canonical[1]);
+
+        // Change only MXCSR, leaving the x87 control word alone.
+        _mm_setcsr(host);
+        ASSERT_NO_FATAL_FAILURE(codec.check(values, canonical));
+        EXPECT_EQ(host, _mm_getcsr() & controls);
+        Payload actual;
+        ASSERT_NO_FATAL_FAILURE(codec.encode(values, actual));
+        EXPECT_EQ(canonical, actual);
+        EXPECT_EQ(host, _mm_getcsr() & controls);
+        Payload invalid(canonical.begin(), canonical.end() - 1);
+        invalid[4] = static_cast<uint8_t>(invalid.size() - 6);
+        invalid[5] = static_cast<uint8_t>((invalid.size() - 6) >> 8);
+        codec.reject(invalid);
+        EXPECT_EQ(host, _mm_getcsr() & controls);
+    }
+}
+#endif
 
 TEST(NumericBlockCodecTest, BatchReadAndSkipAcrossBlocks) {
     for (auto code : kCodecs) {

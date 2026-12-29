@@ -22,6 +22,9 @@
 
 #include <cfenv>
 #include <cmath>
+#if defined(__SSE__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 #include "encoding/numeric/block.h"
 
@@ -37,17 +40,33 @@ class ScopedEnvironment {
    public:
     ScopedEnvironment() {
         require(std::fegetenv(&saved_) == 0);
-        if (std::fesetenv(FE_DFL_ENV) != 0) {
-            std::fesetenv(&saved_);
+        if (std::fesetenv(FE_DFL_ENV) != 0 ||
+            std::fesetround(FE_TONEAREST) != 0) {
+            restore();
             throw InvalidBlock();
         }
+#if defined(__SSE__) || defined(_M_X64)
+        // Some MinGW runtimes reset only x87 for FE_DFL_ENV. Scalar SSE
+        // arithmetic uses MXCSR, which may still round up or flush subnormals.
+        _mm_setcsr(_MM_MASK_MASK | _MM_ROUND_NEAREST);
+#endif
     }
-    ~ScopedEnvironment() { std::fesetenv(&saved_); }
+    ~ScopedEnvironment() { restore(); }
     ScopedEnvironment(const ScopedEnvironment&) = delete;
     ScopedEnvironment& operator=(const ScopedEnvironment&) = delete;
 
    private:
+    void restore() {
+        std::fesetenv(&saved_);
+#if defined(__SSE__) || defined(_M_X64)
+        _mm_setcsr(mxcsr_);
+#endif
+    }
+
     std::fenv_t saved_;
+#if defined(__SSE__) || defined(_M_X64)
+    const unsigned mxcsr_ = _mm_getcsr();
+#endif
 };
 
 constexpr uint64_t POWERS[] = {1,
@@ -97,7 +116,11 @@ inline int64_t exact(uint64_t word, uint64_t denominator, bool single) {
 
 inline int places(uint64_t word) {
     double value = copy_bits<double>(word);
-    if (!std::isfinite(value) || value == 0 || value == std::trunc(value))
+    // No nonzero coordinate restores below 10^-16. This also avoids
+    // scaling subnormals when PONGO handles ordinary integer words.
+    double magnitude = std::fabs(value);
+    if (!(magnitude >= 1e-16 && magnitude <= LIMIT) ||
+        value == std::trunc(value))
         return -1;
     for (int d = 1; d <= 16; d++) {
         if (exact(word, POWERS[d], false) != EXCEPTION) return d;

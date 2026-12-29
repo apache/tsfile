@@ -20,6 +20,7 @@
 package org.apache.tsfile.encoding.numeric;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encoding.encoder.TSEncodingBuilder;
@@ -30,6 +31,7 @@ import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.write.UnSupportedDataTypeException;
 import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
+import org.apache.tsfile.write.chunk.ChunkWriterImpl;
 import org.apache.tsfile.write.chunk.TimeChunkWriter;
 import org.apache.tsfile.write.page.PageWriter;
 import org.apache.tsfile.write.page.TimePageWriter;
@@ -71,6 +73,7 @@ import static org.apache.tsfile.file.metadata.enums.TSEncoding.RANS8_NATIVE;
 import static org.apache.tsfile.file.metadata.enums.TSEncoding.SIMPLE8B;
 import static org.apache.tsfile.file.metadata.enums.TSEncoding.SPDP;
 import static org.apache.tsfile.file.metadata.enums.TSEncoding.SVB;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -357,6 +360,88 @@ public class NumericBlockCodecTest {
         byte[] data = encode(enc, type, words);
         assertEquals(codec + " " + type, 0, data[1]);
         check(dec, type, words, data);
+      }
+    }
+  }
+
+  @Test
+  public void roundTripAfterRepeatedBlockCompilation() throws IOException {
+    // Exercise the hot loops at a scale where JDK 17 can compile them with C2.
+    // A combined reduction in FPCMP_S used to crash SuperWord during a large write.
+    for (TSEncoding codec : CODECS) {
+      for (TSDataType type : types(codec)) {
+        int blocks = codec == FPCMP_S ? 320 : 32;
+        long[] words = new long[blocks * NumericBlock.CAPACITY + 1];
+        for (int i = 0; i < words.length; i++) {
+          words[i] = i % 509 == 0 ? SPECIAL[i % SPECIAL.length] : sample(type, i);
+        }
+        byte[] data = encode(encoder(codec, type), type, words);
+        check(Decoder.getDecoderByType(codec, type), type, words, data);
+      }
+    }
+  }
+
+  @Test
+  public void retainedBufferDoesNotSealTheNextPageOnItsFirstValue() {
+    TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+    int pageSize = config.getPageSizeInByte();
+    try {
+      config.setPageSizeInByte(4096);
+      ChunkWriterImpl writer =
+          new ChunkWriterImpl(
+              new MeasurementSchema("counter", INT64, DBP, CompressionType.UNCOMPRESSED));
+      for (int i = 0; i < NumericBlock.CAPACITY; i++) {
+        writer.write(i, (long) i);
+      }
+      writer.sealCurrentPage();
+      assertEquals(1, writer.getNumOfPages());
+      writer.write(NumericBlock.CAPACITY, 42L);
+      assertEquals(1, writer.getNumOfPages());
+      assertEquals(1, writer.getPageWriter().getPointNumber());
+      assertTrue(writer.getPageWriter().estimateMaxMemSize() >= NumericBlock.CAPACITY * Long.BYTES);
+    } finally {
+      config.setPageSizeInByte(pageSize);
+    }
+  }
+
+  @Test
+  public void exactDecimalLimitsAndByteBoundaries() {
+    assertEquals(-1, Decimal.places(1_700_000_000_000L));
+    assertEquals(-1, Decimal.places(Double.doubleToRawLongBits(Math.nextDown(1e-16))));
+    assertEquals(16, Decimal.places(Double.doubleToRawLongBits(1e-16)));
+    assertEquals(16, Decimal.places(Double.doubleToRawLongBits(-1e-16)));
+    assertEquals(-1, Decimal.places(Double.doubleToRawLongBits(0x1.0p53)));
+    for (int offset = 0; offset < 8; offset++) {
+      BitOutput out = new BitOutput(1);
+      out.put(0, offset);
+      for (int i = 0; i < 256; i++) {
+        out.octet(i);
+      }
+      BitInput in = new BitInput(out.bytes());
+      assertEquals(0, in.get(offset));
+      for (int i = 0; i < 256; i++) {
+        assertEquals(i, in.octet());
+      }
+      in.finish();
+      assertThrows(TsFileDecodingException.class, in::octet);
+    }
+  }
+
+  @Test
+  public void entropyBudgetNeverDiscardsAnEqualSizeCandidate() {
+    Random random = new Random(8760);
+    for (int count : new int[] {1, 8, 63, 64, 127, 128, 129, 511, 1024}) {
+      for (int width : new int[] {0, 1, 5, 16, 32, 63, 64}) {
+        long[] words = new long[count];
+        for (int i = 0; i < count; i++) {
+          words[i] = width == 0 ? 0 : random.nextLong() >>> (64 - width);
+        }
+        BitOutput reference = new BitOutput(1);
+        assertTrue(Rans8.encode(words, reference, Integer.MAX_VALUE));
+        BitOutput exact = new BitOutput(1);
+        assertTrue(Rans8.encode(words, exact, reference.size()));
+        assertArrayEquals(reference.bytes(), exact.bytes());
+        assertFalse(Rans8.encode(words, new BitOutput(1), reference.size() - 1));
       }
     }
   }

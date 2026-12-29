@@ -61,7 +61,10 @@ final class Decimal {
 
   static int places(long word) {
     double value = Double.longBitsToDouble(word);
-    if (!Double.isFinite(value) || value == 0 || value == Math.rint(value)) {
+    // The finest grid is 10^-16. Small integer words in PONGO also look
+    // like subnormals, so reject them before any scaling or division.
+    double magnitude = Math.abs(value);
+    if (!(magnitude >= 1e-16 && magnitude <= LIMIT) || value == Math.rint(value)) {
       return -1;
     }
     for (int d = 1; d < POWERS.length; d++) {

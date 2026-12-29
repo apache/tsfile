@@ -36,7 +36,22 @@ final class Rans8 {
 
   private Rans8() {}
 
-  static void encode(long[] x, BitOutput out) {
+  // The four predictors share their temporary symbol and renormalization buffers.
+  private static final class Scratch {
+    final byte[] quotients;
+    byte[] planes;
+    byte[] stack;
+
+    Scratch(int n) {
+      quotients = new byte[n];
+      stack = new byte[n];
+    }
+  }
+
+  static boolean encode(long[] x, BitOutput out, int budget) {
+    if (out.size() >= budget) {
+      return false;
+    }
     long min = x[0];
     boolean constant = true;
     for (long v : x) {
@@ -48,10 +63,12 @@ final class Rans8 {
     if (constant) {
       out.octet(4);
       out.varint(min);
-      return;
+      return out.size() <= budget;
     }
     BitOutput best = null;
     long[] codes = new long[x.length];
+    Scratch scratch = new Scratch(x.length);
+    int limit = budget - out.size();
     for (int predictor = 0; predictor <= 3; predictor++) {
       long seed = predictor == 0 ? min : predictor == 3 ? 0 : x[0];
       long last = seed;
@@ -71,15 +88,24 @@ final class Rans8 {
       BitOutput candidate = new BitOutput(x.length);
       candidate.octet(predictor);
       candidate.varint(seed);
-      candidate.append(choose(codes).bytes());
-      if (best == null || candidate.size() < best.size()) {
+      if (candidate.size() >= limit) {
+        continue;
+      }
+      BitOutput payload = choose(codes, limit - candidate.size(), scratch);
+      if (payload != null) {
+        candidate.append(payload.bytes());
         best = candidate;
+        limit = candidate.size() - 1;
       }
     }
+    if (best == null) {
+      return false;
+    }
     out.append(best.bytes());
+    return true;
   }
 
-  private static BitOutput choose(long[] codes) {
+  private static BitOutput choose(long[] codes, int budget, Scratch scratch) {
     int[] histogram = new int[65];
     long all = 0;
     for (long v : codes) {
@@ -87,20 +113,26 @@ final class Rans8 {
       all |= v;
     }
     int width = bits(all);
-    BitOutput best = new BitOutput(codes.length);
-    best.octet(width);
-    for (long v : codes) {
-      best.put(v, width);
+    // The plane heuristic depends on whether another mode fits in one byte
+    // per value. Keep that decision stable even under a smaller external budget.
+    int limit = Math.max(codes.length, budget);
+    BitOutput best = null;
+    int size = 1 + (width * codes.length + 7) / 8;
+    if (size <= limit) {
+      best = new BitOutput(size);
+      best.octet(width);
+      for (long v : codes) {
+        best.put(v, width);
+      }
+      limit = size - 1;
     }
-    if (width == 0) {
-      return best;
-    }
-    BitOutput patched = patched(codes);
-    if (patched.size() < best.size()) {
+    BitOutput patched = patched(codes, limit);
+    if (patched != null) {
       best = patched;
+      limit = best.size() - 1;
     }
-    if (codes.length < 64 || best.size() <= 22) {
-      return best;
+    if (codes.length < 64 || limit < 22) {
+      return best != null && best.size() <= budget ? best : null;
     }
 
     int median = 0;
@@ -110,19 +142,25 @@ final class Rans8 {
     }
     for (int cut = 3; cut >= 0; cut--) {
       int low = median - cut;
-      if (low < 0 || low >= 64 || 22 + low * codes.length / 8 >= best.size()) {
+      if (low < 0 || low >= 64 || 22 + low * codes.length / 8 > limit) {
         continue;
       }
-      BitOutput trial = quotients(codes, low);
-      if (trial.size() < best.size()) {
+      BitOutput trial = quotients(codes, low, limit, scratch);
+      if (trial != null) {
         best = trial;
+        limit = best.size() - 1;
       }
     }
     // Entropy-code the byte planes with the same eight states. This path
     // needs no optional page-compressor library in either reader.
-    if (width > 8 && best.size() > codes.length) {
+    limit = Math.min(limit, budget);
+    if (width > 8 && limit >= 23 && (best == null || best.size() > codes.length)) {
       int planes = (width + 7) / 8;
-      byte[] symbols = new byte[codes.length * 2 * planes];
+      int countSymbols = codes.length * 2 * planes;
+      if (scratch.planes == null || scratch.planes.length != countSymbols) {
+        scratch.planes = new byte[countSymbols];
+      }
+      byte[] symbols = scratch.planes;
       int k = 0;
       for (int b = 0; b < planes * 8; b += 4) {
         for (long v : codes) {
@@ -132,16 +170,18 @@ final class Rans8 {
       BitOutput trial = new BitOutput(codes.length);
       trial.octet(PLANES);
       trial.octet(planes);
-      entropy(symbols, trial);
-      if (trial.size() < best.size()) {
+      if (entropy(symbols, trial, limit, scratch)) {
         best = trial;
       }
     }
-    return best;
+    return best != null && best.size() <= budget ? best : null;
   }
 
   // Small groups can be cheaper as packed low fields and sparse high patches.
-  private static BitOutput patched(long[] codes) {
+  private static BitOutput patched(long[] codes, int limit) {
+    if (limit < 1 + (codes.length + 127) / 128) {
+      return null;
+    }
     BitOutput out = new BitOutput(codes.length);
     out.octet(PATCHED);
     int[] histogram = new int[65];
@@ -171,6 +211,9 @@ final class Rans8 {
           patches = high;
         }
       }
+      if (out.size() + 1 + (cost + 7) / 8 > limit) {
+        return null;
+      }
       out.octet(width | (patches == 0 ? 0 : 128));
       for (int i = start; i < end; i++) {
         out.put(codes[i], width);
@@ -189,15 +232,23 @@ final class Rans8 {
     return out;
   }
 
-  private static BitOutput quotients(long[] codes, int low) {
+  private static BitOutput quotients(long[] codes, int low, int limit, Scratch scratch) {
     BitOutput out = new BitOutput(codes.length);
     out.octet(ENTROPY + low);
-    byte[] symbols = new byte[codes.length];
+    byte[] symbols = scratch.quotients;
+    int tail = low * codes.length;
     for (int i = 0; i < codes.length; i++) {
       long q = codes[i] >>> low;
-      symbols[i] = (byte) (Long.compareUnsigned(q, ESCAPE) >= 0 ? ESCAPE : q);
+      if (Long.compareUnsigned(q, ESCAPE) >= 0) {
+        symbols[i] = ESCAPE;
+        tail += 8 * Math.max(1, (bits(q - ESCAPE) + 6) / 7);
+      } else {
+        symbols[i] = (byte) q;
+      }
     }
-    entropy(symbols, out);
+    if (!entropy(symbols, out, limit - (tail + 7) / 8, scratch)) {
+      return null;
+    }
     for (int i = 0; i < codes.length; i++) {
       out.put(codes[i], low);
       if (symbols[i] == ESCAPE) {
@@ -243,7 +294,10 @@ final class Rans8 {
     return freq;
   }
 
-  private static void entropy(byte[] symbols, BitOutput out) {
+  private static boolean entropy(byte[] symbols, BitOutput out, int limit, Scratch scratch) {
+    if (out.size() + 4 + 1 + 2 * LANES > limit) {
+      return false;
+    }
     int[] freq = frequencies(symbols);
     int[] start = new int[32];
     int mask = 0;
@@ -261,15 +315,27 @@ final class Rans8 {
         out.octet(f - 1);
       }
     }
+    // Once the model, final states and emitted bytes exceed the incumbent,
+    // no remaining symbols can make this candidate smaller.
+    int available = limit - out.size() - 2 * LANES;
+    if (available < 0) {
+      return false;
+    }
     int[] states = new int[LANES];
     Arrays.fill(states, 256);
-    byte[] stack = new byte[symbols.length];
+    if (scratch.stack.length < Math.min(available, symbols.length)) {
+      scratch.stack = new byte[Math.min(available, symbols.length)];
+    }
+    byte[] stack = scratch.stack;
     int used = 0;
     for (int i = symbols.length - 1; i >= 0; i--) {
       int s = symbols[i];
       int f = freq[s];
       int state = states[i % LANES];
       if (state >= 256 * f) {
+        if (used == available) {
+          return false;
+        }
         stack[used++] = (byte) state;
         state >>>= 8;
       }
@@ -281,6 +347,7 @@ final class Rans8 {
     while (used > 0) {
       out.octet(stack[--used]);
     }
+    return true;
   }
 
   private static byte[] symbols(BitInput in, int n) {
