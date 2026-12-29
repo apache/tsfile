@@ -81,7 +81,8 @@ public class IntChimpDecoder extends GorillaDecoderV2 {
 
   @Override
   public int readInts(ByteBuffer in, int[] values, int offset, int count) {
-    if (count <= 0 || !hasNext) {
+    // count is authoritative for batch decode; a real value may equal the Chimp ending marker.
+    if (count <= 0) {
       return 0;
     }
     ensureReader(in);

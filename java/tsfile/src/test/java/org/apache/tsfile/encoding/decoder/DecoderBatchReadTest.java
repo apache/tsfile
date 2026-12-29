@@ -451,6 +451,82 @@ public class DecoderBatchReadTest {
   }
 
   @Test
+  public void intChimpBatchContinuesAfterEndingMarkerValue() throws IOException {
+    int[] expected = {1, Integer.MIN_VALUE, 2};
+    IntChimpEncoder encoder = new IntChimpEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (int value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    IntChimpDecoder decoder = new IntChimpDecoder();
+    int[] values = new int[expected.length];
+    assertEquals(2, decoder.readInts(buffer, values, 0, 2));
+    assertEquals(1, decoder.readInts(buffer, values, 2, 1));
+    assertArrayEquals(expected, values);
+  }
+
+  @Test
+  public void longChimpBatchContinuesAfterEndingMarkerValue() throws IOException {
+    long[] expected = {1L, Long.MIN_VALUE, 2L};
+    LongChimpEncoder encoder = new LongChimpEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (long value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    LongChimpDecoder decoder = new LongChimpDecoder();
+    long[] values = new long[expected.length];
+    assertEquals(2, decoder.readLongs(buffer, values, 0, 2));
+    assertEquals(1, decoder.readLongs(buffer, values, 2, 1));
+    assertArrayEquals(expected, values);
+  }
+
+  @Test
+  public void floatChimpBatchContinuesAfterEndingMarkerValue() throws IOException {
+    float[] expected = {1.0f, Float.NaN, 2.0f};
+    SinglePrecisionChimpEncoder encoder = new SinglePrecisionChimpEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (float value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    SinglePrecisionChimpDecoder decoder = new SinglePrecisionChimpDecoder();
+    float[] values = new float[expected.length];
+    assertEquals(2, decoder.readFloats(buffer, values, 0, 2));
+    assertEquals(1, decoder.readFloats(buffer, values, 2, 1));
+    assertRawBits(expected, values);
+  }
+
+  @Test
+  public void doubleChimpBatchContinuesAfterEndingMarkerValue() throws IOException {
+    double[] expected = {1.0, Double.NaN, 2.0};
+    DoublePrecisionChimpEncoder encoder = new DoublePrecisionChimpEncoder();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (double value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionChimpDecoder decoder = new DoublePrecisionChimpDecoder();
+    double[] values = new double[expected.length];
+    assertEquals(2, decoder.readDoubles(buffer, values, 0, 2));
+    assertEquals(1, decoder.readDoubles(buffer, values, 2, 1));
+    assertRawBits(expected, values);
+  }
+
+  @Test
   public void gorillaDoubleBatchMatchesPerValue() throws IOException {
     double[] expected = new double[COUNT];
     Random random = new Random(SEED + 2);
