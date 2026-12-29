@@ -76,7 +76,7 @@ public class IntSprintzDecoder extends SprintzDecoder {
       decodeSize = Block_size + 1;
       preValue = ReadWriteForEncodingUtils.readUnsignedVarInt(in);
       currentBuffer[0] = preValue;
-      if (in.hasArray()) {
+      if (in.hasArray() && in.remaining() >= bitWidth) {
         byte[] arr = in.array();
         int base = in.arrayOffset() + in.position();
         DecodingBitUtils.unpack8Ints(arr, base, currentBuffer, 1, bitWidth);

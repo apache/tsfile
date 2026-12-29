@@ -30,6 +30,7 @@ import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -37,6 +38,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 public class SprintzDecoderTest {
@@ -79,6 +81,39 @@ public class SprintzDecoderTest {
     iterations.add(16);
     iterations.add(1000);
     iterations.add(10000);
+  }
+
+  @Test
+  public void testTruncatedIntPackedBlockThrows() {
+    byte[] bytes = new byte[34];
+    bytes[0] = 32;
+    ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, 2);
+    assertThrows(BufferUnderflowException.class, () -> new IntSprintzDecoder().readInt(buffer));
+  }
+
+  @Test
+  public void testTruncatedLongPackedBlockThrows() {
+    byte[] bytes = new byte[34];
+    bytes[0] = 32;
+    ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, 2);
+    assertThrows(BufferUnderflowException.class, () -> new LongSprintzDecoder().readLong(buffer));
+  }
+
+  @Test
+  public void testTruncatedFloatPackedBlockThrows() {
+    byte[] bytes = new byte[37];
+    bytes[0] = 32;
+    ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, 5);
+    assertThrows(BufferUnderflowException.class, () -> new FloatSprintzDecoder().readFloat(buffer));
+  }
+
+  @Test
+  public void testTruncatedDoublePackedBlockThrows() {
+    byte[] bytes = new byte[41];
+    bytes[0] = 32;
+    ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, 9);
+    assertThrows(
+        BufferUnderflowException.class, () -> new DoubleSprintzDecoder().readDouble(buffer));
   }
 
   @Test

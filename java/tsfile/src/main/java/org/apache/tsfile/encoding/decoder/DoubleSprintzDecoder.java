@@ -77,7 +77,7 @@ public class DoubleSprintzDecoder extends SprintzDecoder {
       decodeSize = Block_size + 1;
       preValue = in.getDouble();
       currentBuffer[0] = preValue;
-      if (in.hasArray()) {
+      if (in.hasArray() && in.remaining() >= bitWidth) {
         byte[] arr = in.array();
         int base = in.arrayOffset() + in.position();
         DecodingBitUtils.unpack8Longs(arr, base, convertBuffer, 0, bitWidth);
