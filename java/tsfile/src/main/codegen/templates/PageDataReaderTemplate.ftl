@@ -206,9 +206,9 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
   @Override
   public void readValues(long[] timestamps, byte[] bitmap, Decoder decoder, ByteBuffer buffer,
       TsPrimitiveType[] output, LongPredicate isDeleted) {
+    // The time page is authoritative for the aligned row count; a longer value page is ignored.
+    int rows = Math.min(output.length, timestamps.length);
     if (decoder.supportsBatch()) {
-      // The time page is authoritative for the aligned row count; a longer value page is ignored.
-      int rows = Math.min(output.length, timestamps.length);
       int present = countPresent(bitmap, rows);
       if (present == 0) {
         return;
@@ -230,7 +230,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
       }
       return;
     }
-    for (int i = 0; i < output.length; i++) {
+    for (int i = 0; i < rows; i++) {
       if ((bitmap[i / 8] & (0x80 >>> (i % 8))) == 0) {
         continue;
       }
