@@ -32,6 +32,8 @@ package org.apache.tsfile.read.common.type.service;
 
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.encoding.decoder.Decoder;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
+import org.apache.tsfile.i18n.Messages;
 <#if name == "Date">
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
@@ -114,6 +116,10 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
           int timeCount = timeDecoder.readLongs(timeBuffer, times, 0, n);
           int valueCount = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, n);
           int produced = Math.min(timeCount, valueCount);
+          if (timeCount < n || valueCount < n) {
+            throw new TsFileDecodingException(
+                Messages.format("error.encoding.batch_short_read", n, produced));
+          }
           if (bulk) {
             output.put<#if name == "Binary">Binaries<#else>${suffix}s</#if>(times, values, produced);
           } else {
@@ -140,6 +146,10 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
         while (remaining > 0) {
           int n = Math.min(remaining, chunk);
           int timeCount = timeDecoder.readLongs(timeBuffer, times, 0, n);
+          if (timeCount < n) {
+            throw new TsFileDecodingException(
+                Messages.format("error.encoding.batch_short_read", n, timeCount));
+          }
           for (int i = 0; i < timeCount; i++) {
             long timestamp = times[i];
             ${primitive} value = decoder.read${suffix}(buffer);
@@ -162,6 +172,10 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
         while (remaining > 0) {
           int n = Math.min(remaining, chunk);
           int valueCount = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, n);
+          if (valueCount < n) {
+            throw new TsFileDecodingException(
+                Messages.format("error.encoding.batch_short_read", n, valueCount));
+          }
           for (int i = 0; i < valueCount; i++) {
             long timestamp = timeDecoder.readLong(timeBuffer);
             ${primitive} value = values[i];

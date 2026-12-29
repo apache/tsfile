@@ -20,9 +20,12 @@ package org.apache.tsfile.read.reader;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
+import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.encoding.decoder.PlainDecoder;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 import org.apache.tsfile.file.header.PageHeader;
+import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.BatchDataFactory;
@@ -49,6 +52,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class PageDataBatchReaderTest {
   private static final TSDataType[] TYPES = {
@@ -258,6 +262,124 @@ public class PageDataBatchReaderTest {
           }
         }
       }
+    }
+  }
+
+  @Test
+  public void countAwareBatchThrowsOnShortTimeDecode() throws Exception {
+    var reader = TypeServices.READ_PAGE_BATCH_SERVICE.call(Type.fromTsDataType(TSDataType.INT32));
+    BatchData output = BatchDataFactory.createBatchData(TSDataType.INT32, true, false);
+    try {
+      reader.readBatch(
+          new ShortLongBatchDecoder(),
+          ByteBuffer.allocate(0),
+          new CompleteIntBatchDecoder(),
+          ByteBuffer.allocate(0),
+          null,
+          output,
+          true,
+          null,
+          3);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // count-aware page reads must not silently accept a short batch
+    }
+  }
+
+  @Test
+  public void countAwareBatchThrowsOnShortValueDecode() throws Exception {
+    var reader = TypeServices.READ_PAGE_BATCH_SERVICE.call(Type.fromTsDataType(TSDataType.INT32));
+    BatchData output = BatchDataFactory.createBatchData(TSDataType.INT32, true, false);
+    try {
+      reader.readBatch(
+          new CompleteLongBatchDecoder(),
+          ByteBuffer.allocate(0),
+          new ShortIntBatchDecoder(),
+          ByteBuffer.allocate(0),
+          null,
+          output,
+          true,
+          null,
+          3);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // count-aware page reads must not silently accept a short batch
+    }
+  }
+
+  private static class CompleteLongBatchDecoder extends Decoder {
+    CompleteLongBatchDecoder() {
+      super(TSEncoding.PLAIN);
+    }
+
+    @Override
+    public boolean supportsBatch() {
+      return true;
+    }
+
+    @Override
+    public int readLongs(ByteBuffer buffer, long[] values, int offset, int count) {
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = i;
+      }
+      return count;
+    }
+
+    @Override
+    public boolean hasNext(ByteBuffer buffer) {
+      return false;
+    }
+
+    @Override
+    public void reset() {}
+  }
+
+  private static class ShortLongBatchDecoder extends CompleteLongBatchDecoder {
+    @Override
+    public int readLongs(ByteBuffer buffer, long[] values, int offset, int count) {
+      int produced = Math.max(0, count - 1);
+      for (int i = 0; i < produced; i++) {
+        values[offset + i] = i;
+      }
+      return produced;
+    }
+  }
+
+  private static class CompleteIntBatchDecoder extends Decoder {
+    CompleteIntBatchDecoder() {
+      super(TSEncoding.PLAIN);
+    }
+
+    @Override
+    public boolean supportsBatch() {
+      return true;
+    }
+
+    @Override
+    public int readInts(ByteBuffer buffer, int[] values, int offset, int count) {
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = i;
+      }
+      return count;
+    }
+
+    @Override
+    public boolean hasNext(ByteBuffer buffer) {
+      return false;
+    }
+
+    @Override
+    public void reset() {}
+  }
+
+  private static class ShortIntBatchDecoder extends CompleteIntBatchDecoder {
+    @Override
+    public int readInts(ByteBuffer buffer, int[] values, int offset, int count) {
+      int produced = Math.max(0, count - 1);
+      for (int i = 0; i < produced; i++) {
+        values[offset + i] = i;
+      }
+      return produced;
     }
   }
 
