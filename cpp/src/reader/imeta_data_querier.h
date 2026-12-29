@@ -43,7 +43,7 @@ class IMetadataQuerier {
     virtual std::map<Path, std::vector<std::shared_ptr<ChunkMeta>>>
     get_chunk_metadata_map(const std::vector<Path>& paths) const = 0;
 
-    virtual int get_whole_file_metadata(TsFileMeta* tsfile_meta) const = 0;
+    virtual int get_whole_file_metadata(TsFileMeta*& tsfile_meta) const = 0;
 
     virtual void load_chunk_metadatas(const std::vector<Path>& paths) = 0;
 
@@ -56,11 +56,11 @@ class IMetadataQuerier {
     virtual void clear() = 0;
 
     virtual std::unique_ptr<DeviceMetaIterator> device_iterator(
-        MetaIndexNode* root, const Filter* id_filter) = 0;
+        MetaIndexNode* root, const TagFilter* id_filter) = 0;
 
     // FIXME(Colin): refine this.
     virtual std::unique_ptr<DeviceMetaIterator> device_iterator(
-        std::vector<MetaIndexNode*> root, const Filter* id_filter) = 0;
+        std::vector<MetaIndexNode*> root, const TagFilter* id_filter) = 0;
 };
 }  // end namespace storage
 #endif  // READER_IMETA_DATA_QUERIER_H

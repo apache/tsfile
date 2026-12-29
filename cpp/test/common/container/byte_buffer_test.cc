@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -64,6 +64,23 @@ TEST_F(ByteBufferTest, ExtendMemory) {
     buffer.append_fixed_value(value, len);
     char* read_value = buffer.read(0, len);
     EXPECT_STREQ(read_value, value);
+}
+
+TEST_F(ByteBufferTest, ReallocFailurePreservesAllocation) {
+    common::ByteBuffer byte_buffer;
+    byte_buffer.init(4);
+    const char first[] = {'a', 'b', 'c', 'd'};
+    const char second[] = {'e', 'f', 'g', 'h'};
+    ASSERT_EQ(byte_buffer.append_fixed_value(first, sizeof(first)),
+              common::E_OK);
+    char* original_data = byte_buffer.get_data();
+
+    common::TEST_fail_next_mem_realloc();
+    EXPECT_EQ(byte_buffer.append_fixed_value(second, sizeof(second)),
+              common::E_OOM);
+    EXPECT_EQ(byte_buffer.get_data(), original_data);
+    EXPECT_EQ(byte_buffer.get_data_size(), sizeof(first));
+    EXPECT_EQ(memcmp(byte_buffer.get_data(), first, sizeof(first)), 0);
 }
 
 }  // namespace

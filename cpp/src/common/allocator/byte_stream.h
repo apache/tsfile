@@ -23,7 +23,11 @@
 #include <common/constant/tsfile_constant.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef _MSC_VER
+#include <intrin.h>  // _BitScanReverse
+#endif
 
+#include <atomic>
 #include <iostream>
 #include <string>
 
@@ -33,51 +37,51 @@
 
 namespace common {
 
+// std::atomic<T> as the actual storage so the MSVC fallback no longer needs
+// `reinterpret_cast<atomic<T>*>(T*)` — that cast is UB because the underlying
+// object was never constructed as a std::atomic<T>.  When the caller asks for
+// non-atomic mode we still go through the atomic interface but with
+// memory_order_relaxed, which on x86/ARM compiles to a plain load/store.
+// std::atomic<T> is non-copyable, so neither is OptionalAtomic; existing
+// callers either construct in place or use store.
 template <typename T>
 class OptionalAtomic {
    public:
     OptionalAtomic(T t, bool enable_atomic = false)
         : val_(t), enable_atomic_(enable_atomic) {}
 
+    OptionalAtomic(const OptionalAtomic&) = delete;
+    OptionalAtomic& operator=(const OptionalAtomic&) = delete;
+    OptionalAtomic(OptionalAtomic&&) = delete;
+    OptionalAtomic& operator=(OptionalAtomic&&) = delete;
+
     FORCE_INLINE T load() const {
-        if (UNLIKELY(enable_atomic_)) {
-            return ATOMIC_LOAD(&val_);
-        } else {
-            return val_;
-        }
+        return val_.load(UNLIKELY(enable_atomic_) ? std::memory_order_seq_cst
+                                                  : std::memory_order_relaxed);
     }
 
     FORCE_INLINE void store(const T t) {
-        if (UNLIKELY(enable_atomic_)) {
-            ATOMIC_STORE(&val_, t);
-        } else {
-            val_ = t;
-        }
+        val_.store(t, UNLIKELY(enable_atomic_) ? std::memory_order_seq_cst
+                                               : std::memory_order_relaxed);
     }
 
     FORCE_INLINE T atomic_faa(const T increment) {
-        if (UNLIKELY(enable_atomic_)) {
-            return ATOMIC_FAA(&val_, increment);
-        } else {
-            T old_val = val_;
-            val_ = val_ + increment;
-            return old_val;
-        }
+        return val_.fetch_add(increment, UNLIKELY(enable_atomic_)
+                                             ? std::memory_order_seq_cst
+                                             : std::memory_order_relaxed);
     }
 
     FORCE_INLINE T atomic_aaf(const T increment) {
-        if (UNLIKELY(enable_atomic_)) {
-            return ATOMIC_AAF(&val_, increment);
-        } else {
-            val_ = val_ + increment;
-            return val_;
-        }
+        return val_.fetch_add(increment, UNLIKELY(enable_atomic_)
+                                             ? std::memory_order_seq_cst
+                                             : std::memory_order_relaxed) +
+               increment;
     }
 
     FORCE_INLINE bool enable_atomic() const { return enable_atomic_; }
 
    private:
-    T val_;
+    std::atomic<T> val_;
     bool enable_atomic_;
 };
 
@@ -107,33 +111,18 @@ FORCE_INLINE float int_to_float(int32_t i) {
     return my_fi.f_;
 }
 
+// Match Java's Float.floatToIntBits for serialized values and SPRINTZ block
+// bases.
+FORCE_INLINE int32_t float_to_int_canonical(float f) {
+    return UNLIKELY(f != f) ? 0x7fc00000 : float_to_int(f);
+}
+
 FORCE_INLINE void float_to_bytes(float f, uint8_t bytes[4]) {
-    /*
-     * See:
-     * floatToBytes in BytesUtils.java of IoTDB project and
-     * Java_java_lang_Float_intBitsToFloat in JDK project
-     */
-    if (UNLIKELY(f != f)) {  // this is NaN
-        // IEEE754: 0x7FC00000 for NanN
-        bytes[0] = 0x7F;
-        bytes[1] = 0xC0;
-        bytes[2] = 0x00;
-        bytes[3] = 0x00;
-        return;
-    }
-
-    // follow jdk implementation style.
-    union {
-        int i;
-        float f;
-    } u;
-
-    u.f = f;
-
-    bytes[3] = (uint8_t)(u.i);
-    bytes[2] = (uint8_t)(u.i >> 8);
-    bytes[1] = (uint8_t)(u.i >> 16);
-    bytes[0] = (uint8_t)(u.i >> 24);
+    const uint32_t bits = static_cast<uint32_t>(float_to_int_canonical(f));
+    bytes[3] = static_cast<uint8_t>(bits);
+    bytes[2] = static_cast<uint8_t>(bits >> 8);
+    bytes[1] = static_cast<uint8_t>(bits >> 16);
+    bytes[0] = static_cast<uint8_t>(bits >> 24);
 }
 
 FORCE_INLINE float bytes_to_float(uint8_t bytes[4]) {
@@ -176,30 +165,22 @@ FORCE_INLINE double long_to_double(int64_t l) {
     return my_dl.d_;
 }
 
+// Match Java's Double.doubleToLongBits for serialized values and SPRINTZ block
+// bases.
+FORCE_INLINE int64_t double_to_long_canonical(double d) {
+    return UNLIKELY(d != d) ? INT64_C(0x7ff8000000000000) : double_to_long(d);
+}
+
 FORCE_INLINE void double_to_bytes(double d, uint8_t bytes[8]) {
-    if (UNLIKELY(d != d)) {
-        // NaN, 0x7FF8000000000000L
-        memset(bytes, 0, 8);
-        bytes[0] = 0x7F;
-        bytes[1] = 0xF8;
-        return;
-    }
-    // follow jdk implementation style.
-    union {
-        long long l;
-        double d;
-    } u;
-
-    u.d = d;
-
-    bytes[7] = (uint8_t)u.l;
-    bytes[6] = (uint8_t)(u.l >> 8);
-    bytes[5] = (uint8_t)(u.l >> 16);
-    bytes[4] = (uint8_t)(u.l >> 24);
-    bytes[3] = (uint8_t)(u.l >> 32);
-    bytes[2] = (uint8_t)(u.l >> 40);
-    bytes[1] = (uint8_t)(u.l >> 48);
-    bytes[0] = (uint8_t)(u.l >> 56);
+    const uint64_t bits = static_cast<uint64_t>(double_to_long_canonical(d));
+    bytes[7] = static_cast<uint8_t>(bits);
+    bytes[6] = static_cast<uint8_t>(bits >> 8);
+    bytes[5] = static_cast<uint8_t>(bits >> 16);
+    bytes[4] = static_cast<uint8_t>(bits >> 24);
+    bytes[3] = static_cast<uint8_t>(bits >> 32);
+    bytes[2] = static_cast<uint8_t>(bits >> 40);
+    bytes[1] = static_cast<uint8_t>(bits >> 48);
+    bytes[0] = static_cast<uint8_t>(bits >> 56);
 }
 
 FORCE_INLINE double bytes_to_double(uint8_t bytes[8]) {
@@ -231,6 +212,28 @@ FORCE_INLINE double bytes_to_double(uint8_t bytes[8]) {
 
 // TODO define a WrappedByteStream class
 
+// Round n up to the next power of two (>=1). Used to normalize ByteStream
+// page sizes so that `& page_mask_` is equivalent to `% page_size_`.
+// Values above the largest power-of-two that fits in uint32_t are clamped to
+// 0x80000000 — a naive `while (ps < n) ps <<= 1` would shift past 2^31 and
+// overflow to 0, looping forever.
+//
+// Derived from the index of the highest set bit of (n-1): the next power of
+// two >= n is 1 << (bits needed to represent n-1).  The two guards keep the
+// bit-scan input in [1, 2^31-1] where it is well-defined (clz(0) is UB), so
+// the shift amount stays in [1, 31] and never hits the `1u << 32` UB.
+FORCE_INLINE uint32_t round_up_pow2(uint32_t n) {
+    if (n <= 1) return 1;
+    if (n > 0x80000000u) return 0x80000000u;
+#if defined(_MSC_VER)
+    unsigned long idx;
+    _BitScanReverse(&idx, n - 1);
+    return 1u << (idx + 1);
+#else
+    return 1u << (32 - __builtin_clz(n - 1));
+#endif
+}
+
 // auto extend buffer for serialization
 class ByteStream {
    private:
@@ -253,6 +256,8 @@ class ByteStream {
     };
 
    public:
+    static const uint32_t DEFAULT_PAGE_SIZE = 1024;
+
     ByteStream(uint32_t page_size, AllocModID mid, bool enable_atomic = false,
                BaseAllocator& allocator = g_base_allocator)
         : allocator_(allocator),
@@ -262,11 +267,16 @@ class ByteStream {
           total_size_(0, enable_atomic),
           read_pos_(0),
           marked_read_pos_(0),
-          page_size_(page_size),
+          // page_mask_ is used as a bitmask in the hot read/write paths
+          // (`x & page_mask_` instead of `x % page_size_`), which only
+          // matches modulo arithmetic when page_size_ is a power of two.
+          // Round up so callers passing non-power-of-2 sizes still get a
+          // correctly-sized page, at the cost of <2x memory in the worst
+          // case (e.g. 1000 → 1024).
+          page_size_(round_up_pow2(page_size)),
+          page_mask_(round_up_pow2(page_size) - 1),
           mid_(mid),
-          wrapped_page_(false, nullptr) {
-        // assert(page_size >= 16);  // commented out by gxh on 2023.03.09
-    }
+          wrapped_page_(false, nullptr) {}
 
     // for wrap plain buffer to ByteStream
     ByteStream(AllocModID mid = MOD_DEFAULT)
@@ -278,6 +288,7 @@ class ByteStream {
           read_pos_(0),
           marked_read_pos_(0),
           page_size_(0),
+          page_mask_(0),
           mid_(mid),
           wrapped_page_(false, nullptr) {}
 
@@ -290,7 +301,10 @@ class ByteStream {
         wrapped_page_.next_.store(nullptr);
         wrapped_page_.buf_ = (uint8_t*)buf;
 
-        page_size_ = buf_len;
+        // page_mask_ is used as a bitmask; only correct for power-of-2
+        // page sizes (see ByteStream ctor comment).
+        page_size_ = round_up_pow2(static_cast<uint32_t>(buf_len));
+        page_mask_ = page_size_ - 1;
         head_.store(&wrapped_page_);
         tail_.store(&wrapped_page_);
         total_size_.store(buf_len);
@@ -305,14 +319,14 @@ class ByteStream {
     void clear_wrapped_buf() { wrapped_page_.buf_ = nullptr; }
 
     /* ================ Part 1: basic ================ */
-    FORCE_INLINE uint32_t remaining_size() const {
+    FORCE_INLINE uint64_t remaining_size() const {
         ASSERT(total_size_.load() >= read_pos_);
         return total_size_.load() - read_pos_;
     }
     FORCE_INLINE bool has_remaining() const { return remaining_size() > 0; }
 
     FORCE_INLINE void mark_read_pos() { marked_read_pos_ = read_pos_; }
-    FORCE_INLINE uint32_t get_mark_len() const {
+    FORCE_INLINE uint64_t get_mark_len() const {
         ASSERT(marked_read_pos_ <= read_pos_);
         return read_pos_ - marked_read_pos_;
     }
@@ -336,33 +350,39 @@ class ByteStream {
         read_pos_ = 0;
     }
 
-    // never used TODO
-    void shallow_clone_from(ByteStream& other) {
-        this->page_size_ = other.page_size_;
-        this->mid_ = other.mid_;
-        this->head_.store(other.head_.load());
-        this->tail_.store(other.tail_.load());
-        this->total_size_.store(other.total_size_.load());
+    FORCE_INLINE uint64_t total_size() const { return total_size_.load(); }
+    FORCE_INLINE uint64_t read_pos() const { return read_pos_; };
+    // Sum of bytes physically allocated for this stream's pages.  For a
+    // wrapped stream this just reports total_size(); for an owning stream
+    // it counts page_size_ per backing page so callers doing memory-pressure
+    // accounting see the real footprint, not the few bytes that happen to
+    // have been written into the latest 64 KiB page.
+    FORCE_INLINE uint64_t allocated_bytes() const {
+        if (is_wrapped()) return total_size_.load();
+        uint64_t total = 0;
+        Page* p = head_.load();
+        while (p != nullptr) {
+            total += page_size_;
+            p = p->next_.load();
+        }
+        return total;
     }
-
-    FORCE_INLINE uint32_t total_size() const { return total_size_.load(); }
-    FORCE_INLINE uint32_t read_pos() const { return read_pos_; };
     /**
      * Seek the read cursor to an absolute offset. Re-anchors read_page_ for
      * multi-page streams.
      */
-    void set_read_pos(uint32_t pos) {
+    void set_read_pos(uint64_t pos) {
         ASSERT(pos <= total_size());
         read_pos_ = pos;
         Page* p = head_.load();
-        uint32_t skipped = 0;
+        uint64_t skipped = 0;
         while (p != nullptr && skipped + page_size_ <= pos) {
             skipped += page_size_;
             p = p->next_.load();
         }
         read_page_ = p;
     }
-    FORCE_INLINE void wrapped_buf_advance_read_pos(uint32_t size) {
+    FORCE_INLINE void wrapped_buf_advance_read_pos(uint64_t size) {
         if (size + read_pos_ > total_size_.load()) {
             read_pos_ = total_size_.load();
         } else {
@@ -377,13 +397,13 @@ class ByteStream {
         uint32_t write_len = 0;
         while (write_len < len) {
             if (RET_FAIL(prepare_space())) {
-                std::cout << "write_buf error " << ret << std::endl;
+                std::cout << "write_buf error " << ret << '\n';
                 return ret;
             }
-            uint32_t remainder = page_size_ - (total_size_.load() % page_size_);
+            uint32_t remainder = page_size_ - (total_size_.load() & page_mask_);
             uint32_t copy_len =
                 remainder < (len - write_len) ? remainder : (len - write_len);
-            memcpy(tail_.load()->buf_ + total_size_.load() % page_size_,
+            memcpy(tail_.load()->buf_ + (total_size_.load() & page_mask_),
                    buf + write_len, copy_len);
             total_size_.atomic_aaf(copy_len);
             write_len += copy_len;
@@ -404,11 +424,11 @@ class ByteStream {
             if (RET_FAIL(check_space())) {
                 return ret;
             }
-            uint32_t remainder = page_size_ - (read_pos_ % page_size_);
+            uint32_t remainder = page_size_ - (read_pos_ & page_mask_);
             uint32_t copy_len = remainder < want_len_limited - read_len
                                     ? remainder
                                     : want_len_limited - read_len;
-            memcpy(buf + read_len, read_page_->buf_ + (read_pos_ % page_size_),
+            memcpy(buf + read_len, read_page_->buf_ + (read_pos_ & page_mask_),
                    copy_len);
             read_len += copy_len;
             read_pos_ += copy_len;
@@ -460,16 +480,17 @@ class ByteStream {
             return b;
         }
         b.buf_ =
-            (char*)(tail_.load()->buf_ + (total_size_.load() % page_size_));
-        b.len_ = page_size_ - (total_size_.load() % page_size_);
+            (char*)(tail_.load()->buf_ + (total_size_.load() & page_mask_));
+        b.len_ = page_size_ - (total_size_.load() & page_mask_);
         return b;
     }
 
     void buffer_used(uint32_t used_bytes) {
         ASSERT(used_bytes >= 1);
         // would not span page
-        ASSERT((total_size_.load() / page_size_) ==
-               ((total_size_.load() + used_bytes - 1) / page_size_));
+        ASSERT(page_size_ == 0 ||
+               (total_size_.load() / page_size_) ==
+                   ((total_size_.load() + used_bytes - 1) / page_size_));
         total_size_.atomic_aaf(used_bytes);
     }
 
@@ -485,7 +506,7 @@ class ByteStream {
             if (RET_FAIL(prepare_space())) {
                 return ret;
             }
-            uint32_t remainder = page_size_ - (total_size_.load() % page_size_);
+            uint32_t remainder = page_size_ - (total_size_.load() & page_mask_);
             uint32_t step =
                 remainder < (len - advanced) ? remainder : (len - advanced);
             total_size_.atomic_aaf(step);
@@ -504,6 +525,7 @@ class ByteStream {
         Page* cur_;
         Page* end_;
         int64_t total_size_;
+        int64_t consumed_ = 0;
         BufferIterator(const ByteStream& bs) : host_(bs) {
             cur_ = bs.head_.load();
             end_ = bs.tail_.load();
@@ -514,13 +536,17 @@ class ByteStream {
             Buffer b;
             if (cur_ != nullptr) {
                 b.buf_ = (char*)cur_->buf_;
-                if (cur_ == end_ &&
-                    host_.total_size_.load() % host_.page_size_ != 0) {
-                    b.len_ = host_.total_size_.load() % host_.page_size_;
+                if (cur_ == end_) {
+                    // Last page: clamp to remaining total_size_. For wrapped
+                    // streams page_size_ may have been rounded up past the
+                    // user buffer (see wrap_from), so we must not return
+                    // page_size_ as the length here.
+                    b.len_ = static_cast<uint32_t>(total_size_ - consumed_);
                 } else {
                     b.len_ = host_.page_size_;
                 }
                 ASSERT(b.len_ > 0);
+                consumed_ += b.len_;
                 cur_ = cur_->next_.load();
             }
             return b;
@@ -543,6 +569,10 @@ class ByteStream {
 
         Consumer(const ByteStream& bs) : host_(bs) {
             ASSERT(bs.head_.enable_atomic());
+            reset();
+        }
+
+        void reset() {
             cur_ = nullptr;
             read_offset_within_cur_page_ = 0;
             total_end_offset_ = 0;
@@ -562,7 +592,7 @@ class ByteStream {
 
             // get tail position <tail_, total_size_> atomically
             Page* host_end = nullptr;
-            uint32_t host_total_size = 0;
+            uint64_t host_total_size = 0;
             while (true) {
                 host_end = host_.tail_.load();
                 host_total_size = host_.total_size_.load();
@@ -573,7 +603,7 @@ class ByteStream {
 
             while (true) {
                 if (cur_ == host_end) {
-                    if (host_total_size % host_.page_size_ == 0) {
+                    if ((host_total_size & host_.page_mask_) == 0) {
                         if (read_offset_within_cur_page_ == host_.page_size_) {
                             return b;
                         } else {
@@ -587,15 +617,15 @@ class ByteStream {
                         }
                     } else {
                         if (read_offset_within_cur_page_ ==
-                            (host_total_size % host_.page_size_)) {
+                            (host_total_size & host_.page_mask_)) {
                             return b;
                         } else {
                             b.buf_ = ((char*)(cur_->buf_)) +
                                      read_offset_within_cur_page_;
-                            b.len_ = (host_total_size % host_.page_size_) -
+                            b.len_ = (host_total_size & host_.page_mask_) -
                                      read_offset_within_cur_page_;
                             read_offset_within_cur_page_ =
-                                (host_total_size % host_.page_size_);
+                                (host_total_size & host_.page_mask_);
                             total_end_offset_ += b.len_;
                             return b;
                         }
@@ -625,7 +655,7 @@ class ByteStream {
     FORCE_INLINE int prepare_space() {
         int ret = common::E_OK;
         if (UNLIKELY(tail_.load() == nullptr ||
-                     total_size_.load() % page_size_ == 0)) {
+                     (total_size_.load() & page_mask_) == 0)) {
             Page* p = nullptr;
             if (RET_FAIL(alloc_page(p))) {
                 return ret;
@@ -642,7 +672,7 @@ class ByteStream {
         }
         if (UNLIKELY(read_page_ == nullptr)) {
             read_page_ = head_.load();
-        } else if (UNLIKELY(read_pos_ % page_size_ == 0)) {
+        } else if (UNLIKELY((read_pos_ & page_mask_) == 0)) {
             read_page_ = read_page_->next_.load();
         }
         if (UNLIKELY(read_page_ == nullptr)) {
@@ -678,10 +708,14 @@ class ByteStream {
     OptionalAtomic<Page*> head_;
     OptionalAtomic<Page*> tail_;
     Page* read_page_;  // only one thread is allow to reader this ByteStream
-    OptionalAtomic<uint32_t> total_size_;  // total size in byte
-    uint32_t read_pos_;                    // current reader position
-    uint32_t marked_read_pos_;             // current reader position
+    OptionalAtomic<uint64_t> total_size_;  // total size in byte
+    // 64-bit so streams that legitimately grow past 4 GiB don't truncate
+    // the read cursor (e.g. concatenated chunk buffers in the writer's
+    // write_stream_ before the next flush).
+    uint64_t read_pos_;         // current reader position
+    uint64_t marked_read_pos_;  // current reader position
     uint32_t page_size_;
+    uint32_t page_mask_;  // page_size_ - 1, for bitwise AND instead of modulo
     AllocModID mid_;
 
    public:
@@ -816,12 +850,8 @@ class SerializationUtil {
     }
 
     FORCE_INLINE static int read_ui8(uint8_t& ui8, ByteStream& in) {
-        int ret = common::E_OK;
-        char buf[1];
         uint32_t read_len = 0;
-        ret = in.read_buf(buf, 1, read_len);
-        ui8 = (uint8_t)buf[0];
-        return ret;
+        return in.read_buf(&ui8, 1, read_len);
     }
     FORCE_INLINE static int read_ui16(uint16_t& ui16, ByteStream& in) {
         int ret = common::E_OK;
@@ -1072,48 +1102,42 @@ class SerializationUtil {
         // Follow readUnsignedVarInt in ReadWriteForEncodingUtils.java
         int ret = common::E_OK;
         ui32 = 0;
-        int i = 0;
-        uint8_t ui8 = 0;
-        if (RET_FAIL(read_ui8(ui8, in))) {
-            return ret;
-        }
-        while (ui8 != 0xF && (ui8 & 0x80) != 0) {
-            ui32 = ui32 | ((ui8 & 0x7F) << i);
-            i = i + 7;
+        for (int i = 0; i < 32; i += 7) {
+            uint8_t ui8 = 0;
             if (RET_FAIL(read_ui8(ui8, in))) {
                 return ret;
             }
+            if (i == 28 && ui8 > 0x0F) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            ui32 |= static_cast<uint32_t>(ui8 & 0x7F) << i;
+            if ((ui8 & 0x80) == 0) {
+                return common::E_OK;
+            }
         }
-        ui32 = ui32 | (ui8 << i);
-        return ret;
+        return common::E_TSFILE_CORRUPTED;
     }
     FORCE_INLINE static int do_read_var_uint(uint32_t& ui32, char* in_buf,
                                              int in_buf_len, int* ret_offset) {
         ui32 = 0;
-        int i = 0;
-        uint8_t ui8 = 0;
         int offset = 0;
-        if (offset < in_buf_len) {
-            ui8 = *(uint8_t*)(in_buf + offset);
-            offset++;
-        } else {
-            return common::E_BUF_NOT_ENOUGH;
-        }
-        while (ui8 != 0xF && (ui8 & 0x80) != 0) {
-            ui32 = ui32 | ((ui8 & 0x7F) << i);
-            i = i + 7;
-            if (offset < in_buf_len) {
-                ui8 = *(uint8_t*)(in_buf + offset);
-                offset++;
-            } else {
+        for (int i = 0; i < 32; i += 7) {
+            if (offset >= in_buf_len) {
                 return common::E_BUF_NOT_ENOUGH;
             }
+            uint8_t ui8 = static_cast<uint8_t>(in_buf[offset++]);
+            if (i == 28 && ui8 > 0x0F) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            ui32 |= static_cast<uint32_t>(ui8 & 0x7F) << i;
+            if ((ui8 & 0x80) == 0) {
+                if (ret_offset != nullptr) {
+                    *ret_offset = offset;
+                }
+                return common::E_OK;
+            }
         }
-        ui32 = ui32 | (ui8 << i);
-        if (ret_offset != nullptr) {
-            *ret_offset = offset;
-        }
-        return common::E_OK;
+        return common::E_TSFILE_CORRUPTED;
     }
     FORCE_INLINE static int write_var_int(int32_t i32, ByteStream& out) {
         uint32_t ui32 = static_cast<uint32_t>(i32) << 1;
@@ -1181,28 +1205,40 @@ class SerializationUtil {
     // indicates that memory has been allocated and must be freed.
     FORCE_INLINE static int read_var_char_ptr(std::string*& str,
                                               ByteStream& in) {
+        str = nullptr;
         int ret = common::E_OK;
         int32_t len = 0;
-        int32_t read_len = 0;
         if (RET_FAIL(read_var_int(len, in))) {
             return ret;
         } else {
             if (len == storage::NO_STR_TO_READ) {
-                str = nullptr;
                 return ret;
+            } else if (len < 0) {
+                return E_OUT_OF_RANGE;
+            } else if (len == 0) {
+                str = new std::string();
+            } else if (static_cast<uint64_t>(len) > in.remaining_size()) {
+                // Reject a corrupt length before resize() zero-fills it: a
+                // bad 4-byte field could otherwise request a 2 GiB string
+                // that is thrown away as soon as the read fails.
+                return E_BUF_NOT_ENOUGH;
             } else {
-                char* tmp_buf =
-                    static_cast<char*>(mem_alloc(len, in.get_mid()));
-                if (tmp_buf == nullptr) return E_OOM;
-                if (RET_FAIL(in.read_buf(tmp_buf, len, read_len))) {
-                    mem_free(tmp_buf);
+                // Read straight into the string's own buffer instead of a
+                // temporary mem_alloc'd buffer that is copied and freed right
+                // away. One allocation per segment instead of three.
+                std::string* tmp_str = new std::string();
+                tmp_str->resize(static_cast<size_t>(len));
+                uint32_t read_len = 0;
+                if (RET_FAIL(
+                        in.read_buf(reinterpret_cast<uint8_t*>(&(*tmp_str)[0]),
+                                    static_cast<uint32_t>(len), read_len))) {
+                    delete tmp_str;
                     return ret;
-                } else if (len != read_len) {
-                    mem_free(tmp_buf);
+                } else if (static_cast<uint32_t>(len) != read_len) {
+                    delete tmp_str;
                     ret = E_BUF_NOT_ENOUGH;
                 } else {
-                    str = new std::string(tmp_buf, len);
-                    mem_free(tmp_buf);
+                    str = tmp_str;
                 }
             }
         }
@@ -1214,6 +1250,21 @@ class SerializationUtil {
         int32_t len = 0;
         int32_t read_len = 0;
         if (RET_FAIL(read_var_int(len, in))) {
+        } else if (len < 0) {
+            // A var-int length is zigzag-encoded and can decode to any
+            // negative value. Reject it before it is used as an allocation
+            // size and array index. write_var_str never emits a negative
+            // length; write_var_char_ptr's NO_STR_TO_READ sentinel belongs to
+            // read_var_char_ptr.
+            ret = E_TSFILE_CORRUPTED;
+        } else if (static_cast<uint64_t>(len) > in.remaining_size()) {
+            // Reject a length the stream cannot satisfy before allocating it,
+            // so a corrupt field cannot request a multi-GiB buffer that is
+            // discarded as soon as the read fails. E_PARTIAL_READ is what the
+            // read below used to return here; chunk/page header parsing
+            // relies on it to retry with a larger file window (see
+            // deserialize_buf_not_enough()).
+            ret = common::E_PARTIAL_READ;
         } else {
             char* tmp_buf =
                 static_cast<char*>(mem_alloc(len + 1, in.get_mid()));
@@ -1223,7 +1274,7 @@ class SerializationUtil {
             } else if (len != read_len) {
                 ret = E_BUF_NOT_ENOUGH;
             } else {
-                str = std::string(tmp_buf);
+                str.assign(tmp_buf, len);
             }
             mem_free(tmp_buf);
         }
@@ -1241,6 +1292,12 @@ class SerializationUtil {
         int ret = common::E_OK;
         int32_t len = 0;
         if (RET_FAIL(read_i32(len, in))) {
+        } else if (len < 0) {
+            // A fixed-width length field can hold a negative value; reject it
+            // before using it as an allocation size and array index.
+            ret = E_TSFILE_CORRUPTED;
+        } else if (static_cast<uint64_t>(len) > in.remaining_size()) {
+            ret = common::E_PARTIAL_READ;
         } else {
             int32_t read_len = 0;
             char* tmp_buf =
@@ -1271,6 +1328,12 @@ class SerializationUtil {
         int32_t len = 0;
         int32_t read_len = 0;
         if (RET_FAIL(read_i32(len, in))) {
+        } else if (len < 0 ||
+                   static_cast<uint64_t>(len) > in.remaining_size()) {
+            // A truncated length is what read_buf() used to report here; keep
+            // E_PARTIAL_READ so callers that grow their read window on
+            // deserialize_buf_not_enough() still retry.
+            ret = len < 0 ? E_TSFILE_CORRUPTED : common::E_PARTIAL_READ;
         } else {
             char* buf = (char*)pa->alloc(len);
             if (IS_NULL(buf)) {
@@ -1301,6 +1364,12 @@ class SerializationUtil {
         int32_t len = 0;
         int32_t read_len = 0;
         if (RET_FAIL(read_var_int(len, in))) {
+        } else if (len < 0 ||
+                   static_cast<uint64_t>(len) > in.remaining_size()) {
+            // A truncated length is what read_buf() used to report here; keep
+            // E_PARTIAL_READ so callers that grow their read window on
+            // deserialize_buf_not_enough() still retry.
+            ret = len < 0 ? E_TSFILE_CORRUPTED : common::E_PARTIAL_READ;
         } else {
             char* buf = (char*)pa->alloc(len);
             if (IS_NULL(buf)) {

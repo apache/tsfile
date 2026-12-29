@@ -20,18 +20,20 @@ from datetime import date as date_type
 from .date_utils import parse_date_to_int
 from .tsfile_cpp cimport *
 
+import numbers
+import os
 import pandas as pd
 import numpy as np
 
+from libc.stdint cimport UINT32_MAX
 from libc.stdlib cimport free
 from libc.stdlib cimport malloc
 from libc.string cimport strdup
 from libc.string cimport memset
-from cpython.exc cimport PyErr_SetObject
 from cpython.unicode cimport PyUnicode_AsUTF8String, PyUnicode_AsUTF8, PyUnicode_AsUTF8AndSize
 from cpython.bytes cimport PyBytes_AsString, PyBytes_AsStringAndSize
 
-from tsfile.exceptions import ERROR_MAPPING, TypeMismatchError
+from tsfile.exceptions import get_exception, InvalidArgumentError, TypeMismatchError
 from tsfile.schema import ResultSetMetaData as ResultSetMetaDataPy
 from tsfile.schema import TSDataType as TSDataTypePy, TSEncoding as TSEncodingPy
 from tsfile.schema import Compressor as CompressorPy, ColumnCategory as CategoryPy
@@ -46,20 +48,15 @@ from tsfile.schema import StringTimeseriesStatistic as StringTimeseriesStatistic
 from tsfile.schema import TextTimeseriesStatistic as TextTimeseriesStatisticPy
 from tsfile.schema import TimeseriesStatistic as TimeseriesStatisticPy
 from tsfile.schema import TimeseriesMetadata as TimeseriesMetadataPy
+from tsfile.constants import FileReadBackend as FileReadBackendPy
 
 # check exception and set py exception object
 cdef inline void check_error(int errcode, const char * context=NULL) except*:
-    cdef:
-        object exc_type
-        object exc_instance
-
-    if errcode == 0:
+    if errcode == RET_OK:
         return
 
-    exc_type = ERROR_MAPPING.get(errcode)
-    print(exc_type)
-    exc_instance = exc_type(errcode, "")
-    PyErr_SetObject(exc_type, exc_instance)
+    py_context = context.decode('utf-8') if context != NULL else None
+    raise get_exception(errcode, py_context)
 
 # convert from c to python
 cdef object from_c_result_set_meta_data(ResultSetMetaData schema):
@@ -80,12 +77,14 @@ cdef object from_c_column_schema(ColumnSchema schema):
     return ColumnSchemaPy(column_name, data_type, category_type)
 
 cdef object from_c_table_schema(TableSchema schema):
+    """Convert a by-value C schema. The caller keeps ownership of the C data
+    and releases it after this returns (see get_table_schema and
+    tsfile_free_table_schema_array)."""
     cdef int i
     table_name = schema.table_name.decode('utf-8')
     columns = []
     for i in range(schema.column_num):
         columns.append(from_c_column_schema(schema.column_schemas[i]))
-    free_c_table_schema(&schema)
     return TableSchemaPy(table_name, columns)
 
 cdef object from_c_timeseries_schema(TimeseriesSchema schema):
@@ -96,12 +95,14 @@ cdef object from_c_timeseries_schema(TimeseriesSchema schema):
     return TimeseriesSchemaPy(timeseries_name, data_type, encoding, compression)
 
 cdef object from_c_device_schema(DeviceSchema schema):
+    """Convert a by-value C schema. The caller keeps ownership of the C data
+    and releases it after this returns (see
+    tsfile_free_device_schema_array)."""
     cdef int i
     device_name = schema.device_name.decode('utf-8')
     timeseries = []
     for i in range(schema.timeseries_num):
         timeseries.append(from_c_timeseries_schema(schema.timeseries_schema[i]))
-    free_c_device_schema(&schema)
     return DeviceSchemaPy(device_name, timeseries)
 
 # Convert from python to c struct
@@ -129,6 +130,11 @@ cdef dict TS_ENCODING_MAP = {
     TSEncodingPy.REGULAR: TSEncoding.TS_ENCODING_REGULAR,
     TSEncodingPy.GORILLA: TSEncoding.TS_ENCODING_GORILLA,
     TSEncodingPy.ZIGZAG: TSEncoding.TS_ENCODING_ZIGZAG,
+    TSEncodingPy.CHIMP: TSEncoding.TS_ENCODING_CHIMP,
+    TSEncodingPy.SPRINTZ: TSEncoding.TS_ENCODING_SPRINTZ,
+    TSEncodingPy.RLBE: TSEncoding.TS_ENCODING_RLBE,
+    TSEncodingPy.CAMEL: TSEncoding.TS_ENCODING_CAMEL,
+    TSEncodingPy.ALP: TSEncoding.TS_ENCODING_ALP,
 }
 
 cdef dict COMPRESSION_TYPE_MAP = {
@@ -140,6 +146,8 @@ cdef dict COMPRESSION_TYPE_MAP = {
     CompressorPy.PAA: CompressionType.TS_COMPRESSION_PAA,
     CompressorPy.PLA: CompressionType.TS_COMPRESSION_PLA,
     CompressorPy.LZ4: CompressionType.TS_COMPRESSION_LZ4,
+    CompressorPy.ZSTD: CompressionType.TS_COMPRESSION_ZSTD,
+    CompressorPy.LZMA2: CompressionType.TS_COMPRESSION_LZMA2,
 }
 
 cdef dict CATEGORY_MAP = {
@@ -175,69 +183,157 @@ cdef CompressionType to_c_compression_type(object compression_type):
 
 cdef TimeseriesSchema * to_c_timeseries_schema(object py_schema):
     cdef TimeseriesSchema * c_schema
+    cdef TSDataType data_type
+    cdef TSEncoding encoding
+    cdef CompressionType compression
+    # Convert before allocating: a conversion error must not leak the schema.
+    if py_schema.data_type is None:
+        raise ValueError("data_type cannot be None")
+    if py_schema.encoding_type is None:
+        raise ValueError("encoding_type cannot be None")
+    if py_schema.compression_type is None:
+        raise ValueError("compression_type cannot be None")
+    data_type = to_c_data_type(py_schema.data_type)
+    encoding = to_c_encoding_type(py_schema.encoding_type)
+    compression = to_c_compression_type(py_schema.compression_type)
     c_schema = <TimeseriesSchema *> malloc(sizeof(TimeseriesSchema))
     c_schema.timeseries_name = strdup(py_schema.timeseries_name.encode('utf-8'))
-    if py_schema.data_type is not None:
-        c_schema.data_type = to_c_data_type(py_schema.data_type)
-    else:
-        raise ValueError("data_type cannot be None")
-    if py_schema.encoding_type is not None:
-        c_schema.encoding = to_c_encoding_type(py_schema.encoding_type)
-    else:
-        raise ValueError("encoding_type cannot be None")
-    if py_schema.compression_type is not None:
-        c_schema.compression = to_c_compression_type(py_schema.compression_type)
-    else:
-        raise ValueError("compression_type cannot be None")
+    c_schema.data_type = data_type
+    c_schema.encoding = encoding
+    c_schema.compression = compression
     return c_schema
 
 cdef DeviceSchema * to_c_device_schema(object py_schema):
     cdef DeviceSchema * c_schema
+    cdef Py_ssize_t i
+    cdef list names = []
+    cdef list data_types = []
+    cdef list encodings = []
+    cdef list compressions = []
+    # Convert before allocating so a bad timeseries entry cannot leak the
+    # partially built device schema.
+    for timeseries in py_schema.timeseries_list:
+        names.append(timeseries.timeseries_name.encode('utf-8'))
+        data_types.append(to_c_data_type(timeseries.data_type))
+        encodings.append(to_c_encoding_type(timeseries.encoding_type))
+        compressions.append(to_c_compression_type(timeseries.compression_type))
     c_schema = <DeviceSchema *> malloc(sizeof(DeviceSchema))
     c_schema.device_name = strdup(py_schema.device_name.encode('utf-8'))
-    c_schema.timeseries_num = len(py_schema.timeseries_list)
+    c_schema.timeseries_num = len(names)
     c_schema.timeseries_schema = <TimeseriesSchema *> malloc(c_schema.timeseries_num * sizeof(TimeseriesSchema))
     for i in range(c_schema.timeseries_num):
-        c_schema.timeseries_schema[i].timeseries_name = strdup(
-            py_schema.timeseries_list[i].timeseries_name.encode('utf-8'))
-        c_schema.timeseries_schema[i].data_type = to_c_data_type(py_schema.timeseries_list[i].data_type)
-        c_schema.timeseries_schema[i].encoding = to_c_encoding_type(py_schema.timeseries_list[i].encoding_type)
-        c_schema.timeseries_schema[i].compression = to_c_compression_type(py_schema.timeseries_list[i].compression_type)
+        c_schema.timeseries_schema[i].timeseries_name = strdup(names[i])
+        c_schema.timeseries_schema[i].data_type = <TSDataType>data_types[i]
+        c_schema.timeseries_schema[i].encoding = <TSEncoding>encodings[i]
+        c_schema.timeseries_schema[i].compression = <CompressionType>compressions[i]
     return c_schema
 
 cdef ColumnSchema * to_c_column_schema(object py_schema):
     cdef ColumnSchema * c_schema
+    cdef TSDataType data_type = to_c_data_type(py_schema.data_type)
     c_schema = <ColumnSchema *> malloc(sizeof(ColumnSchema))
-    c_schema.data_type = to_c_data_type(py_schema.data_type)
+    c_schema.data_type = data_type
     c_schema.column_category = py_schema.category
     c_schema.column_name = strdup(py_schema.column_name.encode('utf-8'))
     return c_schema
 
 cdef TableSchema * to_c_table_schema(object py_schema):
     cdef TableSchema * c_schema
+    cdef Py_ssize_t i
+    cdef list columns = py_schema.columns
+    cdef list names = [column.column_name.encode('utf-8') for column in columns]
+    cdef list categories = [to_c_category_type(column.category) for column in columns]
+    cdef list data_types = [to_c_data_type(column.data_type) for column in columns]
     c_schema = <TableSchema *> malloc(sizeof(TableSchema))
     c_schema.table_name = strdup(py_schema.table_name.encode('utf-8'))
-    c_schema.column_num = len(py_schema.columns)
+    c_schema.column_num = len(columns)
     c_schema.column_schemas = <ColumnSchema *> malloc(c_schema.column_num * sizeof(ColumnSchema))
     for i in range(c_schema.column_num):
-        c_schema.column_schemas[i].column_name = strdup(py_schema.columns[i].column_name.encode('utf-8'))
-        c_schema.column_schemas[i].column_category = to_c_category_type(py_schema.columns[i].category)
-        c_schema.column_schemas[i].data_type = to_c_data_type(py_schema.columns[i].data_type)
+        c_schema.column_schemas[i].column_name = strdup(names[i])
+        c_schema.column_schemas[i].column_category = <ColumnCategory>categories[i]
+        c_schema.column_schemas[i].data_type = <TSDataType>data_types[i]
     return c_schema
 
 cdef Tablet to_c_tablet(object tablet):
-    cdef Tablet ctablet
+    cdef Tablet ctablet = NULL
     cdef int max_row_num
+    cdef int row_count
+    cdef int first_later_ts_row
+    cdef int scan_limit
+    cdef int first_val_without_ts_row
+    cdef int column_num
+    cdef int i, row, col
     cdef TSDataType data_type
     cdef int64_t timestamp
     cdef bytes device_id_bytes
     cdef const char * device_id_c
-    cdef char** columns_names
-    cdef TSDataType * column_types
-    cdef bytes row_bytes
-    cdef char *raw_str
+    cdef char** columns_names = NULL
+    cdef TSDataType * columns_types = NULL
+    cdef char *raw_str = NULL
     cdef const char * str_ptr
     cdef Py_ssize_t raw_len
+    cdef object column_name_list = tablet.get_column_name_list()
+    cdef object data_type_list = tablet.get_data_type_list()
+    cdef object value_list = tablet.get_value_list()
+    cdef object timestamp_list = tablet.get_timestamp_list()
+
+    column_num = len(column_name_list)
+    max_row_num = tablet.get_max_row_num()
+    if column_num != len(data_type_list) or column_num != len(value_list):
+        raise InvalidArgumentError(
+            context="Tablet column names, data types, and values must have equal lengths"
+        )
+    if len({(<str> name).lower() for name in column_name_list}) != column_num:
+        raise InvalidArgumentError(
+            context="Tablet column names must be unique (case-insensitive)"
+        )
+    if max_row_num <= 0:
+        raise InvalidArgumentError(context="Tablet max_row_num must be positive")
+    if len(timestamp_list) != max_row_num:
+        raise InvalidArgumentError(
+            context="Tablet timestamp list length must equal max_row_num"
+        )
+    for col in range(column_num):
+        if len(value_list[col]) != max_row_num:
+            raise InvalidArgumentError(
+                context="Tablet column value list lengths must equal max_row_num"
+            )
+
+    row_count = max_row_num
+    for row in range(max_row_num):
+        if timestamp_list[row] is None:
+            row_count = row
+            break
+
+    if row_count < max_row_num:
+        first_later_ts_row = -1
+        for row in range(row_count + 1, max_row_num):
+            if timestamp_list[row] is not None:
+                first_later_ts_row = row
+                break
+
+        scan_limit = first_later_ts_row if first_later_ts_row != -1 else max_row_num
+        first_val_without_ts_row = scan_limit
+        for col in range(column_num):
+            value = value_list[col]
+            for row in range(row_count, first_val_without_ts_row):
+                if value[row] is not None:
+                    first_val_without_ts_row = row
+                    break
+            if first_val_without_ts_row == row_count:
+                break
+
+        if first_val_without_ts_row < scan_limit:
+            raise InvalidArgumentError(
+                context=f"Tablet row {first_val_without_ts_row} has values but no timestamp"
+            )
+        if first_later_ts_row != -1:
+            raise InvalidArgumentError(
+                context=(
+                    f"Tablet row {row_count} has no timestamp "
+                    f"before timestamped row {first_later_ts_row}"
+                )
+            )
 
     if tablet.get_target_name() is not None:
         device_id_bytes = PyUnicode_AsUTF8String(tablet.get_target_name())
@@ -245,90 +341,150 @@ cdef Tablet to_c_tablet(object tablet):
     else:
         device_id_c = NULL
 
-    column_num = len(tablet.get_column_name_list())
     columns_names = <char**> malloc(sizeof(char *) * column_num)
     columns_types = <TSDataType *> malloc(sizeof(TSDataType) * column_num)
-    for i in range(column_num):
-        columns_names[i] = strdup(tablet.get_column_name_list()[i].encode('utf-8'))
-        columns_types[i] = to_c_data_type(tablet.get_data_type_list()[i])
+    if columns_names == NULL or columns_types == NULL:
+        free(columns_names)
+        free(columns_types)
+        raise MemoryError("Failed to allocate tablet schema arrays")
+    memset(columns_names, 0, sizeof(char *) * column_num)
+    try:
+        for i in range(column_num):
+            columns_names[i] = strdup((<str> column_name_list[i]).encode('utf-8'))
+            if columns_names[i] == NULL:
+                raise MemoryError("Failed to allocate tablet column name")
+            columns_types[i] = to_c_data_type(data_type_list[i])
+        ctablet = _tablet_new_with_target_name(
+            device_id_c, columns_names, columns_types, column_num, max_row_num
+        )
+    finally:
+        free(columns_types)
+        for i in range(column_num):
+            free(columns_names[i])
+        free(columns_names)
 
-    max_row_num = tablet.get_max_row_num()
+    if ctablet == NULL:
+        raise MemoryError("Failed to allocate native tablet")
 
-    ctablet = _tablet_new_with_target_name(device_id_c, columns_names, columns_types, column_num,
-                                           max_row_num)
-    free(columns_types)
-    for i in range(column_num):
-        free(columns_names[i])
-    free(columns_names)
+    try:
+        for row in range(row_count):
+            timestamp = timestamp_list[row]
+            check_error(
+                tablet_add_timestamp(ctablet, row, timestamp),
+                b"Failed to add tablet timestamp",
+            )
 
-    for row in range(max_row_num):
-        timestamp_py = tablet.get_timestamp_list()[row]
-        if timestamp_py is None:
-            continue
-        timestamp = timestamp_py
-        tablet_add_timestamp(ctablet, row, timestamp)
-
-    for col in range(column_num):
-        data_type = to_c_data_type(tablet.get_data_type_list()[col])
-        value = tablet.get_value_list()[col]
-        # BOOLEAN
-        if data_type == TS_DATATYPE_BOOLEAN:
-            for row in range(max_row_num):
-                if value[row] is not None:
-                    tablet_add_value_by_index_bool(ctablet, row, col, value[row])
-        # INT32
-        elif data_type == TS_DATATYPE_INT32:
-            for row in range(max_row_num):
-                if value[row] is not None:
-                    tablet_add_value_by_index_int32_t(ctablet, row, col, value[row])
-
-        # INT64
-        elif data_type == TS_DATATYPE_INT64 or data_type == TS_DATATYPE_TIMESTAMP:
-            for row in range(max_row_num):
-                if value[row] is not None:
-                    tablet_add_value_by_index_int64_t(ctablet, row, col, value[row])
-        # FLOAT
-        elif data_type == TS_DATATYPE_FLOAT:
-            for row in range(max_row_num):
-                if value[row] is not None:
-                    tablet_add_value_by_index_float(ctablet, row, col, value[row])
-
-        # DOUBLE
-        elif data_type == TS_DATATYPE_DOUBLE:
-            for row in range(max_row_num):
-                if value[row] is not None:
-                    tablet_add_value_by_index_double(ctablet, row, col, value[row])
-
-        elif data_type == TS_DATATYPE_DATE:
-            for row in range(max_row_num):
-                if value[row] is not None:
-                    tablet_add_value_by_index_int32_t(ctablet, row, col, parse_date_to_int(value[row]))
-
-        # STRING or TEXT
-        elif data_type == TS_DATATYPE_STRING or data_type == TS_DATATYPE_TEXT:
-            for row in range(max_row_num):
-                if value[row] is not None:
-                    py_value = value[row]
-                    str_ptr = PyUnicode_AsUTF8AndSize(py_value, &raw_len)
-                    tablet_add_value_by_index_string_with_len(ctablet, row, col, str_ptr, raw_len)
-
-        elif data_type == TS_DATATYPE_BLOB:
-            for row in range(max_row_num):
-                if value[row] is not None:
-                    PyBytes_AsStringAndSize(value[row], &raw_str, &raw_len)
-                    tablet_add_value_by_index_string_with_len(ctablet, row, col, raw_str, raw_len)
+        for col in range(column_num):
+            data_type = to_c_data_type(data_type_list[col])
+            value = value_list[col]
+            # BOOLEAN
+            if data_type == TS_DATATYPE_BOOLEAN:
+                for row in range(row_count):
+                    if value[row] is not None:
+                        check_error(
+                            tablet_add_value_by_index_bool(
+                                ctablet, row, col, value[row]
+                            ),
+                            b"Failed to add BOOLEAN tablet value",
+                        )
+            # INT32
+            elif data_type == TS_DATATYPE_INT32:
+                for row in range(row_count):
+                    if value[row] is not None:
+                        check_error(
+                            tablet_add_value_by_index_int32_t(
+                                ctablet, row, col, value[row]
+                            ),
+                            b"Failed to add INT32 tablet value",
+                        )
+            # INT64
+            elif data_type == TS_DATATYPE_INT64 or data_type == TS_DATATYPE_TIMESTAMP:
+                for row in range(row_count):
+                    if value[row] is not None:
+                        check_error(
+                            tablet_add_value_by_index_int64_t(
+                                ctablet, row, col, value[row]
+                            ),
+                            b"Failed to add INT64 tablet value",
+                        )
+            # FLOAT
+            elif data_type == TS_DATATYPE_FLOAT:
+                for row in range(row_count):
+                    if value[row] is not None:
+                        check_error(
+                            tablet_add_value_by_index_float(
+                                ctablet, row, col, value[row]
+                            ),
+                            b"Failed to add FLOAT tablet value",
+                        )
+            # DOUBLE
+            elif data_type == TS_DATATYPE_DOUBLE:
+                for row in range(row_count):
+                    if value[row] is not None:
+                        check_error(
+                            tablet_add_value_by_index_double(
+                                ctablet, row, col, value[row]
+                            ),
+                            b"Failed to add DOUBLE tablet value",
+                        )
+            elif data_type == TS_DATATYPE_DATE:
+                for row in range(row_count):
+                    if value[row] is not None:
+                        check_error(
+                            tablet_add_value_by_index_int32_t(
+                                ctablet, row, col, parse_date_to_int(value[row])
+                            ),
+                            b"Failed to add DATE tablet value",
+                        )
+            # STRING or TEXT
+            elif data_type == TS_DATATYPE_STRING or data_type == TS_DATATYPE_TEXT:
+                for row in range(row_count):
+                    if value[row] is not None:
+                        py_value = value[row]
+                        str_ptr = PyUnicode_AsUTF8AndSize(py_value, &raw_len)
+                        check_error(
+                            tablet_add_value_by_index_string_with_len(
+                                ctablet, row, col, str_ptr, raw_len
+                            ),
+                            b"Failed to add STRING tablet value",
+                        )
+            elif data_type == TS_DATATYPE_BLOB:
+                for row in range(row_count):
+                    if value[row] is not None:
+                        if PyBytes_AsStringAndSize(
+                            value[row], &raw_str, &raw_len
+                        ) < 0:
+                            raise TypeError("BLOB tablet values must be bytes")
+                        check_error(
+                            tablet_add_value_by_index_string_with_len(
+                                ctablet, row, col, raw_str, raw_len
+                            ),
+                            b"Failed to add BLOB tablet value",
+                        )
+    except:
+        free_tablet(&ctablet)
+        raise
 
     return ctablet
 
+cdef inline void check_dataframe_tablet_error(
+    Tablet tablet, int errcode, const char * context
+) except *:
+    if errcode == RET_OK:
+        return
+    free_tablet(&tablet)
+    check_error(errcode, context)
+
+
 cdef Tablet dataframe_to_c_tablet(object target_name, object dataframe, object table_schema):
-    cdef Tablet ctablet
+    cdef Tablet ctablet = NULL
     cdef int max_row_num
     cdef TSDataType data_type
     cdef int64_t timestamp
     cdef const char * device_id_c = NULL
-    cdef char** columns_names
-    cdef TSDataType * columns_types
-    cdef char *raw_str
+    cdef char** columns_names = NULL
+    cdef TSDataType * columns_types = NULL
+    cdef char *raw_str = NULL
     cdef const char * str_ptr
     cdef Py_ssize_t raw_len
     cdef int column_num
@@ -359,20 +515,68 @@ cdef Tablet dataframe_to_c_tablet(object target_name, object dataframe, object t
         data_type = table_schema.get_column(column).get_data_type()
         column_types_list.append(data_type)
 
+    # Validate object-backed columns before allocating the native Tablet so a
+    # validation exception cannot leak the native allocation.
+    for col in range(column_num):
+        col_name = data_columns[col]
+        data_type = column_types_list[col]
+        if data_type in (
+            TS_DATATYPE_DATE,
+            TS_DATATYPE_STRING,
+            TS_DATATYPE_TEXT,
+            TS_DATATYPE_BLOB,
+        ):
+            col_series = dataframe[col_name]
+            first_valid_idx = col_series.first_valid_index()
+            if first_valid_idx is not None:
+                value = col_series[first_valid_idx]
+                if data_type == TS_DATATYPE_DATE and not isinstance(value, date_type):
+                    raise TypeMismatchError(
+                        context=(
+                            f"Column '{col_name}': expected DATE (datetime.date), "
+                            f"got {type(value).__name__}: {value!r}"
+                        )
+                    )
+                if data_type in (TS_DATATYPE_STRING, TS_DATATYPE_TEXT) and not isinstance(value, str):
+                    raise TypeMismatchError(
+                        context=(
+                            f"Column '{col_name}': expected STRING/TEXT, "
+                            f"got {type(value).__name__}: {value!r}"
+                        )
+                    )
+                if data_type == TS_DATATYPE_BLOB and not isinstance(value, bytes):
+                    raise TypeMismatchError(
+                        context=(
+                            f"Column '{col_name}': expected BLOB (bytes), "
+                            f"got {type(value).__name__}: {value!r}"
+                        )
+                    )
+
     columns_names = <char**> malloc(sizeof(char *) * column_num)
     columns_types = <TSDataType *> malloc(sizeof(TSDataType) * column_num)
+    if columns_names == NULL or columns_types == NULL:
+        free(columns_names)
+        free(columns_types)
+        raise MemoryError("Failed to allocate DataFrame tablet schema arrays")
+    memset(columns_names, 0, sizeof(char *) * column_num)
+    try:
+        for i in range(column_num):
+            columns_names[i] = strdup(data_columns[i].lower().encode('utf-8'))
+            if columns_names[i] == NULL:
+                raise MemoryError("Failed to allocate DataFrame tablet column name")
+            columns_types[i] = to_c_data_type(column_types_list[i])
 
-    for i in range(column_num):
-        columns_names[i] = strdup(data_columns[i].lower().encode('utf-8'))
-        columns_types[i] = column_types_list[i]
+        ctablet = _tablet_new_with_target_name(
+            device_id_c, columns_names, columns_types, column_num, max_row_num
+        )
+    finally:
+        free(columns_types)
+        for i in range(column_num):
+            free(columns_names[i])
+        free(columns_names)
 
-    ctablet = _tablet_new_with_target_name(device_id_c, columns_names, columns_types, column_num,
-                         max_row_num)
-
-    free(columns_types)
-    for i in range(column_num):
-        free(columns_names[i])
-    free(columns_names)
+    if ctablet == NULL:
+        raise MemoryError("Failed to allocate native DataFrame tablet")
 
     if use_id_as_time:
         for row in range(max_row_num):
@@ -380,7 +584,11 @@ cdef Tablet dataframe_to_c_tablet(object target_name, object dataframe, object t
             if pd.isna(timestamp_py):
                 continue
             timestamp = <int64_t> timestamp_py
-            tablet_add_timestamp(ctablet, row, timestamp)
+            check_dataframe_tablet_error(
+                ctablet,
+                tablet_add_timestamp(ctablet, row, timestamp),
+                b"Failed to add DataFrame index timestamp",
+            )
     else:
         time_values = dataframe[time_column.get_column_name()].values
         for row in range(max_row_num):
@@ -388,74 +596,89 @@ cdef Tablet dataframe_to_c_tablet(object target_name, object dataframe, object t
             if pd.isna(timestamp_py):
                 continue
             timestamp = <int64_t> timestamp_py
-            tablet_add_timestamp(ctablet, row, timestamp)
+            check_dataframe_tablet_error(
+                ctablet,
+                tablet_add_timestamp(ctablet, row, timestamp),
+                b"Failed to add DataFrame timestamp",
+            )
 
     for col in range(column_num):
         col_name = data_columns[col]
         data_type = column_types_list[col]
         column_values = dataframe[col_name].values
 
-        # Per-column validation for object types (check first non-null value only)
-        if data_type in (TS_DATATYPE_DATE, TS_DATATYPE_STRING, TS_DATATYPE_TEXT, TS_DATATYPE_BLOB):
-            col_series = dataframe[col_name]
-            first_valid_idx = col_series.first_valid_index()
-            if first_valid_idx is not None:
-                value = col_series[first_valid_idx]
-                if data_type == TS_DATATYPE_DATE:
-                    if not isinstance(value, date_type):
-                        raise TypeMismatchError(context=
-                            f"Column '{col_name}': expected DATE (datetime.date), "
-                            f"got {type(value).__name__}: {value!r}"
-                        )
-                elif data_type in (TS_DATATYPE_STRING, TS_DATATYPE_TEXT):
-                    if not isinstance(value, str):
-                        raise TypeMismatchError(context=
-                            f"Column '{col_name}': expected STRING/TEXT, "
-                            f"got {type(value).__name__}: {value!r}"
-                        )
-                elif data_type == TS_DATATYPE_BLOB:
-                    if not isinstance(value, bytes):
-                        raise TypeMismatchError(context=
-                            f"Column '{col_name}': expected BLOB (bytes or bytearray), "
-                            f"got {type(value).__name__}: {value!r}"
-                        )
-
         # BOOLEAN
         if data_type == TS_DATATYPE_BOOLEAN:
             for row in range(max_row_num):
                 value = column_values[row]
                 if not pd.isna(value):
-                    tablet_add_value_by_index_bool(ctablet, row, col, <bint> value)
+                    check_dataframe_tablet_error(
+                        ctablet,
+                        tablet_add_value_by_index_bool(
+                            ctablet, row, col, <bint> value
+                        ),
+                        b"Failed to add BOOLEAN DataFrame value",
+                    )
         # INT32
         elif data_type == TS_DATATYPE_INT32:
             for row in range(max_row_num):
                 value = column_values[row]
                 if not pd.isna(value):
-                    tablet_add_value_by_index_int32_t(ctablet, row, col, <int32_t> value)
+                    check_dataframe_tablet_error(
+                        ctablet,
+                        tablet_add_value_by_index_int32_t(
+                            ctablet, row, col, <int32_t> value
+                        ),
+                        b"Failed to add INT32 DataFrame value",
+                    )
         # INT64
         elif data_type == TS_DATATYPE_INT64 or data_type == TS_DATATYPE_TIMESTAMP:
             for row in range(max_row_num):
                 value = column_values[row]
                 if not pd.isna(value):
-                    tablet_add_value_by_index_int64_t(ctablet, row, col, <int64_t> value)
+                    check_dataframe_tablet_error(
+                        ctablet,
+                        tablet_add_value_by_index_int64_t(
+                            ctablet, row, col, <int64_t> value
+                        ),
+                        b"Failed to add INT64 DataFrame value",
+                    )
         # FLOAT
         elif data_type == TS_DATATYPE_FLOAT:
             for row in range(max_row_num):
                 value = column_values[row]
                 if not pd.isna(value):
-                    tablet_add_value_by_index_float(ctablet, row, col, <float> value)
+                    check_dataframe_tablet_error(
+                        ctablet,
+                        tablet_add_value_by_index_float(
+                            ctablet, row, col, <float> value
+                        ),
+                        b"Failed to add FLOAT DataFrame value",
+                    )
         # DOUBLE
         elif data_type == TS_DATATYPE_DOUBLE:
             for row in range(max_row_num):
                 value = column_values[row]
                 if not pd.isna(value):
-                    tablet_add_value_by_index_double(ctablet, row, col, <double> value)
+                    check_dataframe_tablet_error(
+                        ctablet,
+                        tablet_add_value_by_index_double(
+                            ctablet, row, col, <double> value
+                        ),
+                        b"Failed to add DOUBLE DataFrame value",
+                    )
         # DATE (validated per-column above)
         elif data_type == TS_DATATYPE_DATE:
             for row in range(max_row_num):
                 value = column_values[row]
                 if not pd.isna(value):
-                    tablet_add_value_by_index_int32_t(ctablet, row, col, parse_date_to_int(value))
+                    check_dataframe_tablet_error(
+                        ctablet,
+                        tablet_add_value_by_index_int32_t(
+                            ctablet, row, col, parse_date_to_int(value)
+                        ),
+                        b"Failed to add DATE DataFrame value",
+                    )
         # STRING or TEXT (validated per-column above)
         elif data_type == TS_DATATYPE_STRING or data_type == TS_DATATYPE_TEXT:
             for row in range(max_row_num):
@@ -463,7 +686,13 @@ cdef Tablet dataframe_to_c_tablet(object target_name, object dataframe, object t
                 if not pd.isna(value):
                     py_value = str(value)
                     str_ptr = PyUnicode_AsUTF8AndSize(py_value, &raw_len)
-                    tablet_add_value_by_index_string_with_len(ctablet, row, col, str_ptr, raw_len)
+                    check_dataframe_tablet_error(
+                        ctablet,
+                        tablet_add_value_by_index_string_with_len(
+                            ctablet, row, col, str_ptr, raw_len
+                        ),
+                        b"Failed to add STRING DataFrame value",
+                    )
         # BLOB (validated per-column above)
         elif data_type == TS_DATATYPE_BLOB:
             for row in range(max_row_num):
@@ -471,11 +700,23 @@ cdef Tablet dataframe_to_c_tablet(object target_name, object dataframe, object t
                 if not pd.isna(value):
                     if isinstance(value, bytes):
                         PyBytes_AsStringAndSize(value, &raw_str, &raw_len)
-                        tablet_add_value_by_index_string_with_len(ctablet, row, col, raw_str, raw_len)
+                        check_dataframe_tablet_error(
+                            ctablet,
+                            tablet_add_value_by_index_string_with_len(
+                                ctablet, row, col, raw_str, raw_len
+                            ),
+                            b"Failed to add BLOB DataFrame value",
+                        )
                     else:
                         value_bytes = bytes(value)
                         PyBytes_AsStringAndSize(value_bytes, &raw_str, &raw_len)
-                        tablet_add_value_by_index_string_with_len(ctablet, row, col, raw_str, raw_len)
+                        check_dataframe_tablet_error(
+                            ctablet,
+                            tablet_add_value_by_index_string_with_len(
+                                ctablet, row, col, raw_str, raw_len
+                            ),
+                            b"Failed to add BLOB DataFrame value",
+                        )
 
     return ctablet
 
@@ -485,42 +726,100 @@ cdef TsRecord to_c_record(object row_record):
     cdef bytes device_id_bytes = PyUnicode_AsUTF8String(row_record.get_device_id())
     cdef const char * device_id = device_id_bytes
     cdef const char * str_ptr
-    cdef char * blob_ptr
+    cdef char * blob_ptr = NULL
     cdef Py_ssize_t str_len
-    cdef TsRecord record
+    cdef TsRecord record = NULL
     cdef int i
     cdef TSDataType data_type
     record = _ts_record_new(device_id, timestamp, field_num)
-    for i in range(field_num):
-        field = row_record.get_fields()[i]
-        data_type = to_c_data_type(field.get_data_type())
-        if data_type == TS_DATATYPE_BOOLEAN:
-            _insert_data_into_ts_record_by_name_bool(record, PyUnicode_AsUTF8(field.get_field_name()),
-                                                     field.get_bool_value())
-        elif data_type == TS_DATATYPE_INT32 or data_type == TS_DATATYPE_DATE:
-            _insert_data_into_ts_record_by_name_int32_t(record, PyUnicode_AsUTF8(field.get_field_name()),
-                                                        field.get_int_value())
-        elif data_type == TS_DATATYPE_INT64:
-            _insert_data_into_ts_record_by_name_int64_t(record, PyUnicode_AsUTF8(field.get_field_name()),
-                                                        field.get_long_value())
-        elif data_type == TS_DATATYPE_TIMESTAMP:
-            _insert_data_into_ts_record_by_name_int64_t(record, PyUnicode_AsUTF8(field.get_field_name()),
-                                                        field.get_timestamp_value())
-        elif data_type == TS_DATATYPE_DOUBLE:
-            _insert_data_into_ts_record_by_name_double(record, PyUnicode_AsUTF8(field.get_field_name()),
-                                                       field.get_double_value())
-        elif data_type == TS_DATATYPE_FLOAT:
-            _insert_data_into_ts_record_by_name_float(record, PyUnicode_AsUTF8(field.get_field_name()),
-                                                      field.get_float_value())
-        elif data_type == TS_DATATYPE_TEXT or data_type == TS_DATATYPE_STRING:
-            str_ptr = PyUnicode_AsUTF8AndSize(field.get_string_value(), &str_len)
-            _insert_data_into_ts_record_by_name_string_with_len(record, PyUnicode_AsUTF8(field.get_field_name()),
-                                                                str_ptr, str_len)
-        elif data_type == TS_DATATYPE_BLOB:
-            if PyBytes_AsStringAndSize(field.get_string_value(), &blob_ptr, &str_len) < 0:
-                raise ValueError("blob not legal")
-            _insert_data_into_ts_record_by_name_string_with_len(record, PyUnicode_AsUTF8(field.get_field_name()),
-                                                                <const char *> blob_ptr, <uint32_t> str_len)
+    if record == NULL:
+        raise MemoryError("Failed to allocate native row record")
+    try:
+        for i in range(field_num):
+            field = row_record.get_fields()[i]
+            data_type = to_c_data_type(field.get_data_type())
+            if data_type == TS_DATATYPE_BOOLEAN:
+                check_error(
+                    _insert_data_into_ts_record_by_name_bool(
+                        record,
+                        PyUnicode_AsUTF8(field.get_field_name()),
+                        field.get_bool_value(),
+                    ),
+                    b"Failed to add BOOLEAN row-record field",
+                )
+            elif data_type == TS_DATATYPE_INT32 or data_type == TS_DATATYPE_DATE:
+                check_error(
+                    _insert_data_into_ts_record_by_name_int32_t(
+                        record,
+                        PyUnicode_AsUTF8(field.get_field_name()),
+                        field.get_int_value(),
+                    ),
+                    b"Failed to add INT32 row-record field",
+                )
+            elif data_type == TS_DATATYPE_INT64:
+                check_error(
+                    _insert_data_into_ts_record_by_name_int64_t(
+                        record,
+                        PyUnicode_AsUTF8(field.get_field_name()),
+                        field.get_long_value(),
+                    ),
+                    b"Failed to add INT64 row-record field",
+                )
+            elif data_type == TS_DATATYPE_TIMESTAMP:
+                check_error(
+                    _insert_data_into_ts_record_by_name_int64_t(
+                        record,
+                        PyUnicode_AsUTF8(field.get_field_name()),
+                        field.get_timestamp_value(),
+                    ),
+                    b"Failed to add TIMESTAMP row-record field",
+                )
+            elif data_type == TS_DATATYPE_DOUBLE:
+                check_error(
+                    _insert_data_into_ts_record_by_name_double(
+                        record,
+                        PyUnicode_AsUTF8(field.get_field_name()),
+                        field.get_double_value(),
+                    ),
+                    b"Failed to add DOUBLE row-record field",
+                )
+            elif data_type == TS_DATATYPE_FLOAT:
+                check_error(
+                    _insert_data_into_ts_record_by_name_float(
+                        record,
+                        PyUnicode_AsUTF8(field.get_field_name()),
+                        field.get_float_value(),
+                    ),
+                    b"Failed to add FLOAT row-record field",
+                )
+            elif data_type == TS_DATATYPE_TEXT or data_type == TS_DATATYPE_STRING:
+                str_ptr = PyUnicode_AsUTF8AndSize(field.get_string_value(), &str_len)
+                check_error(
+                    _insert_data_into_ts_record_by_name_string_with_len(
+                        record,
+                        PyUnicode_AsUTF8(field.get_field_name()),
+                        str_ptr,
+                        str_len,
+                    ),
+                    b"Failed to add STRING row-record field",
+                )
+            elif data_type == TS_DATATYPE_BLOB:
+                if PyBytes_AsStringAndSize(
+                    field.get_string_value(), &blob_ptr, &str_len
+                ) < 0:
+                    raise TypeError("BLOB row-record values must be bytes")
+                check_error(
+                    _insert_data_into_ts_record_by_name_string_with_len(
+                        record,
+                        PyUnicode_AsUTF8(field.get_field_name()),
+                        <const char *> blob_ptr,
+                        <uint32_t> str_len,
+                    ),
+                    b"Failed to add BLOB row-record field",
+                )
+    except:
+        _free_tsfile_ts_record(&record)
+        raise
     return record
 
 # Free c structs' space
@@ -542,6 +841,24 @@ cdef void free_c_device_schema(DeviceSchema * c_schema):
         free_c_timeseries_schema(&(c_schema.timeseries_schema[i]))
     free(c_schema.timeseries_schema)
 
+# The helpers above free only the contents. They are used for schemas built by
+# to_c_*_schema, where this extension owns both the allocation and the
+# deallocation. Reader-owned schemas are released through the C API instead
+# (free_table_schema / tsfile_free_*_schema_array), so the allocator and the
+# deallocator stay in the same module. These variants also release the struct
+# itself and are used by writer callers.
+cdef void free_c_timeseries_schema_allocated(TimeseriesSchema * c_schema):
+    free_c_timeseries_schema(c_schema)
+    free(c_schema)
+
+cdef void free_c_device_schema_allocated(DeviceSchema * c_schema):
+    free_c_device_schema(c_schema)
+    free(c_schema)
+
+cdef void free_c_table_schema_allocated(TableSchema * c_schema):
+    free_c_table_schema(c_schema)
+    free(c_schema)
+
 cdef void free_c_tablet(Tablet tablet):
     free_tablet(&tablet)
 
@@ -549,23 +866,110 @@ cdef void free_c_row_record(TsRecord record):
     _free_tsfile_ts_record(&record)
 
 # Reader and writer new.
-cdef TsFileWriter tsfile_writer_new_c(object pathname, uint64_t memory_threshold) except +:
+cdef TsFileWriter tsfile_writer_new_c(object pathname, uint64_t memory_threshold) except NULL:
     cdef ErrorCode errno = 0
-    cdef TsFileWriter writer
-    cdef bytes encoded_path = PyUnicode_AsUTF8String(pathname)
+    cdef TsFileWriter writer = NULL
+    cdef bytes encoded_path = os.fsencode(pathname)
     cdef const char * c_path = encoded_path
     writer = _tsfile_writer_new(c_path, memory_threshold, &errno)
     check_error(errno)
     return writer
 
-cdef TsFileReader tsfile_reader_new_c(object pathname) except +:
+cdef TsFileReader tsfile_reader_new_c(object pathname) except NULL:
     cdef ErrorCode errno = 0
-    cdef TsFileReader reader
-    cdef bytes encoded_path = PyUnicode_AsUTF8String(pathname)
+    cdef TsFileReader reader = NULL
+    cdef bytes encoded_path = os.fsencode(pathname)
     cdef const char * c_path = encoded_path
     reader = tsfile_reader_new(c_path, &errno)
     check_error(errno)
     return reader
+
+cdef PreparedSeriesHandle tsfile_reader_prepare_series_c(
+        TsFileReader reader, object locator, bint trust_index) except NULL:
+    cdef TsFilePreparedLocator native
+    cdef ErrorCode code = 0
+    native.mapped_index_identity = locator[0]
+    native.file_id = locator[1]
+    native.file_size = locator[2]
+    native.file_fingerprint = locator[3]
+    native.locator_id = locator[4]
+    native.layout = locator[5]
+    native.flags = locator[6]
+    native.value_metadata_offset = locator[7]
+    native.value_metadata_length = locator[8]
+    native.time_metadata_offset = locator[9]
+    native.time_metadata_length = locator[10]
+    cdef PreparedSeriesHandle prepared
+    with nogil:
+        prepared = tsfile_reader_prepare_series(
+            reader, &native, trust_index, &code
+        )
+    check_error(code, b"Failed to prepare Dataset Index locator")
+    return prepared
+
+cdef PreparedSeriesHandle tsfile_reader_prepare_series_with_time_owner_c(
+        TsFileReader reader, object locator,
+        PreparedSeriesHandle aligned_time_owner, bint trust_index) except NULL:
+    cdef TsFilePreparedLocator native
+    cdef ErrorCode code = 0
+    native.mapped_index_identity = locator[0]
+    native.file_id = locator[1]
+    native.file_size = locator[2]
+    native.file_fingerprint = locator[3]
+    native.locator_id = locator[4]
+    native.layout = locator[5]
+    native.flags = locator[6]
+    native.value_metadata_offset = locator[7]
+    native.value_metadata_length = locator[8]
+    native.time_metadata_offset = locator[9]
+    native.time_metadata_length = locator[10]
+    cdef PreparedSeriesHandle prepared
+    with nogil:
+        prepared = tsfile_reader_prepare_series_with_time_owner(
+            reader, &native, aligned_time_owner, trust_index, &code
+        )
+    check_error(code, b"Failed to prepare aligned Dataset Index locator")
+    return prepared
+
+cdef PreparedSeriesHandle tsfile_reader_prepare_table_series_c(
+        TsFileReader reader, object table_name, object column_name,
+        TagFilterHandle tag_filter) except NULL:
+    cdef ErrorCode code = 0
+    cdef bytes table_bytes = table_name.encode('utf-8')
+    cdef bytes column_bytes = column_name.encode('utf-8')
+    cdef const char * c_table = table_bytes
+    cdef const char * c_column = column_bytes
+    cdef PreparedSeriesHandle prepared
+    with nogil:
+        prepared = tsfile_reader_prepare_table_series(
+            reader, c_table, c_column, tag_filter, &code
+        )
+    check_error(code, b"Failed to prepare table series")
+    return prepared
+
+cdef ResultSet tsfile_reader_query_prepared_c(
+        TsFileReader reader, PreparedSeriesHandle prepared,
+        int64_t start_time, int64_t end_time, int offset, int limit):
+    cdef ErrorCode code = 0
+    cdef ResultSet result
+    with nogil:
+        result = tsfile_reader_query_prepared(
+            reader, prepared, start_time, end_time, offset, limit, &code)
+    check_error(code, b"Failed to query prepared series")
+    return result
+
+cdef ResultSet tsfile_reader_query_prepared_ex_c(
+        TsFileReader reader, PreparedSeriesHandle prepared,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        uint32_t block_rows):
+    cdef ErrorCode code = 0
+    cdef ResultSet result
+    with nogil:
+        result = tsfile_reader_query_prepared_ex(
+            reader, prepared, start_time, end_time, offset, limit,
+            block_rows, &code)
+    check_error(code, b"Failed to query prepared series")
+    return result
 
 cpdef object get_tsfile_config():
     return {
@@ -588,24 +992,101 @@ cpdef object get_tsfile_config():
         "double_encoding_type_": TSEncodingPy(int(g_config_value_.double_encoding_type_)),
         "string_encoding_type_": TSEncodingPy(int(g_config_value_.string_encoding_type_)),
         "default_compression_type_": CompressorPy(int(g_config_value_.default_compression_type_)),
+        "file_read_backend_": FileReadBackendPy(int(tsfile_get_file_read_backend())),
+        "allow_non_decreasing_timestamps_": g_config_value_.allow_non_decreasing_timestamps_,
+        "read_cache_enabled_": bool(g_config_value_.read_cache_enabled_),
+        "read_cache_block_size_": g_config_value_.read_cache_block_size_,
+        "read_cache_capacity_": g_config_value_.read_cache_capacity_,
+        "read_cache_max_readahead_blocks_": g_config_value_.read_cache_max_readahead_blocks_,
+        "parallel_read_enabled_": bool(g_config_value_.parallel_read_enabled_),
+        "parallel_write_enabled_": bool(g_config_value_.parallel_write_enabled_),
+        "thread_count_": g_config_value_.thread_count_,
     }
 
+cpdef object get_file_read_backend():
+    """Return the backend configured for subsequently opened readers."""
+    return FileReadBackendPy(int(tsfile_get_file_read_backend()))
+
+cpdef void set_file_read_backend(object backend):
+    """Select the backend used by subsequently opened readers."""
+    if not isinstance(backend, FileReadBackendPy):
+        raise TypeError(f"Unsupported FileReadBackend: {backend}")
+    check_error(tsfile_set_file_read_backend(<int32_t> int(backend.value)))
+
+cpdef void set_parallel_read_enabled(bint enabled):
+    """Enable/disable the parallel read path.
+
+    Applies to every subsequent read. Set it before starting queries; the
+    flag is read without synchronization.
+    """
+    check_error(tsfile_set_parallel_read_enabled(<int32_t> enabled))
+
+cpdef bint get_parallel_read_enabled():
+    """Return whether the parallel read path is enabled."""
+    return tsfile_get_parallel_read_enabled() != 0
+
+cpdef void set_parallel_write_enabled(bint enabled):
+    """Enable/disable the parallel write path.
+
+    Applies to every subsequent write. Same concurrency rule as
+    set_parallel_read_enabled().
+    """
+    check_error(tsfile_set_parallel_write_enabled(<int32_t> enabled))
+
+cpdef bint get_parallel_write_enabled():
+    """Return whether the parallel write path is enabled."""
+    return tsfile_get_parallel_write_enabled() != 0
+
+cpdef void set_thread_count(object count):
+    """Set the size of the global worker thread pool (1..64).
+
+    Takes effect immediately. Must not be called while any reader, writer or
+    result set is in use. Accepts any Python integer-like value and raises
+    InvalidArgumentError outside [1, 64] (instead of OverflowError from the
+    int32 conversion).
+    """
+    _check_int(count)
+    if count < 1 or count > 64:
+        raise InvalidArgumentError(
+            context=f"thread count must be in [1, 64], got {count}"
+        )
+    check_error(tsfile_set_thread_count(<int32_t> count))
+
+cpdef int32_t get_thread_count():
+    """Return the configured worker thread count."""
+    return tsfile_get_thread_count()
+
 cpdef void set_tsfile_config(dict new_config):
+    if "file_read_backend_" in new_config and not isinstance(
+        new_config["file_read_backend_"], FileReadBackendPy
+    ):
+        raise TypeError(
+            f"Unsupported FileReadBackend: {new_config['file_read_backend_']}"
+        )
+    if "parallel_read_enabled_" in new_config:
+        _check_bool(new_config["parallel_read_enabled_"])
+        set_parallel_read_enabled(new_config["parallel_read_enabled_"])
+    if "parallel_write_enabled_" in new_config:
+        _check_bool(new_config["parallel_write_enabled_"])
+        set_parallel_write_enabled(new_config["parallel_write_enabled_"])
+    if "thread_count_" in new_config:
+        _check_int(new_config["thread_count_"])
+        set_thread_count(new_config["thread_count_"])
     if "tsblock_mem_inc_step_size_" in new_config:
         _check_uint32(new_config["tsblock_mem_inc_step_size_"])
-        g_config_value_.tsblock_max_memory_ = new_config["tsblock_mem_inc_step_size_"]
+        g_config_value_.tsblock_mem_inc_step_size_ = new_config["tsblock_mem_inc_step_size_"]
     if "tsblock_max_memory_" in new_config:
         _check_uint32(new_config["tsblock_max_memory_"])
         g_config_value_.tsblock_max_memory_ = new_config["tsblock_max_memory_"]
     if "page_writer_max_point_num_" in new_config:
         _check_uint32(new_config["page_writer_max_point_num_"])
-        g_config_value_.page_writer_max_point_num_ = new_config["page_writer_max_point_num_"]
+        check_error(config_set_page_max_point_count(new_config["page_writer_max_point_num_"]))
     if "page_writer_max_memory_bytes_" in new_config:
         _check_uint32(new_config["page_writer_max_memory_bytes_"])
         g_config_value_.page_writer_max_memory_bytes_ = new_config["page_writer_max_memory_bytes_"]
     if "max_degree_of_index_node_" in new_config:
         _check_uint32(new_config["max_degree_of_index_node_"])
-        g_config_value_.max_degree_of_index_node_ = new_config["max_degree_of_index_node_"]
+        check_error(config_set_max_degree_of_index_node(new_config["max_degree_of_index_node_"]))
     if "tsfile_index_bloom_filter_error_percent_" in new_config:
         _check_double(new_config["tsfile_index_bloom_filter_error_percent_"])
         g_config_value_.tsfile_index_bloom_filter_error_percent_ = new_config[
@@ -670,6 +1151,24 @@ cpdef void set_tsfile_config(dict new_config):
             raise TypeError(f"Unsupported CompressionType: {new_config['default_compression_type_']}")
         code = set_global_compression(new_config["default_compression_type_"].value)
         check_error(code)
+    if "file_read_backend_" in new_config:
+        set_file_read_backend(new_config["file_read_backend_"])
+    if "allow_non_decreasing_timestamps_" in new_config:
+        _check_bool(new_config["allow_non_decreasing_timestamps_"])
+        set_allow_non_decreasing_timestamps(
+            <bint> new_config["allow_non_decreasing_timestamps_"])
+    if "read_cache_enabled_" in new_config:
+        _check_bool(new_config["read_cache_enabled_"])
+        g_config_value_.read_cache_enabled_ = <bint> new_config["read_cache_enabled_"]
+    if "read_cache_block_size_" in new_config:
+        _check_uint32(new_config["read_cache_block_size_"])
+        g_config_value_.read_cache_block_size_ = new_config["read_cache_block_size_"]
+    if "read_cache_capacity_" in new_config:
+        _check_uint32(new_config["read_cache_capacity_"])
+        g_config_value_.read_cache_capacity_ = new_config["read_cache_capacity_"]
+    if "read_cache_max_readahead_blocks_" in new_config:
+        _check_uint32(new_config["read_cache_max_readahead_blocks_"])
+        g_config_value_.read_cache_max_readahead_blocks_ = new_config["read_cache_max_readahead_blocks_"]
 
 cdef _check_uint32(value):
     if not isinstance(value, int) or value < 0 or value > 0xFFFFFFFF:
@@ -682,6 +1181,12 @@ cdef _check_double(value):
 cdef _check_bool(value):
     if not isinstance(value, bool):
         raise TypeError(f"Expected bool, got {type(value)}")
+
+cdef _check_int(value):
+    # Accept integer-like values (numpy integers, IntEnum) but not bool, which
+    # is an int subclass and not a meaningful thread count.
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise TypeError(f"Expected int, got {type(value)}")
 
 # Register table and device
 cdef ErrorCode tsfile_writer_register_device_py_cpp(TsFileWriter writer, DeviceSchema *schema):
@@ -707,32 +1212,45 @@ cdef bint tsfile_result_set_is_null_by_name_c(ResultSet result_set, object name)
     cdef const char * c_name = encoded_name
     return tsfile_result_set_is_null_by_name(result_set, c_name)
 
-cdef ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
-                                           int64_t start_time, int64_t end_time):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
+cdef ResultSet query_table_with_filters_c(
+        TsFileReader reader, object table_name, object column_list, bint by_row,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        ExpressionHandle tag_filter, ExpressionHandle field_filter, int batch_size) except NULL:
+    cdef bytes table = table_name.encode('utf-8')
+    # Keep the encoded names alive while the native query borrows their bytes.
+    cdef list names = [name.encode('utf-8') for name in column_list]
+    cdef char** columns = NULL
+    cdef uint32_t i, count
     cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
+    cdef ResultSet result
+    if len(names) > UINT32_MAX:
+        raise OverflowError("Too many table columns")
+    count = len(names)
+    if count:
+        columns = <char**>malloc(sizeof(char*) * count)
+        if columns == NULL:
+            raise MemoryError("Failed to allocate table query columns")
     try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table(reader, table_name_c, columns, column_num, start_time, end_time, &code)
+        for i in range(count):
+            columns[i] = <bytes>names[i]
+        if by_row:
+            result = tsfile_query_table_by_row_with_filters(
+                reader, table, columns, count, offset, limit,
+                tag_filter, field_filter, batch_size, &code)
+        else:
+            result = tsfile_query_table_with_filters(
+                reader, table, columns, count, start_time, end_time, offset,
+                limit, tag_filter, field_filter, batch_size, &code)
         check_error(code)
         return result
     finally:
-        if columns != NULL:
-            for i in range(column_num):
-                free(<void *> columns[i])
-                columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+        free(columns)
+
+cdef ResultSet tsfile_reader_query_table_c(TsFileReader reader, object table_name, object column_list,
+                                           int64_t start_time, int64_t end_time):
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, NULL, NULL, 0)
+
 
 cdef ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object column_list,
                                                    int64_t start_time, int64_t end_time):
@@ -813,66 +1331,16 @@ cdef ResultSet tsfile_reader_query_table_by_row_c(TsFileReader reader,
                                                    int offset, int limit,
                                                    void* tag_filter,
                                                    int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef ErrorCode code = 0
+    return query_table_with_filters_c(reader, table_name, column_list,
+        True, 0, 0, offset, limit, tag_filter, NULL, batch_size)
 
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for table by-row query columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-
-        result = tsfile_reader_query_table_by_row(reader,
-                                                   table_name_c, columns, column_num,
-                                                   offset, limit, tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
 
 cdef ResultSet tsfile_reader_query_table_batch_c(TsFileReader reader, object table_name, object column_list,
                                                  int64_t start_time, int64_t end_time, void* tag_filter,
                                                  int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_batch(reader, table_name_c, columns,
-                                          column_num, start_time, end_time,
-                                          tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                if columns[i] != NULL:
-                    free(<void *> columns[i])
-                    columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, tag_filter, NULL, batch_size)
+
 
 cdef ResultSet tsfile_reader_query_paths_c(TsFileReader reader, object device_name, object sensor_list,
                                            int64_t start_time,
@@ -908,62 +1376,61 @@ cdef ResultSet tsfile_reader_query_table_with_tag_filter_c(TsFileReader reader, 
                                                                object column_list, int64_t start_time,
                                                                int64_t end_time, void* tag_filter,
                                                                int batch_size):
-    cdef ResultSet result
-    cdef int column_num = len(column_list)
-    cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
-    cdef const char * table_name_c = table_name_bytes
-    cdef char** columns = <char**> malloc(sizeof(char *) * column_num)
-    cdef int i
-    cdef ErrorCode code = 0
-    if columns == NULL:
-        raise MemoryError("Failed to allocate memory for columns")
-    try:
-        for i in range(column_num):
-            columns[i] = strdup((<str> column_list[i]).encode('utf-8'))
-            if columns[i] == NULL:
-                raise MemoryError("Failed to allocate memory for column name")
-        result = tsfile_query_table_with_tag_filter(reader, table_name_c, columns, column_num,
-                                                     start_time, end_time, tag_filter, batch_size, &code)
-        check_error(code)
-        return result
-    finally:
-        if columns != NULL:
-            for i in range(column_num):
-                free(<void *> columns[i])
-                columns[i] = NULL
-            free(<void *> columns)
-            columns = NULL
+    return query_table_with_filters_c(reader, table_name, column_list,
+        False, start_time, end_time, 0, -1, tag_filter, NULL, batch_size)
+
 
 cdef object get_table_schema(TsFileReader reader, object table_name):
     cdef bytes table_name_bytes = PyUnicode_AsUTF8String(table_name)
     cdef const char * table_name_c = table_name_bytes
-    cdef TableSchema schema = tsfile_reader_get_table_schema(reader, table_name_c)
-    return from_c_table_schema(schema)
+    cdef TableSchema schema
+    cdef ErrorCode code = 0
+    code = tsfile_reader_get_table_schema_checked(
+        reader, table_name_c, &schema)
+    check_error(code)
+    try:
+        return from_c_table_schema(schema)
+    finally:
+        # Release through the C API so the allocator and the deallocator live
+        # in the same module (see tsfile_free_buffer).
+        free_table_schema(schema)
 
 cdef object get_all_table_schema(TsFileReader reader):
     cdef uint32_t table_num = 0
+    cdef ErrorCode error_code = 0
     cdef TableSchema * schemas
     cdef int i
 
     table_schemas = {}
-    schemas = tsfile_reader_get_all_table_schemas(reader, &table_num)
-    for i in range(table_num):
-        schema_py = from_c_table_schema(schemas[i])
-        table_schemas.update([(schema_py.get_table_name(), schema_py)])
-    free(schemas)
+    schemas = tsfile_reader_get_all_table_schemas_with_error(reader, &table_num, &error_code)
+    try:
+        check_error(error_code)
+        for i in range(table_num):
+            schema_py = from_c_table_schema(schemas[i])
+            table_schemas.update([(schema_py.get_table_name(), schema_py)])
+    finally:
+        # Frees every element's contents and the array itself inside the C
+        # wrapper, including when conversion fails mid-loop. table_num is zero
+        # (and schemas NULL) when the C call reported an error.
+        tsfile_free_table_schema_array(schemas, table_num)
     return table_schemas
 
 cdef object get_all_timeseries_schema(TsFileReader reader):
     cdef uint32_t device_num = 0
     cdef DeviceSchema * schemas
+    cdef ErrorCode error_code = 0
     cdef int i
 
     device_schemas = {}
-    schemas = tsfile_reader_get_all_timeseries_schemas(reader, &device_num)
-    for i in range(device_num):
-        schema_py = from_c_device_schema(schemas[i])
-        device_schemas.update([(schema_py.get_device_name(), schema_py)])
-    free(schemas)
+    error_code = tsfile_reader_get_all_timeseries_schemas_checked(
+        reader, &schemas, &device_num)
+    try:
+        check_error(error_code)
+        for i in range(device_num):
+            schema_py = from_c_device_schema(schemas[i])
+            device_schemas.update([(schema_py.get_device_name(), schema_py)])
+    finally:
+        tsfile_free_device_schema_array(schemas, device_num)
     return device_schemas
 
 cdef object _c_str_to_py_utf8_or_none(char* p):
@@ -1041,6 +1508,13 @@ cdef object timeseries_metadata_c_to_py(TimeseriesMetadata* m):
         int(m.chunk_meta_count),
         stat,
         timeline_stat,
+        int(m.value_metadata_offset),
+        int(m.value_metadata_length),
+        int(m.time_metadata_offset),
+        int(m.time_metadata_length),
+        int(m.time_chunk_meta_count),
+        int(m.layout),
+        int(m.locator_flags),
     )
 
 cdef tuple c_device_segments_to_tuple(char** segs, uint32_t n):
@@ -1056,18 +1530,11 @@ cdef tuple c_device_segments_to_tuple(char** segs, uint32_t n):
 cdef dict device_timeseries_metadata_map_to_py(DeviceTimeseriesMetadataMap* mmap):
     cdef dict out = {}
     cdef uint32_t di, ti
-    cdef char* p
     cdef char* tnp
-    cdef object key
     cdef object table_py
     cdef tuple segs_py
     cdef list series
     for di in range(mmap.device_count):
-        p = mmap.entries[di].device.path
-        if p == NULL:
-            key = None
-        else:
-            key = p.decode('utf-8')
         tnp = mmap.entries[di].device.table_name
         if tnp == NULL:
             table_py = None
@@ -1081,7 +1548,10 @@ cdef dict device_timeseries_metadata_map_to_py(DeviceTimeseriesMetadataMap* mmap
             series.append(
                 timeseries_metadata_c_to_py(
                     &mmap.entries[di].timeseries[ti]))
-        out[key] = DeviceTimeseriesMetadataGroupPy(
+        # Key by the full segments tuple, not the device path string: the path
+        # renders a null tag as "null", so keying by it would collide a real
+        # null tag with the literal string "null" and silently drop one device.
+        out[segs_py] = DeviceTimeseriesMetadataGroupPy(
             table_py, segs_py, series)
     return out
 
@@ -1119,6 +1589,7 @@ cdef public api object reader_get_timeseries_metadata_c(TsFileReader reader,
     cdef DeviceID* q = NULL
     cdef uint32_t qlen = 0
     cdef uint32_t i
+    cdef uint32_t j
     cdef int err
     cdef bytes bpath
     cdef const char* raw
@@ -1143,18 +1614,30 @@ cdef public api object reader_get_timeseries_metadata_c(TsFileReader reader,
                     path_s = dev.path
                 except AttributeError:
                     path_s = str(dev)
-                bpath = path_s.encode('utf-8')
-                raw = PyBytes_AsString(bpath)
-                q[i].path = strdup(raw)
-                if q[i].path == NULL:
-                    raise MemoryError()
+                if path_s is not None:
+                    bpath = path_s.encode('utf-8')
+                    raw = PyBytes_AsString(bpath)
+                    q[i].path = strdup(raw)
+                    if q[i].path == NULL:
+                        raise MemoryError()
+                segments = getattr(dev, 'segments', ())
+                if segments:
+                    q[i].segment_count = <uint32_t>len(segments)
+                    q[i].segments = <char**>malloc(sizeof(char*) * len(segments))
+                    if q[i].segments == NULL:
+                        raise MemoryError()
+                    memset(q[i].segments, 0, sizeof(char*) * len(segments))
+                    for j in range(q[i].segment_count):
+                        if segments[j] is not None:
+                            bpath = segments[j].encode('utf-8')
+                            q[i].segments[j] = strdup(PyBytes_AsString(bpath))
+                            if q[i].segments[j] == NULL:
+                                raise MemoryError()
             err = tsfile_reader_get_timeseries_metadata_for_devices(
                 reader, q, qlen, &mmap)
             check_error(err)
         finally:
-            for i in range(qlen):
-                free(q[i].path)
-            free(q)
+            tsfile_free_device_id_array(q, qlen)
     try:
         return device_timeseries_metadata_map_to_py(&mmap)
     finally:

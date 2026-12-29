@@ -42,7 +42,7 @@ class TsFileTableWriter {
      * TsFileTableWriter is used to write table data into a target file with the
      * given schema, optionally limiting the memory usage.
      *
-     * @param writer_file Target file where the table data will be written. Must
+     * @param writer_file Target sink where the table data will be written. Must
      * not be null.
      * @param table_schema Used to construct table structures. Defines the
      * schema of the table being written.
@@ -51,12 +51,16 @@ class TsFileTableWriter {
      * disk. Default value is 128MB.
      */
     template <typename T>
-    explicit TsFileTableWriter(storage::WriteFile* writer_file, T* table_schema,
+    explicit TsFileTableWriter(storage::RandomAccessWriteFile* writer_file,
+                               T* table_schema,
                                uint64_t memory_threshold = 128 * 1024 * 1024) {
         static_assert(!std::is_same<T, std::nullptr_t>::value,
                       "table_schema cannot be nullptr");
         tsfile_writer_ = std::make_shared<TsFileWriter>();
-        tsfile_writer_->init(writer_file);
+        error_number = tsfile_writer_->init(writer_file);
+        if (error_number != common::E_OK) {
+            return;
+        }
         tsfile_writer_->set_generate_table_schema(false);
 
         // Perform a deep copy. The source TableSchema object may be
@@ -98,6 +102,15 @@ class TsFileTableWriter {
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int write_table(Tablet& tablet) const;
+
+    /** Returns the schema bound to this single-table writer. */
+    std::shared_ptr<TableSchema> get_table_schema() const;
+
+    /** Returns the table name bound to this single-table writer. */
+    const std::string& get_table_name() const { return exclusive_table_name_; }
+
+    /** Returns an initialization or registration failure, if any. */
+    int get_error() const { return error_number; }
     /**
      * Flushes any buffered data to the underlying storage medium, ensuring all
      * data is written out. This method ensures that all pending writes are
@@ -106,8 +119,14 @@ class TsFileTableWriter {
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int flush();
+
+    /** Add or replace a binary file-level property while the writer is open. */
+    int add_tsfile_property(const std::string& key, const uint8_t* value,
+                            uint32_t value_len);
+    int add_tsfile_property(const std::string& key,
+                            const std::vector<uint8_t>& value);
     /**
-     * Closes the writer and releases any resources held by it.
+     * Flushes pending data, finalizes the file, and releases writer resources.
      * After calling this method, no further operations should be performed on
      * this instance.
      *
@@ -124,6 +143,8 @@ class TsFileTableWriter {
     // Some errors may not be conveyed during the construction phase, so it's
     // necessary to maintain an internal error code.
     int error_number = common::E_OK;
+
+    bool closed_ = false;
 };
 
 }  // namespace storage

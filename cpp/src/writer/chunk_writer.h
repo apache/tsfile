@@ -28,12 +28,16 @@
 
 namespace storage {
 
+struct MeasurementSchema;
+
 #define CW_DO_WRITE_FOR_TYPE()                                \
     {                                                         \
         int ret = common::E_OK;                               \
         if (RET_FAIL(page_writer_.write(timestamp, value))) { \
             return ret;                                       \
         }                                                     \
+        last_timestamp_ = timestamp;                          \
+        has_last_timestamp_ = true;                           \
         if (RET_FAIL(seal_cur_page_if_full())) {              \
             return ret;                                       \
         }                                                     \
@@ -59,6 +63,7 @@ class ChunkWriter {
     int init(const std::string& measurement_name, common::TSDataType data_type,
              common::TSEncoding encoding,
              common::CompressionType compression_type);
+    int init(const MeasurementSchema& schema);
     void reset();
     void destroy();
 
@@ -101,6 +106,79 @@ class ChunkWriter {
             return common::E_TYPE_NOT_MATCH;
         }
         CW_DO_WRITE_FOR_TYPE();
+    }
+
+    template <typename T>
+    int write_batch(const int64_t* timestamps, const T* values,
+                    uint32_t count) {
+        int ret = common::E_OK;
+        uint32_t offset = 0;
+        const uint32_t page_cap =
+            common::g_config_value_.page_writer_max_point_num_;
+        while (offset < count) {
+            uint32_t cur_points = page_writer_.get_point_numer();
+            // Seal whenever cur_points is at or past the cap; the counter is
+            // size_ (rows including the just-written batch) and may exceed
+            // page_cap, so a plain subtraction would underflow uint32_t.
+            if (cur_points >= page_cap) {
+                if (RET_FAIL(seal_cur_page(false))) {
+                    return ret;
+                }
+                cur_points = 0;
+            }
+            uint32_t page_remaining = page_cap - cur_points;
+            uint32_t batch_size = std::min(count - offset, page_remaining);
+            if (RET_FAIL(page_writer_.write_batch(
+                    timestamps + offset, values + offset, batch_size))) {
+                return ret;
+            }
+            offset += batch_size;
+            last_timestamp_ = timestamps[offset - 1];
+            has_last_timestamp_ = true;
+            if (RET_FAIL(seal_cur_page_if_full())) {
+                return ret;
+            }
+        }
+        return ret;
+    }
+
+    int write_string_batch(const int64_t* timestamps, const char* buffer,
+                           const uint32_t* offsets, uint32_t start_idx,
+                           uint32_t count) {
+        int ret = common::E_OK;
+        uint32_t offset = 0;
+        const uint32_t page_cap =
+            common::g_config_value_.page_writer_max_point_num_;
+        while (offset < count) {
+            uint32_t cur_points = page_writer_.get_point_numer();
+            if (cur_points >= page_cap) {
+                if (RET_FAIL(seal_cur_page(false))) {
+                    return ret;
+                }
+                cur_points = 0;
+            }
+            uint32_t page_remaining = page_cap - cur_points;
+            uint32_t batch_size = std::min(count - offset, page_remaining);
+            // TODO: for variable-length types (STRING/TEXT/BLOB), batch_size is
+            // capped by row count alone; a single sub-batch can push the page
+            // memory far past page_writer_max_memory_bytes_ before
+            // seal_cur_page_if_full() runs.  Add byte-budget tracking here:
+            // estimate bytes remaining in the current page and cap batch_size
+            // so that one write cannot exceed the memory limit by more than one
+            // value.
+            if (RET_FAIL(page_writer_.write_string_batch(
+                    timestamps + offset, buffer, offsets, start_idx + offset,
+                    batch_size))) {
+                return ret;
+            }
+            offset += batch_size;
+            last_timestamp_ = timestamps[offset - 1];
+            has_last_timestamp_ = true;
+            if (RET_FAIL(seal_cur_page_if_full())) {
+                return ret;
+            }
+        }
+        return ret;
     }
 
     int end_encode_chunk();
@@ -158,6 +236,11 @@ class ChunkWriter {
 
     ChunkHeader chunk_header_;
     int32_t num_of_pages_;
+
+    // Tree writes compare with the last point of this series across flushes.
+    friend class TsFileWriter;
+    int64_t last_timestamp_ = 0;
+    bool has_last_timestamp_ = false;
 };
 
 }  // end namespace storage

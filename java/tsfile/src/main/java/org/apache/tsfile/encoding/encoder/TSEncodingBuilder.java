@@ -25,6 +25,8 @@ import org.apache.tsfile.common.constant.JsonFormatConstant;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.type.Type;
+import org.apache.tsfile.utils.EncodingTypeServices;
 import org.apache.tsfile.write.UnSupportedDataTypeException;
 
 import org.slf4j.Logger;
@@ -97,6 +99,18 @@ public abstract class TSEncodingBuilder {
   public abstract Encoder getEncoder(TSDataType type);
 
   /**
+   * Returns an encoder with storage reserved for the expected number of input values when the
+   * encoding supports value-count-based preallocation.
+   *
+   * @param type data type
+   * @param initialValueCount expected number of input values
+   * @return encoder for the given type
+   */
+  public Encoder getEncoder(TSDataType type, int initialValueCount) {
+    return getEncoder(type);
+  }
+
+  /**
    * for TSEncoding, JSON is a kind of type for initialization. {@code InitFromJsonObject} gets
    * values from JSON object which will be used latter.<br>
    * if this type has extra parameters to construct, override it.
@@ -143,21 +157,16 @@ public abstract class TSEncodingBuilder {
 
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case INT32:
-        case DATE:
-        case BOOLEAN:
-          return new IntRleEncoder();
-        case INT64:
-        case TIMESTAMP:
-          return new LongRleEncoder();
-        case FLOAT:
-        case DOUBLE:
-          return new FloatEncoder(TSEncoding.RLE, type, maxPointNumber);
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.RLE, type));
-      }
+      return EncodingTypeServices.RLE_ENCODER_SERVICE
+          .call(Type.fromTsDataType(type))
+          .build(maxPointNumber);
+    }
+
+    @Override
+    public Encoder getEncoder(TSDataType type, int initialValueCount) {
+      return EncodingTypeServices.RLE_ENCODER_SERVICE
+          .call(Type.fromTsDataType(type))
+          .build(maxPointNumber, initialValueCount);
     }
 
     /**
@@ -198,20 +207,9 @@ public abstract class TSEncodingBuilder {
 
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case INT32:
-        case DATE:
-          return new DeltaBinaryEncoder.IntDeltaEncoder();
-        case INT64:
-        case TIMESTAMP:
-          return new DeltaBinaryEncoder.LongDeltaEncoder();
-        case FLOAT:
-        case DOUBLE:
-          return new FloatEncoder(TSEncoding.TS_2DIFF, type, maxPointNumber);
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.TS_2DIFF, type));
-      }
+      return EncodingTypeServices.TS_2DIFF_ENCODER_SERVICE
+          .call(Type.fromTsDataType(type))
+          .build(maxPointNumber);
     }
 
     /**
@@ -250,15 +248,7 @@ public abstract class TSEncodingBuilder {
 
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case FLOAT:
-          return new SinglePrecisionEncoderV1();
-        case DOUBLE:
-          return new DoublePrecisionEncoderV1();
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.GORILLA_V1, type));
-      }
+      return EncodingTypeServices.GORILLA_V1_ENCODER_SERVICE.call(Type.fromTsDataType(type));
     }
 
     @Override
@@ -290,17 +280,7 @@ public abstract class TSEncodingBuilder {
 
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case INT32:
-        case DATE:
-          return new RegularDataEncoder.IntRegularEncoder();
-        case INT64:
-        case TIMESTAMP:
-          return new RegularDataEncoder.LongRegularEncoder();
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.REGULAR, type));
-      }
+      return EncodingTypeServices.REGULAR_ENCODER_SERVICE.call(Type.fromTsDataType(type));
     }
 
     @Override
@@ -314,21 +294,7 @@ public abstract class TSEncodingBuilder {
 
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case FLOAT:
-          return new SinglePrecisionEncoderV2();
-        case DOUBLE:
-          return new DoublePrecisionEncoderV2();
-        case INT32:
-        case DATE:
-          return new IntGorillaEncoder();
-        case INT64:
-        case TIMESTAMP:
-          return new LongGorillaEncoder();
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.GORILLA, type));
-      }
+      return EncodingTypeServices.GORILLA_V2_ENCODER_SERVICE.call(Type.fromTsDataType(type));
     }
 
     @Override
@@ -340,21 +306,7 @@ public abstract class TSEncodingBuilder {
   public static class Sprintz extends TSEncodingBuilder {
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case INT32:
-        case DATE:
-          return new IntSprintzEncoder();
-        case INT64:
-        case TIMESTAMP:
-          return new LongSprintzEncoder();
-        case FLOAT:
-          return new FloatSprintzEncoder();
-        case DOUBLE:
-          return new DoubleSprintzEncoder();
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.SPRINTZ, type));
-      }
+      return EncodingTypeServices.SPRINTZ_ENCODER_SERVICE.call(Type.fromTsDataType(type));
     }
 
     @Override
@@ -367,21 +319,7 @@ public abstract class TSEncodingBuilder {
 
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case INT32:
-        case DATE:
-          return new IntRLBE();
-        case INT64:
-        case TIMESTAMP:
-          return new LongRLBE();
-        case FLOAT:
-          return new FloatRLBE();
-        case DOUBLE:
-          return new DoubleRLBE();
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.RLBE, type));
-      }
+      return EncodingTypeServices.RLBE_ENCODER_SERVICE.call(Type.fromTsDataType(type));
     }
 
     @Override
@@ -411,17 +349,7 @@ public abstract class TSEncodingBuilder {
 
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case INT32:
-        case DATE:
-          return new IntZigzagEncoder();
-        case INT64:
-        case TIMESTAMP:
-          return new LongZigzagEncoder();
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.ZIGZAG, type));
-      }
+      return EncodingTypeServices.ZIGZAG_ENCODER_SERVICE.call(Type.fromTsDataType(type));
     }
 
     @Override
@@ -435,21 +363,7 @@ public abstract class TSEncodingBuilder {
 
     @Override
     public Encoder getEncoder(TSDataType type) {
-      switch (type) {
-        case FLOAT:
-          return new SinglePrecisionChimpEncoder();
-        case DOUBLE:
-          return new DoublePrecisionChimpEncoder();
-        case INT32:
-        case DATE:
-          return new IntChimpEncoder();
-        case INT64:
-        case TIMESTAMP:
-          return new LongChimpEncoder();
-        default:
-          throw new UnSupportedDataTypeException(
-              Messages.format(ERROR_MSG_KEY, TSEncoding.CHIMP, type));
-      }
+      return EncodingTypeServices.CHIMP_ENCODER_SERVICE.call(Type.fromTsDataType(type));
     }
 
     @Override

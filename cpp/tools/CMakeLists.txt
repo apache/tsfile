@@ -36,13 +36,21 @@ target_include_directories(tsfile_cli_obj PUBLIC
 # can compile these sources before the headers exist.
 add_dependencies(tsfile_cli_obj tsfile)
 
-if (ENABLE_ANTLR4)
-    target_include_directories(tsfile_cli_obj PUBLIC
-            ${PROJECT_SOURCE_DIR}/third_party/antlr4-cpp-runtime-4/runtime/src)
+execute_process(
+        COMMAND git rev-parse HEAD
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE TSFILE_CLI_GIT_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+if (NOT TSFILE_CLI_GIT_COMMIT)
+    set(TSFILE_CLI_GIT_COMMIT "unknown")
 endif ()
+string(TIMESTAMP TSFILE_CLI_BUILD_TIME "%Y-%m-%dT%H:%M:%SZ" UTC)
 
 target_compile_definitions(tsfile_cli_obj PRIVATE
-        TSFILE_CLI_VERSION="${TsFile_CPP_VERSION}")
+        TSFILE_CLI_VERSION="${TsFile_CPP_VERSION}"
+        TSFILE_CLI_COMMIT="${TSFILE_CLI_GIT_COMMIT}"
+        TSFILE_CLI_BUILT="${TSFILE_CLI_BUILD_TIME}")
 
 add_executable(tsfile_cli tools_main.cc $<TARGET_OBJECTS:tsfile_cli_obj>)
 target_include_directories(tsfile_cli PRIVATE ${CMAKE_SOURCE_DIR}/tools)
@@ -51,4 +59,19 @@ set_target_properties(tsfile_cli PROPERTIES
         OUTPUT_NAME tsfile-cli
         RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 
-install(TARGETS tsfile_cli RUNTIME DESTINATION bin)
+# CMake supplies the build-tree RPATH. Only installed binaries use the path
+# from the installed bindir to libdir, including lib64 and multiarch layouts.
+file(RELATIVE_PATH _TSFILE_CLI_LIBDIR
+        "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
+if (APPLE)
+    set_target_properties(tsfile_cli PROPERTIES
+            INSTALL_RPATH "@loader_path/${_TSFILE_CLI_LIBDIR}")
+elseif (UNIX)
+    set_target_properties(tsfile_cli PROPERTIES
+            INSTALL_RPATH "\$ORIGIN/${_TSFILE_CLI_LIBDIR}")
+endif ()
+unset(_TSFILE_CLI_LIBDIR)
+
+install(TARGETS tsfile_cli
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        COMPONENT tools)

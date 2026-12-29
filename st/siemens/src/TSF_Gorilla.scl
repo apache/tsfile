@@ -1,0 +1,284 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: GORILLA stream for FLOAT and DOUBLE (as the Codesys TSF_Gorilla.st). Works on the raw IEEE bits as "TSF_Int64" (FLOAT: Hi = 0,
+   bits in Lo). The end marker is the standard NaN, followed by 1-8 zero bits (a full zero byte
+   when aligned). Speed (S7-1200): TSF_GFits measures the XOR with the previous value (leading
+   and trailing zeros, by binary search, inline) and keeps it as the plan; TSF_GAppend then
+   writes that value without measuring again, the control bits, the fields and a short
+   significant part in one TSF_PutBits32 call. Needs TSF_Types.udt, TSF_Bytes.scl. *)
+
+FUNCTION "TSF_GReset" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Stream : "TSF_GorillaState";
+   END_VAR
+
+BEGIN
+	#Stream.BitPos := #Stream.Start * 8;
+	#Stream.FirstWritten := FALSE;
+	#Stream.Stored.Hi := 0;
+	#Stream.Stored.Lo := 0;
+	#Stream.StoredLeading := 255;
+	#Stream.StoredTrailing := 0;
+	#Stream.PlanValid := FALSE;
+	#Stream.PlanBits.Hi := 0;
+	#Stream.PlanBits.Lo := 0;
+	#Stream.PlanLead := 0;
+	#Stream.PlanTrail := 0;
+END_FUNCTION
+
+FUNCTION "TSF_GInit" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Start : DInt;
+      LimitPos : DInt;
+      IsDouble : Bool;
+   END_VAR
+   VAR_IN_OUT
+      Stream : "TSF_GorillaState";
+   END_VAR
+
+BEGIN
+	#Stream.Start := #Start;
+	#Stream.LimitBits := #LimitPos * 8;
+	#Stream.IsDouble := #IsDouble;
+	"TSF_GReset"(Stream := #Stream);
+END_FUNCTION
+
+(* TRUE if the value fits with room left for a worst-case end marker and the padding. Measures
+   the value and keeps the result as the plan for TSF_GAppend. *)
+FUNCTION "TSF_GFits" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Bits : "TSF_Int64";
+   END_VAR
+   VAR_IN_OUT
+      Stream : "TSF_GorillaState";
+   END_VAR
+   VAR_TEMP
+      ValueBits : DInt;
+      FieldBits : DInt;
+      XHi : DWord;
+      XLo : DWord;
+      X : DWord;
+      Lead : USInt;
+      Trail : USInt;
+      Needed : DInt;
+   END_VAR
+
+BEGIN
+	IF #Stream.IsDouble THEN
+	    #ValueBits := 64;
+	    #FieldBits := 6;
+	ELSE
+	    #ValueBits := 32;
+	    #FieldBits := 5;
+	END_IF;
+	#Stream.PlanValid := FALSE;
+	IF NOT #Stream.FirstWritten THEN
+	    #Needed := #ValueBits;
+	ELSE
+	    #XHi := #Stream.Stored.Hi XOR #Bits.Hi;
+	    #XLo := #Stream.Stored.Lo XOR #Bits.Lo;
+	    IF #XHi = 0 AND #XLo = 0 THEN
+	        #Needed := 1;
+	    ELSE
+	        // leading zeros within the value width (FLOAT: Hi is 0, so count in Lo)
+	        IF #Stream.IsDouble AND #XHi <> 0 THEN
+	            #X := #XHi;
+	            #Lead := 0;
+	        ELSIF #Stream.IsDouble THEN
+	            #X := #XLo;
+	            #Lead := 32;
+	        ELSE
+	            #X := #XLo;
+	            #Lead := 0;
+	        END_IF;
+	        IF (#X AND 16#FFFF0000) = 0 THEN #Lead := #Lead + 16; #X := SHL(IN := #X, N := 16); END_IF;
+	        IF (#X AND 16#FF000000) = 0 THEN #Lead := #Lead + 8; #X := SHL(IN := #X, N := 8); END_IF;
+	        IF (#X AND 16#F0000000) = 0 THEN #Lead := #Lead + 4; #X := SHL(IN := #X, N := 4); END_IF;
+	        IF (#X AND 16#C0000000) = 0 THEN #Lead := #Lead + 2; #X := SHL(IN := #X, N := 2); END_IF;
+	        IF (#X AND 16#80000000) = 0 THEN #Lead := #Lead + 1; END_IF;
+	        // trailing zeros
+	        IF #XLo <> 0 THEN
+	            #X := #XLo;
+	            #Trail := 0;
+	        ELSE
+	            #X := #XHi;
+	            #Trail := 32;
+	        END_IF;
+	        IF (#X AND 16#0000FFFF) = 0 THEN #Trail := #Trail + 16; #X := SHR(IN := #X, N := 16); END_IF;
+	        IF (#X AND 16#000000FF) = 0 THEN #Trail := #Trail + 8; #X := SHR(IN := #X, N := 8); END_IF;
+	        IF (#X AND 16#0000000F) = 0 THEN #Trail := #Trail + 4; #X := SHR(IN := #X, N := 4); END_IF;
+	        IF (#X AND 16#00000003) = 0 THEN #Trail := #Trail + 2; #X := SHR(IN := #X, N := 2); END_IF;
+	        IF (#X AND 16#00000001) = 0 THEN #Trail := #Trail + 1; END_IF;
+	        IF #Lead >= #Stream.StoredLeading AND #Trail >= #Stream.StoredTrailing THEN
+	            #Needed := 2 + #ValueBits - USINT_TO_DINT(#Stream.StoredLeading) - USINT_TO_DINT(#Stream.StoredTrailing);
+	        ELSE
+	            #Needed := 2 + 2 * #FieldBits + #ValueBits - USINT_TO_DINT(#Lead) - USINT_TO_DINT(#Trail);
+	        END_IF;
+	        #Stream.PlanLead := #Lead;
+	        #Stream.PlanTrail := #Trail;
+	    END_IF;
+	    #Stream.PlanBits := #Bits;
+	    #Stream.PlanValid := TRUE;
+	END_IF;
+	#TSF_GFits := #Stream.BitPos + #Needed + (2 + 2 * #FieldBits + #ValueBits) + 8 <= #Stream.LimitBits;
+END_FUNCTION
+
+(* Appends raw value bits (FLOAT: Hi = 0); TSF_GFits must have been called with the same bits
+   just before (it is, through the append functions and TSF_GFinish). *)
+FUNCTION "TSF_GAppend" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Bits : "TSF_Int64";
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_GorillaState";
+   END_VAR
+   VAR_TEMP
+      ValueBits : USInt;
+      FieldBits : USInt;
+      XHi : DWord;
+      XLo : DWord;
+      Lead : USInt;
+      Trail : USInt;
+      Shift : USInt;
+      Significant : USInt;
+      Prefix : DWord;
+      PrefixBits : USInt;
+      SHi : DWord;
+      SLo : DWord;
+      Fits : Bool;
+   END_VAR
+
+BEGIN
+	IF #Stream.IsDouble THEN
+	    #ValueBits := 64;
+	    #FieldBits := 6;
+	ELSE
+	    #ValueBits := 32;
+	    #FieldBits := 5;
+	END_IF;
+	IF NOT #Stream.FirstWritten THEN
+	    #Stream.Stored := #Bits;
+	    #Stream.BitPos := "TSF_PutBits"(BitPos := #Stream.BitPos, Value := #Bits, Bits := #ValueBits, Block := #Block);
+	    #Stream.FirstWritten := TRUE;
+	    #Stream.PlanValid := FALSE;
+	    RETURN;
+	END_IF;
+	IF NOT #Stream.PlanValid OR #Stream.PlanBits.Hi <> #Bits.Hi OR #Stream.PlanBits.Lo <> #Bits.Lo THEN
+	    #Fits := "TSF_GFits"(Bits := #Bits, Stream := #Stream);   // not the usual path: measure now
+	END_IF;
+	#Stream.PlanValid := FALSE;
+	#XHi := #Stream.Stored.Hi XOR #Bits.Hi;
+	#XLo := #Stream.Stored.Lo XOR #Bits.Lo;
+	#Stream.Stored := #Bits;
+	IF #XHi = 0 AND #XLo = 0 THEN
+	    #Stream.BitPos := "TSF_PutBits32"(BitPos := #Stream.BitPos, Value := 0, Bits := 1, Block := #Block);
+	    RETURN;
+	END_IF;
+	#Lead := #Stream.PlanLead;
+	#Trail := #Stream.PlanTrail;
+	IF #Lead >= #Stream.StoredLeading AND #Trail >= #Stream.StoredTrailing THEN
+	    // control 10, the significant bits within the stored window
+	    #Prefix := 2#10;
+	    #PrefixBits := 2;
+	    #Shift := #Stream.StoredTrailing;
+	    #Significant := #ValueBits - #Stream.StoredLeading - #Stream.StoredTrailing;
+	ELSE
+	    // control 11, leading zeros, significant bits - 1
+	    #Significant := #ValueBits - #Lead - #Trail;
+	    #Prefix := SHL(IN := DWORD#2#11, N := 2 * #FieldBits) OR SHL(IN := USINT_TO_DWORD(#Lead), N := #FieldBits)
+	        OR USINT_TO_DWORD(#Significant - 1);
+	    #PrefixBits := 2 + 2 * #FieldBits;
+	    #Shift := #Trail;
+	    #Stream.StoredLeading := #Lead;
+	    #Stream.StoredTrailing := #Trail;
+	END_IF;
+	// the XOR shifted right by Shift (0..63)
+	IF #Shift = 0 THEN
+	    #SHi := #XHi;
+	    #SLo := #XLo;
+	ELSIF #Shift < 32 THEN
+	    #SLo := SHR(IN := #XLo, N := #Shift) OR SHL(IN := #XHi, N := USINT#32 - #Shift);
+	    #SHi := SHR(IN := #XHi, N := #Shift);
+	ELSE
+	    #SLo := SHR(IN := #XHi, N := #Shift - USINT#32);
+	    #SHi := 0;
+	END_IF;
+	IF #PrefixBits + #Significant <= 32 THEN
+	    // one call: prefix and significant bits together (SLo has no bits above Significant)
+	    #Stream.BitPos := "TSF_PutBits32"(BitPos := #Stream.BitPos, Value := SHL(IN := #Prefix, N := #Significant) OR #SLo,
+	                                      Bits := #PrefixBits + #Significant, Block := #Block);
+	ELSE
+	    #Stream.BitPos := "TSF_PutBits32"(BitPos := #Stream.BitPos, Value := #Prefix, Bits := #PrefixBits, Block := #Block);
+	    IF #Significant > 32 THEN
+	        #Stream.BitPos := "TSF_PutBits32"(BitPos := #Stream.BitPos, Value := #SHi, Bits := #Significant - USINT#32, Block := #Block);
+	        #Stream.BitPos := "TSF_PutBits32"(BitPos := #Stream.BitPos, Value := #SLo, Bits := 32, Block := #Block);
+	    ELSE
+	        #Stream.BitPos := "TSF_PutBits32"(BitPos := #Stream.BitPos, Value := #SLo, Bits := #Significant, Block := #Block);
+	    END_IF;
+	END_IF;
+END_FUNCTION
+
+(* Appends the end marker and the padding; returns the end of the stream. *)
+FUNCTION "TSF_GFinish" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Stream : "TSF_GorillaState";
+   END_VAR
+   VAR_TEMP
+      Marker : "TSF_Int64";
+      Fits : Bool;
+   END_VAR
+
+BEGIN
+	IF #Stream.IsDouble THEN
+	    #Marker.Hi := 16#7FF80000;
+	    #Marker.Lo := 16#00000000;
+	ELSE
+	    #Marker.Hi := 16#00000000;
+	    #Marker.Lo := 16#7FC00000;
+	END_IF;
+	#Fits := "TSF_GFits"(Bits := #Marker, Stream := #Stream);   // the room was reserved; this measures it
+	"TSF_GAppend"(Bits := #Marker, Block := #Block, Stream := #Stream);
+	#Stream.BitPos := "TSF_PutBits32"(BitPos := #Stream.BitPos, Value := 0,
+	                                  Bits := DINT_TO_USINT(8 - #Stream.BitPos MOD 8), Block := #Block);
+	#TSF_GFinish := #Stream.BitPos / 8;
+END_FUNCTION
+
+(* End of the used part of the area. *)
+FUNCTION "TSF_GUsed" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Stream : "TSF_GorillaState";
+   END_VAR
+
+BEGIN
+	#TSF_GUsed := (#Stream.BitPos + 7) / 8;
+END_FUNCTION

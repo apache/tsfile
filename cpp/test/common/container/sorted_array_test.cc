@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -151,6 +151,19 @@ TEST(SortedArrayTest, ShrinkArray) {
         array.remove(0);
     }
     EXPECT_LT(array.capacity(), SORTED_ARRAY_INIT_CAPACITY);
+    array.destroy();
+}
+
+TEST(SortedArrayTest, ReallocFailurePreservesAllocation) {
+    SortedArray<int> array(1);
+    ASSERT_EQ(array.init(), E_OK);
+    ASSERT_EQ(array.insert(7), E_OK);
+
+    common::TEST_fail_next_mem_realloc();
+    EXPECT_EQ(array.insert(8), E_OOM);
+    EXPECT_EQ(array.size(), 1);
+    EXPECT_EQ(array.capacity(), 1);
+    EXPECT_EQ(array[0], 7);
     array.destroy();
 }
 

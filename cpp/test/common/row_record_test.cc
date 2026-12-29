@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -104,6 +104,7 @@ TEST(FieldTest, MakeNullLiteral) {
 
 TEST(RowRecordTest, ConstructorWithColNum) {
     RowRecord row_record(5);
+    EXPECT_EQ(row_record.get_timestamp(), 0);
     EXPECT_EQ(row_record.get_fields()->size(), 5);
     for (Field* field : *row_record.get_fields()) {
         EXPECT_EQ(field->type_, common::NULL_TYPE);

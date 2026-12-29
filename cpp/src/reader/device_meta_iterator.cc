@@ -35,33 +35,55 @@ void DeviceMetaIterator::destroy_remaining_cached_devices() {
 
 DeviceMetaIterator::~DeviceMetaIterator() {
     destroy_remaining_cached_devices();
+    while (!meta_index_nodes_.empty()) {
+        auto pending = meta_index_nodes_.front();
+        meta_index_nodes_.pop();
+        if (pending.second) {
+            pending.first->~MetaIndexNode();
+        }
+    }
     pa_.destroy();
 }
 
-bool DeviceMetaIterator::has_next() {
+int DeviceMetaIterator::has_next(bool& has_next) {
+    int ret = common::E_OK;
+    has_next = false;
+    if (read_error_ != common::E_OK) {
+        return read_error_;
+    }
     if (!result_cache_.empty()) {
-        return true;
+        has_next = true;
+        return common::E_OK;
     }
 
     if (direct_device_id_ != nullptr) {
         if (direct_lookup_done_) {
-            return false;
+            return common::E_OK;
         }
-        if (load_results_direct() != common::E_OK) {
-            return false;
+        if (RET_FAIL(load_results_direct())) {
+            read_error_ = ret;
+            return ret;
         }
-        return !result_cache_.empty();
+        has_next = !result_cache_.empty();
+        return ret;
     }
 
-    if (load_results() != common::E_OK) {
-        return false;
+    if (RET_FAIL(load_results())) {
+        read_error_ = ret;
+        return ret;
     }
-    return !result_cache_.empty();
+    has_next = !result_cache_.empty();
+    return ret;
 }
 
 int DeviceMetaIterator::next(
     std::pair<std::shared_ptr<IDeviceID>, MetaIndexNode*>& ret_meta) {
-    if (!has_next()) {
+    int ret = common::E_OK;
+    bool available = false;
+    if (RET_FAIL(has_next(available))) {
+        return ret;
+    }
+    if (!available) {
         return common::E_NO_MORE_DATA;
     }
 
@@ -71,20 +93,24 @@ int DeviceMetaIterator::next(
 }
 
 int DeviceMetaIterator::load_results() {
-    int root_num = meta_index_nodes_.size();
     while (!meta_index_nodes_.empty()) {
-        auto meta_data_index_node = meta_index_nodes_.front();
+        auto pending = meta_index_nodes_.front();
         meta_index_nodes_.pop();
+        auto meta_data_index_node = pending.first;
         const auto& node_type = meta_data_index_node->node_type_;
+        int ret = common::E_OK;
         if (node_type == MetaIndexNodeType::LEAF_DEVICE) {
-            load_leaf_device(meta_data_index_node);
+            ret = load_leaf_device(meta_data_index_node);
         } else if (node_type == MetaIndexNodeType::INTERNAL_DEVICE) {
-            load_internal_node(meta_data_index_node);
+            ret = load_internal_node(meta_data_index_node);
         } else {
-            return common::E_INVALID_NODE_TYPE;
+            ret = common::E_INVALID_NODE_TYPE;
         }
-        if (root_num-- <= 0) {
+        if (pending.second) {
             meta_data_index_node->~MetaIndexNode();
+        }
+        if (ret != common::E_OK) {
+            return ret;
         }
     }
     return common::E_OK;
@@ -95,11 +121,9 @@ int DeviceMetaIterator::load_leaf_device(MetaIndexNode* meta_index_node) {
     const auto& leaf_children = meta_index_node->children_;
     for (size_t i = 0; i < leaf_children.size(); i++) {
         std::shared_ptr<IMetaIndexEntry> child = leaf_children[i];
-        if (id_filter_ != nullptr) {
-            if (!id_filter_->satisfyRow(
-                    0, child->get_device_id()->get_segments())) {
-                continue;
-            }
+        if (id_filter_ &&
+            !id_filter_->matches(child->get_device_id()->get_segments())) {
+            continue;
         }
         int64_t start_offset = child->get_offset();
         int64_t end_offset = i + 1 < leaf_children.size()
@@ -136,37 +160,10 @@ int DeviceMetaIterator::load_internal_node(MetaIndexNode* meta_index_node) {
                 start_offset, end_offset, pa_, child_node, false))) {
             return ret;
         } else {
-            meta_index_nodes_.push(child_node);
+            meta_index_nodes_.push({child_node, true});
         }
     }
     return ret;
-}
-
-void DeviceMetaIterator::try_setup_direct_lookup(MetaIndexNode* root_node) {
-    if (id_filter_ == nullptr) return;
-
-    const auto* eq = dynamic_cast<const TagEq*>(id_filter_);
-    if (eq == nullptr) return;
-
-    if (root_node->children_.empty()) return;
-
-    auto first_device = root_node->children_[0]->get_device_id();
-    if (first_device == nullptr) return;
-
-    auto first_segments = first_device->get_segments();
-    int actual_segment_count = static_cast<int>(first_segments.size());
-
-    if (actual_segment_count != 2) return;
-
-    std::string table_name = first_device->get_table_name();
-    std::vector<std::string> segs(actual_segment_count);
-    segs[0] = table_name;
-    for (int i = 1; i < actual_segment_count; i++) {
-        segs[i] = "";
-    }
-    segs[eq->col_idx_] = eq->value_;
-    direct_device_id_ = std::make_shared<StringArrayDeviceID>(segs);
-    direct_root_node_ = root_node;
 }
 
 int DeviceMetaIterator::load_results_direct() {
@@ -186,7 +183,17 @@ int DeviceMetaIterator::load_results_direct() {
     ret = io_reader_->load_device_index_entry(device_comparable,
                                               device_index_entry, end_offset);
 
-    if (ret != common::E_OK || device_index_entry == nullptr) {
+    // "Device not present in this file" is the only ret value we should
+    // suppress.  Read failures and corrupt index entries used to be folded
+    // into "no matches"; the caller then couldn't distinguish a clean miss
+    // from a partial read that silently dropped real data.  Surface them.
+    if (ret == common::E_DEVICE_NOT_EXIST || ret == common::E_NOT_EXIST) {
+        return common::E_OK;
+    }
+    if (ret != common::E_OK) {
+        return ret;
+    }
+    if (device_index_entry == nullptr) {
         return common::E_OK;
     }
 

@@ -27,9 +27,20 @@
        width="400"/>
 </p>
 
-[![codecov](https://codecov.io/github/apache/tsfile/graph/badge.svg?token=0Y8MVAB3K1)](https://codecov.io/github/apache/tsfile)
-[![Maven Central](https://img.shields.io/maven-central/v/org.apache.tsfile/tsfile-parent.svg)](https://central.sonatype.com/artifact/org.apache.tsfile/tsfile-parent)
-[![PyPI](https://img.shields.io/pypi/v/tsfile.svg)](https://pypi.org/project/tsfile)
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="Apache License 2.0"/></a>
+  <a href="https://tsfile.apache.org/zh/"><img src="https://img.shields.io/badge/docs-latest-blue.svg" alt="官方文档"/></a>
+  <a href="https://central.sonatype.com/artifact/org.apache.tsfile/tsfile-parent"><img src="https://img.shields.io/maven-central/v/org.apache.tsfile/tsfile-parent.svg" alt="Maven Central"/></a>
+  <a href="https://pypi.org/project/tsfile"><img src="https://img.shields.io/pypi/v/tsfile.svg" alt="PyPI"/></a>
+  <a href="https://tsfile.apache.org/Download/"><img src="https://img.shields.io/badge/C%2FC%2B%2B-download-blue.svg" alt="C/C++ 二进制包下载"/></a>
+  <br/>
+  <a href="https://github.com/apache/tsfile/actions/workflows/compatibility-test.yml"><img src="https://github.com/apache/tsfile/actions/workflows/compatibility-test.yml/badge.svg?branch=develop&amp;event=push" alt="Java 与 C++ 兼容性测试"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?label=coverage" alt="整体覆盖率"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/java"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=java&amp;label=Java" alt="Java 覆盖率"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/cpp"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=cpp&amp;label=C%2B%2B" alt="C++ 覆盖率"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/python/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=python&amp;label=Python" alt="Python 覆盖率"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/go/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=go&amp;label=Go" alt="Go 覆盖率"/></a>
+</p>
 
 ## 简介
 
@@ -92,7 +103,7 @@ TsFile 数据模型（Schema）定义了所有设备物理量的集合，如下�
 
 ### 编码和压缩
 
-TsFile 通过采用二阶差分编码、游程编码（RLE）、位压缩和 Snappy 等先进的编码和压缩技术，优化时序数据的存储和访问，并支持对时间戳列和数据值列进行单独编码，以实现更好的数据处理效能。
+TsFile 通过采用二阶差分编码（TS_2DIFF）、游程编码（RLE）、GORILLA、CHIMP、SPRINTZ、RLBE、字典编码（DICTIONARY）等先进的编码技术，以及 LZ4（默认）、Zstandard、Snappy、GZIP、LZMA2 等压缩算法，优化时序数据的存储和访问，并支持对时间戳列和数据值列进行单独编码，以实现更好的数据处理效能。
 
 其独特之处在于编码算法专为时序数据特性设计，聚焦在时间属性和数据之间的相关性。
 
@@ -111,14 +122,18 @@ TsFile、CSV 和 Parquet 三种文件格式的比较
 
 | 数据类型    | 推荐编码       | 推荐压缩算法 |
 |---------|------------|--------|
+| BOOLEAN | RLE        | LZ4    |
 | INT32   | TS_2DIFF   | LZ4    |
+| DATE    | TS_2DIFF   | LZ4    |
 | INT64   | TS_2DIFF   | LZ4    |
+| TIMESTAMP | TS_2DIFF | LZ4    |
 | FLOAT   | GORILLA    | LZ4    |
 | DOUBLE  | GORILLA    | LZ4    |
-| BOOLEAN | RLE        | LZ4    |
-| TEXT    | DICTIONARY | LZ4    |
+| TEXT    | PLAIN      | LZ4    |
+| STRING  | PLAIN      | LZ4    |
+| BLOB    | PLAIN      | LZ4    |
 
-更多类型的编码和压缩方式参见[文档](https://iotdb.apache.org/zh/UserGuide/latest/Basic-Concept/Encoding-and-Compression.html)
+完整的编码与压缩支持矩阵参见[文档](https://iotdb.apache.org/zh/UserGuide/latest/Technical-Insider/Encoding-and-Compression.html)
 
 ## 开发和使用 TsFile
 
@@ -127,3 +142,71 @@ TsFile、CSV 和 Parquet 三种文件格式的比较
 [C++](./cpp/README-zh.md)
 
 [Python](./python/README-zh.md)
+
+## 命令行工具（tsfile-cli）
+
+Apache TsFile 提供了命令行工具 `tsfile-cli`，这是一个单文件、对管道友好的工具，可直接在
+shell 中查看**并**导入 `.tsfile` 文件。`ls`、`meta`、`schema`、`stats`、`count`、`sketch`、
+`head`、`cat` 等命令将数据行输出到 stdout、诊断信息输出到 stderr，因此可与 `awk`、`jq`、
+`sort` 等工具组合使用；`export` 可将数据行或文件导出，`write` 命令则将 CSV 导入为新的
+`.tsfile`。支持的输出格式：`table`（默认）、`ndjson`、`csv`。
+
+### 命令
+
+| 命令 | 作用 |
+|---|---|
+| `ls`     | 以 `model, object` 行的形式列出文件中的表（表模型）或设备（树模型） |
+| `meta`   | 文件概览：文件大小、格式版本、数据模型 |
+| `schema` | 每条序列的数据类型、编码、压缩方式 |
+| `stats`  | FIELD 统计信息：行数、空值数、时间范围、最小 / 最大值、首 / 末值、求和 |
+| `count`  | 对象 / 列计数——不生成汇总行 |
+| `sketch` | 输出物理文件结构（chunk group、chunk、page），可用 `-o` 写入文件 |
+| `head`   | 输出前 N 行（默认 10，可用 `-n` 调整） |
+| `cat`    | 输出所有匹配的行 |
+| `export` | 用 `-o` 导出单个对象，或用 `--output-dir` 导出多个对象（`--type` 指定格式） |
+| `write`  | 将 CSV 导入为新的表模型 `.tsfile` |
+
+`ls`、`schema`、`meta` 用于只读元数据的发现；统计信息不可用时 `stats` 会扫描数据，
+表模型的 `count` 会扫描行。`head`、`cat`、`export` 和 `sketch` 则读取实际数据或文件布局。
+
+### 示例
+
+```bash
+tsfile-cli ls data.tsfile                          # 列出表 / 设备
+tsfile-cli meta data.tsfile                        # 文件概览（模型、数量、时间范围、大小）
+tsfile-cli head -n 20 data.tsfile                  # 前 20 行
+tsfile-cli cat -m temp -m humidity -f csv data.tsfile # 以 CSV 流式输出指定列
+
+# 将 CSV 导入为新的表模型 .tsfile
+printf 'time,id1,s1\n0,dev,0\n1,dev,10\n' \
+  | tsfile-cli write --table t1 --tag id1 STRING --field s1 INT64 \
+      --stdin -o out.tsfile
+```
+
+### 构建
+
+> **平台支持。** 目前 `tsfile-cli` 仅支持在 **Linux 和 macOS** 上从源码编译。后续我们会单独
+> 发布该工具的预编译版本。
+
+`tsfile-cli` 随 C++ 模块一起构建，因此在仓库根目录用 Maven 编译 C++ 模块时，它会一并包含在产物中：
+
+```bash
+./mvnw clean package -P with-cpp
+```
+
+生成的可执行文件位于 `cpp/target/build/bin/tsfile-cli`，它所依赖的共享库 `libtsfile` 位于
+`cpp/target/build/lib/`（Linux 为 `libtsfile.so`，macOS 为 `libtsfile.dylib`）。`tsfile-cli`
+在运行时会加载 `libtsfile`，因此使用时需要让动态链接器能找到该库 —— 可以把它保留在
+`cpp/target/build/lib` 下并将该目录加入库搜索路径，或把 `libtsfile` 复制到可执行文件旁边（或系统库目录）：
+
+```bash
+# Linux
+export LD_LIBRARY_PATH=cpp/target/build/lib:$LD_LIBRARY_PATH
+# macOS
+export DYLD_LIBRARY_PATH=cpp/target/build/lib:$DYLD_LIBRARY_PATH
+
+cpp/target/build/bin/tsfile-cli --version
+cpp/target/build/bin/tsfile-cli --help
+```
+
+完整的命令与选项说明见 [`cpp/tools/README.md`](./cpp/tools/README.md)。

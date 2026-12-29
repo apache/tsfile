@@ -19,9 +19,12 @@
 
 #include "cwrapper/tsfile_cwrapper.h"
 
+#include <fcntl.h>
+#include <file/memory_random_access_write_file.h>
 #include <file/write_file.h>
 #include <reader/qds_without_timegenerator.h>
 #include <writer/tsfile_table_writer.h>
+
 #ifdef _WIN32
 #include <io.h>
 #else
@@ -29,17 +32,21 @@
 #endif
 
 #include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
 #include <set>
 #include <vector>
 
 #include "common/device_id.h"
+#include "common/global.h"
 #include "common/statistic.h"
 #include "common/tablet.h"
 #include "common/tsfile_common.h"
-#include "reader/filter/tag_filter.h"
 #include "reader/result_set.h"
 #include "reader/table_result_set.h"
 #include "reader/tsfile_reader.h"
+#include "utils/injection.h"
 #include "writer/tsfile_writer.h"
 
 // Forward declarations for arrow namespace functions (defined in arrow_c.cc)
@@ -52,18 +59,90 @@ int ArrowStructToTablet(const char* table_name, const ArrowArray* in_array,
                         storage::Tablet** out_tablet, int time_col_index);
 }  // namespace arrow
 
+namespace {
+
+bool is_supported_table_type(TSDataType type) {
+    switch (type) {
+        case TS_DATATYPE_BOOLEAN:
+        case TS_DATATYPE_INT32:
+        case TS_DATATYPE_INT64:
+        case TS_DATATYPE_FLOAT:
+        case TS_DATATYPE_DOUBLE:
+        case TS_DATATYPE_TEXT:
+        case TS_DATATYPE_TIMESTAMP:
+        case TS_DATATYPE_DATE:
+        case TS_DATATYPE_BLOB:
+        case TS_DATATYPE_STRING:
+            return true;
+        default:
+            return false;
+    }
+}
+
+ERRNO validate_table_schema(const TableSchema* schema) {
+    if (schema == nullptr || schema->table_name == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    if (schema->table_name[0] == '\0' || schema->column_num <= 0) {
+        return common::E_INVALID_SCHEMA;
+    }
+    if (schema->column_schemas == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    std::set<std::string> names;
+    for (int i = 0; i < schema->column_num; ++i) {
+        const ColumnSchema& column = schema->column_schemas[i];
+        if (column.column_name == nullptr) {
+            return common::E_INVALID_ARG;
+        }
+        if (column.column_name[0] == '\0' ||
+            !names.insert(storage::to_lower(column.column_name)).second ||
+            !is_supported_table_type(column.data_type) ||
+            (column.column_category != TAG &&
+             column.column_category != FIELD) ||
+            (column.column_category == TAG &&
+             column.data_type != TS_DATATYPE_STRING)) {
+            return common::E_INVALID_SCHEMA;
+        }
+    }
+    return common::E_OK;
+}
+
+// Translate failures from column preparation, expression binding and query
+// setup at the C boundary.
+template <typename Query>
+ResultSet run_table_query(TsFileReader reader, const char* table_name,
+                          char** columns, uint32_t column_num, int offset,
+                          ERRNO* err_code, Query query) {
+    if (!err_code) return nullptr;
+    try {
+        storage::ResultSet* result = nullptr;
+        *err_code = common::E_INVALID_ARG;
+        if (!reader || !table_name || (column_num && !columns) || offset < 0)
+            return nullptr;
+        std::vector<std::string> names;
+        names.reserve(column_num);
+        for (uint32_t i = 0; i < column_num; ++i) {
+            if (!columns[i]) return nullptr;
+            names.emplace_back(columns[i]);
+        }
+        *err_code = query(names, result);
+        return result;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+    } catch (...) {
+        *err_code = common::E_FILE_READ_ERR;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-static bool is_init = false;
-
-void init_tsfile_config() {
-    if (!is_init) {
-        common::init_common();
-        is_init = true;
-    }
-}
+void init_tsfile_config() { storage::libtsfile_init(); }
 
 uint8_t get_global_time_encoding() {
     return common::get_global_time_encoding();
@@ -95,100 +174,247 @@ int set_global_compression(uint8_t compression) {
     return common::set_global_compression(compression);
 }
 
-WriteFile write_file_new(const char* pathname, ERRNO* err_code) {
-    int ret;
-    init_tsfile_config();
+int set_allow_non_decreasing_timestamps(bool enabled) {
+    common::set_allow_non_decreasing_timestamps(enabled);
+    return common::E_OK;
+}
 
-    if (access(pathname, F_OK) == 0) {
-        *err_code = common::E_ALREADY_EXIST;
+ERRNO tsfile_set_file_read_backend(int32_t backend) {
+    switch (backend) {
+        case TSFILE_READ_BACKEND_AUTO:
+            return common::set_file_read_backend(common::FileReadBackend::AUTO);
+        case TSFILE_READ_BACKEND_MMAP:
+            return common::set_file_read_backend(common::FileReadBackend::MMAP);
+        case TSFILE_READ_BACKEND_PREAD:
+            return common::set_file_read_backend(
+                common::FileReadBackend::PREAD);
+        default:
+            return common::E_INVALID_ARG;
+    }
+}
+
+TsFileReadBackend tsfile_get_file_read_backend() {
+    return static_cast<TsFileReadBackend>(common::get_file_read_backend());
+}
+
+ERRNO tsfile_set_parallel_read_enabled(int32_t enabled) {
+    common::set_parallel_read_enabled(enabled != 0);
+    return common::E_OK;
+}
+
+int tsfile_get_parallel_read_enabled() {
+    return common::get_parallel_read_enabled() ? 1 : 0;
+}
+
+ERRNO tsfile_set_parallel_write_enabled(int32_t enabled) {
+    common::set_parallel_write_enabled(enabled != 0);
+    return common::E_OK;
+}
+
+int tsfile_get_parallel_write_enabled() {
+    return common::get_parallel_write_enabled() ? 1 : 0;
+}
+
+ERRNO tsfile_set_thread_count(int32_t count) {
+    return common::set_thread_count(count);
+}
+
+int32_t tsfile_get_thread_count() {
+    return common::g_config_value_.thread_count_;
+}
+
+WriteFile write_file_new(const char* pathname, ERRNO* err_code) {
+    if (err_code == nullptr) {
         return nullptr;
     }
+    if (pathname == nullptr || pathname[0] == '\0') {
+        *err_code = common::E_INVALID_ARG;
+        return nullptr;
+    }
+    int ret;
+    init_tsfile_config();
 
     int flags = O_RDWR | O_CREAT | O_TRUNC;
 #ifdef _WIN32
     flags |= O_BINARY;
 #endif
     mode_t mode = 0666;
-    storage::WriteFile* file = new storage::WriteFile;
+    storage::WriteFile* file = new (std::nothrow) storage::WriteFile;
+    if (file == nullptr) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    }
     ret = file->create(pathname, flags, mode);
+    if (ret != common::E_OK) {
+        delete file;
+        *err_code = ret;
+        return nullptr;
+    }
     *err_code = ret;
     return file;
 }
 
+WriteFile write_file_new_memory(ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    // Same lazy initialization as write_file_new(): a writer built on this
+    // handle must not see the zero-initialized global config of a process
+    // that has not touched any other API yet.
+    init_tsfile_config();
+    storage::MemoryRandomAccessWriteFile* file =
+        new (std::nothrow) storage::MemoryRandomAccessWriteFile();
+    if (file == nullptr) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    }
+    *err_code = common::E_OK;
+    return file;
+}
+
+ERRNO write_file_get_buffer(WriteFile write_file, uint8_t** buffer,
+                            uint32_t* length) {
+    if (buffer == nullptr || length == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    *buffer = nullptr;
+    *length = 0;
+    if (write_file == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    auto* sink = static_cast<storage::RandomAccessWriteFile*>(write_file);
+    auto* mem = dynamic_cast<storage::MemoryRandomAccessWriteFile*>(sink);
+    if (mem == nullptr) {
+        return common::E_NOT_SUPPORT;
+    }
+    const std::vector<char>& data = mem->data();
+    if (data.empty()) {
+        return common::E_OK;
+    }
+    if (data.size() > 0xFFFFFFFFULL) {
+        return common::E_OVERFLOW;
+    }
+    void* copy = malloc(data.size());
+    if (copy == nullptr) {
+        return common::E_OOM;
+    }
+    std::memcpy(copy, data.data(), data.size());
+    *buffer = static_cast<uint8_t*>(copy);
+    *length = static_cast<uint32_t>(data.size());
+    return common::E_OK;
+}
+
 TsFileWriter tsfile_writer_new(WriteFile file, TableSchema* schema,
                                ERRNO* err_code) {
-    if (schema->column_num == 0) {
-        *err_code = common::E_INVALID_SCHEMA;
+    // C API: every public entry must defend against null callers — a null
+    // schema or err_code would crash the host process the moment it's
+    // dereferenced.  The tag-filter helpers already follow this pattern.
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    if (file == nullptr) {
+        *err_code = common::E_INVALID_ARG;
+        return nullptr;
+    }
+    *err_code = validate_table_schema(schema);
+    if (*err_code != common::E_OK) {
         return nullptr;
     }
 
-    init_tsfile_config();
-    std::vector<common::ColumnSchema> column_schemas;
-    std::set<std::string> column_names;
-    for (int i = 0; i < schema->column_num; i++) {
-        ColumnSchema cur_schema = schema->column_schemas[i];
-        if (column_names.find(cur_schema.column_name) != column_names.end()) {
-            *err_code = common::E_INVALID_SCHEMA;
-            return nullptr;
+    try {
+        init_tsfile_config();
+        std::vector<common::ColumnSchema> column_schemas;
+        for (int i = 0; i < schema->column_num; i++) {
+            ColumnSchema cur_schema = schema->column_schemas[i];
+            column_schemas.emplace_back(
+                cur_schema.column_name,
+                static_cast<common::TSDataType>(cur_schema.data_type),
+                static_cast<common::ColumnCategory>(
+                    cur_schema.column_category));
         }
-        column_names.insert(cur_schema.column_name);
-        if (cur_schema.column_category == TAG &&
-            cur_schema.data_type != TS_DATATYPE_STRING) {
-            *err_code = common::E_INVALID_SCHEMA;
-            return nullptr;
-        }
-        column_schemas.emplace_back(
-            cur_schema.column_name,
-            static_cast<common::TSDataType>(cur_schema.data_type),
-            static_cast<common::ColumnCategory>(cur_schema.column_category));
-    }
 
-    storage::TableSchema* table_schema =
-        new storage::TableSchema(schema->table_name, column_schemas);
-    auto table_writer = new storage::TsFileTableWriter(
-        static_cast<storage::WriteFile*>(file), table_schema);
-    delete table_schema;
-    *err_code = common::E_OK;
-    return table_writer;
+        std::unique_ptr<storage::TableSchema> table_schema(
+            new storage::TableSchema(schema->table_name, column_schemas));
+        std::unique_ptr<storage::TsFileTableWriter> table_writer(
+            new storage::TsFileTableWriter(
+                static_cast<storage::RandomAccessWriteFile*>(file),
+                table_schema.get()));
+        *err_code = table_writer->get_error();
+        if (*err_code != common::E_OK) {
+            return nullptr;
+        }
+        return table_writer.release();
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    } catch (...) {
+        *err_code = common::E_INVALID_SCHEMA;
+        return nullptr;
+    }
 }
 
 TsFileWriter tsfile_writer_new_with_memory_threshold(WriteFile file,
                                                      TableSchema* schema,
                                                      uint64_t memory_threshold,
                                                      ERRNO* err_code) {
-    if (schema->column_num == 0) {
+    // See tsfile_writer_new() above for the null-guard rationale.
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    if (file == nullptr || memory_threshold == 0) {
+        *err_code = common::E_INVALID_ARG;
+        return nullptr;
+    }
+    *err_code = validate_table_schema(schema);
+    if (*err_code != common::E_OK) {
+        return nullptr;
+    }
+    try {
+        init_tsfile_config();
+        std::vector<common::ColumnSchema> column_schemas;
+        for (int i = 0; i < schema->column_num; i++) {
+            ColumnSchema cur_schema = schema->column_schemas[i];
+            column_schemas.emplace_back(
+                cur_schema.column_name,
+                static_cast<common::TSDataType>(cur_schema.data_type),
+                static_cast<common::ColumnCategory>(
+                    cur_schema.column_category));
+        }
+
+        std::unique_ptr<storage::TableSchema> table_schema(
+            new storage::TableSchema(schema->table_name, column_schemas));
+        std::unique_ptr<storage::TsFileTableWriter> table_writer(
+            new storage::TsFileTableWriter(
+                static_cast<storage::RandomAccessWriteFile*>(file),
+                table_schema.get(), memory_threshold));
+        *err_code = table_writer->get_error();
+        if (*err_code != common::E_OK) {
+            return nullptr;
+        }
+        return table_writer.release();
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    } catch (...) {
         *err_code = common::E_INVALID_SCHEMA;
         return nullptr;
     }
-    init_tsfile_config();
-    std::vector<common::ColumnSchema> column_schemas;
-    std::set<std::string> column_names;
-    for (int i = 0; i < schema->column_num; i++) {
-        ColumnSchema cur_schema = schema->column_schemas[i];
-        if (column_names.find(cur_schema.column_name) == column_names.end()) {
-            *err_code = common::E_INVALID_SCHEMA;
-            return nullptr;
-        }
-        column_names.insert(cur_schema.column_name);
-        column_schemas.emplace_back(
-            cur_schema.column_name,
-            static_cast<common::TSDataType>(cur_schema.data_type),
-            static_cast<common::ColumnCategory>(cur_schema.column_category));
-    }
-
-    storage::TableSchema* table_schema =
-        new storage::TableSchema(schema->table_name, column_schemas);
-
-    auto table_writer = new storage::TsFileTableWriter(
-        static_cast<storage::WriteFile*>(file), table_schema, memory_threshold);
-    *err_code = common::E_OK;
-    delete table_schema;
-    return table_writer;
 }
 
 TsFileReader tsfile_reader_new(const char* pathname, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    if (pathname == nullptr || pathname[0] == '\0') {
+        *err_code = common::E_INVALID_ARG;
+        return nullptr;
+    }
     init_tsfile_config();
-    auto reader = new storage::TsFileReader();
+    auto reader = new (std::nothrow) storage::TsFileReader();
+    if (reader == nullptr) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    }
     int ret = reader->open(pathname);
     if (ret != common::E_OK) {
         *err_code = ret;
@@ -203,16 +429,40 @@ ERRNO tsfile_writer_close(TsFileWriter writer) {
         return common::E_OK;
     }
     auto* w = static_cast<storage::TsFileTableWriter*>(writer);
-    int ret = w->flush();
-    if (ret != common::E_OK) {
-        return ret;
-    }
-    ret = w->close();
+    int ret = w->close();
     if (ret != common::E_OK) {
         return ret;
     }
     delete w;
     return ret;
+}
+
+ERRNO tsfile_writer_add_tsfile_property(TsFileWriter writer, const char* key,
+                                        uint32_t key_len, const uint8_t* value,
+                                        uint32_t value_len) {
+    if (writer == nullptr || key == nullptr ||
+        (value == nullptr && value_len > 0)) {
+        return common::E_INVALID_ARG;
+    }
+    if (key_len > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+        value_len >
+            static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+        return common::E_OUT_OF_RANGE;
+    }
+    try {
+        auto* w = static_cast<storage::TsFileTableWriter*>(writer);
+        return w->add_tsfile_property(std::string(key, key_len), value,
+                                      value_len);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
+}
+
+ERRNO tsfile_writer_flush(TsFileWriter writer) {
+    if (writer == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    return static_cast<storage::TsFileTableWriter*>(writer)->flush();
 }
 
 ERRNO tsfile_reader_close(TsFileReader reader) {
@@ -222,15 +472,57 @@ ERRNO tsfile_reader_close(TsFileReader reader) {
 }
 
 Tablet tablet_new(char** column_name_list, TSDataType* data_types,
-                  uint32_t column_num, uint32_t max_rows) {
-    std::vector<std::string> measurement_list;
-    std::vector<common::TSDataType> data_type_list;
-    for (uint32_t i = 0; i < column_num; i++) {
-        measurement_list.emplace_back(storage::to_lower(column_name_list[i]));
-        data_type_list.push_back(
-            static_cast<common::TSDataType>(*(data_types + i)));
+                  uint32_t column_num, uint32_t max_rows, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
     }
-    return new storage::Tablet(measurement_list, data_type_list, max_rows);
+    *err_code = common::E_INVALID_ARG;
+    if (column_num == 0 || max_rows == 0 || column_name_list == nullptr ||
+        data_types == nullptr || max_rows >= (1u << 30)) {
+        return nullptr;
+    }
+    try {
+        std::vector<std::string> measurement_list;
+        std::vector<common::TSDataType> data_type_list;
+        std::set<std::string> names;
+        for (uint32_t i = 0; i < column_num; i++) {
+            if (column_name_list[i] == nullptr ||
+                column_name_list[i][0] == '\0') {
+                return nullptr;
+            }
+            if (!is_supported_table_type(data_types[i])) {
+                *err_code = common::E_TYPE_NOT_SUPPORTED;
+                return nullptr;
+            }
+            std::string name = storage::to_lower(column_name_list[i]);
+            if (!names.insert(name).second) {
+                *err_code = common::E_INVALID_SCHEMA;
+                return nullptr;
+            }
+            measurement_list.emplace_back(std::move(name));
+            data_type_list.push_back(
+                static_cast<common::TSDataType>(*(data_types + i)));
+        }
+        auto* tablet = new (std::nothrow)
+            storage::Tablet(measurement_list, data_type_list, max_rows);
+        if (tablet == nullptr) {
+            *err_code = common::E_OOM;
+            return nullptr;
+        }
+        if (tablet->err_code_ != common::E_OK) {
+            *err_code = tablet->err_code_;
+            delete tablet;
+            return nullptr;
+        }
+        *err_code = common::E_OK;
+        return tablet;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    } catch (...) {
+        *err_code = common::E_INVALID_SCHEMA;
+        return nullptr;
+    }
 }
 
 uint32_t tablet_get_cur_row_size(Tablet tablet) {
@@ -341,9 +633,40 @@ return writer;
 
 */
 ERRNO tsfile_writer_write(TsFileWriter writer, Tablet tablet) {
+    if (writer == nullptr || tablet == nullptr) {
+        return common::E_INVALID_ARG;
+    }
     auto* w = static_cast<storage::TsFileTableWriter*>(writer);
     auto* tbl = static_cast<storage::Tablet*>(tablet);
     return w->write_table(*tbl);
+}
+
+ERRNO tsfile_writer_write_arrow(TsFileWriter writer, ArrowArray* array,
+                                ArrowSchema* schema, int time_col_index) {
+    if (writer == nullptr || array == nullptr || schema == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    try {
+        auto* w = static_cast<storage::TsFileTableWriter*>(writer);
+        std::shared_ptr<storage::TableSchema> registered_schema =
+            w->get_table_schema();
+        if (!registered_schema) {
+            return common::E_INVALID_SCHEMA;
+        }
+        storage::Tablet* raw_tablet = nullptr;
+        int ret = arrow::ArrowStructToTablet(w->get_table_name().c_str(), array,
+                                             schema, registered_schema.get(),
+                                             &raw_tablet, time_col_index);
+        std::unique_ptr<storage::Tablet> tablet(raw_tablet);
+        if (ret != common::E_OK) {
+            return ret;
+        }
+        return w->write_table(*tablet);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    } catch (...) {
+        return common::E_INVALID_ARG;
+    }
 }
 
 // ERRNO tsfile_writer_flush_data(TsFileWriter writer) {
@@ -353,6 +676,195 @@ ERRNO tsfile_writer_write(TsFileWriter writer, Tablet tablet) {
 
 // Query
 
+PreparedSeriesHandle tsfile_reader_prepare_series(
+    TsFileReader reader, const TsFilePreparedLocator* locator, bool trust_index,
+    ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || locator == nullptr) {
+        return nullptr;
+    }
+    storage::FileGeneration generation;
+    generation.mapped_index_identity = locator->mapped_index_identity;
+    generation.file_id = locator->file_id;
+    generation.file_size = locator->file_size;
+    generation.file_fingerprint = locator->file_fingerprint;
+    generation.trust_index = trust_index;
+    storage::PreparedLocator native_locator;
+    native_locator.locator_id = locator->locator_id;
+    native_locator.layout = locator->layout;
+    native_locator.flags = locator->flags;
+    native_locator.value_metadata_offset = locator->value_metadata_offset;
+    native_locator.value_metadata_length = locator->value_metadata_length;
+    native_locator.time_metadata_offset = locator->time_metadata_offset;
+    native_locator.time_metadata_length = locator->time_metadata_length;
+    std::shared_ptr<storage::PreparedSeries> prepared;
+    *err_code = static_cast<storage::TsFileReader*>(reader)->prepare_series(
+        generation, native_locator, prepared);
+    if (*err_code != common::E_OK) {
+        return nullptr;
+    }
+    auto* handle = new (std::nothrow)
+        std::shared_ptr<storage::PreparedSeries>(std::move(prepared));
+    if (handle == nullptr) {
+        *err_code = common::E_OOM;
+    }
+    return handle;
+}
+
+PreparedSeriesHandle tsfile_reader_prepare_table_series(
+    TsFileReader reader, const char* table_name, const char* column_name,
+    TagFilterHandle tag_filter, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || table_name == nullptr || column_name == nullptr) {
+        return nullptr;
+    }
+    try {
+        std::shared_ptr<storage::PreparedSeries> prepared;
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        *err_code = r->prepare_table_series(
+            table_name, column_name,
+            static_cast<const storage::Expression*>(tag_filter), prepared);
+        if (*err_code != common::E_OK) {
+            return nullptr;
+        }
+        auto* handle = new (std::nothrow)
+            std::shared_ptr<storage::PreparedSeries>(std::move(prepared));
+        if (handle == nullptr) {
+            *err_code = common::E_OOM;
+        }
+        return handle;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    } catch (...) {
+        *err_code = common::E_FILE_READ_ERR;
+        return nullptr;
+    }
+}
+
+PreparedSeriesHandle tsfile_reader_prepare_series_with_time_owner(
+    TsFileReader reader, const TsFilePreparedLocator* locator,
+    PreparedSeriesHandle aligned_time_owner, bool trust_index,
+    ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || locator == nullptr ||
+        aligned_time_owner == nullptr) {
+        return nullptr;
+    }
+
+    storage::FileGeneration generation;
+    generation.mapped_index_identity = locator->mapped_index_identity;
+    generation.file_id = locator->file_id;
+    generation.file_size = locator->file_size;
+    generation.file_fingerprint = locator->file_fingerprint;
+    generation.trust_index = trust_index;
+    storage::PreparedLocator native_locator;
+    native_locator.locator_id = locator->locator_id;
+    native_locator.layout = locator->layout;
+    native_locator.flags = locator->flags;
+    native_locator.value_metadata_offset = locator->value_metadata_offset;
+    native_locator.value_metadata_length = locator->value_metadata_length;
+    native_locator.time_metadata_offset = locator->time_metadata_offset;
+    native_locator.time_metadata_length = locator->time_metadata_length;
+
+    auto* owner = static_cast<std::shared_ptr<storage::PreparedSeries>*>(
+        aligned_time_owner);
+    std::shared_ptr<storage::PreparedSeries> prepared;
+    *err_code = static_cast<storage::TsFileReader*>(reader)->prepare_series(
+        generation, native_locator, *owner, prepared);
+    if (*err_code != common::E_OK) {
+        return nullptr;
+    }
+    auto* handle = new (std::nothrow)
+        std::shared_ptr<storage::PreparedSeries>(std::move(prepared));
+    if (handle == nullptr) {
+        *err_code = common::E_OOM;
+    }
+    return handle;
+}
+
+void tsfile_prepared_series_free(PreparedSeriesHandle prepared) {
+    delete static_cast<std::shared_ptr<storage::PreparedSeries>*>(prepared);
+}
+
+ResultSet tsfile_reader_query_prepared(TsFileReader reader,
+                                       PreparedSeriesHandle prepared,
+                                       Timestamp start_time, Timestamp end_time,
+                                       int offset, int limit, ERRNO* err_code) {
+    return tsfile_reader_query_prepared_ex(
+        reader, prepared, start_time, end_time, offset, limit, 0, err_code);
+}
+
+ResultSet tsfile_reader_query_prepared_ex(TsFileReader reader,
+                                          PreparedSeriesHandle prepared,
+                                          Timestamp start_time,
+                                          Timestamp end_time, int offset,
+                                          int limit, uint32_t block_rows,
+                                          ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || prepared == nullptr) {
+        return nullptr;
+    }
+    auto* handle =
+        static_cast<std::shared_ptr<storage::PreparedSeries>*>(prepared);
+    storage::ResultSet* result = nullptr;
+    *err_code = static_cast<storage::TsFileReader*>(reader)->query_prepared(
+        *handle, start_time, end_time, offset, limit, result, block_rows);
+    return result;
+}
+
+ResultSet tsfile_reader_query_prepared_multi(
+    TsFileReader reader, const PreparedSeriesHandle* prepared,
+    uint32_t prepared_count, Timestamp start_time, Timestamp end_time,
+    int offset, int limit, ERRNO* err_code) {
+    return tsfile_reader_query_prepared_multi_ex(
+        reader, prepared, prepared_count, start_time, end_time, offset, limit,
+        0, err_code);
+}
+
+ResultSet tsfile_reader_query_prepared_multi_ex(
+    TsFileReader reader, const PreparedSeriesHandle* prepared,
+    uint32_t prepared_count, Timestamp start_time, Timestamp end_time,
+    int offset, int limit, uint32_t block_rows, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || prepared == nullptr || prepared_count == 0) {
+        return nullptr;
+    }
+
+    std::vector<std::shared_ptr<storage::PreparedSeries>> native_prepared;
+    native_prepared.reserve(prepared_count);
+    for (uint32_t i = 0; i < prepared_count; i++) {
+        if (prepared[i] == nullptr) {
+            return nullptr;
+        }
+        auto* handle =
+            static_cast<std::shared_ptr<storage::PreparedSeries>*>(prepared[i]);
+        native_prepared.push_back(*handle);
+    }
+
+    storage::ResultSet* result = nullptr;
+    *err_code =
+        static_cast<storage::TsFileReader*>(reader)->query_prepared_multi(
+            native_prepared, start_time, end_time, offset, limit, result,
+            block_rows);
+    return result;
+}
+
 ResultSet tsfile_query_table(TsFileReader reader, const char* table_name,
                              char** columns, uint32_t column_num,
                              Timestamp start_time, Timestamp end_time,
@@ -360,6 +872,7 @@ ResultSet tsfile_query_table(TsFileReader reader, const char* table_name,
     auto* r = static_cast<storage::TsFileReader*>(reader);
     storage::ResultSet* table_result_set = nullptr;
     std::vector<std::string> column_names;
+    column_names.reserve(column_num);
     for (uint32_t i = 0; i < column_num; i++) {
         column_names.emplace_back(columns[i]);
     }
@@ -374,12 +887,42 @@ ResultSet tsfile_query_table_on_tree(TsFileReader reader, char** columns,
     auto* r = static_cast<storage::TsFileReader*>(reader);
     storage::ResultSet* table_result_set = nullptr;
     std::vector<std::string> column_names;
+    column_names.reserve(column_num);
     for (uint32_t i = 0; i < column_num; i++) {
         column_names.emplace_back(columns[i]);
     }
     *err_code = r->query_table_on_tree(column_names, start_time, end_time,
                                        table_result_set);
     return table_result_set;
+}
+
+ResultSet tsfile_reader_query_tree(TsFileReader reader, char** paths,
+                                   uint32_t path_num, Timestamp start_time,
+                                   Timestamp end_time, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_INVALID_ARG;
+    if (reader == nullptr || paths == nullptr || path_num == 0) {
+        return nullptr;
+    }
+    try {
+        std::vector<std::string> selected_paths;
+        selected_paths.reserve(path_num);
+        for (uint32_t i = 0; i < path_num; i++) {
+            if (paths[i] == nullptr) {
+                return nullptr;
+            }
+            selected_paths.emplace_back(paths[i]);
+        }
+        storage::ResultSet* result_set = nullptr;
+        *err_code = static_cast<storage::TsFileReader*>(reader)->query(
+            selected_paths, start_time, end_time, result_set);
+        return result_set;
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    }
 }
 
 ResultSet tsfile_reader_query_tree_by_row(TsFileReader reader,
@@ -419,22 +962,42 @@ ResultSet tsfile_reader_query_table_by_row(
     TsFileReader reader, const char* table_name, char** column_names,
     int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
     int batch_size, ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* result_set = nullptr;
+    return tsfile_query_table_by_row_with_filters(
+        reader, table_name, column_names,
+        column_names_len > 0 ? column_names_len : 0, offset, limit, tag_filter,
+        nullptr, batch_size, err_code);
+}
 
-    std::vector<std::string> columns;
-    if (column_names_len > 0) {
-        columns.reserve(static_cast<size_t>(column_names_len));
-    }
-    for (int i = 0; i < column_names_len; i++) {
-        const char* name = column_names[i];
-        columns.emplace_back(name == nullptr ? "" : std::string(name));
-    }
+ResultSet tsfile_query_table_by_row_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, int offset, int limit, ExpressionHandle tag_filter,
+    ExpressionHandle field_filter, int batch_size, ERRNO* err_code) {
+    return run_table_query(
+        reader, table_name, columns, column_num, offset, err_code,
+        [&](const std::vector<std::string>& names,
+            storage::ResultSet*& result) -> int {
+            return static_cast<storage::TsFileReader*>(reader)->queryByRow(
+                table_name, names, offset, limit, result,
+                static_cast<const storage::Expression*>(tag_filter),
+                static_cast<const storage::Expression*>(field_filter),
+                batch_size);
+        });
+}
 
-    *err_code = r->queryByRow(
-        table_name == nullptr ? "" : table_name, columns, offset, limit,
-        result_set, static_cast<storage::Filter*>(tag_filter), batch_size);
-    return result_set;
+ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
+                                    char** column_names,
+                                    uint32_t column_names_len,
+                                    Timestamp start_time, Timestamp end_time,
+                                    int offset, int limit,
+                                    TagFilterHandle tag_filter, int batch_size,
+                                    ERRNO* err_code) {
+    if (column_names_len == 0 || batch_size < 0) {
+        if (err_code) *err_code = common::E_INVALID_ARG;
+        return nullptr;
+    }
+    return tsfile_query_table_with_filters(
+        reader, table_name, column_names, column_names_len, start_time,
+        end_time, offset, limit, tag_filter, nullptr, batch_size, err_code);
 }
 
 ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
@@ -442,19 +1005,37 @@ ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
                                    Timestamp start_time, Timestamp end_time,
                                    TagFilterHandle tag_filter, int batch_size,
                                    ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* table_result_set = nullptr;
-    std::vector<std::string> column_names;
-    for (uint32_t i = 0; i < column_num; i++) {
-        column_names.emplace_back(columns[i]);
-    }
-    *err_code = r->query(table_name, column_names, start_time, end_time,
-                         table_result_set,
-                         static_cast<storage::Filter*>(tag_filter), batch_size);
-    return table_result_set;
+    return tsfile_query_table_with_filters(
+        reader, table_name, columns, column_num, start_time, end_time, 0, -1,
+        tag_filter, nullptr, batch_size, err_code);
+}
+
+ResultSet tsfile_query_table_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, Timestamp start_time, Timestamp end_time, int offset,
+    int limit, ExpressionHandle tag_filter, ExpressionHandle field_filter,
+    int batch_size, ERRNO* err_code) {
+    return run_table_query(
+        reader, table_name, columns, column_num, offset, err_code,
+        [&](const std::vector<std::string>& names,
+            storage::ResultSet*& result) -> int {
+            return static_cast<storage::TsFileReader*>(reader)->query(
+                table_name, names, start_time, end_time, offset,
+                limit < 0 ? -1 : limit, result,
+                static_cast<const storage::Expression*>(tag_filter),
+                static_cast<const storage::Expression*>(field_filter),
+                batch_size);
+        });
 }
 
 bool tsfile_result_set_next(ResultSet result_set, ERRNO* err_code) {
+    if (err_code == nullptr) {
+        return false;
+    }
+    if (result_set == nullptr) {
+        *err_code = common::E_INVALID_ARG;
+        return false;
+    }
     auto* r = static_cast<storage::ResultSet*>(result_set);
     bool has_next = true;
     int ret = common::E_OK;
@@ -473,6 +1054,8 @@ ERRNO tsfile_result_set_get_next_tsblock_as_arrow(ResultSet result_set,
         out_schema == nullptr) {
         return common::E_INVALID_ARG;
     }
+    std::memset(out_array, 0, sizeof(*out_array));
+    std::memset(out_schema, 0, sizeof(*out_schema));
 
     auto* r = static_cast<storage::ResultSet*>(result_set);
     auto* table_result_set = dynamic_cast<storage::TableResultSet*>(r);
@@ -512,6 +1095,9 @@ char* tsfile_result_set_get_value_by_name_string(ResultSet result_set,
     auto* r = static_cast<storage::ResultSet*>(result_set);
     std::string column_name_(column_name);
     common::String* ret = r->get_value<common::String*>(column_name_);
+    if (ret == nullptr) {
+        return nullptr;
+    }
     // Caller should free return's char* 's space.
     char* dup = (char*)malloc(ret->len_ + 1);
     if (dup) {
@@ -538,6 +1124,9 @@ char* tsfile_result_set_get_value_by_index_string(ResultSet result_set,
                                                   uint32_t column_index) {
     auto* r = static_cast<storage::ResultSet*>(result_set);
     common::String* ret = r->get_value<common::String*>(column_index);
+    if (ret == nullptr) {
+        return nullptr;
+    }
     // Caller should free return's char* 's space.
     char* dup = (char*)malloc(ret->len_ + 1);
     if (dup) {
@@ -545,6 +1134,34 @@ char* tsfile_result_set_get_value_by_index_string(ResultSet result_set,
         dup[ret->len_] = '\0';
     }
     return dup;
+}
+
+ERRNO tsfile_result_set_get_value_by_index_binary(ResultSet result_set,
+                                                  uint32_t column_index,
+                                                  uint8_t** out_value,
+                                                  uint32_t* out_length) {
+    if (result_set == nullptr || column_index == 0 || out_value == nullptr ||
+        out_length == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    *out_value = nullptr;
+    *out_length = 0;
+    auto* r = static_cast<storage::ResultSet*>(result_set);
+    common::String* value = r->get_value<common::String*>(column_index);
+    if (value == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    if (value->len_ == 0) {
+        return common::E_OK;
+    }
+    uint8_t* copied = static_cast<uint8_t*>(malloc(value->len_));
+    if (copied == nullptr) {
+        return common::E_OOM;
+    }
+    memcpy(copied, value->buf_, value->len_);
+    *out_value = copied;
+    *out_length = value->len_;
+    return common::E_OK;
 }
 
 bool tsfile_result_set_is_null_by_name(ResultSet result_set,
@@ -584,7 +1201,7 @@ ResultSetMetaData tsfile_result_set_get_metadata(ResultSet result_set) {
 
 char* tsfile_result_set_metadata_get_column_name(ResultSetMetaData result_set,
                                                  uint32_t column_index) {
-    if (column_index > (uint32_t)result_set.column_num) {
+    if (column_index < 1 || column_index > (uint32_t)result_set.column_num) {
         return nullptr;
     }
     return result_set.column_names[column_index - 1];
@@ -592,7 +1209,8 @@ char* tsfile_result_set_metadata_get_column_name(ResultSetMetaData result_set,
 
 TSDataType tsfile_result_set_metadata_get_data_type(
     ResultSetMetaData result_set, uint32_t column_index) {
-    if (column_index > (uint32_t)result_set.column_num) {
+    if (column_index < 1 ||
+        column_index > static_cast<uint32_t>(result_set.column_num)) {
         return TS_DATATYPE_INVALID;
     }
     return result_set.data_types[column_index - 1];
@@ -604,106 +1222,331 @@ int tsfile_result_set_metadata_get_column_num(ResultSetMetaData result_set) {
 
 TableSchema tsfile_reader_get_table_schema(TsFileReader reader,
                                            const char* table_name) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    auto table_shcema = r->get_table_schema(table_name);
-    TableSchema ret_schema;
-    ret_schema.table_name = strdup(table_shcema->get_table_name().c_str());
-    int column_num = table_shcema->get_columns_num();
-    ret_schema.column_num = column_num;
-    ret_schema.column_schemas =
-        static_cast<ColumnSchema*>(malloc(sizeof(ColumnSchema) * column_num));
-    for (int i = 0; i < column_num; i++) {
-        auto column_schema = table_shcema->get_measurement_schemas()[i];
-        ret_schema.column_schemas[i].column_name =
-            strdup(column_schema->measurement_name_.c_str());
-        ret_schema.column_schemas[i].data_type =
-            static_cast<TSDataType>(column_schema->data_type_);
-        ret_schema.column_schemas[i].column_category =
-            static_cast<ColumnCategory>(
-                table_shcema->get_column_categories()[i]);
+    TableSchema ret_schema{};
+    if (tsfile_reader_get_table_schema_checked(reader, table_name,
+                                               &ret_schema) != common::E_OK) {
+        return TableSchema{};
     }
     return ret_schema;
 }
 
+static ColumnSchema* allocate_table_schema_columns(size_t count) {
+#ifdef ENABLE_TEST
+    using common::g_all_inject_points;
+    using common::InjectPoint;
+    DBUG_EXECUTE_IF("table_schema_column_alloc_fail", return nullptr;);
+#endif
+    return static_cast<ColumnSchema*>(calloc(count, sizeof(ColumnSchema)));
+}
+
+// MSVC /EHsc assumes C-linkage helpers do not let exceptions escape.
+static ERRNO copy_table_schema(const std::shared_ptr<storage::TableSchema>& src,
+                               TableSchema* out_schema) {
+    if (out_schema == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    *out_schema = TableSchema{};
+    if (!src) {
+        return common::E_TABLE_NOT_EXIST;
+    }
+    try {
+        out_schema->table_name = strdup(src->get_table_name().c_str());
+        if (out_schema->table_name == nullptr) {
+            return common::E_OOM;
+        }
+        const int column_num = src->get_columns_num();
+        if (column_num == 0) {
+            return common::E_OK;
+        }
+        out_schema->column_schemas =
+            allocate_table_schema_columns(static_cast<size_t>(column_num));
+        if (out_schema->column_schemas == nullptr) {
+            free_table_schema(*out_schema);
+            *out_schema = TableSchema{};
+            return common::E_OOM;
+        }
+        out_schema->column_num = column_num;
+#ifdef ENABLE_TEST
+        using common::g_all_inject_points;
+        using common::InjectPoint;
+        DBUG_EXECUTE_IF("table_schema_copy_oom", throw std::bad_alloc(););
+        DBUG_EXECUTE_IF("table_schema_copy_error",
+                        throw common::E_FILE_READ_ERR;);
+#endif
+        const auto& measurements = src->get_measurement_schemas();
+        const auto& categories = src->get_column_categories();
+        if (measurements.size() < static_cast<size_t>(out_schema->column_num) ||
+            categories.size() < static_cast<size_t>(out_schema->column_num)) {
+            free_table_schema(*out_schema);
+            *out_schema = TableSchema{};
+            return common::E_INVALID_SCHEMA;
+        }
+        for (int i = 0; i < out_schema->column_num; ++i) {
+            if (!measurements[i]) {
+                free_table_schema(*out_schema);
+                *out_schema = TableSchema{};
+                return common::E_INVALID_SCHEMA;
+            }
+            out_schema->column_schemas[i].column_name =
+                strdup(measurements[i]->measurement_name_.c_str());
+            if (out_schema->column_schemas[i].column_name == nullptr) {
+                free_table_schema(*out_schema);
+                *out_schema = TableSchema{};
+                return common::E_OOM;
+            }
+            out_schema->column_schemas[i].data_type =
+                static_cast<TSDataType>(measurements[i]->data_type_);
+            out_schema->column_schemas[i].column_category =
+                static_cast<ColumnCategory>(categories[i]);
+        }
+        return common::E_OK;
+    } catch (const std::bad_alloc&) {
+        free_table_schema(*out_schema);
+        *out_schema = TableSchema{};
+        return common::E_OOM;
+    } catch (...) {
+        free_table_schema(*out_schema);
+        *out_schema = TableSchema{};
+        return common::E_FILE_READ_ERR;
+    }
+}
+
+static void free_table_schema_array(TableSchema* schemas, size_t size) {
+    if (schemas == nullptr) {
+        return;
+    }
+    for (size_t i = 0; i < size; ++i) {
+        free_table_schema(schemas[i]);
+    }
+    free(schemas);
+}
+
+static void free_device_schema_array(DeviceSchema* schemas, size_t size) {
+    if (schemas == nullptr) {
+        return;
+    }
+    for (size_t i = 0; i < size; ++i) {
+        free_device_schema(schemas[i]);
+    }
+    free(schemas);
+}
+
+void tsfile_free_table_schema_array(TableSchema* schemas, uint32_t length) {
+    free_table_schema_array(schemas, length);
+}
+
+void tsfile_free_device_schema_array(DeviceSchema* schemas, uint32_t length) {
+    free_device_schema_array(schemas, length);
+}
+
+ERRNO tsfile_reader_get_table_schema_checked(TsFileReader reader,
+                                             const char* table_name,
+                                             TableSchema* out_schema) {
+    if (out_schema == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    *out_schema = TableSchema{};
+    if (reader == nullptr || table_name == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    try {
+        std::shared_ptr<storage::TableSchema> schema;
+        const int ret =
+            static_cast<storage::TsFileReader*>(reader)->get_table_schema(
+                table_name, schema);
+        if (ret != common::E_OK) {
+            return ret;
+        }
+        return copy_table_schema(schema, out_schema);
+    } catch (const std::bad_alloc&) {
+        free_table_schema(*out_schema);
+        *out_schema = TableSchema{};
+        return common::E_OOM;
+    } catch (...) {
+        free_table_schema(*out_schema);
+        *out_schema = TableSchema{};
+        return common::E_FILE_READ_ERR;
+    }
+}
+
 TableSchema* tsfile_reader_get_all_table_schemas(TsFileReader reader,
                                                  uint32_t* size) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    auto table_schemas = r->get_all_table_schemas();
-    size_t table_num = table_schemas.size();
-    TableSchema* ret =
-        static_cast<TableSchema*>(malloc(sizeof(TableSchema) * table_num));
-    for (size_t i = 0; i < table_schemas.size(); i++) {
-        ret[i].table_name = strdup(table_schemas[i]->get_table_name().c_str());
-        int column_num = table_schemas[i]->get_columns_num();
-        ret[i].column_num = column_num;
-        ret[i].column_schemas = static_cast<ColumnSchema*>(
-            malloc(column_num * sizeof(ColumnSchema)));
-        auto column_schemas = table_schemas[i]->get_measurement_schemas();
-        for (int j = 0; j < column_num; j++) {
-            ret[i].column_schemas[j].column_name =
-                strdup(column_schemas[j]->measurement_name_.c_str());
-            ret[i].column_schemas[j].data_type =
-                static_cast<TSDataType>(column_schemas[j]->data_type_);
-            ret[i].column_schemas[j].column_category =
-                static_cast<ColumnCategory>(
-                    table_schemas[i]->get_column_categories()[j]);
-        }
+    ERRNO error_code = common::E_OK;
+    return tsfile_reader_get_all_table_schemas_with_error(reader, size,
+                                                          &error_code);
+}
+
+TableSchema* tsfile_reader_get_all_table_schemas_with_error(TsFileReader reader,
+                                                            uint32_t* size,
+                                                            ERRNO* error_code) {
+    if (size != nullptr) {
+        *size = 0;
     }
-    *size = table_num;
-    return ret;
+    if (error_code == nullptr) {
+        return nullptr;
+    }
+    TableSchema* schemas = nullptr;
+    *error_code =
+        tsfile_reader_get_all_table_schemas_checked(reader, &schemas, size);
+    return *error_code == common::E_OK ? schemas : nullptr;
+}
+
+ERRNO tsfile_reader_get_all_table_schemas_checked(TsFileReader reader,
+                                                  TableSchema** out_schemas,
+                                                  uint32_t* out_size) {
+    if (out_schemas != nullptr) {
+        *out_schemas = nullptr;
+    }
+    if (out_size != nullptr) {
+        *out_size = 0;
+    }
+    if (reader == nullptr || out_schemas == nullptr || out_size == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    TableSchema* copied = nullptr;
+    size_t initialized = 0;
+    try {
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        std::vector<std::shared_ptr<storage::TableSchema>> schemas;
+        const ERRNO read_ret = r->get_all_table_schemas(schemas);
+        if (read_ret != common::E_OK) {
+            return read_ret;
+        }
+        if (schemas.empty()) {
+            return common::E_OK;
+        }
+        const size_t table_num = schemas.size();
+        if (table_num > std::numeric_limits<uint32_t>::max()) {
+            return common::E_OVERFLOW;
+        }
+        copied = static_cast<TableSchema*>(
+            calloc(schemas.size(), sizeof(TableSchema)));
+        if (copied == nullptr) {
+            return common::E_OOM;
+        }
+        for (size_t i = 0; i < schemas.size(); ++i) {
+            initialized = i + 1;
+            ERRNO ret = copy_table_schema(schemas[i], &copied[i]);
+            if (ret != common::E_OK) {
+                free_table_schema_array(copied, initialized);
+                return ret;
+            }
+        }
+        *out_schemas = copied;
+        *out_size = static_cast<uint32_t>(schemas.size());
+        return common::E_OK;
+    } catch (const std::bad_alloc&) {
+        free_table_schema_array(copied, initialized);
+        return common::E_OOM;
+    } catch (...) {
+        free_table_schema_array(copied, initialized);
+        return common::E_FILE_READ_ERR;
+    }
+}
+
+ERRNO tsfile_reader_get_all_timeseries_schemas_checked(
+    TsFileReader reader, DeviceSchema** out_schemas, uint32_t* out_size) {
+    if (out_schemas != nullptr) {
+        *out_schemas = nullptr;
+    }
+    if (out_size != nullptr) {
+        *out_size = 0;
+    }
+    if (reader == nullptr || out_schemas == nullptr || out_size == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    DeviceSchema* device_schema = nullptr;
+    size_t initialized = 0;
+    try {
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        std::vector<std::shared_ptr<storage::IDeviceID>> device_ids;
+        const ERRNO read_ret = r->get_all_devices(device_ids);
+        if (read_ret != common::E_OK) {
+            return read_ret;
+        }
+        if (device_ids.empty()) {
+            return common::E_OK;
+        }
+        const size_t device_count = device_ids.size();
+        if (device_count > std::numeric_limits<uint32_t>::max()) {
+            return common::E_OVERFLOW;
+        }
+        device_schema = static_cast<DeviceSchema*>(
+            calloc(device_count, sizeof(DeviceSchema)));
+        if (device_schema == nullptr) {
+            return common::E_OOM;
+        }
+
+        size_t device_index = 0;
+        for (const auto& device_id : device_ids) {
+            initialized = device_index + 1;
+            DeviceSchema& cur_schema = device_schema[device_index++];
+            std::string device_name =
+                device_id == nullptr ? "" : device_id->get_device_name();
+            cur_schema.device_name = strdup(device_name.c_str());
+            if (cur_schema.device_name == nullptr) {
+                free_device_schema_array(device_schema, initialized);
+                return common::E_OOM;
+            }
+
+            std::vector<storage::MeasurementSchema> schemas;
+            int ret = r->get_timeseries_schema(device_id, schemas);
+            if (ret != common::E_OK) {
+                free_device_schema_array(device_schema, initialized);
+                return ret;
+            }
+            if (schemas.empty()) {
+                continue;
+            }
+            if (schemas.size() >
+                static_cast<size_t>(std::numeric_limits<int>::max())) {
+                free_device_schema_array(device_schema, initialized);
+                return common::E_OVERFLOW;
+            }
+
+            cur_schema.timeseries_schema = static_cast<TimeseriesSchema*>(
+                calloc(schemas.size(), sizeof(TimeseriesSchema)));
+            if (cur_schema.timeseries_schema == nullptr) {
+                free_device_schema_array(device_schema, initialized);
+                return common::E_OOM;
+            }
+            cur_schema.timeseries_num = static_cast<int>(schemas.size());
+            for (size_t i = 0; i < schemas.size(); ++i) {
+                const auto& measurement_schema = schemas[i];
+                cur_schema.timeseries_schema[i].timeseries_name =
+                    strdup(measurement_schema.measurement_name_.c_str());
+                if (cur_schema.timeseries_schema[i].timeseries_name ==
+                    nullptr) {
+                    free_device_schema_array(device_schema, initialized);
+                    return common::E_OOM;
+                }
+                cur_schema.timeseries_schema[i].data_type =
+                    static_cast<TSDataType>(measurement_schema.data_type_);
+                cur_schema.timeseries_schema[i].encoding =
+                    static_cast<TSEncoding>(measurement_schema.encoding_);
+                cur_schema.timeseries_schema[i].compression =
+                    static_cast<CompressionType>(
+                        measurement_schema.compression_type_);
+            }
+        }
+        *out_schemas = device_schema;
+        *out_size = static_cast<uint32_t>(device_count);
+        return common::E_OK;
+    } catch (const std::bad_alloc&) {
+        free_device_schema_array(device_schema, initialized);
+        return common::E_OOM;
+    } catch (...) {
+        free_device_schema_array(device_schema, initialized);
+        return common::E_FILE_READ_ERR;
+    }
 }
 
 DeviceSchema* tsfile_reader_get_all_timeseries_schemas(TsFileReader reader,
                                                        uint32_t* size) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    auto device_ids = r->get_all_device_ids();
-    if (size == nullptr) {
-        return nullptr;
-    }
-    *size = static_cast<uint32_t>(device_ids.size());
-    if (device_ids.empty()) {
-        return nullptr;
-    }
-
-    DeviceSchema* device_schema = static_cast<DeviceSchema*>(
-        malloc(sizeof(DeviceSchema) * device_ids.size()));
-    if (device_schema == nullptr) {
-        *size = 0;
-        return nullptr;
-    }
-
-    size_t device_index = 0;
-    for (const auto& device_id : device_ids) {
-        DeviceSchema& cur_schema = device_schema[device_index++];
-        std::string device_name =
-            device_id == nullptr ? "" : device_id->get_device_name();
-        cur_schema.device_name = strdup(device_name.c_str());
-        cur_schema.timeseries_num = 0;
-        cur_schema.timeseries_schema = nullptr;
-
-        std::vector<storage::MeasurementSchema> schemas;
-        int ret = r->get_timeseries_schema(device_id, schemas);
-        if (ret != common::E_OK || schemas.empty()) {
-            continue;
-        }
-
-        cur_schema.timeseries_num = static_cast<int>(schemas.size());
-        cur_schema.timeseries_schema = static_cast<TimeseriesSchema*>(
-            malloc(sizeof(TimeseriesSchema) * schemas.size()));
-        for (size_t i = 0; i < schemas.size(); ++i) {
-            const auto& measurement_schema = schemas[i];
-            cur_schema.timeseries_schema[i].timeseries_name =
-                strdup(measurement_schema.measurement_name_.c_str());
-            cur_schema.timeseries_schema[i].data_type =
-                static_cast<TSDataType>(measurement_schema.data_type_);
-            cur_schema.timeseries_schema[i].encoding =
-                static_cast<TSEncoding>(measurement_schema.encoding_);
-            cur_schema.timeseries_schema[i].compression =
-                static_cast<CompressionType>(
-                    measurement_schema.compression_type_);
-        }
-    }
-    return device_schema;
+    DeviceSchema* schemas = nullptr;
+    const ERRNO ret = tsfile_reader_get_all_timeseries_schemas_checked(
+        reader, &schemas, size);
+    return ret == common::E_OK ? schemas : nullptr;
 }
 
 void tsfile_device_id_free_contents(DeviceID* d) {
@@ -1073,7 +1916,7 @@ void free_device_timeseries_metadata_entries_partial(
 
 /**
  * Copies path, table name, and segment strings from IDeviceID into heap
- * buffers. On failure, frees any partial allocations and returns E_OOM.
+ * buffers. On failure, frees any partial allocations and returns an error code.
  */
 int duplicate_ideviceid_to_device_fields(storage::IDeviceID* id,
                                          char** out_path, char** out_table_name,
@@ -1083,65 +1926,90 @@ int duplicate_ideviceid_to_device_fields(storage::IDeviceID* id,
     *out_table_name = nullptr;
     *out_segment_count = 0;
     *out_segments = nullptr;
-    if (id == nullptr) {
-        *out_path = strdup("");
-        *out_table_name = strdup("");
-        if (*out_path == nullptr || *out_table_name == nullptr) {
-            free(*out_path);
-            free(*out_table_name);
-            *out_path = nullptr;
-            *out_table_name = nullptr;
-            return common::E_OOM;
-        }
-        return common::E_OK;
-    }
-    const std::string dname = id->get_device_name();
-    *out_path = strdup(dname.c_str());
-    if (*out_path == nullptr) {
-        return common::E_OOM;
-    }
-    const std::string tname = id->get_table_name();
-    *out_table_name = strdup(tname.c_str());
-    if (*out_table_name == nullptr) {
+    auto cleanup = [&]() {
         free(*out_path);
-        *out_path = nullptr;
-        return common::E_OOM;
-    }
-    const int n = id->segment_num();
-    if (n <= 0) {
-        return common::E_OK;
-    }
-    auto* seg_arr =
-        static_cast<char**>(malloc(sizeof(char*) * static_cast<size_t>(n)));
-    if (seg_arr == nullptr) {
         free(*out_table_name);
-        *out_table_name = nullptr;
-        free(*out_path);
         *out_path = nullptr;
-        return common::E_OOM;
-    }
-    memset(seg_arr, 0, sizeof(char*) * static_cast<size_t>(n));
-    const auto& segs = id->get_segments();
-    for (int i = 0; i < n; i++) {
-        const std::string* ps =
-            (static_cast<size_t>(i) < segs.size()) ? segs[i] : nullptr;
-        const char* lit = (ps != nullptr) ? ps->c_str() : "null";
-        seg_arr[i] = strdup(lit);
-        if (seg_arr[i] == nullptr) {
-            for (int j = 0; j < i; j++) {
-                free(seg_arr[j]);
+        *out_table_name = nullptr;
+    };
+    try {
+        if (id == nullptr) {
+            *out_path = strdup("");
+            *out_table_name = strdup("");
+            if (*out_path == nullptr || *out_table_name == nullptr) {
+                free(*out_path);
+                free(*out_table_name);
+                *out_path = nullptr;
+                *out_table_name = nullptr;
+                return common::E_OOM;
             }
-            free(seg_arr);
+            return common::E_OK;
+        }
+        const std::string dname = id->get_device_name();
+        *out_path = strdup(dname.c_str());
+        if (*out_path == nullptr) {
+            return common::E_OOM;
+        }
+#ifdef ENABLE_TEST
+        using common::g_all_inject_points;
+        using common::InjectPoint;
+        DBUG_EXECUTE_IF("device_id_copy_oom", throw std::bad_alloc(););
+        DBUG_EXECUTE_IF("device_id_copy_error", throw common::E_FILE_READ_ERR;);
+#endif
+        const std::string tname = id->get_table_name();
+        *out_table_name = strdup(tname.c_str());
+        if (*out_table_name == nullptr) {
+            free(*out_path);
+            *out_path = nullptr;
+            return common::E_OOM;
+        }
+        const int n = id->segment_num();
+        if (n <= 0) {
+            return common::E_OK;
+        }
+        const auto& segs = id->get_segments();
+        auto* seg_arr =
+            static_cast<char**>(malloc(sizeof(char*) * static_cast<size_t>(n)));
+        if (seg_arr == nullptr) {
             free(*out_table_name);
             *out_table_name = nullptr;
             free(*out_path);
             *out_path = nullptr;
             return common::E_OOM;
         }
+        memset(seg_arr, 0, sizeof(char*) * static_cast<size_t>(n));
+        for (int i = 0; i < n; i++) {
+            const std::string* ps =
+                (static_cast<size_t>(i) < segs.size()) ? segs[i] : nullptr;
+            // A null tag segment is exposed as a NULL pointer so callers can
+            // distinguish a missing/null tag from the literal string "null".
+            if (ps == nullptr) {
+                seg_arr[i] = nullptr;
+                continue;
+            }
+            seg_arr[i] = strdup(ps->c_str());
+            if (seg_arr[i] == nullptr) {
+                for (int j = 0; j < i; j++) {
+                    free(seg_arr[j]);
+                }
+                free(seg_arr);
+                free(*out_table_name);
+                *out_table_name = nullptr;
+                free(*out_path);
+                *out_path = nullptr;
+                return common::E_OOM;
+            }
+        }
+        *out_segment_count = static_cast<uint32_t>(n);
+        *out_segments = seg_arr;
+        return common::E_OK;
+    } catch (const std::bad_alloc&) {
+        cleanup();
+        return common::E_OOM;
+    } catch (...) {
+        cleanup();
+        return common::E_FILE_READ_ERR;
     }
-    *out_segment_count = static_cast<uint32_t>(n);
-    *out_segments = seg_arr;
-    return common::E_OK;
 }
 
 int fill_device_id_from_ideviceid(storage::IDeviceID* id, DeviceID* out) {
@@ -1150,135 +2018,156 @@ int fill_device_id_from_ideviceid(storage::IDeviceID* id, DeviceID* out) {
         id, &out->path, &out->table_name, &out->segment_count, &out->segments);
 }
 
-void clear_metadata_entry_device_only(DeviceTimeseriesMetadataEntry* e) {
-    if (e == nullptr) {
-        return;
-    }
-    tsfile_device_id_free_contents(&e->device);
-}
-
 ERRNO populate_c_metadata_map_from_cpp(
     storage::DeviceTimeseriesMetadataMap& cpp_map,
     DeviceTimeseriesMetadataMap* out_map) {
-    if (cpp_map.empty()) {
-        return common::E_OK;
-    }
-    const uint32_t dev_n = static_cast<uint32_t>(cpp_map.size());
-    auto* entries = static_cast<DeviceTimeseriesMetadataEntry*>(
-        malloc(sizeof(DeviceTimeseriesMetadataEntry) * dev_n));
-    if (entries == nullptr) {
-        return common::E_OOM;
-    }
-    memset(entries, 0, sizeof(DeviceTimeseriesMetadataEntry) * dev_n);
-    size_t di = 0;
-    for (const auto& kv : cpp_map) {
-        DeviceTimeseriesMetadataEntry& e = entries[di];
-        const int dup_rc = fill_device_id_from_ideviceid(
-            kv.first ? kv.first.get() : nullptr, &e.device);
-        if (dup_rc != common::E_OK) {
-            free_device_timeseries_metadata_entries_partial(entries, di);
-            return dup_rc;
+    try {
+        if (cpp_map.empty()) {
+            return common::E_OK;
         }
-        const auto& vec = kv.second;
-        uint32_t n_ts = 0;
-        for (const auto& idx_nz : vec) {
-            if (idx_nz != nullptr) {
-                n_ts++;
-            }
-        }
-        e.timeseries_count = n_ts;
-        if (e.timeseries_count == 0) {
-            e.timeseries = nullptr;
-            di++;
-            continue;
-        }
-        e.timeseries = static_cast<TimeseriesMetadata*>(
-            malloc(sizeof(TimeseriesMetadata) * e.timeseries_count));
-        if (e.timeseries == nullptr) {
-            clear_metadata_entry_device_only(&e);
-            free_device_timeseries_metadata_entries_partial(entries, di);
+        const uint32_t dev_n = static_cast<uint32_t>(cpp_map.size());
+        auto* entries = static_cast<DeviceTimeseriesMetadataEntry*>(
+            malloc(sizeof(DeviceTimeseriesMetadataEntry) * dev_n));
+        if (entries == nullptr) {
             return common::E_OOM;
         }
-        memset(e.timeseries, 0,
-               sizeof(TimeseriesMetadata) * e.timeseries_count);
-        uint32_t slot = 0;
-        for (const auto& idx : vec) {
-            if (idx == nullptr) {
+        memset(entries, 0, sizeof(DeviceTimeseriesMetadataEntry) * dev_n);
+        auto cleanup = [dev_n](DeviceTimeseriesMetadataEntry* data) {
+            free_device_timeseries_metadata_entries_partial(data, dev_n);
+        };
+        std::unique_ptr<DeviceTimeseriesMetadataEntry, decltype(cleanup)> guard(
+            entries, cleanup);
+        size_t di = 0;
+        for (const auto& kv : cpp_map) {
+            DeviceTimeseriesMetadataEntry& e = entries[di];
+            const int dup_rc = fill_device_id_from_ideviceid(
+                kv.first ? kv.first.get() : nullptr, &e.device);
+            if (dup_rc != common::E_OK) {
+                return dup_rc;
+            }
+            const auto& vec = kv.second;
+            uint32_t n_ts = 0;
+            for (const auto& idx_nz : vec) {
+                if (idx_nz != nullptr) {
+                    n_ts++;
+                }
+            }
+            e.timeseries_count = n_ts;
+            if (e.timeseries_count == 0) {
+                e.timeseries = nullptr;
+                di++;
                 continue;
             }
-            TimeseriesMetadata& m = e.timeseries[slot];
-            common::String mn = idx->get_measurement_name();
-            m.measurement_name = strdup(mn.to_std_string().c_str());
-            if (m.measurement_name == nullptr) {
-                for (uint32_t u = 0; u < slot; u++) {
-                    free_timeseries_statistic_heap(&e.timeseries[u].statistic);
-                    free(e.timeseries[u].measurement_name);
-                }
-                free(e.timeseries);
-                e.timeseries = nullptr;
-                clear_metadata_entry_device_only(&e);
-                free_device_timeseries_metadata_entries_partial(entries, di);
+            e.timeseries = static_cast<TimeseriesMetadata*>(
+                malloc(sizeof(TimeseriesMetadata) * e.timeseries_count));
+            if (e.timeseries == nullptr) {
                 return common::E_OOM;
             }
-            auto* aligned_idx =
-                dynamic_cast<storage::AlignedTimeseriesIndex*>(idx.get());
-            if (aligned_idx != nullptr &&
-                aligned_idx->value_ts_idx_ != nullptr) {
-                m.data_type = static_cast<TSDataType>(
-                    aligned_idx->value_ts_idx_->get_data_type());
-            } else {
-                m.data_type = static_cast<TSDataType>(idx->get_data_type());
-            }
-            storage::Statistic* st = idx->get_statistic();
-            int32_t chunk_cnt = 0;
-            auto* cl = aligned_idx != nullptr ? idx->get_value_chunk_meta_list()
-                                              : idx->get_chunk_meta_list();
-            if (cl != nullptr) {
-                chunk_cnt = static_cast<int32_t>(cl->size());
-            }
-            m.chunk_meta_count = chunk_cnt;
-            const int st_rc = fill_timeseries_statistic(st, &m.statistic);
-            if (st_rc != common::E_OK) {
-                for (uint32_t u = 0; u < slot; u++) {
-                    free_timeseries_statistic_heap(&e.timeseries[u].statistic);
-                    free_timeseries_statistic_heap(
-                        &e.timeseries[u].timeline_statistic);
-                    free(e.timeseries[u].measurement_name);
+            memset(e.timeseries, 0,
+                   sizeof(TimeseriesMetadata) * e.timeseries_count);
+            uint32_t slot = 0;
+            for (const auto& idx : vec) {
+                if (idx == nullptr) {
+                    continue;
                 }
-                free_timeseries_statistic_heap(&m.statistic);
-                free_timeseries_statistic_heap(&m.timeline_statistic);
-                free(m.measurement_name);
-                free(e.timeseries);
-                e.timeseries = nullptr;
-                clear_metadata_entry_device_only(&e);
-                free_device_timeseries_metadata_entries_partial(entries, di);
-                return st_rc;
-            }
-            const int timeline_st_rc =
-                fill_timeline_statistic(idx.get(), &m.timeline_statistic);
-            if (timeline_st_rc != common::E_OK) {
-                for (uint32_t u = 0; u < slot; u++) {
-                    free_timeseries_statistic_heap(&e.timeseries[u].statistic);
-                    free_timeseries_statistic_heap(
-                        &e.timeseries[u].timeline_statistic);
-                    free(e.timeseries[u].measurement_name);
+                // slot advances once per non-null entry counted above.
+                // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound)
+                TimeseriesMetadata& m = e.timeseries[slot];
+                common::String mn = idx->get_measurement_name();
+                m.measurement_name = strdup(mn.to_std_string().c_str());
+                if (m.measurement_name == nullptr) {
+                    return common::E_OOM;
                 }
-                free_timeseries_statistic_heap(&m.statistic);
-                free_timeseries_statistic_heap(&m.timeline_statistic);
-                free(m.measurement_name);
-                free(e.timeseries);
-                e.timeseries = nullptr;
-                clear_metadata_entry_device_only(&e);
-                free_device_timeseries_metadata_entries_partial(entries, di);
-                return timeline_st_rc;
+#ifdef ENABLE_TEST
+                using common::g_all_inject_points;
+                using common::InjectPoint;
+                DBUG_EXECUTE_IF("timeseries_metadata_copy_oom",
+                                throw std::bad_alloc(););
+                DBUG_EXECUTE_IF("timeseries_metadata_copy_error",
+                                throw common::E_FILE_READ_ERR;);
+#endif
+                auto* aligned_idx =
+                    dynamic_cast<storage::AlignedTimeseriesIndex*>(idx.get());
+                if (aligned_idx != nullptr &&
+                    aligned_idx->value_ts_idx_ != nullptr) {
+                    m.data_type = static_cast<TSDataType>(
+                        aligned_idx->value_ts_idx_->get_data_type());
+                    const storage::TimeseriesIndex* value_idx =
+                        aligned_idx->value_ts_idx_;
+                    const storage::TimeseriesIndex* time_idx =
+                        aligned_idx->time_ts_idx_;
+                    if (value_idx->get_metadata_offset() >= 0) {
+                        m.value_metadata_offset = static_cast<uint64_t>(
+                            value_idx->get_metadata_offset());
+                        m.value_metadata_length =
+                            value_idx->get_metadata_length();
+                    }
+                    if (time_idx != nullptr &&
+                        time_idx->get_metadata_offset() >= 0) {
+                        m.time_metadata_offset = static_cast<uint64_t>(
+                            time_idx->get_metadata_offset());
+                        m.time_metadata_length =
+                            time_idx->get_metadata_length();
+                    }
+                    m.layout = 1;
+                } else {
+                    m.data_type = static_cast<TSDataType>(idx->get_data_type());
+                    const storage::TimeseriesIndex* value_idx =
+                        dynamic_cast<const storage::TimeseriesIndex*>(
+                            idx.get());
+                    if (value_idx != nullptr &&
+                        value_idx->get_metadata_offset() >= 0) {
+                        m.value_metadata_offset = static_cast<uint64_t>(
+                            value_idx->get_metadata_offset());
+                        m.value_metadata_length =
+                            value_idx->get_metadata_length();
+                    }
+                }
+                storage::Statistic* st = idx->get_statistic();
+                int32_t chunk_cnt = 0;
+                auto* cl = aligned_idx != nullptr
+                               ? idx->get_value_chunk_meta_list()
+                               : idx->get_chunk_meta_list();
+                if (cl != nullptr) {
+                    chunk_cnt = static_cast<int32_t>(cl->size());
+                }
+                m.chunk_meta_count = chunk_cnt;
+                if (chunk_cnt >= 0 && m.value_metadata_length > 0) {
+                    m.locator_flags |= 1;
+                }
+                if (aligned_idx != nullptr) {
+                    auto* time_chunks = idx->get_time_chunk_meta_list();
+                    if (time_chunks != nullptr) {
+                        m.time_chunk_meta_count =
+                            static_cast<uint32_t>(time_chunks->size());
+                    }
+                    if (m.time_metadata_length == 0 ||
+                        m.time_chunk_meta_count !=
+                            static_cast<uint32_t>(chunk_cnt)) {
+                        m.locator_flags &= ~static_cast<uint16_t>(1);
+                    }
+                }
+                const int st_rc = fill_timeseries_statistic(st, &m.statistic);
+                if (st_rc != common::E_OK) {
+                    return st_rc;
+                }
+                const int timeline_st_rc =
+                    fill_timeline_statistic(idx.get(), &m.timeline_statistic);
+                if (timeline_st_rc != common::E_OK) {
+                    return timeline_st_rc;
+                }
+                slot++;
             }
-            slot++;
+            di++;
         }
-        di++;
+        out_map->entries = guard.release();
+        out_map->device_count = dev_n;
+        return common::E_OK;
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    } catch (...) {
+        return common::E_FILE_READ_ERR;
     }
-    out_map->entries = entries;
-    out_map->device_count = dev_n;
-    return common::E_OK;
 }
 
 }  // namespace
@@ -1301,7 +2190,11 @@ ERRNO tsfile_reader_get_all_devices(TsFileReader reader, DeviceID** out_devices,
     *out_devices = nullptr;
     *out_length = 0;
     auto* r = static_cast<storage::TsFileReader*>(reader);
-    const auto ids = r->get_all_devices();
+    std::vector<std::shared_ptr<storage::IDeviceID>> ids;
+    const int ret = r->get_all_devices(ids);
+    if (ret != common::E_OK) {
+        return ret;
+    }
     if (ids.empty()) {
         return common::E_OK;
     }
@@ -1324,24 +2217,36 @@ ERRNO tsfile_reader_get_all_devices(TsFileReader reader, DeviceID** out_devices,
 
 ERRNO tsfile_reader_get_timeseries_metadata_all(
     TsFileReader reader, DeviceTimeseriesMetadataMap* out_map) {
+    if (out_map != nullptr) {
+        out_map->entries = nullptr;
+        out_map->device_count = 0;
+    }
     if (reader == nullptr || out_map == nullptr) {
         return common::E_INVALID_ARG;
     }
-    out_map->entries = nullptr;
-    out_map->device_count = 0;
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::DeviceTimeseriesMetadataMap cpp_map = r->get_timeseries_metadata();
-    return populate_c_metadata_map_from_cpp(cpp_map, out_map);
+    try {
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        storage::DeviceTimeseriesMetadataMap cpp_map;
+        const int ret = r->get_timeseries_metadata(cpp_map);
+        if (ret != common::E_OK) return ret;
+        return populate_c_metadata_map_from_cpp(cpp_map, out_map);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    } catch (...) {
+        return common::E_FILE_READ_ERR;
+    }
 }
 
 ERRNO tsfile_reader_get_timeseries_metadata_for_devices(
     TsFileReader reader, const DeviceID* devices, uint32_t length,
     DeviceTimeseriesMetadataMap* out_map) {
+    if (out_map != nullptr) {
+        out_map->entries = nullptr;
+        out_map->device_count = 0;
+    }
     if (reader == nullptr || out_map == nullptr) {
         return common::E_INVALID_ARG;
     }
-    out_map->entries = nullptr;
-    out_map->device_count = 0;
     if (length == 0) {
         return common::E_OK;
     }
@@ -1349,20 +2254,48 @@ ERRNO tsfile_reader_get_timeseries_metadata_for_devices(
         return common::E_INVALID_ARG;
     }
     for (uint32_t i = 0; i < length; i++) {
-        if (devices[i].path == nullptr) {
+        if (devices[i].segment_count > 0) {
+            if (devices[i].segments == nullptr ||
+                devices[i].segments[0] == nullptr) {
+                return common::E_INVALID_ARG;
+            }
+        } else if (devices[i].path == nullptr) {
             return common::E_INVALID_ARG;
         }
     }
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    std::vector<std::shared_ptr<storage::IDeviceID>> query_ids;
-    query_ids.reserve(length);
-    for (uint32_t i = 0; i < length; i++) {
-        query_ids.push_back(std::make_shared<storage::StringArrayDeviceID>(
-            std::string(devices[i].path)));
+    try {
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        std::vector<std::shared_ptr<storage::IDeviceID>> query_ids;
+        query_ids.reserve(length);
+        for (uint32_t i = 0; i < length; i++) {
+            const DeviceID& device = devices[i];
+            if (device.segment_count == 0) {
+                query_ids.push_back(
+                    std::make_shared<storage::StringArrayDeviceID>(
+                        std::string(device.path)));
+                continue;
+            }
+            std::vector<std::string> values;
+            values.reserve(device.segment_count);
+            std::vector<std::string*> segments(device.segment_count, nullptr);
+            for (uint32_t j = 0; j < device.segment_count; ++j) {
+                if (device.segments[j] != nullptr) {
+                    values.emplace_back(device.segments[j]);
+                    segments[j] = &values.back();
+                }
+            }
+            query_ids.push_back(
+                std::make_shared<storage::StringArrayDeviceID>(segments));
+        }
+        storage::DeviceTimeseriesMetadataMap cpp_map;
+        const int ret = r->get_timeseries_metadata(query_ids, cpp_map);
+        if (ret != common::E_OK) return ret;
+        return populate_c_metadata_map_from_cpp(cpp_map, out_map);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    } catch (...) {
+        return common::E_FILE_READ_ERR;
     }
-    storage::DeviceTimeseriesMetadataMap cpp_map =
-        r->get_timeseries_metadata(query_ids);
-    return populate_c_metadata_map_from_cpp(cpp_map, out_map);
 }
 
 void tsfile_free_device_timeseries_metadata_map(
@@ -1374,6 +2307,113 @@ void tsfile_free_device_timeseries_metadata_map(
                                                     map->device_count);
     map->entries = nullptr;
     map->device_count = 0;
+}
+
+void tsfile_free_tsfile_properties(TsFileProperty* properties,
+                                   uint32_t length) {
+    if (properties == nullptr) {
+        return;
+    }
+    for (uint32_t i = 0; i < length; i++) {
+        free(properties[i].key);
+        properties[i].key = nullptr;
+        free(properties[i].value);
+        properties[i].value = nullptr;
+        properties[i].key_len = 0;
+        properties[i].value_len = 0;
+        properties[i].is_null = false;
+    }
+    free(properties);
+}
+
+ERRNO tsfile_reader_get_tsfile_properties(TsFileReader reader,
+                                          TsFileProperty** out_properties,
+                                          uint32_t* out_length) {
+    if (out_properties == nullptr || out_length == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    *out_properties = nullptr;
+    *out_length = 0;
+    if (reader == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+
+    TsFileProperty* properties = nullptr;
+    uint32_t property_index = 0;
+    try {
+        auto* r = static_cast<storage::TsFileReader*>(reader);
+        storage::TsFileProperties cpp_properties = r->get_tsfile_properties();
+        if (cpp_properties.size() >
+                static_cast<size_t>(std::numeric_limits<uint32_t>::max()) ||
+            cpp_properties.size() >
+                std::numeric_limits<size_t>::max() / sizeof(TsFileProperty)) {
+            return common::E_OUT_OF_RANGE;
+        }
+        if (cpp_properties.empty()) {
+            return common::E_OK;
+        }
+
+        properties = static_cast<TsFileProperty*>(
+            malloc(sizeof(TsFileProperty) * cpp_properties.size()));
+        if (properties == nullptr) {
+            return common::E_OOM;
+        }
+        memset(properties, 0, sizeof(TsFileProperty) * cpp_properties.size());
+
+        for (const auto& cpp_property : cpp_properties) {
+            TsFileProperty& property = properties[property_index];
+            if (cpp_property.first.size() >
+                static_cast<size_t>(std::numeric_limits<uint32_t>::max())) {
+                tsfile_free_tsfile_properties(properties, property_index);
+                return common::E_OUT_OF_RANGE;
+            }
+            property.key_len = static_cast<uint32_t>(cpp_property.first.size());
+            property.key = static_cast<char*>(
+                malloc(static_cast<size_t>(property.key_len) + 1U));
+            if (property.key == nullptr) {
+                tsfile_free_tsfile_properties(properties, property_index + 1);
+                return common::E_OOM;
+            }
+            if (property.key_len > 0) {
+                memcpy(property.key, cpp_property.first.data(),
+                       property.key_len);
+            }
+            property.key[property.key_len] = '\0';
+
+            const storage::TsFilePropertyValue& cpp_value = cpp_property.second;
+            property.is_null = cpp_value.is_null;
+            if (!cpp_value.is_null) {
+                if (cpp_value.value.size() >
+                    static_cast<size_t>(std::numeric_limits<uint32_t>::max())) {
+                    tsfile_free_tsfile_properties(properties,
+                                                  property_index + 1);
+                    return common::E_OUT_OF_RANGE;
+                }
+                property.value_len =
+                    static_cast<uint32_t>(cpp_value.value.size());
+                if (property.value_len > 0) {
+                    property.value =
+                        static_cast<uint8_t*>(malloc(property.value_len));
+                    if (property.value == nullptr) {
+                        tsfile_free_tsfile_properties(properties,
+                                                      property_index + 1);
+                        return common::E_OOM;
+                    }
+                    memcpy(property.value, cpp_value.value.data(),
+                           property.value_len);
+                }
+            }
+            property_index++;
+        }
+
+        *out_properties = properties;
+        *out_length = static_cast<uint32_t>(cpp_properties.size());
+        return common::E_OK;
+    } catch (const std::bad_alloc&) {
+        // get_tsfile_properties() can throw after the array was allocated.
+        tsfile_free_tsfile_properties(properties, property_index + 1);
+        return common::E_OOM;
+    }
 }
 
 // delete pointer
@@ -1427,8 +2467,10 @@ void free_table_schema(TableSchema schema) {
 }
 void free_column_schema(ColumnSchema schema) { free(schema.column_name); }
 
+void tsfile_free_buffer(void* buffer) { free(buffer); }
+
 void free_write_file(WriteFile* write_file) {
-    auto f = static_cast<storage::WriteFile*>(*write_file);
+    auto f = static_cast<storage::RandomAccessWriteFile*>(*write_file);
     delete f;
     *write_file = nullptr;
 }
@@ -1472,6 +2514,13 @@ Tablet _tablet_new_with_target_name(const char* device_id,
 }
 
 ERRNO _tsfile_writer_register_table(TsFileWriter writer, TableSchema* schema) {
+    if (writer == nullptr || schema == nullptr ||
+        schema->column_schemas == nullptr || schema->table_name == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    if (schema->column_num <= 0) {
+        return common::E_INVALID_SCHEMA;
+    }
     std::vector<storage::MeasurementSchema*> measurement_schemas;
     std::vector<common::ColumnCategory> column_categories;
     measurement_schemas.resize(schema->column_num);
@@ -1560,14 +2609,9 @@ ERRNO _tsfile_writer_write_ts_record(TsFileWriter writer, TsRecord data) {
 
 ERRNO _tsfile_writer_close(TsFileWriter writer) {
     auto* w = static_cast<storage::TsFileWriter*>(writer);
-    int ret = w->flush();
-    if (ret != common::E_OK) {
-        return ret;
-    }
-    ret = w->close();
-    if (ret != common::E_OK) {
-        return ret;
-    }
+    int ret = w->close();
+    // Release the writer even when close() failed: the handle must not leak,
+    // and destroy() is the documented cleanup path for a failed close.
     delete w;
     return ret;
 }
@@ -1575,6 +2619,186 @@ ERRNO _tsfile_writer_close(TsFileWriter writer) {
 ERRNO _tsfile_writer_flush(TsFileWriter writer) {
     auto* w = static_cast<storage::TsFileWriter*>(writer);
     return w->flush();
+}
+
+ERRNO _tsfile_writer_add_tsfile_property(TsFileWriter writer, const char* key,
+                                         uint32_t key_len, const uint8_t* value,
+                                         uint32_t value_len) {
+    if (writer == nullptr || key == nullptr ||
+        (value == nullptr && value_len > 0)) {
+        return common::E_INVALID_ARG;
+    }
+    if (key_len > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+        value_len >
+            static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+        return common::E_OUT_OF_RANGE;
+    }
+    try {
+        auto* w = static_cast<storage::TsFileWriter*>(writer);
+        return w->add_tsfile_property(std::string(key, key_len), value,
+                                      value_len);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
+}
+
+TsFileGenericWriter tsfile_generic_writer_new(const char* pathname,
+                                              uint64_t memory_threshold,
+                                              ERRNO* err_code) {
+    // Public C entry point: guard null arguments before the private delegate
+    // dereferences them, and keep std::bad_alloc from crossing the C ABI.
+    // See tsfile_writer_new() above for the null-guard rationale.
+    if (err_code == nullptr) {
+        return nullptr;
+    }
+    *err_code = common::E_OK;
+    if (pathname == nullptr) {
+        *err_code = common::E_INVALID_ARG;
+        return nullptr;
+    }
+    try {
+        return _tsfile_writer_new(pathname, memory_threshold, err_code);
+    } catch (const std::bad_alloc&) {
+        *err_code = common::E_OOM;
+        return nullptr;
+    }
+}
+
+Tablet tablet_new_with_target_name(const char* target_name,
+                                   char** column_name_list,
+                                   TSDataType* data_types, int column_num,
+                                   int max_rows) {
+    // Public C entry point: reject arguments that would make the private
+    // delegate read out-of-bounds memory (negative column_num, null lists or
+    // null column names) before touching caller buffers. The native Tablet
+    // constructor asserts 0 < max_rows < (1 << 30); reject values outside
+    // that domain here instead of letting an assertion abort the host
+    // process. Returns NULL on invalid arguments or allocation failure.
+    if (column_num < 0 || max_rows <= 0 || max_rows >= (1 << 30)) {
+        return nullptr;
+    }
+    if (column_num > 0) {
+        if (column_name_list == nullptr || data_types == nullptr) {
+            return nullptr;
+        }
+        for (int i = 0; i < column_num; i++) {
+            if (column_name_list[i] == nullptr) {
+                return nullptr;
+            }
+        }
+    }
+    try {
+        return _tablet_new_with_target_name(target_name, column_name_list,
+                                            data_types, column_num, max_rows);
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+ERRNO tsfile_generic_writer_register_table(TsFileGenericWriter writer,
+                                           TableSchema* schema) {
+    if (writer == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    try {
+        return _tsfile_writer_register_table(writer, schema);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
+}
+
+ERRNO tsfile_generic_writer_register_timeseries(
+    TsFileGenericWriter writer, const char* device_id,
+    const TimeseriesSchema* schema) {
+    if (writer == nullptr || device_id == nullptr || schema == nullptr ||
+        schema->timeseries_name == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    try {
+        return _tsfile_writer_register_timeseries(writer, device_id, schema);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
+}
+
+ERRNO tsfile_generic_writer_register_device(TsFileGenericWriter writer,
+                                            const DeviceSchema* device_schema) {
+    if (writer == nullptr || device_schema == nullptr ||
+        device_schema->device_name == nullptr ||
+        device_schema->timeseries_num < 0) {
+        return common::E_INVALID_ARG;
+    }
+    if (device_schema->timeseries_num > 0 &&
+        device_schema->timeseries_schema == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    for (int i = 0; i < device_schema->timeseries_num; i++) {
+        if (device_schema->timeseries_schema[i].timeseries_name == nullptr) {
+            return common::E_INVALID_ARG;
+        }
+    }
+    try {
+        return _tsfile_writer_register_device(writer, device_schema);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
+}
+
+ERRNO tsfile_generic_writer_write_tree_tablet(TsFileGenericWriter writer,
+                                              Tablet tablet) {
+    if (writer == nullptr || tablet == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    try {
+        return _tsfile_writer_write_tablet(writer, tablet);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
+}
+
+ERRNO tsfile_generic_writer_write_table_tablet(TsFileGenericWriter writer,
+                                               Tablet tablet) {
+    if (writer == nullptr || tablet == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    try {
+        return _tsfile_writer_write_table(writer, tablet);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
+}
+
+ERRNO tsfile_generic_writer_flush(TsFileGenericWriter writer) {
+    if (writer == nullptr) {
+        return common::E_INVALID_ARG;
+    }
+    try {
+        return _tsfile_writer_flush(writer);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
+}
+
+ERRNO tsfile_generic_writer_add_tsfile_property(TsFileGenericWriter writer,
+                                                const char* key,
+                                                uint32_t key_len,
+                                                const uint8_t* value,
+                                                uint32_t value_len) {
+    return _tsfile_writer_add_tsfile_property(writer, key, key_len, value,
+                                              value_len);
+}
+
+ERRNO tsfile_generic_writer_close(TsFileGenericWriter writer) {
+    // Matches the public tsfile_writer_close(): a null handle is treated as
+    // already closed.
+    if (writer == nullptr) {
+        return common::E_OK;
+    }
+    try {
+        return _tsfile_writer_close(writer);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    }
 }
 
 ResultSet _tsfile_reader_query_device(TsFileReader reader,
@@ -1594,110 +2818,13 @@ ResultSet _tsfile_reader_query_device(TsFileReader reader,
     return qds;
 }
 
-// ---------- Tag Filter API ----------
-
-TagFilterHandle tsfile_tag_filter_create(TsFileReader reader,
-                                         const char* table_name,
-                                         const char* column_name,
-                                         const char* value, TagFilterOp op,
-                                         ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    auto schema = r->get_table_schema(table_name);
-    if (!schema) {
-        *err_code = common::E_INVALID_ARG;
-        return nullptr;
-    }
-    storage::TagFilterBuilder builder(schema.get());
-    storage::Filter* filter = nullptr;
-    switch (op) {
-        case TAG_FILTER_EQ:
-            filter = builder.eq(column_name, value);
-            break;
-        case TAG_FILTER_NEQ:
-            filter = builder.neq(column_name, value);
-            break;
-        case TAG_FILTER_LT:
-            filter = builder.lt(column_name, value);
-            break;
-        case TAG_FILTER_LTEQ:
-            filter = builder.lteq(column_name, value);
-            break;
-        case TAG_FILTER_GT:
-            filter = builder.gt(column_name, value);
-            break;
-        case TAG_FILTER_GTEQ:
-            filter = builder.gteq(column_name, value);
-            break;
-        case TAG_FILTER_REGEXP:
-            filter = builder.reg_exp(column_name, value);
-            break;
-        case TAG_FILTER_NOT_REGEXP:
-            filter = builder.not_reg_exp(column_name, value);
-            break;
-        default:
-            *err_code = common::E_INVALID_ARG;
-            return nullptr;
-    }
-    *err_code = common::E_OK;
-    return static_cast<void*>(filter);
-}
-
-TagFilterHandle tsfile_tag_filter_between(TsFileReader reader,
-                                          const char* table_name,
-                                          const char* column_name,
-                                          const char* lower, const char* upper,
-                                          bool is_not, ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    auto schema = r->get_table_schema(table_name);
-    if (!schema) {
-        *err_code = common::E_INVALID_ARG;
-        return nullptr;
-    }
-    storage::TagFilterBuilder builder(schema.get());
-    storage::Filter* filter =
-        is_not ? builder.not_between_and(column_name, lower, upper)
-               : builder.between_and(column_name, lower, upper);
-    *err_code = common::E_OK;
-    return static_cast<void*>(filter);
-}
-
-TagFilterHandle tsfile_tag_filter_and(TagFilterHandle left,
-                                      TagFilterHandle right) {
-    return static_cast<void*>(storage::TagFilterBuilder::and_filter(
-        static_cast<storage::Filter*>(left),
-        static_cast<storage::Filter*>(right)));
-}
-
-TagFilterHandle tsfile_tag_filter_or(TagFilterHandle left,
-                                     TagFilterHandle right) {
-    return static_cast<void*>(storage::TagFilterBuilder::or_filter(
-        static_cast<storage::Filter*>(left),
-        static_cast<storage::Filter*>(right)));
-}
-
-TagFilterHandle tsfile_tag_filter_not(TagFilterHandle filter) {
-    return static_cast<void*>(storage::TagFilterBuilder::not_filter(
-        static_cast<storage::Filter*>(filter)));
-}
-
-void tsfile_tag_filter_free(TagFilterHandle filter) {
-    delete static_cast<storage::Filter*>(filter);
-}
-
 ResultSet tsfile_query_table_with_tag_filter(
     TsFileReader reader, const char* table_name, char** columns,
     uint32_t column_num, Timestamp start_time, Timestamp end_time,
     TagFilterHandle tag_filter, int batch_size, ERRNO* err_code) {
-    auto* r = static_cast<storage::TsFileReader*>(reader);
-    storage::ResultSet* table_result_set = nullptr;
-    std::vector<std::string> column_names;
-    for (uint32_t i = 0; i < column_num; i++) {
-        column_names.emplace_back(columns[i]);
-    }
-    *err_code = r->query(table_name, column_names, start_time, end_time,
-                         table_result_set,
-                         static_cast<storage::Filter*>(tag_filter), batch_size);
-    return table_result_set;
+    return tsfile_query_table_batch(reader, table_name, columns, column_num,
+                                    start_time, end_time, tag_filter,
+                                    batch_size, err_code);
 }
 
 #ifdef __cplusplus

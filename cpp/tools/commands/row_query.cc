@@ -21,6 +21,9 @@
 #include <climits>
 #include <limits>
 #include <memory>
+#include <regex>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -29,7 +32,8 @@
 #include "common/device_id.h"
 #include "common/schema.h"
 #include "format/result_set_format.h"
-#include "reader/filter/tag_filter.h"
+#include "format/staged_output.h"
+#include "reader/expression.h"
 #include "reader/tsfile_reader.h"
 
 namespace tsfile_cli {
@@ -37,7 +41,7 @@ namespace {
 
 bool can_push_down_row_window(const ParsedArgs& args, long long offset,
                               long long limit) {
-    return !args.has_start && !args.has_end && offset <= INT_MAX &&
+    return !args.has_start && !args.has_end && offset == 0 &&
            (limit < 0 || limit <= INT_MAX);
 }
 
@@ -45,71 +49,255 @@ int to_reader_row_bound(long long value) {
     return value < 0 ? -1 : static_cast<int>(value);
 }
 
-}  // namespace
-
-std::unique_ptr<storage::Filter> build_table_tag_filter(
-    const ParsedArgs& args, storage::TsFileReader& reader,
-    const std::string& table_name, std::ostream& err) {
-    if (!args.has_tag_filter) {
-        return std::unique_ptr<storage::Filter>();
-    }
-    auto schema = reader.get_table_schema(table_name);
+int resolve_table_fields(const ParsedArgs& args,
+                         const std::shared_ptr<storage::TableSchema>& schema,
+                         std::vector<std::string>& fields, std::ostream& err) {
     if (!schema) {
-        err << "Error: no schema found for table " << table_name << "\n";
-        return std::unique_ptr<storage::Filter>();
+        err << "Error: table '" << args.table << "' does not exist\n";
+        return kExitUsage;
+    }
+    auto measurements = schema->get_measurement_schemas();
+    auto categories = schema->get_column_categories();
+    for (size_t i = 0; i < measurements.size(); ++i) {
+        if (i < categories.size() && measurements[i] &&
+            categories[i] == common::ColumnCategory::TAG) {
+            fields.push_back(measurements[i]->measurement_name_);
+        }
+    }
+    if (args.measurements.empty()) {
+        for (size_t i = 0; i < measurements.size(); ++i) {
+            if (i < categories.size() && measurements[i] &&
+                categories[i] == common::ColumnCategory::FIELD) {
+                fields.push_back(measurements[i]->measurement_name_);
+            }
+        }
+        return kExitOk;
+    }
+    for (const std::string& requested : args.measurements) {
+        const int index = schema->find_column_index(requested);
+        if (index < 0 || static_cast<size_t>(index) >= measurements.size() ||
+            !measurements[index]) {
+            err << "Error: FIELD '" << requested
+                << "' does not exist in table '" << schema->get_table_name()
+                << "'\n";
+            return kExitUsage;
+        }
+        const common::ColumnCategory category =
+            static_cast<size_t>(index) < categories.size()
+                ? categories[index]
+                : common::ColumnCategory::FIELD;
+        if (category != common::ColumnCategory::FIELD) {
+            err << "Error: column '" << requested
+                << "' is not a FIELD in table '" << schema->get_table_name()
+                << "'\n";
+            return kExitUsage;
+        }
+        fields.push_back(measurements[index]->measurement_name_);
+    }
+    return kExitOk;
+}
+
+int resolve_tree_paths(const ParsedArgs& args, storage::TsFileReader& reader,
+                       std::vector<std::string>& paths, std::ostream& err) {
+    auto devices = reader.get_all_device_ids();
+    std::shared_ptr<storage::IDeviceID> target_device;
+    for (const auto& device : devices) {
+        if (device && device->get_device_name() == args.device) {
+            target_device = device;
+            break;
+        }
+    }
+    if (!target_device) {
+        err << "Error: device '" << args.device << "' does not exist\n";
+        return kExitUsage;
+    }
+    std::vector<storage::MeasurementSchema> schemas;
+    if (reader.get_timeseries_schema(target_device, schemas) != common::E_OK) {
+        err << "Error: failed to read schema for device '" << args.device
+            << "'\n";
+        return kExitFile;
+    }
+    std::set<std::string> known;
+    for (const auto& schema : schemas) {
+        known.insert(schema.measurement_name_);
+    }
+    for (const std::string& requested : args.measurements) {
+        if (known.find(requested) == known.end()) {
+            err << "Error: FIELD '" << requested
+                << "' does not exist in device '" << args.device << "'\n";
+            return kExitUsage;
+        }
+    }
+    paths = collect_tree_query_paths(args, reader);
+    if (paths.empty()) {
+        err << "Error: device '" << args.device << "' has no FIELD columns\n";
+        return kExitUsage;
+    }
+    return kExitOk;
+}
+
+struct RowQuerySelection {
+    bool table_model = false;
+    std::string object;
+    // Table column names or fully qualified tree paths, as required by query.
+    std::vector<std::string> columns;
+};
+
+int resolve_row_query_selection(const ParsedArgs& args,
+                                storage::TsFileReader& reader,
+                                RowQuerySelection& selection,
+                                std::ostream& err) {
+    int ret = resolve_table_model(args, reader, selection.table_model, err);
+    if (ret != kExitOk) return ret;
+    if (selection.table_model) {
+        selection.object = args.table;
+        if (selection.object.empty()) {
+            std::vector<std::shared_ptr<storage::TableSchema>> schemas;
+            const int schemas_ret = reader.get_all_table_schemas(schemas);
+            if (schemas_ret != common::E_OK) {
+                err << "Error: failed to read table schemas: "
+                    << error_code_message(schemas_ret) << "\n";
+                return kExitFile;
+            }
+            if (schemas.empty() || !schemas[0]) {
+                err << "Error: no table found in file\n";
+                return kExitRuntime;
+            }
+            if (schemas.size() != 1) {
+                err << "Error: head/cat requires -t/--table when the file "
+                       "contains multiple tables\n";
+                return kExitUsage;
+            }
+            selection.object = schemas[0]->get_table_name();
+        }
+        std::shared_ptr<storage::TableSchema> schema;
+        const int schema_ret =
+            reader.get_table_schema(selection.object, schema);
+        if (schema_ret != common::E_OK) {
+            if (schema_ret == common::E_TABLE_NOT_EXIST) {
+                err << "Error: table '" << selection.object
+                    << "' does not exist\n";
+                return kExitUsage;
+            }
+            err << "Error: failed to read schema for table '"
+                << selection.object << "': " << error_code_message(schema_ret)
+                << "\n";
+            return kExitFile;
+        }
+        ret = resolve_table_fields(args, schema, selection.columns, err);
+    } else {
+        if (args.has_tag_filter) {
+            err << "Error: tag filter flags are only valid for table model\n";
+            return kExitUsage;
+        }
+        ParsedArgs effective_args = args;
+        if (effective_args.device.empty()) {
+            auto devices = reader.get_all_device_ids();
+            if (devices.empty() || !devices[0]) {
+                err << "Error: no device found in file\n";
+                return kExitRuntime;
+            }
+            if (devices.size() != 1) {
+                err << "Error: head/cat requires -d/--device when the file "
+                       "contains multiple devices\n";
+                return kExitUsage;
+            }
+            effective_args.device = devices[0]->get_device_name();
+        }
+        selection.object = effective_args.device;
+        ret =
+            resolve_tree_paths(effective_args, reader, selection.columns, err);
+    }
+    if (ret != kExitOk) return ret;
+
+    // Validate the selected schema before time/row filters can remove columns
+    // from the reader's result metadata, including entirely empty results.
+    std::vector<std::string> header = {"time"};
+    for (const std::string& column : selection.columns) {
+        header.push_back(selection.table_model
+                             ? column
+                             : column.substr(selection.object.size() + 1));
+    }
+    const std::string error = validate_column_names(header);
+    if (!error.empty()) {
+        err << "Error: " << error << "\n";
+        return kExitFile;
+    }
+    return kExitOk;
+}
+
+int build_table_tag_filter(const ParsedArgs& args,
+                           storage::TsFileReader& reader,
+                           const std::string& table_name, std::ostream& err,
+                           storage::Expression::Ptr& ret_filter) {
+    if (!args.has_tag_filter) {
+        return kExitOk;
+    }
+    std::shared_ptr<storage::TableSchema> schema;
+    const int schema_ret = reader.get_table_schema(table_name, schema);
+    if (schema_ret != common::E_OK) {
+        if (schema_ret == common::E_TABLE_NOT_EXIST) {
+            err << "Error: no schema found for table " << table_name << "\n";
+            return kExitUsage;
+        }
+        err << "Error: failed to read schema for table " << table_name << ": "
+            << error_code_message(schema_ret) << "\n";
+        return kExitFile;
     }
 
-    storage::TagFilterBuilder builder(schema.get());
-    storage::Filter* filter = nullptr;
-    switch (args.tag_filter_op) {
-        case ParsedArgs::TagFilterOp::kEq:
-            filter = builder.eq(args.tag_filter_column, args.tag_filter_value);
-            break;
-        case ParsedArgs::TagFilterOp::kNeq:
-            filter = builder.neq(args.tag_filter_column, args.tag_filter_value);
-            break;
-        case ParsedArgs::TagFilterOp::kLt:
-            filter = builder.lt(args.tag_filter_column, args.tag_filter_value);
-            break;
-        case ParsedArgs::TagFilterOp::kLteq:
-            filter =
-                builder.lteq(args.tag_filter_column, args.tag_filter_value);
-            break;
-        case ParsedArgs::TagFilterOp::kGt:
-            filter = builder.gt(args.tag_filter_column, args.tag_filter_value);
-            break;
-        case ParsedArgs::TagFilterOp::kGteq:
-            filter =
-                builder.gteq(args.tag_filter_column, args.tag_filter_value);
-            break;
-        case ParsedArgs::TagFilterOp::kRegexp:
-            filter =
-                builder.reg_exp(args.tag_filter_column, args.tag_filter_value);
-            break;
-        case ParsedArgs::TagFilterOp::kNotRegexp:
-            filter = builder.not_reg_exp(args.tag_filter_column,
-                                         args.tag_filter_value);
-            break;
-        case ParsedArgs::TagFilterOp::kBetween:
-            filter = builder.between_and(args.tag_filter_column,
-                                         args.tag_filter_value,
-                                         args.tag_filter_value2);
-            break;
-        case ParsedArgs::TagFilterOp::kNotBetween:
-            filter = builder.not_between_and(args.tag_filter_column,
-                                             args.tag_filter_value,
-                                             args.tag_filter_value2);
-            break;
-        case ParsedArgs::TagFilterOp::kNone:
-            break;
+    using E = storage::Expression;
+    E::Ptr combined;
+    for (const auto& spec : args.tag_filters) {
+        E::Ptr filter;
+        switch (spec.op) {
+            case ParsedArgs::TagFilterOp::kEq:
+            case ParsedArgs::TagFilterOp::kNeq:
+                filter = E::compare(spec.column,
+                                    spec.op == ParsedArgs::TagFilterOp::kEq
+                                        ? E::CompareOp::EQ
+                                        : E::CompareOp::NE,
+                                    E::Literal::string(spec.value));
+                break;
+            case ParsedArgs::TagFilterOp::kRegexp:
+                try {
+                    std::regex pattern(spec.value);
+                    (void)pattern;
+                } catch (const std::regex_error&) {
+                    err << "Error: invalid regular expression for TAG '"
+                        << spec.column << "'\n";
+                    return kExitUsage;
+                }
+                // CLI patterns match the entire TAG value, including
+                // alternatives.
+                filter = E::regexp(spec.column, "^(?:" + spec.value + ")$");
+                break;
+            case ParsedArgs::TagFilterOp::kIsNull:
+                filter = E::is_null(spec.column);
+                break;
+            case ParsedArgs::TagFilterOp::kNotNull:
+                filter = E::is_not_null(spec.column);
+                break;
+            case ParsedArgs::TagFilterOp::kNone:
+                break;
+        }
+        if (!filter || schema->find_id_column_order(spec.column) < 0) {
+            err << "Error: invalid tag filter column '" << spec.column
+                << "' for table " << table_name << "\n";
+            return kExitUsage;
+        }
+        if (!combined) {
+            combined = std::move(filter);
+        } else if (args.tag_match == "any") {
+            combined = E::or_filter(std::move(combined), std::move(filter));
+        } else {
+            combined = E::and_filter(std::move(combined), std::move(filter));
+        }
     }
-    if (filter == nullptr) {
-        err << "Error: invalid tag filter column '" << args.tag_filter_column
-            << "' for table " << table_name << "\n";
-        return std::unique_ptr<storage::Filter>();
-    }
-    return std::unique_ptr<storage::Filter>(filter);
+    ret_filter = std::move(combined);
+    return kExitOk;
 }
+
+}  // namespace
 
 std::vector<std::string> collect_tree_query_paths(
     const ParsedArgs& args, storage::TsFileReader& reader) {
@@ -160,65 +348,50 @@ std::vector<std::string> collect_tree_query_paths(
     return paths;
 }
 
+int validate_row_query_names(const ParsedArgs& args,
+                             storage::TsFileReader& reader, std::ostream& err) {
+    RowQuerySelection selection;
+    return resolve_row_query_selection(args, reader, selection, err);
+}
+
 int run_row_query(const ParsedArgs& args, storage::TsFileReader& reader,
                   OutputFormat fmt, std::ostream& out, std::ostream& err,
-                  long long offset, long long limit) {
+                  long long offset, long long limit, long long* emitted_rows,
+                  bool stage_output) {
     const int64_t start = args.has_start ? static_cast<int64_t>(args.start)
                                          : std::numeric_limits<int64_t>::min();
     const int64_t end = args.has_end ? static_cast<int64_t>(args.end)
                                      : std::numeric_limits<int64_t>::max();
 
+    RowQuerySelection selection;
+    const int selection_ret =
+        resolve_row_query_selection(args, reader, selection, err);
+    if (selection_ret != kExitOk) return selection_ret;
+
     storage::ResultSet* rs = nullptr;
     int qret = 0;
     const bool push_down = can_push_down_row_window(args, offset, limit);
-    std::unique_ptr<storage::Filter> tag_filter;
-
-    if (is_table_model(args, reader)) {
-        std::string table_name = args.table;
-        if (table_name.empty()) {
-            auto schemas = reader.get_all_table_schemas();
-            if (schemas.empty() || !schemas[0]) {
-                err << "Error: no table found in file\n";
-                return kExitRuntime;
-            }
-            table_name = schemas[0]->get_table_name();
-        }
-        std::vector<std::string> cols = args.measurements;
-        if (cols.empty()) {
-            auto ts = reader.get_table_schema(table_name);
-            if (ts) {
-                cols = ts->get_measurement_names();
-            }
-        }
-        tag_filter = build_table_tag_filter(args, reader, table_name, err);
-        if (args.has_tag_filter && tag_filter == nullptr) {
-            return kExitUsage;
-        }
+    const std::string tree_device_prefix =
+        selection.table_model ? "" : selection.object;
+    storage::Expression::Ptr tag_filter;
+    if (selection.table_model) {
+        const int filter_ret = build_table_tag_filter(
+            args, reader, selection.object, err, tag_filter);
+        if (filter_ret != kExitOk) return filter_ret;
         if (push_down) {
-            qret = reader.queryByRow(table_name, cols,
+            qret = reader.queryByRow(selection.object, selection.columns,
                                      to_reader_row_bound(offset),
                                      to_reader_row_bound(limit), rs,
-                                     tag_filter.get());
+                                     tag_filter.get(), nullptr);
         } else {
-            qret = reader.query(table_name, cols, start, end, rs,
-                                tag_filter.get());
+            qret = reader.query(selection.object, selection.columns, start, end,
+                                rs, tag_filter.get(), nullptr);
         }
+    } else if (push_down) {
+        qret = reader.queryByRow(selection.columns, to_reader_row_bound(offset),
+                                 to_reader_row_bound(limit), rs);
     } else {
-        if (args.has_tag_filter) {
-            err << "Error: tag filter flags are only valid for table model\n";
-            return kExitUsage;
-        }
-        std::vector<std::string> paths = collect_tree_query_paths(args, reader);
-        if (paths.empty()) {
-            err << "Error: no time series found\n";
-            return kExitRuntime;
-        }
-        if (push_down) {
-            qret = reader.queryByRow(paths, to_reader_row_bound(offset),
-                                     to_reader_row_bound(limit), rs);
-        } else {
-            qret = reader.query(paths, start, end, rs);
-        }
+        qret = reader.query(selection.columns, start, end, rs);
     }
 
     if (qret != 0 || rs == nullptr) {
@@ -226,18 +399,51 @@ int run_row_query(const ParsedArgs& args, storage::TsFileReader& reader,
         if (rs != nullptr) {
             reader.destroy_query_data_set(rs);
         }
-        return kExitRuntime;
+        return kExitFile;
     }
 
-    int wret = push_down
-                   ? emit_result_set(rs, fmt, args.no_header, out)
-                   : emit_result_set(rs, fmt, args.no_header, out, offset,
-                                     limit);
+    // Stdout is staged on disk so late input failures publish nothing without
+    // retaining the complete result in memory. Export already owns a temp file.
+    std::unique_ptr<StagedOutput> staged;
+    if (stage_output) {
+        staged.reset(new StagedOutput());
+        if (!staged->is_open()) {
+            reader.destroy_query_data_set(rs);
+            err << "Error: cannot create temporary row output\n";
+            return kExitRuntime;
+        }
+    }
+    std::ostream& destination = staged ? staged->stream() : out;
+    std::string output_error;
+    int wret = push_down ? emit_result_set(rs, fmt, args.no_header, destination,
+                                           0, -1, emitted_rows, &output_error,
+                                           tree_device_prefix)
+                         : emit_result_set(rs, fmt, args.no_header, destination,
+                                           offset, limit, emitted_rows,
+                                           &output_error, tree_device_prefix);
     reader.destroy_query_data_set(rs);
+    if (!output_error.empty()) {
+        err << "Error: " << output_error << "\n";
+        return kExitFile;
+    }
+    if (wret == common::E_OK) {
+        if (staged) {
+            if (!staged->publish(out)) wret = common::E_FILE_WRITE_ERR;
+        } else {
+            out.flush();
+        }
+        if (!out.good()) {
+            wret = common::E_FILE_WRITE_ERR;
+        }
+    }
+    if (wret == common::E_OUT_OF_RANGE) {
+        err << "Error: offset exceeds matched row count\n";
+        return kExitUsage;
+    }
     if (wret != 0) {
         err << "Error: failed to read rows: " << error_code_message(wret)
             << "\n";
-        return kExitRuntime;
+        return wret == common::E_FILE_WRITE_ERR ? kExitRuntime : kExitFile;
     }
     return kExitOk;
 }

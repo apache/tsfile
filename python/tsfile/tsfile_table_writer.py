@@ -98,23 +98,40 @@ class TsFileTableWriter:
     """
 
     def __init__(
-        self, path: str, table_schema: TableSchema, memory_threshold=128 * 1024 * 1024
+        self,
+        path: object,
+        table_schema: TableSchema,
+        memory_threshold=128 * 1024 * 1024,
+        allow_non_decreasing_timestamps=False,
     ):
         """
-        :param path: The path of tsfile, will create if it doesn't exist.
+        :param path: The path of tsfile, will create if it doesn't exist; a
+            writable binary file object (for example one opened through
+            ``fsspec``) is accepted as well.
         :param table_schema: describes the schema of the tables they want to write.
         :param memory_threshold(Byte): memory usage threshold for flushing data.
+        :param allow_non_decreasing_timestamps: when True, a timestamp equal to
+            the previously written timestamp is accepted; only a strictly
+            decreasing timestamp is rejected as out-of-order. Duplicate
+            timestamps are preserved as separate rows (no write-time dedup).
+            This is a process-wide setting.
         """
-        self.writer = TsFileWriter(path, memory_threshold)
+        self.writer = TsFileWriter(
+            path, memory_threshold, allow_non_decreasing_timestamps
+        )
         self.writer.register_table(table_schema)
         self.tableSchema = table_schema
 
     def write_table(self, tablet: Tablet):
         """
         Write a tablet into table in tsfile.
-        :param tablet: stored batch data of a table.
+        :param tablet: stored batch data of a table. Populated rows must occupy a
+            contiguous prefix starting at row 0 with non-None timestamps; trailing
+            rows with neither timestamp nor values are ignored.
         :return: no return value.
         :raise: TableNotExistError if table does not exist or tablet's table_name does not match tableschema.
+        :raise: InvalidArgumentError if the tablet layout is invalid, such as rows
+            with values or gaps missing a timestamp.
         """
         if tablet.get_target_name() is None:
             tablet.set_table_name(self.tableSchema.get_table_name())
@@ -231,6 +248,12 @@ class TsFileTableWriter:
         :return: no return value.
         """
         self.writer.close()
+
+    def add_tsfile_property(self, key: str, value: bytes):
+        """
+        Add or replace a binary file-level property while the writer is open.
+        """
+        self.writer.add_tsfile_property(key, value)
 
     def flush(self):
         """

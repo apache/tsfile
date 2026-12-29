@@ -68,29 +68,15 @@ int TimePageData::init(ByteStream& time_bs, Compressor* compressor) {
 
 int TimePageWriter::init(TSEncoding encoding, CompressionType compression) {
     int ret = E_OK;
-    if (nullptr ==
-        (time_encoder_ = EncoderFactory::alloc_time_encoder(encoding))) {
-        ret = E_OOM;
-    } else if (nullptr == (statistic_ = StatisticFactory::alloc_statistic(
-                               common::VECTOR))) {
-        ret = E_OOM;
-    } else if (nullptr == (compressor_ = CompressorFactory::alloc_compressor(
-                               compression))) {
-        ret = E_OOM;
+    if (RET_FAIL(StatisticFactory::alloc_statistic(data_type_, statistic_)) ||
+        RET_FAIL(EncoderFactory::alloc_time_encoder(encoding, time_encoder_)) ||
+        RET_FAIL(
+            CompressorFactory::alloc_compressor(compression, compressor_))) {
+        destroy();
+        return ret;
     }
-    if (ret != E_OK) {
-        if (time_encoder_ != nullptr) {
-            EncoderFactory::free(time_encoder_);
-        }
-        if (statistic_ != nullptr) {
-            statistic_->destroy();
-            StatisticFactory::free(statistic_);
-        }
-    }
-    if (ret == E_OK) {
-        is_inited_ = true;
-    }
-    return ret;
+    is_inited_ = true;
+    return E_OK;
 }
 
 void TimePageWriter::reset() {
@@ -104,19 +90,13 @@ void TimePageWriter::reset() {
 }
 
 void TimePageWriter::destroy() {
-    if (is_inited_) {
-        is_inited_ = false;
-        time_encoder_->destroy();
-        statistic_->destroy();
-
-        EncoderFactory::free(time_encoder_);
-        StatisticFactory::free(statistic_);
-        CompressorFactory::free(compressor_);
-
-        time_encoder_ = nullptr;
-        statistic_ = nullptr;
-        compressor_ = nullptr;
-    }
+    is_inited_ = false;
+    EncoderFactory::free(time_encoder_);
+    time_encoder_ = nullptr;
+    StatisticFactory::free(statistic_);
+    statistic_ = nullptr;
+    CompressorFactory::free(compressor_);
+    compressor_ = nullptr;
 }
 
 int TimePageWriter::write_to_chunk(ByteStream& pages_data, bool write_header,

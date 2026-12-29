@@ -32,6 +32,8 @@
 #include "common/tsfile_common.h"
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
+#include "file/utf8_file_open.h"
+#include "reader/read_chunk_header.h"
 #include "utils/errno_define.h"
 
 #ifdef _WIN32
@@ -53,6 +55,7 @@ namespace {
 const int HEADER_LEN = MAGIC_STRING_TSFILE_LEN + 1;  // magic + version
 const int BUF_SIZE = 4096;
 const unsigned char kTimeChunkTypeMask = 0x80;
+const unsigned char kValueChunkTypeMask = 0x40;
 
 // -----------------------------------------------------------------------------
 // Self-check helpers: read file, parse chunk header, recover chunk statistics
@@ -65,7 +68,7 @@ const unsigned char kTimeChunkTypeMask = 0x80;
  */
 struct SelfCheckReader {
     int fd_;
-    int32_t file_size_;
+    int64_t file_size_;
     bool own_fd_;  // if false, do not close fd_
 
     SelfCheckReader() : fd_(-1), file_size_(-1), own_fd_(true) {}
@@ -77,45 +80,45 @@ struct SelfCheckReader {
             return E_FILE_OPEN_ERR;
         }
 #ifdef _WIN32
-        struct _stat st;
-        if (_fstat(fd_, &st) < 0) {
+        struct __stat64 st;
+        if (_fstat64(fd_, &st) < 0) {
             return E_FILE_STAT_ERR;
         }
-        file_size_ = static_cast<int32_t>(st.st_size);
+        file_size_ = st.st_size;
 #else
         struct stat st;
         if (fstat(fd_, &st) < 0) {
             return E_FILE_STAT_ERR;
         }
-        file_size_ = static_cast<int32_t>(st.st_size);
+        file_size_ = st.st_size;
 #endif
         return E_OK;
     }
 
     int open(const std::string& path) {
+        int open_flags = O_RDONLY;
 #ifdef _WIN32
-        fd_ = ::_open(path.c_str(), _O_RDONLY | _O_BINARY);
-#else
-        fd_ = ::open(path.c_str(), O_RDONLY);
+        open_flags |= _O_BINARY;
 #endif
+        fd_ = file_internal::open_utf8(path, open_flags);
         if (fd_ < 0) {
             return E_FILE_OPEN_ERR;
         }
         own_fd_ = true;
 #ifdef _WIN32
-        struct _stat st;
-        if (_fstat(fd_, &st) < 0) {
+        struct __stat64 st;
+        if (_fstat64(fd_, &st) < 0) {
             close();
             return E_FILE_STAT_ERR;
         }
-        file_size_ = static_cast<int32_t>(st.st_size);
+        file_size_ = st.st_size;
 #else
         struct stat st;
         if (fstat(fd_, &st) < 0) {
             close();
             return E_FILE_STAT_ERR;
         }
-        file_size_ = static_cast<int32_t>(st.st_size);
+        file_size_ = st.st_size;
 #endif
         return E_OK;
     }
@@ -132,9 +135,9 @@ struct SelfCheckReader {
         file_size_ = -1;
     }
 
-    int32_t file_size() const { return file_size_; }
+    int64_t file_size() const { return file_size_; }
 
-    int read(int32_t offset, char* buf, int32_t buf_size, int32_t& read_len) {
+    int read(int64_t offset, char* buf, int32_t buf_size, int32_t& read_len) {
         read_len = 0;
         if (fd_ < 0) {
             return E_FILE_READ_ERR;
@@ -167,45 +170,27 @@ ssize_t pread(int fd, void* buf, size_t count, uint64_t offset) {
 /**
  * Parse chunk header at chunk_start and compute total chunk size (header +
  * data). Does not read full chunk data; used to advance scan position.
- * @param header_out If non-null, filled with the deserialized chunk header.
- * @param bytes_consumed Set to header_len + data_size on success.
  */
 static int parse_chunk_header_and_skip(SelfCheckReader& reader,
                                        int64_t chunk_start,
                                        int64_t& bytes_consumed,
-                                       ChunkHeader* header_out = nullptr) {
-    int32_t file_size = reader.file_size();
-    int32_t max_read = static_cast<int32_t>(
-        std::min(static_cast<int64_t>(BUF_SIZE), file_size - chunk_start));
-    if (max_read < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        return E_TSFILE_CORRUPTED;
-    }
+                                       ChunkHeader& header) {
+    int32_t buf_size = BUF_SIZE;
+    ChunkReadAheadBuffer buf(
+        static_cast<char*>(mem_alloc(buf_size, MOD_CHUNK_READER)));
+    if (!buf) return common::E_OOM;
 
-    std::vector<char> buf(max_read);
     int32_t read_len = 0;
-    int ret = reader.read(static_cast<int32_t>(chunk_start), buf.data(),
-                          max_read, read_len);
-    if (ret != E_OK || read_len < ChunkHeader::MIN_SERIALIZED_SIZE) {
-        return E_TSFILE_CORRUPTED;
-    }
-
-    ByteStream bs;
-    bs.wrap_from(buf.data(), read_len);
-
-    ChunkHeader header;
-    ret = header.deserialize_from(bs);
+    int ret = read_chunk_header(&reader, chunk_start, header, buf, buf_size,
+                                read_len);
     if (ret != E_OK) {
-        return E_TSFILE_CORRUPTED;
+        return common::deserialize_buf_not_enough(ret) ? E_TSFILE_CORRUPTED
+                                                       : ret;
     }
-
-    int header_len = bs.read_pos();
-    int64_t total = header_len + header.data_size_;
-    if (chunk_start + total > file_size) {
+    const int64_t total =
+        static_cast<int64_t>(header.serialized_size_) + header.data_size_;
+    if (total > reader.file_size() - chunk_start) {
         return E_TSFILE_CORRUPTED;
-    }
-
-    if (header_out != nullptr) {
-        *header_out = header;
     }
     bytes_consumed = total;
     return E_OK;
@@ -262,6 +247,13 @@ static int recover_chunk_statistic(
                                  kTimeChunkTypeMask) != 0;
     PageHeader ph;
     int ret = ph.deserialize_from(bs, false, chdr.data_type_);
+    if (ret == common::E_OK && ph.uncompressed_size_ == 0 &&
+        (static_cast<unsigned char>(chdr.chunk_type_) & kValueChunkTypeMask) !=
+            0) {
+        // A single all-null aligned value page has no payload or statistics.
+        return bs.remaining_size() == 0 ? common::E_OK
+                                        : common::E_TSFILE_CORRUPTED;
+    }
     if (ret != common::E_OK || ph.compressed_size_ == 0 ||
         bs.remaining_size() < ph.compressed_size_) {
         // Align with Java selfCheck behavior: malformed/incomplete page in this
@@ -272,10 +264,11 @@ static int recover_chunk_statistic(
         chunk_data + (data_size - static_cast<int32_t>(bs.remaining_size()));
     char* uncompressed_buf = nullptr;
     uint32_t uncompressed_size = 0;
-    Compressor* compressor =
-        CompressorFactory::alloc_compressor(chdr.compression_type_);
-    if (compressor == nullptr) {
-        return common::E_OOM;
+    Compressor* compressor = nullptr;
+    ret =
+        CompressorFactory::alloc_compressor(chdr.compression_type_, compressor);
+    if (ret != common::E_OK) {
+        return ret;
     }
     ret = compressor->reset(false);
     if (ret != common::E_OK) {
@@ -295,11 +288,12 @@ static int recover_chunk_statistic(
     }
     if (is_time_column) {
         /* Time chunk: uncompressed = raw time stream only (no var_uint). */
-        Decoder* time_decoder = DecoderFactory::alloc_time_decoder();
-        if (time_decoder == nullptr) {
+        Decoder* time_decoder = nullptr;
+        ret = DecoderFactory::alloc_time_decoder(time_decoder);
+        if (ret != common::E_OK) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
-            return common::E_OOM;
+            return ret;
         }
         common::ByteStream time_in;
         time_in.wrap_from(uncompressed_buf, uncompressed_size);
@@ -328,12 +322,15 @@ static int recover_chunk_statistic(
     uint32_t value_buf_size = 0;
     std::vector<int64_t> time_decode_buf;
     const std::vector<int64_t>* times = nullptr;
-    std::vector<uint8_t> aligned_value_notnull_bitmap;
+    // For aligned pages, retain the per-row not-null bitmap so the stat-update
+    // loop can skip null positions and bind each decoded value to its real
+    // timestamp.  Without this we'd hand non-null values to times[0..N-1] and
+    // get wrong start/end/first/last stats on sparse columns.
+    const char* aligned_bitmap = nullptr;
     uint32_t aligned_num_values = 0;
-    const bool is_aligned_value_chunk =
-        (time_batch != nullptr && !time_batch->empty());
+    bool is_aligned_page = false;
 
-    if (is_aligned_value_chunk) {
+    if (time_batch != nullptr && !time_batch->empty()) {
         // Aligned value page: uncompressed layout = uint32(num_values) + bitmap
         // + value_buf
         if (uncompressed_size < 4) {
@@ -341,7 +338,7 @@ static int recover_chunk_statistic(
             CompressorFactory::free(compressor);
             return E_OK;
         }
-        aligned_num_values =
+        uint32_t num_values =
             (static_cast<uint32_t>(
                  static_cast<unsigned char>(uncompressed_buf[0]))
              << 24) |
@@ -353,20 +350,19 @@ static int recover_chunk_statistic(
              << 8) |
             (static_cast<uint32_t>(
                 static_cast<unsigned char>(uncompressed_buf[3])));
-        uint32_t bitmap_size = (aligned_num_values + 7) / 8;
+        uint32_t bitmap_size = (num_values + 7) / 8;
         if (uncompressed_size < 4 + bitmap_size) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
             return E_OK;
         }
-        aligned_value_notnull_bitmap.resize(bitmap_size);
-        if (bitmap_size > 0) {
-            std::memcpy(aligned_value_notnull_bitmap.data(),
-                        uncompressed_buf + 4, bitmap_size);
-        }
         value_buf = uncompressed_buf + 4 + bitmap_size;
         value_buf_size = uncompressed_size - 4 - bitmap_size;
         times = time_batch;
+        aligned_bitmap = uncompressed_buf + 4;
+        aligned_num_values = std::min<uint32_t>(
+            num_values, static_cast<uint32_t>(time_batch->size()));
+        is_aligned_page = true;
     } else {
         // Non-aligned value page: var_uint(time_buf_size) + time_buf +
         // value_buf
@@ -386,11 +382,12 @@ static int recover_chunk_statistic(
         value_buf = time_buf + time_buf_size;
         value_buf_size =
             uncompressed_size - static_cast<uint32_t>(var_size) - time_buf_size;
-        Decoder* time_decoder = DecoderFactory::alloc_time_decoder();
-        if (time_decoder == nullptr) {
+        Decoder* time_decoder = nullptr;
+        ret = DecoderFactory::alloc_time_decoder(time_decoder);
+        if (ret != common::E_OK) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);
-            return common::E_OOM;
+            return ret;
         }
         common::ByteStream time_in;
         time_in.wrap_from(const_cast<char*>(time_buf), time_buf_size);
@@ -407,37 +404,38 @@ static int recover_chunk_statistic(
         times = &time_decode_buf;
     }
 
-    Decoder* value_decoder = DecoderFactory::alloc_value_decoder(
-        chdr.encoding_type_, chdr.data_type_);
-    if (value_decoder == nullptr) {
+    Decoder* value_decoder = nullptr;
+    ret = DecoderFactory::alloc_value_decoder(chdr.encoding_type_,
+                                              chdr.data_type_, value_decoder);
+    if (ret != common::E_OK) {
         compressor->after_uncompress(uncompressed_buf);
         CompressorFactory::free(compressor);
-        return common::E_OOM;
+        return ret;
     }
     common::ByteStream value_in;
     value_in.wrap_from(const_cast<char*>(value_buf), value_buf_size);
     value_decoder->reset();
     size_t idx = 0;
     const size_t num_times = times->size();
-    while (idx < num_times) {
-        int64_t t = (*times)[idx];
-        bool has_value = true;
-        if (is_aligned_value_chunk) {
-            has_value = false;
-            const uint32_t byte_idx = static_cast<uint32_t>(idx / 8);
-            const uint32_t bit_shift = static_cast<uint32_t>(idx % 8);
-            if (byte_idx < aligned_value_notnull_bitmap.size()) {
-                has_value = ((aligned_value_notnull_bitmap[byte_idx] & 0xFF) &
-                             (0x80 >> bit_shift)) != 0;
-            }
-        }
-        if (!has_value) {
+    // For aligned pages the value stream only stores non-null rows; advance
+    // `idx` past null bitmap entries so each decoded value pairs with the
+    // matching timestamp. Non-aligned pages have no bitmap (every row is
+    // present), so we keep the dense walk.
+    auto bitmap_is_valid = [&](size_t row) -> bool {
+        if (!is_aligned_page) return true;
+        if (row >= aligned_num_values) return false;
+        // Aligned value-page bitmap: MSB-first within each byte, bit set
+        // means the row is NOT null.
+        unsigned char byte =
+            static_cast<unsigned char>(aligned_bitmap[row / 8]);
+        return (byte & static_cast<unsigned char>(0x80 >> (row % 8))) != 0;
+    };
+    while (idx < num_times && value_decoder->has_remaining(value_in)) {
+        if (!bitmap_is_valid(idx)) {
             idx++;
             continue;
         }
-        if (!value_decoder->has_remaining(value_in)) {
-            break;
-        }
+        int64_t t = (*times)[idx];
         switch (chdr.data_type_) {
             case common::BOOLEAN: {
                 bool v;
@@ -518,11 +516,18 @@ void RestorableTsFileIOWriter::close() {
         write_file_ = nullptr;
         write_file_owned_ = false;
     }
+    // Run the base writer's cleanup (frees post-recovery appended chunk
+    // metadata) before tearing down self_check_arena_ that backs the
+    // recovered ChunkGroupMeta entries.  Base destroy() only touches entries
+    // it allocated itself (tracked in appended_chunk_metas_ /
+    // appended_chunk_group_metas_), so it never dereferences self_check
+    // arena memory.
     TsFileIOWriter::destroy();
     for (ChunkGroupMeta* cgm : self_check_recovered_cgm_) {
         cgm->device_id_.reset();
     }
     self_check_recovered_cgm_.clear();
+    aligned_devices_.clear();
     self_check_arena_.destroy();
 }
 
@@ -568,7 +573,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
         return ret;
     }
 
-    int32_t file_size = reader.file_size();
+    const int64_t file_size = reader.file_size();
 
     // --- Empty file: treat as crashed, allow writing from scratch ---
     if (file_size == 0) {
@@ -621,7 +626,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
     // --- Completeness check (aligned with Java isComplete()) ---
     // Require size >= 2*magic + version_byte and tail magic same as head magic.
     bool is_complete = false;
-    if (file_size >= static_cast<int32_t>(MAGIC_STRING_TSFILE_LEN * 2 + 1)) {
+    if (file_size >= MAGIC_STRING_TSFILE_LEN * 2 + 1) {
         char tail_buf[MAGIC_STRING_TSFILE_LEN];
         ret = reader.read(file_size - MAGIC_STRING_TSFILE_LEN, tail_buf,
                           MAGIC_STRING_TSFILE_LEN, read_len);
@@ -654,25 +659,32 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
     // Recover schema and chunk group meta (aligned with Java selfCheck).
     // cur_group_time_batch: timestamps decoded from time chunk, used by aligned
     // value chunks.
-    std::shared_ptr<IDeviceID> cur_device_id;
+    std::shared_ptr<StringArrayDeviceID> cur_device_id;
     ChunkGroupMeta* cur_cgm = nullptr;
+    bool cur_group_aligned = false;
     std::vector<ChunkGroupMeta*> recovered_cgm_list;
     std::vector<int64_t> cur_group_time_batch;
 
     auto flush_chunk_group = [this, &cur_device_id, &cur_cgm,
-                              &recovered_cgm_list]() {
+                              &cur_group_aligned, &recovered_cgm_list]() {
         if (cur_cgm != nullptr && cur_device_id != nullptr) {
+            // Legacy trailing nulls count toward the inferred TAG columns.
+            // Match tablet IDs before indexing this group for append.
             get_schema()->update_table_schema(cur_cgm);
+            cur_device_id->trim_trailing_null_tags();
+            if (cur_group_aligned) {
+                aligned_devices_.insert(cur_device_id);
+            }
             recovered_cgm_list.push_back(cur_cgm);
             self_check_recovered_cgm_.push_back(cur_cgm);
             cur_cgm = nullptr;
+            cur_group_aligned = false;
         }
     };
 
     while (pos < file_size) {
         unsigned char marker;
-        ret = reader.read(static_cast<int32_t>(pos),
-                          reinterpret_cast<char*>(&marker), 1, read_len);
+        ret = reader.read(pos, reinterpret_cast<char*>(&marker), 1, read_len);
         if (ret != E_OK || read_len != 1) {
             break;
         }
@@ -689,14 +701,13 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
             flush_chunk_group();
             cur_group_time_batch.clear();
             int seg_len = 0;
-            ret = reader.read(static_cast<int32_t>(pos), buf.data(), BUF_SIZE,
-                              read_len);
+            ret = reader.read(pos, buf.data(), BUF_SIZE, read_len);
             if (ret != E_OK || read_len < 1) {
                 break;
             }
             ByteStream bs;
             bs.wrap_from(buf.data(), read_len);
-            cur_device_id = std::make_shared<StringArrayDeviceID>("init");
+            cur_device_id = std::make_shared<StringArrayDeviceID>();
             ret = cur_device_id->deserialize(bs);
             if (ret != E_OK) {
                 break;
@@ -717,8 +728,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
                 break;
             }
             char range_buf[16];
-            ret =
-                reader.read(static_cast<int32_t>(pos), range_buf, 16, read_len);
+            ret = reader.read(pos, range_buf, 16, read_len);
             if (ret != E_OK || read_len != 16) {
                 break;
             }
@@ -738,7 +748,7 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
             int64_t consumed = 0;
             ChunkHeader chdr;
             ret = parse_chunk_header_and_skip(reader, chunk_start, consumed,
-                                              &chdr);
+                                              chdr);
             if (ret != E_OK) {
                 break;
             }
@@ -753,24 +763,22 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
                 auto* cm = new (cm_buf) ChunkMeta();
                 common::String mname;
                 mname.dup_from(chdr.measurement_name_, self_check_arena_);
-                Statistic* stat = StatisticFactory::alloc_statistic_with_pa(
-                    static_cast<common::TSDataType>(chdr.data_type_),
-                    &self_check_arena_);
-                if (IS_NULL(stat)) {
-                    ret = common::E_OOM;
+                Statistic* stat = nullptr;
+                ret = StatisticFactory::alloc_statistic_with_pa(
+                    chdr.data_type_, &self_check_arena_, stat);
+                if (ret != E_OK) {
                     break;
                 }
                 stat->reset();
                 if (chdr.data_size_ > 0) {
-                    const int32_t header_len =
-                        static_cast<int32_t>(consumed) - chdr.data_size_;
+                    const int32_t header_len = chdr.serialized_size_;
                     if (header_len > 0 && chunk_start + consumed <=
                                               static_cast<int64_t>(file_size)) {
                         std::vector<char> chunk_data(chdr.data_size_);
                         int32_t read_len = 0;
-                        ret = reader.read(
-                            static_cast<int32_t>(chunk_start + header_len),
-                            chunk_data.data(), chdr.data_size_, read_len);
+                        ret = reader.read(chunk_start + header_len,
+                                          chunk_data.data(), chdr.data_size_,
+                                          read_len);
                         if (ret == E_OK && read_len == chdr.data_size_) {
                             ret = recover_chunk_statistic(
                                 chdr, chunk_data.data(), chdr.data_size_, stat,
@@ -790,13 +798,9 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
                              chdr.compression_type_),
                          self_check_arena_);
                 cur_cgm->push(cm);
-                if (cur_device_id != nullptr &&
-                    (static_cast<unsigned char>(chdr.chunk_type_) &
+                if ((static_cast<unsigned char>(chdr.chunk_type_) &
                      kTimeChunkTypeMask) != 0) {
-                    // For aligned series, a time chunk implies this device
-                    // uses aligned layout. Record it so recovered writer state
-                    // can keep alignment behavior consistent.
-                    aligned_devices_.insert(cur_device_id->get_table_name());
+                    cur_group_aligned = true;
                 }
             }
             continue;
@@ -806,6 +810,20 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
         flush_chunk_group();
         reader.close();
         return E_TSFILE_CORRUPTED;
+    }
+
+    // An unavailable codec or incompatible configuration does not prove
+    // the tail is corrupt. Keep the file intact so recovery can be retried.
+    if (ret == E_OOM || ret == E_FILE_READ_ERR || ret == E_OVERFLOW ||
+        ret == E_NOT_SUPPORT || ret == E_TYPE_NOT_SUPPORTED ||
+        ret == E_INVALID_ARG) {
+        // The arena does not run the unfinished group's destructor.
+        if (cur_cgm != nullptr) {
+            cur_cgm->device_id_.reset();
+        }
+        truncated_size_ = TSFILE_CHECK_INCOMPATIBLE;
+        reader.close();
+        return ret;
     }
 
     flush_chunk_group();
@@ -842,29 +860,28 @@ int RestorableTsFileIOWriter::self_check(bool truncate_corrupted) {
         }
     }
 
-    // --- Attach recovered ChunkGroupMeta to writer; record per-CGM prefix
-    // length so destroy() can free stats appended later. ---
-    recovery_chunk_meta_prefix_.clear();
+    // Attach recovered ChunkGroupMeta entries to the base writer.  These
+    // live in self_check_arena_ and are *not* tracked in
+    // appended_chunk_group_metas_ — base destroy() leaves them alone, and
+    // close() resets their device_id_ refs before tearing down the arena.
     for (ChunkGroupMeta* cgm : recovered_cgm_list) {
-        recovery_chunk_meta_prefix_[cgm] =
-            static_cast<uint32_t>(cgm->chunk_meta_list_.size());
         push_chunk_group_meta(cgm);
     }
-    chunk_group_meta_from_recovery_ = true;
 
     return E_OK;
 }
 
 bool RestorableTsFileIOWriter::is_device_aligned(
-    const std::string& device) const {
-    return aligned_devices_.find(device) != aligned_devices_.end();
+    const std::shared_ptr<IDeviceID>& device) const {
+    return device != nullptr &&
+           aligned_devices_.find(device) != aligned_devices_.end();
 }
 
 TsFileIOWriter* RestorableTsFileIOWriter::get_tsfile_io_writer() {
     return can_write_ ? this : nullptr;
 }
 
-WriteFile* RestorableTsFileIOWriter::get_write_file() {
+RandomAccessWriteFile* RestorableTsFileIOWriter::get_write_file() {
     return can_write_ ? write_file_ : nullptr;
 }
 

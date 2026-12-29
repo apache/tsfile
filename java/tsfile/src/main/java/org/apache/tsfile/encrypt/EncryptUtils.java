@@ -44,6 +44,10 @@ public class EncryptUtils {
 
   private static final String encryptClassPrefix = "org.apache.tsfile.encrypt.";
 
+  private static final int MAX_SECOND_KEY_LENGTH = 1024;
+
+  private static final int MAX_SECOND_KEY_STRING_LENGTH = MAX_SECOND_KEY_LENGTH * 5;
+
   private static volatile String normalKeyStr;
 
   private static volatile EncryptParameter encryptParam;
@@ -69,16 +73,24 @@ public class EncryptUtils {
   }
 
   public static String getEncryptClass(String encryptType) {
-    String classNameRegex = "^(\\p{Alpha}\\w*)(\\.\\p{Alpha}\\w+)+$";
-    if (IEncrypt.encryptTypeToClassMap.containsKey(encryptType)) {
-      return IEncrypt.encryptTypeToClassMap.get(encryptType);
-    } else if (encryptType.matches(classNameRegex)) {
-      IEncrypt.encryptTypeToClassMap.put(encryptType, encryptType);
-      return encryptType;
-    } else {
-      IEncrypt.encryptTypeToClassMap.put(encryptType, encryptClassPrefix + encryptType);
-      return encryptClassPrefix + encryptType;
+    if (encryptType == null || encryptType.isEmpty()) {
+      throw new EncryptException(
+          Messages.format("error.encrypt.type_not_supported", String.valueOf(encryptType)));
     }
+    // Fully qualified names also identify custom implementations outside the TsFile package.
+    // loadEncryptClass validates the interface before any implementation is initialized.
+    return IEncrypt.encryptTypeToClassMap.computeIfAbsent(
+        encryptType, type -> type.contains(".") ? type : encryptClassPrefix + type);
+  }
+
+  static Class<? extends IEncrypt> loadEncryptClass(String encryptType)
+      throws ClassNotFoundException {
+    Class<?> encryptClass =
+        Class.forName(getEncryptClass(encryptType), false, EncryptUtils.class.getClassLoader());
+    if (!IEncrypt.class.isAssignableFrom(encryptClass)) {
+      throw new EncryptException(Messages.format("error.encrypt.type_not_supported", encryptType));
+    }
+    return encryptClass.asSubclass(IEncrypt.class);
   }
 
   public static byte[] getEncryptKeyFromToken(String token, byte[] salt) {
@@ -246,8 +258,17 @@ public class EncryptUtils {
     return encryptParam;
   }
 
-  /** Get the second EncryptParameter object according to the given type and first key. */
+  /**
+   * Returns a page-AEAD file descriptor unchanged, or derives the legacy second key from the given
+   * type and first key. A null parameter selects unencrypted operation.
+   */
   public static EncryptParameter getEncryptParameter(EncryptParameter param) {
+    if (param == null) {
+      return new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    }
+    if (param.isTdePageAead()) {
+      return param;
+    }
     return encryptParamCache.computeIfAbsent(param, EncryptUtils::generateEncryptParameter);
   }
 
@@ -285,17 +306,27 @@ public class EncryptUtils {
     return getEncrypt(TSFileDescriptor.getInstance().getConfig());
   }
 
+  public static IEncrypt getEncrypt(EncryptParameter encryptParameter) {
+    if (encryptParameter == null) {
+      return getEncrypt("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    }
+    if (encryptParameter.isTdePageAead()) {
+      return encryptParameter.getOrCreateFileEncrypt();
+    }
+    return getEncrypt(encryptParameter.getType(), encryptParameter.getKey());
+  }
+
   public static IEncrypt getEncrypt(String encryptType, byte[] dataEncryptKey) {
     try {
       String className = getEncryptClass(encryptType);
       if (IEncrypt.encryptMap.containsKey(className)) {
         return ((IEncrypt) IEncrypt.encryptMap.get(className).newInstance(dataEncryptKey));
       }
-      Class<?> encryptTypeClass = Class.forName(className);
-      java.lang.reflect.Constructor<?> constructor =
+      Class<? extends IEncrypt> encryptTypeClass = loadEncryptClass(encryptType);
+      java.lang.reflect.Constructor<? extends IEncrypt> constructor =
           encryptTypeClass.getDeclaredConstructor(byte[].class);
       IEncrypt.encryptMap.put(className, constructor);
-      return ((IEncrypt) constructor.newInstance(dataEncryptKey));
+      return constructor.newInstance(dataEncryptKey);
     } catch (ClassNotFoundException e) {
       throw new EncryptException(
           Messages.format("error.encrypt.encrypt_class_not_found", encryptType), e);
@@ -331,11 +362,26 @@ public class EncryptUtils {
   }
 
   public static byte[] getSecondKeyFromStr(String str) {
-    String[] strArray = str.split(",");
+    if (str == null) {
+      throw new EncryptException(Messages.get("error.encrypt.key_null"));
+    }
+    validateSecondKeyStringLength(str.length());
+    String[] strArray = str.split(",", MAX_SECOND_KEY_LENGTH + 1);
+    if (strArray.length > MAX_SECOND_KEY_LENGTH) {
+      throw new EncryptException(
+          Messages.format("error.encrypt.key_too_long", MAX_SECOND_KEY_LENGTH));
+    }
     byte[] key = new byte[strArray.length];
     for (int i = 0; i < strArray.length; i++) {
       key[i] = Byte.parseByte(strArray[i]);
     }
     return key;
+  }
+
+  public static void validateSecondKeyStringLength(int length) {
+    if (length < 0 || length > MAX_SECOND_KEY_STRING_LENGTH) {
+      throw new EncryptException(
+          Messages.format("error.encrypt.key_too_long", MAX_SECOND_KEY_LENGTH));
+    }
   }
 }

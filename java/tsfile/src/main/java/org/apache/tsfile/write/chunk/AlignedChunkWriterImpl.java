@@ -31,6 +31,7 @@ import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
+import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
@@ -39,8 +40,8 @@ import org.apache.tsfile.write.writer.TsFileIOWriter;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
 
@@ -48,6 +49,7 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
 
   protected TimeChunkWriter timeChunkWriter;
   protected List<ValueChunkWriter> valueChunkWriterList;
+  private Type[] valueTypes;
   protected int valueIndex;
 
   protected EncryptParameter encryptParam;
@@ -224,6 +226,75 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
 
   public AlignedChunkWriterImpl(
       List<IMeasurementSchema> schemaList, EncryptParameter encryptParam) {
+    this(schemaList, encryptParam, 0);
+  }
+
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity) {
+    this(schemaList, encryptParam, valueOutInitialCapacity, 0);
+  }
+
+  /**
+   * Creates an aligned chunk writer with preallocated value output and encoder buffers.
+   *
+   * @param schemaList value measurement schemas
+   * @param encryptParam encryption parameters
+   * @param valueOutInitialCapacity initial output buffer capacity in bytes
+   * @param encoderInitialValueCount expected number of values in a page
+   */
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      int encoderInitialValueCount) {
+    this(
+        schemaList,
+        encryptParam,
+        valueOutInitialCapacity,
+        createEncoderInitialValueCounts(schemaList.size(), encoderInitialValueCount));
+  }
+
+  /**
+   * Creates an aligned chunk writer with per-column encoder buffer reservations.
+   *
+   * @param schemaList value measurement schemas
+   * @param encryptParam encryption parameters
+   * @param valueOutInitialCapacity initial output buffer capacity in bytes
+   * @param encoderInitialValueCounts expected value counts for the corresponding schema columns
+   */
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity,
+      int[] encoderInitialValueCounts) {
+    this(
+        schemaList,
+        encryptParam,
+        createValueOutInitialCapacities(schemaList.size(), valueOutInitialCapacity),
+        encoderInitialValueCounts);
+  }
+
+  /**
+   * Creates an aligned chunk writer with per-column value-buffer and encoder reservations.
+   *
+   * @param schemaList value measurement schemas
+   * @param encryptParam encryption parameters
+   * @param valueOutInitialCapacities initial encoded-value buffer capacities by schema column
+   * @param encoderInitialValueCounts expected value counts by schema column
+   */
+  public AlignedChunkWriterImpl(
+      List<IMeasurementSchema> schemaList,
+      EncryptParameter encryptParam,
+      int[] valueOutInitialCapacities,
+      int[] encoderInitialValueCounts) {
+    if (valueOutInitialCapacities.length != schemaList.size()
+        || encoderInitialValueCounts.length != schemaList.size()) {
+      throw new IllegalArgumentException(
+          Messages.get("error.write.aligned_chunk_encoder_initial_value_count_mismatch"));
+    }
+
     this.encryptParam = encryptParam;
     TSEncoding timeEncoding =
         TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder());
@@ -245,13 +316,26 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
               schemaList.get(i).getCompressor(),
               schemaList.get(i).getType(),
               schemaList.get(i).getEncodingType(),
-              schemaList.get(i).getValueEncoder(),
-              this.encryptParam));
+              schemaList.get(i).getValueEncoder(encoderInitialValueCounts[i]),
+              this.encryptParam,
+              valueOutInitialCapacities[i]));
     }
 
     this.valueIndex = 0;
 
     this.remainingPointsNumber = timeChunkWriter.getRemainingPointNumberForCurrentPage();
+  }
+
+  private static int[] createValueOutInitialCapacities(int schemaCount, int initialCapacity) {
+    int[] initialCapacities = new int[schemaCount];
+    Arrays.fill(initialCapacities, initialCapacity);
+    return initialCapacities;
+  }
+
+  private static int[] createEncoderInitialValueCounts(int schemaCount, int initialValueCount) {
+    int[] initialValueCounts = new int[schemaCount];
+    Arrays.fill(initialValueCounts, initialValueCount);
+    return initialValueCounts;
   }
 
   public void write(long time, int value, boolean isNull) {
@@ -303,39 +387,22 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
   }
 
   public void write(long time, TsPrimitiveType[] points) {
+    if (valueTypes == null) {
+      initValueTypes();
+    }
     valueIndex = 0;
     for (TsPrimitiveType point : points) {
       ValueChunkWriter writer = valueChunkWriterList.get(valueIndex++);
-      switch (writer.getDataType()) {
-        case INT64:
-        case TIMESTAMP:
-          writer.write(time, point != null ? point.getLong() : Long.MAX_VALUE, point == null);
-          break;
-        case INT32:
-        case DATE:
-          writer.write(time, point != null ? point.getInt() : Integer.MAX_VALUE, point == null);
-          break;
-        case FLOAT:
-          writer.write(time, point != null ? point.getFloat() : Float.MAX_VALUE, point == null);
-          break;
-        case DOUBLE:
-          writer.write(time, point != null ? point.getDouble() : Double.MAX_VALUE, point == null);
-          break;
-        case BOOLEAN:
-          writer.write(time, point != null ? point.getBoolean() : false, point == null);
-          break;
-        case TEXT:
-        case BLOB:
-        case STRING:
-        case OBJECT:
-          writer.write(
-              time,
-              point != null ? point.getBinary() : new Binary("".getBytes(StandardCharsets.UTF_8)),
-              point == null);
-          break;
-      }
+      valueTypes[valueIndex - 1].write(writer, time, point);
     }
     write(time);
+  }
+
+  private void initValueTypes() {
+    valueTypes = new Type[valueChunkWriterList.size()];
+    for (int i = 0; i < valueChunkWriterList.size(); i++) {
+      valueTypes[i] = Type.fromTsDataType(valueChunkWriterList.get(i).getDataType());
+    }
   }
 
   public void write(long time) {
@@ -351,6 +418,9 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
   }
 
   public void write(TimeColumn timeColumn, Column[] valueColumns, int batchSize) {
+    if (valueTypes == null) {
+      initValueTypes();
+    }
     if (remainingPointsNumber < batchSize) {
       int pointsHasWritten = (int) remainingPointsNumber;
       batchWrite(timeColumn, valueColumns, pointsHasWritten, 0);
@@ -367,35 +437,7 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
 
     for (Column column : valueColumns) {
       ValueChunkWriter chunkWriter = valueChunkWriterList.get(valueIndex++);
-      TSDataType tsDataType = chunkWriter.getDataType();
-      switch (tsDataType) {
-        case TEXT:
-        case BLOB:
-        case STRING:
-        case OBJECT:
-          chunkWriter.write(times, column.getBinaries(), column.isNull(), batchSize, arrayOffset);
-          break;
-        case DOUBLE:
-          chunkWriter.write(times, column.getDoubles(), column.isNull(), batchSize, arrayOffset);
-          break;
-        case BOOLEAN:
-          chunkWriter.write(times, column.getBooleans(), column.isNull(), batchSize, arrayOffset);
-          break;
-        case INT64:
-        case TIMESTAMP:
-          chunkWriter.write(times, column.getLongs(), column.isNull(), batchSize, arrayOffset);
-          break;
-        case INT32:
-        case DATE:
-          chunkWriter.write(times, column.getInts(), column.isNull(), batchSize, arrayOffset);
-          break;
-        case FLOAT:
-          chunkWriter.write(times, column.getFloats(), column.isNull(), batchSize, arrayOffset);
-          break;
-        default:
-          throw new UnsupportedOperationException(
-              Messages.format("error.write.chunk_unknown_type", tsDataType));
-      }
+      valueTypes[valueIndex - 1].write(chunkWriter, times, column, batchSize, arrayOffset);
     }
 
     write(times, batchSize, arrayOffset);
@@ -470,6 +512,20 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
   public void writePageHeaderAndDataIntoValueBuff(
       ByteBuffer data, PageHeader header, int valueIndex) throws PageException {
     valueChunkWriterList.get(valueIndex).writePageHeaderAndDataIntoBuff(data, header);
+  }
+
+  public void writePlaintextPageHeaderAndDataIntoTimeBuff(
+      ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
+    timeChunkWriter.writePlaintextPageHeaderAndDataIntoBuff(
+        compressedPlaintextPageData, plaintextPageHeader);
+  }
+
+  public void writePlaintextPageHeaderAndDataIntoValueBuff(
+      ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader, int valueIndex)
+      throws PageException {
+    valueChunkWriterList
+        .get(valueIndex)
+        .writePlaintextPageHeaderAndDataIntoBuff(compressedPlaintextPageData, plaintextPageHeader);
   }
 
   @Override

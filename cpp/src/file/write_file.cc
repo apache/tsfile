@@ -34,6 +34,7 @@ int fsync(int);
 
 #include "common/config/config.h"
 #include "common/logger/elog.h"
+#include "file/utf8_file_open.h"
 #include "utils/errno_define.h"
 
 using namespace common;
@@ -41,7 +42,7 @@ using namespace common;
 namespace storage {
 
 int WriteFile::create(const std::string& file_path, int flags, mode_t mode) {
-    if (fd_ > 0) {
+    if (is_opened()) {
         // log_err("file already opened, fd=%d", fd_);
         ASSERT(false);
         return E_ALREADY_EXIST;
@@ -52,18 +53,26 @@ int WriteFile::create(const std::string& file_path, int flags, mode_t mode) {
 
 int WriteFile::do_create(int flags, mode_t mode) {
     int ret = E_OK;
+#ifdef _WIN32
+    // TsFile is a binary format. Callers of the C++ API may pass ordinary
+    // POSIX-style flags without O_BINARY; leaving the descriptor in text mode
+    // would translate byte 0x0A to 0x0D 0x0A and corrupt serialized metadata.
+    flags |= O_BINARY;
+#endif
     // TODO make sure no same file exists
-    fd_ = ::open(path_.c_str(), flags, mode);
+    fd_ = file_internal::open_utf8(path_, flags, mode);
     if (fd_ < 0) {
         // log_err("open file error, path=%s, errno=%d", path_.c_str(), errno);
-        ret = E_FILE_OPEN_ERR;
+        ret = errno == EEXIST ? E_ALREADY_EXIST : E_FILE_OPEN_ERR;
     } else {
     }
     return ret;
 }
 
 int WriteFile::write(const char* buf, uint32_t len) {
-    ASSERT(fd_ > 0);
+    if (fd_ < 0) {
+        return E_FILE_WRITE_ERR;
+    }
 
 #if 0  // DEBUG_SE
     struct stat statbuf;
@@ -97,7 +106,9 @@ int WriteFile::write(const char* buf, uint32_t len) {
 }
 
 int WriteFile::sync() {
-    ASSERT(fd_ > 0);
+    if (fd_ < 0) {
+        return E_FILE_WRITE_ERR;
+    }
     if (::fsync(fd_) < 0) {
         // log_err("file fsync error, path=%s, errno=%d", path_.c_str(), errno);
         return E_FILE_SYNC_ERR;
@@ -129,9 +140,11 @@ int WriteFile::close() {
 }
 
 int WriteFile::truncate(int64_t size) {
-    ASSERT(fd_ > 0);
+    if (fd_ < 0) {
+        return E_FILE_WRITE_ERR;
+    }
 #ifdef _WIN32
-    if (_chsize_s(fd_, static_cast<long>(size)) != 0) {
+    if (_chsize_s(fd_, size) != 0) {
         return E_FILE_WRITE_ERR;
     }
 #else
@@ -143,7 +156,9 @@ int WriteFile::truncate(int64_t size) {
 }
 
 int WriteFile::seek_to_end() {
-    ASSERT(fd_ > 0);
+    if (fd_ < 0) {
+        return E_FILE_WRITE_ERR;
+    }
 #ifdef _WIN32
     if (_lseeki64(fd_, 0, SEEK_END) < 0) {
         return E_FILE_READ_ERR;

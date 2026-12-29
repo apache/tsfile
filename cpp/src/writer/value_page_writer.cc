@@ -21,6 +21,7 @@
 
 #include "common/config/config.h"
 #include "common/logger/elog.h"
+#include "common/schema.h"
 #include "compress/compressor_factory.h"
 #include "encoding/encoder_factory.h"
 
@@ -59,6 +60,10 @@ int ValuePageData::init(ByteStream& col_notnull_bitmap_bs, ByteStream& value_bs,
                                           uncompressed_buf_ + sizeof(size) +
                                               col_notnull_bitmap_buf_size_,
                                           value_buf_size_))) {
+        // value_buf_size_ == 0 is a fully-null value page: only the bitmap is
+        // written, value_out_stream_ is empty. Skip the copy — feeding an
+        // empty stream to copy_bs_to_buf trips ASSERT(b.len_ > 0) in the
+        // buffer iterator. (Restores the #734 aligned-page-seal fix.)
     } else {
         // TODO
         // NOTE: different compressor may have different compress API
@@ -83,31 +88,22 @@ int ValuePageData::init(ByteStream& col_notnull_bitmap_bs, ByteStream& value_bs,
 
 int ValuePageWriter::init(TSDataType data_type, TSEncoding encoding,
                           CompressionType compression) {
+    return init(MeasurementSchema("", data_type, encoding, compression));
+}
+
+int ValuePageWriter::init(const MeasurementSchema& schema) {
+    data_type_ = schema.data_type_;
     int ret = E_OK;
-    data_type_ = data_type;
-    if (nullptr == (value_encoder_ = EncoderFactory::alloc_value_encoder(
-                        encoding, data_type))) {
-        ret = E_OOM;
-    } else if (nullptr ==
-               (statistic_ = StatisticFactory::alloc_statistic(data_type))) {
-        ret = E_OOM;
-    } else if (nullptr == (compressor_ = CompressorFactory::alloc_compressor(
-                               compression))) {
-        ret = E_OOM;
+    if (RET_FAIL(StatisticFactory::alloc_statistic(data_type_, statistic_)) ||
+        RET_FAIL(EncoderFactory::alloc_value_encoder(
+            schema.encoding_, data_type_, schema.props_, value_encoder_)) ||
+        RET_FAIL(CompressorFactory::alloc_compressor(schema.compression_type_,
+                                                     compressor_))) {
+        destroy();
+        return ret;
     }
-    if (ret != E_OK) {
-        if (value_encoder_ != nullptr) {
-            EncoderFactory::free(value_encoder_);
-        }
-        if (statistic_ != nullptr) {
-            statistic_->destroy();
-            StatisticFactory::free(statistic_);
-        }
-    }
-    if (ret == E_OK) {
-        is_inited_ = true;
-    }
-    return ret;
+    is_inited_ = true;
+    return E_OK;
 }
 
 void ValuePageWriter::reset() {
@@ -119,22 +115,18 @@ void ValuePageWriter::reset() {
     }
     col_notnull_bitmap_out_stream_.reset();
     value_out_stream_.reset();
+    col_notnull_bitmap_.clear();
+    size_ = 0;
 }
 
 void ValuePageWriter::destroy() {
-    if (is_inited_) {
-        is_inited_ = false;
-        value_encoder_->destroy();
-        statistic_->destroy();
-
-        EncoderFactory::free(value_encoder_);
-        StatisticFactory::free(statistic_);
-        CompressorFactory::free(compressor_);
-
-        value_encoder_ = nullptr;
-        statistic_ = nullptr;
-        compressor_ = nullptr;
-    }
+    is_inited_ = false;
+    EncoderFactory::free(value_encoder_);
+    value_encoder_ = nullptr;
+    StatisticFactory::free(statistic_);
+    statistic_ = nullptr;
+    CompressorFactory::free(compressor_);
+    compressor_ = nullptr;
 }
 
 int ValuePageWriter::write_to_chunk(ByteStream& pages_data, bool write_header,
@@ -145,11 +137,16 @@ int ValuePageWriter::write_to_chunk(ByteStream& pages_data, bool write_header,
               << pages_data.total_size() << " of chunk_data." << std::endl;
 #endif
     int ret = E_OK;
-    if (RET_FAIL(prepare_end_page())) {
-        return ret;
-    }
-    if (RET_FAIL(cur_page_data_.init(col_notnull_bitmap_out_stream_,
-                                     value_out_stream_, compressor_, size_))) {
+    if (statistic_->count_ == 0) {
+        // Match the aligned empty-page format: a single zero varint, with
+        // no compressed size, statistics, bitmap, or codec payload.
+        cur_page_data_ = ValuePageData();
+    } else {
+        if (RET_FAIL(prepare_end_page())) {
+            return ret;
+        }
+        ret = cur_page_data_.init(col_notnull_bitmap_out_stream_,
+                                  value_out_stream_, compressor_, size_);
     }
     col_notnull_bitmap_.clear();
     size_ = 0;
@@ -158,13 +155,15 @@ int ValuePageWriter::write_to_chunk(ByteStream& pages_data, bool write_header,
     if (IS_SUCC(ret) && write_header) {
         if (RET_FAIL(SerializationUtil::write_var_uint(
                 cur_page_data_.uncompressed_size_, pages_data))) {
-        } else if (RET_FAIL(SerializationUtil::write_var_uint(
+        } else if (cur_page_data_.uncompressed_size_ != 0 &&
+                   RET_FAIL(SerializationUtil::write_var_uint(
                        cur_page_data_.compressed_size_, pages_data))) {
         }
     }
     // std::cout << "ValuePageWriter::write_to_chunk after write_header. pos="
     // << pages_data.total_size() << std::endl;
-    if (IS_SUCC(ret) && write_statistic) {
+    if (IS_SUCC(ret) && write_statistic &&
+        cur_page_data_.uncompressed_size_ != 0) {
         if (RET_FAIL(statistic_->serialize_to(pages_data))) {
         }
     }
@@ -172,7 +171,8 @@ int ValuePageWriter::write_to_chunk(ByteStream& pages_data, bool write_header,
     // pages_data.total_size() << std::endl; DEBUG_print_byte_stream("In
     // ValuePageWriter::write_to_chunk, before writer page data: pages_data = ",
     // pages_data);
-    if (IS_SUCC(ret) && write_data_to_chunk_data) {
+    if (IS_SUCC(ret) && write_data_to_chunk_data &&
+        cur_page_data_.compressed_size_ != 0) {
         // DEBUG_hex_dump_buf("cur_page_data_.compressed_buf_ = ",
         // cur_page_data_.compressed_buf_, cur_page_data_.compressed_size_);
         if (RET_FAIL(pages_data.write_buf(cur_page_data_.compressed_buf_,

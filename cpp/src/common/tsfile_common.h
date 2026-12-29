@@ -24,6 +24,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -78,14 +79,25 @@ struct PageHeader {
         int ret = common::E_OK;
         if (RET_FAIL(common::SerializationUtil::read_var_uint(
                 uncompressed_size_, in))) {
+        } else if (uncompressed_size_ == 0) {
+            // Empty page: the Java writer stores only a single zero varint and
+            // writes no compressed size or statistics (see
+            // ValueChunkWriter.writeEmptyPageToPageBuffer). Reading further
+            // would consume the following page's bytes as this page's header.
+            compressed_size_ = 0;
         } else if (RET_FAIL(common::SerializationUtil::read_var_uint(
                        compressed_size_, in))) {
         } else if (deserialize_stat) {
-            statistic_ = StatisticFactory::alloc_statistic(data_type);
-            if (IS_NULL(statistic_)) {
-                return common::E_OOM;
-            } else if (RET_FAIL(statistic_->deserialize_from(in))) {
+            Statistic* statistic = nullptr;
+            if (RET_FAIL(
+                    StatisticFactory::alloc_statistic(data_type, statistic))) {
+                return ret;
             }
+            if (statistic_ != nullptr) {
+                StatisticFactory::free(statistic_);
+            }
+            statistic_ = statistic;
+            ret = statistic_->deserialize_from(in);
         }
         return ret;
     }
@@ -149,13 +161,36 @@ struct ChunkHeader {
         return ret;
     }
     int deserialize_from(common::ByteStream& in) {
-        int ret = common::E_OK;
+        int64_t name_end = 0;
+        return deserialize_from(in, name_end);
+    }
+
+    // Report the end of the name even on a partial read, so a file reader
+    // can size its next read without parsing the header a second way.
+    int deserialize_from(common::ByteStream& in, int64_t& name_end) {
         in.mark_read_pos();
-        if (RET_FAIL(common::SerializationUtil::read_char(chunk_type_, in))) {
-        } else if (RET_FAIL(common::SerializationUtil::read_var_str(
-                       measurement_name_, in))) {
-        } else if (RET_FAIL(common::SerializationUtil::read_var_uint(data_size_,
-                                                                     in))) {
+        int ret = common::SerializationUtil::read_char(chunk_type_, in);
+        if (ret != common::E_OK) return ret;
+
+        uint32_t encoded_length = 0;
+        if (RET_FAIL(read_header_var_uint(in, encoded_length))) return ret;
+        if (encoded_length & 1) return common::E_TSFILE_CORRUPTED;
+        const uint32_t length = encoded_length >> 1;
+        name_end = in.get_mark_len() + length;
+        // The data size and the three type/codec bytes follow the name.
+        if (in.remaining_size() < length + 4U) return common::E_PARTIAL_READ;
+        if (length > measurement_name_.max_size()) return common::E_OVERFLOW;
+        try {
+            measurement_name_.resize(length);
+        } catch (const std::bad_alloc&) {
+            return common::E_OOM;
+        }
+        uint32_t read_len = 0;
+        if (length != 0 &&
+            RET_FAIL(in.read_buf(&measurement_name_[0], length, read_len))) {
+            return ret;
+        }
+        if (RET_FAIL(read_header_var_uint(in, data_size_))) {
         } else if (RET_FAIL(common::SerializationUtil::read_char(
                        (char&)data_type_, in))) {
         } else if (RET_FAIL(common::SerializationUtil::read_char(
@@ -170,9 +205,11 @@ struct ChunkHeader {
 #ifndef NDEBUG
     friend std::ostream& operator<<(std::ostream& os, const ChunkHeader& h) {
         os << "{measurement_name=" << h.measurement_name_
-           << ", data_size=" << h.data_size_ << ", data_type=" << h.data_type_
-           << ", compression_type=" << h.compression_type_
-           << ", encoding_type=" << h.encoding_type_
+           << ", data_size=" << h.data_size_
+           << ", data_type=" << static_cast<unsigned int>(h.data_type_)
+           << ", compression_type="
+           << static_cast<unsigned int>(h.compression_type_)
+           << ", encoding_type=" << static_cast<unsigned int>(h.encoding_type_)
            << ", num_of_pages=" << h.num_of_pages_
            << ", serialized_size=" << h.serialized_size_
            << ", chunk_type=" << (int)h.chunk_type_ << "}";
@@ -190,6 +227,20 @@ struct ChunkHeader {
     char chunk_type_;          // TODO give a description here
 
     static const int MIN_SERIALIZED_SIZE = 7;
+
+   private:
+    static int read_header_var_uint(common::ByteStream& in, uint32_t& value) {
+        value = 0;
+        for (unsigned shift = 0; shift < 32; shift += 7) {
+            uint8_t byte = 0;
+            int ret = common::SerializationUtil::read_ui8(byte, in);
+            if (ret != common::E_OK) return ret;
+            if (shift == 28 && byte > 0x0f) return common::E_TSFILE_CORRUPTED;
+            value |= static_cast<uint32_t>(byte & 0x7f) << shift;
+            if ((byte & 0x80) == 0) return common::E_OK;
+        }
+        return common::E_TSFILE_CORRUPTED;
+    }
 };
 
 struct ChunkMeta {
@@ -204,10 +255,12 @@ struct ChunkMeta {
 
     ChunkMeta()
         : measurement_name_(),
-          data_type_(),
+          data_type_(common::INVALID_DATATYPE),
           offset_of_chunk_header_(0),
           statistic_(nullptr),
-          mask_(0) {}
+          mask_(0),
+          encoding_(common::INVALID_ENCODING),
+          compression_type_(common::INVALID_COMPRESSION) {}
 
     int init(const common::String& measurement_name,
              common::TSDataType data_type, int64_t offset_of_chunk_header,
@@ -233,11 +286,12 @@ struct ChunkMeta {
         }
         data_type_ = that.data_type_;
         offset_of_chunk_header_ = that.offset_of_chunk_header_;
+        encoding_ = that.encoding_;
+        compression_type_ = that.compression_type_;
         if (that.statistic_ != nullptr) {
-            statistic_ =
-                StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-            if (IS_NULL(statistic_)) {
-                return common::E_OOM;
+            if (RET_FAIL(StatisticFactory::alloc_statistic_with_pa(
+                    data_type_, pa, statistic_))) {
+                return ret;
             }
             clone_statistic_from(that.statistic_);
         }
@@ -259,20 +313,20 @@ struct ChunkMeta {
         if (RET_FAIL(common::SerializationUtil::read_i64(
                 offset_of_chunk_header_, in))) {
         } else if (deserialize_stat) {
-            statistic_ =
-                StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-            if (IS_NULL(statistic_)) {
-                ret = common::E_OOM;
-            } else {
-                ret = statistic_->deserialize_from(in);
+            Statistic* statistic = nullptr;
+            if (RET_FAIL(StatisticFactory::alloc_statistic_with_pa(
+                    data_type_, pa, statistic))) {
+                return ret;
             }
+            statistic_ = statistic;
+            ret = statistic_->deserialize_from(in);
         }
         return ret;
     }
 #ifndef NDEBUG
     friend std::ostream& operator<<(std::ostream& os, const ChunkMeta& cm) {
         os << "{measurement_name=" << cm.measurement_name_
-           << ", data_type=" << cm.data_type_
+           << ", data_type=" << static_cast<unsigned int>(cm.data_type_)
            << ", offset_of_chunk_header=" << cm.offset_of_chunk_header_
            << ", mask=" << ((int)cm.mask_);
         if (cm.statistic_ == nullptr) {
@@ -293,7 +347,7 @@ struct ChunkGroupMeta {
         : chunk_meta_list_(pa_ptr) {}
 
     FORCE_INLINE int init(std::shared_ptr<IDeviceID> device_id) {
-        device_id_ = device_id;
+        device_id_ = std::move(device_id);
         return 0;
     }
     FORCE_INLINE int push(ChunkMeta* cm) {
@@ -304,7 +358,7 @@ struct ChunkGroupMeta {
 class ITimeseriesIndex {
    public:
     ITimeseriesIndex() {}
-    ~ITimeseriesIndex() {}
+    virtual ~ITimeseriesIndex() = default;
     virtual common::SimpleList<ChunkMeta*>* get_chunk_meta_list() const {
         return nullptr;
     }
@@ -313,6 +367,11 @@ class ITimeseriesIndex {
     }
     virtual common::SimpleList<ChunkMeta*>* get_value_chunk_meta_list() const {
         return nullptr;
+    }
+    virtual uint32_t get_value_column_count() const { return 1; }
+    virtual common::SimpleList<ChunkMeta*>* get_value_chunk_meta_list(
+        uint32_t col_index) const {
+        return col_index == 0 ? get_value_chunk_meta_list() : nullptr;
     }
 
     virtual common::String get_measurement_name() const {
@@ -346,6 +405,8 @@ class TimeseriesIndex : public ITimeseriesIndex {
     TimeseriesIndex()
         : timeseries_meta_type_((char)255),
           chunk_meta_list_data_size_(0),
+          metadata_offset_(-1),
+          metadata_length_(0),
           measurement_name_(),
           data_type_(common::INVALID_DATATYPE),
           statistic_(nullptr),
@@ -364,13 +425,13 @@ class TimeseriesIndex : public ITimeseriesIndex {
     {
         timeseries_meta_type_ = 0;
         chunk_meta_list_data_size_ = 0;
+        metadata_offset_ = -1;
+        metadata_length_ = 0;
         measurement_name_.reset();
         data_type_ = common::VECTOR;
         chunk_meta_list_serialized_buf_.reset();
-        if (statistic_ != nullptr && !statistic_from_pa_) {
-            StatisticFactory::free(statistic_);
-            statistic_ = nullptr;
-        }
+        replace_statistic(nullptr, false);
+        chunk_meta_list_ = nullptr;
     }
 
     int add_chunk_meta(ChunkMeta* chunk_meta, bool serialize_statistic);
@@ -396,16 +457,23 @@ class TimeseriesIndex : public ITimeseriesIndex {
     FORCE_INLINE virtual common::TSDataType get_data_type() const {
         return data_type_;
     }
+    FORCE_INLINE void set_metadata_range(int64_t offset, uint32_t length) {
+        metadata_offset_ = offset;
+        metadata_length_ = length;
+    }
+    FORCE_INLINE int64_t get_metadata_offset() const {
+        return metadata_offset_;
+    }
+    FORCE_INLINE uint32_t get_metadata_length() const {
+        return metadata_length_;
+    }
     int init_statistic(common::TSDataType data_type) {
-        if (statistic_ != nullptr &&
-            !statistic_from_pa_) {  // clear old statistic
-            StatisticFactory::free(statistic_);
-            statistic_ = nullptr;
+        Statistic* statistic = nullptr;
+        int ret = StatisticFactory::alloc_statistic(data_type, statistic);
+        if (ret != common::E_OK) {
+            return ret;
         }
-        statistic_ = StatisticFactory::alloc_statistic(data_type);
-        if (IS_NULL(statistic_)) {
-            return common::E_OOM;
-        }
+        replace_statistic(statistic, false);
         statistic_->reset();
         return common::E_OK;
     }
@@ -442,13 +510,8 @@ class TimeseriesIndex : public ITimeseriesIndex {
                        (char&)data_type_, in))) {
         } else if (RET_FAIL(common::SerializationUtil::read_var_uint(
                        chunk_meta_list_data_size_, in))) {
-        } else if (nullptr ==
-                   (statistic_ = StatisticFactory::alloc_statistic_with_pa(
-                        data_type_, pa))) {
-            ret = common::E_OOM;
-        } else if (RET_FAIL(statistic_->deserialize_from(in))) {
+        } else if (RET_FAIL(deserialize_statistic(in, pa))) {
         } else {
-            statistic_from_pa_ = true;
             void* chunk_meta_list_buf = pa->alloc(sizeof(*chunk_meta_list_));
             if (IS_NULL(chunk_meta_list_buf)) {
                 return common::E_OOM;
@@ -457,7 +520,7 @@ class TimeseriesIndex : public ITimeseriesIndex {
                 (timeseries_meta_type_ & 0x3F);  // TODO
             chunk_meta_list_ =
                 new (chunk_meta_list_buf) common::SimpleList<ChunkMeta*>(pa);
-            uint32_t start_pos = in.read_pos();
+            uint64_t start_pos = in.read_pos();
             while (IS_SUCC(ret) &&
                    in.read_pos() < start_pos + chunk_meta_list_data_size_) {
                 void* cm_buf = pa->alloc(sizeof(ChunkMeta));
@@ -479,18 +542,32 @@ class TimeseriesIndex : public ITimeseriesIndex {
         return ret;
     }
 
+    int deserialize_statistic(common::ByteStream& in, common::PageArena* pa) {
+        Statistic* statistic = nullptr;
+        int ret = StatisticFactory::alloc_statistic_with_pa(data_type_, pa,
+                                                            statistic);
+        if (ret != common::E_OK) {
+            return ret;
+        }
+        replace_statistic(statistic, true);
+        return statistic_->deserialize_from(in);
+    }
+
     int clone_from(const TimeseriesIndex& that, common::PageArena* pa) {
         int ret = common::E_OK;
         timeseries_meta_type_ = that.timeseries_meta_type_;
         chunk_meta_list_data_size_ = that.chunk_meta_list_data_size_;
+        metadata_offset_ = that.metadata_offset_;
+        metadata_length_ = that.metadata_length_;
         data_type_ = that.data_type_;
 
-        statistic_ = StatisticFactory::alloc_statistic_with_pa(data_type_, pa);
-        if (IS_NULL(statistic_)) {
-            return common::E_OOM;
+        Statistic* statistic = nullptr;
+        if (RET_FAIL(StatisticFactory::alloc_statistic_with_pa(data_type_, pa,
+                                                               statistic))) {
+            return ret;
         }
-        clone_statistic(that.statistic_, this->statistic_, data_type_);
-        statistic_from_pa_ = true;
+        clone_statistic(that.statistic_, statistic, data_type_);
+        replace_statistic(statistic, true);
 
         if (RET_FAIL(measurement_name_.dup_from(that.measurement_name_, *pa))) {
             return ret;
@@ -545,6 +622,14 @@ class TimeseriesIndex : public ITimeseriesIndex {
     }
 #endif
    private:
+    void replace_statistic(Statistic* statistic, bool from_pa) {
+        if (statistic_ != nullptr && !statistic_from_pa_) {
+            StatisticFactory::free(statistic_);
+        }
+        statistic_ = statistic;
+        statistic_from_pa_ = from_pa;
+    }
+
     /*
      * If this timeseries has more than one chunk meta, timeseries_meta_type_
      * is 1. Otherwise timeseries_meta_type_ is 0. It also should OR with mask
@@ -554,6 +639,12 @@ class TimeseriesIndex : public ITimeseriesIndex {
 
     // Sum of chunk meta serialized size in List<ChunkMeta> of this timeseries.
     uint32_t chunk_meta_list_data_size_;
+
+    // Exact byte range of this TimeseriesMetadata in the source TsFile.
+    // It is assigned by TsFileIOReader after deserialization and is not part
+    // of the on-wire TimeseriesMetadata encoding.
+    int64_t metadata_offset_;
+    uint32_t metadata_length_;
 
     // std::string measurement_name_;
     common::String measurement_name_;
@@ -589,11 +680,17 @@ class AlignedTimeseriesIndex : public ITimeseriesIndex {
     virtual common::String get_measurement_name() const {
         return value_ts_idx_->get_measurement_name();
     }
+    // Return the VALUE column's data type — that's what consumers like
+    // TsFileReader::get_timeseries_schema and metadata APIs expect for an
+    // aligned measurement.  Returning time_ts_idx_->get_data_type() would
+    // surface the time chunk's on-wire VECTOR marker (or INT64 depending
+    // on how the marker is interpreted) for every aligned timeseries,
+    // breaking schema introspection.
     virtual common::TSDataType get_data_type() const {
         return value_ts_idx_ == nullptr ? common::INVALID_DATATYPE
                                         : value_ts_idx_->get_data_type();
     }
-    virtual bool is_aligned() const { return true; }
+    bool is_aligned() const override { return true; }
     virtual Statistic* get_statistic() const {
         return value_ts_idx_->get_statistic();
     }
@@ -608,6 +705,52 @@ class AlignedTimeseriesIndex : public ITimeseriesIndex {
 #endif
 };
 
+class MultiAlignedTimeseriesIndex : public ITimeseriesIndex {
+   public:
+    TimeseriesIndex* time_ts_idx_ = nullptr;
+    std::vector<TimeseriesIndex*> value_ts_idxs_;
+
+    MultiAlignedTimeseriesIndex() {}
+    ~MultiAlignedTimeseriesIndex() {}
+
+    common::SimpleList<ChunkMeta*>* get_time_chunk_meta_list() const override {
+        return time_ts_idx_ ? time_ts_idx_->get_chunk_meta_list() : nullptr;
+    }
+    common::SimpleList<ChunkMeta*>* get_value_chunk_meta_list() const override {
+        return value_ts_idxs_.empty()
+                   ? nullptr
+                   : value_ts_idxs_[0]->get_chunk_meta_list();
+    }
+    uint32_t get_value_column_count() const override {
+        return value_ts_idxs_.size();
+    }
+    common::SimpleList<ChunkMeta*>* get_value_chunk_meta_list(
+        uint32_t col_index) const override {
+        return col_index < value_ts_idxs_.size()
+                   ? value_ts_idxs_[col_index]->get_chunk_meta_list()
+                   : nullptr;
+    }
+    common::String get_measurement_name() const override {
+        return value_ts_idxs_.empty()
+                   ? common::String()
+                   : value_ts_idxs_[0]->get_measurement_name();
+    }
+    // Same fix as AlignedTimeseriesIndex: report the first value column's
+    // type rather than the time chunk's VECTOR marker.  Consumers walking
+    // a multi-aligned device for schema info expect the measurement type.
+    common::TSDataType get_data_type() const override {
+        return value_ts_idxs_.empty() || value_ts_idxs_[0] == nullptr
+                   ? common::INVALID_DATATYPE
+                   : value_ts_idxs_[0]->get_data_type();
+    }
+    bool is_aligned() const override { return true; }
+    Statistic* get_statistic() const override { return nullptr; }
+
+    const std::vector<TimeseriesIndex*>& get_value_indices() const {
+        return value_ts_idxs_;
+    }
+};
+
 class TSMIterator {
    public:
     explicit TSMIterator(
@@ -618,6 +761,7 @@ class TSMIterator {
 
     // sort => iterate
     int init();
+    int32_t get_path_count() const;
     bool has_next() const;
     int get_next(std::shared_ptr<IDeviceID>& ret_device_id,
                  common::String& ret_measurement_name,
@@ -629,7 +773,6 @@ class TSMIterator {
     common::SimpleList<ChunkMeta*>::Iterator chunk_meta_iter_;
 
     // timeseries measurenemnt chunk meta info
-    // map <device_name, <measurement_name, vector<chunk_meta>>>
     std::map<std::shared_ptr<IDeviceID>,
              std::map<common::String, std::vector<ChunkMeta*>>,
              IDeviceIDComparator>
@@ -789,7 +932,9 @@ struct DeviceMetaIndexEntry : IMetaIndexEntry {
     int deserialize_from(common::ByteStream& in,
                          common::PageArena* pa) override {
         int ret = common::E_OK;
-        device_id_ = std::make_shared<StringArrayDeviceID>("init");
+        // Default-construct (no "init" segment) so deserialize() does not
+        // allocate and then immediately free a placeholder string.
+        device_id_ = std::make_shared<StringArrayDeviceID>();
         if (RET_FAIL(device_id_->deserialize(in))) {
         } else if (RET_FAIL(common::SerializationUtil::read_i64(offset_, in))) {
         }
@@ -919,6 +1064,13 @@ struct MetaIndexNode {
         std::shared_ptr<IComparable> key, bool exact_search,
         std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
         int64_t& ret_end_offset);
+
+    // Lookup copies can outlive the source node but must not accumulate in a
+    // cached node's arena. The caller keeps result_pa alive with the result.
+    int binary_search_children(
+        std::shared_ptr<IComparable> key, bool exact_search,
+        std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
+        int64_t& ret_end_offset, common::PageArena& result_pa);
 
     int serialize_to(common::ByteStream& out) {
         int ret = common::E_OK;
@@ -1055,7 +1207,7 @@ struct MetaIndexNode {
 
     FORCE_INLINE bool is_empty() const { return children_.size() == 0; }
 
-    FORCE_INLINE int push_entry(std::shared_ptr<IMetaIndexEntry> entry) {
+    FORCE_INLINE int push_entry(const std::shared_ptr<IMetaIndexEntry>& entry) {
 #if DEBUG_SE
         std::cout << "MetaIndexNode.push_entry(" << *entry << ")" << std::endl;
 #endif
@@ -1070,13 +1222,35 @@ struct MetaIndexNode {
 
 class TableSchema;
 
+struct TsFilePropertyValue {
+    /** A default-constructed property represents a null value. */
+    TsFilePropertyValue() : is_null(true), value() {}
+
+    /** A vector, including an empty vector, represents a non-null value. */
+    explicit TsFilePropertyValue(const std::vector<uint8_t>& value)
+        : is_null(false), value(value) {}
+
+    /** nullptr represents null; a non-null pointer with length 0 is empty. */
+    TsFilePropertyValue(const uint8_t* data, uint32_t value_len)
+        : is_null(data == nullptr), value() {
+        if (data != nullptr && value_len > 0) {
+            value.assign(data, data + value_len);
+        }
+    }
+
+    bool is_null;
+    std::vector<uint8_t> value;
+};
+
+using TsFileProperties = std::unordered_map<std::string, TsFilePropertyValue>;
+
 struct TsFileMeta {
     typedef std::map<std::shared_ptr<IDeviceID>, std::shared_ptr<MetaIndexNode>,
                      IDeviceIDComparator>
         DeviceNodeMap;
     std::map<std::string, std::shared_ptr<MetaIndexNode>>
         table_metadata_index_node_map_;
-    std::unordered_map<std::string, std::string*> tsfile_properties_;
+    TsFileProperties tsfile_properties_;
     typedef std::unordered_map<std::string, std::shared_ptr<TableSchema>>
         TableSchemasMap;
     TableSchemasMap table_schemas_;
@@ -1114,18 +1288,12 @@ struct TsFileMeta {
         if (bloom_filter_ != nullptr) {
             bloom_filter_->destroy();
         }
-        for (auto properties : tsfile_properties_) {
-            if (properties.second != nullptr) {
-                delete properties.second;
-                properties.second = nullptr;
-            }
-        }
         tsfile_properties_.clear();
         table_metadata_index_node_map_.clear();
         table_schemas_.clear();
     }
 
-    int serialize_to(common::ByteStream& out);
+    int serialize_to(common::ByteStream& out, int32_t& serialized_size);
 
     int deserialize_from(common::ByteStream& in);
 

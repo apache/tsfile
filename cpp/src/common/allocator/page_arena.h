@@ -21,6 +21,7 @@
 #define COMMON_ALLOCATOR_PAGE_ARENA_H
 
 #include <cstddef>
+#include <memory>
 
 #include "alloc_base.h"
 
@@ -47,6 +48,19 @@ class PageArena {
     FORCE_INLINE void destroy() { reset(); }
     void reset();
 
+    // Returns the number of bytes actually consumed across all pages.
+    // This is the precise M_meta size: metadata structs are not data-encoded,
+    // so arena used bytes == metadata memory exactly.
+    int64_t get_total_used_bytes() const {
+        int64_t total = 0;
+        Page* p = dummy_head_.next_;
+        while (p) {
+            total += p->cur_alloc_ - reinterpret_cast<char*>(p + 1);
+            p = p->next_;
+        }
+        return total;
+    }
+
 #ifdef ENABLE_TEST
     int TEST_get_page_count() const {
         int count = 0;
@@ -63,8 +77,6 @@ class PageArena {
     class Page {
        public:
         Page() : next_(nullptr), page_end_(nullptr), cur_alloc_(nullptr) {}
-        explicit Page(Page* next_page)
-            : next_(next_page), page_end_(nullptr), cur_alloc_(nullptr) {}
         Page(uint32_t page_size, Page* next_page) {
             next_ = next_page;
             cur_alloc_ =
@@ -73,13 +85,12 @@ class PageArena {
         }
         INLINE char* alloc(uint32_t size,
                            size_t alignment = alignof(std::max_align_t)) {
-            auto current = reinterpret_cast<uintptr_t>(cur_alloc_);
-            uintptr_t aligned = (current + alignment - 1) & ~(alignment - 1);
-            char* ret = reinterpret_cast<char*>(aligned);
-            if (ret + size > page_end_) {
+            void* ptr = cur_alloc_;
+            size_t space = static_cast<size_t>(page_end_ - cur_alloc_);
+            if (std::align(alignment, size, ptr, space) == nullptr) {
                 return nullptr;
             }
-
+            char* ret = static_cast<char*>(ptr);
             cur_alloc_ = ret + size;
             return ret;
         }

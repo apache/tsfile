@@ -80,8 +80,14 @@ Leave `TSFILE_OPTIMIZATION_FLAGS` empty to keep inherited behavior.
 ### Code References
 Writing TSFiles:\
 C: c_examples/demo_write.c\
-C++: cpp_examples/demo_write.cpp
+C++: [cpp_examples/demo_write.cpp](cpp_examples/demo_write.cpp)
 
 Reading TSFiles:\
 C: c_examples/demo_read.c\
-C++: cpp_examples/demo_read.cpp
+C++: [cpp_examples/demo_read.cpp](cpp_examples/demo_read.cpp)
+
+The C++ reader example passes two expressions to
+`TsFileReader::query`. The TAG filter matches the device by `id1` and `id2`.
+The FIELD filter keeps rows where the INT64 value of `s1` is at least 2.
+The C++ writer example writes values 0 through 4,
+so the query returns three rows with `s1` values 2, 3, and 4.

@@ -32,6 +32,7 @@ import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
+import org.apache.tsfile.write.page.PageBodyEncoder;
 import org.apache.tsfile.write.page.PageWriter;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
@@ -55,11 +56,14 @@ public class ChunkWriterImpl implements IChunkWriter {
   private final ICompressor compressor;
 
   private final EncryptParameter encryptParam;
+  private long chunkOrdinal = -1;
 
   /** all pages of this chunk. */
   private final PublicBAOS pageBuffer;
 
   private int numOfPages;
+
+  private long pageDataSize;
 
   /** write data into current page */
   private PageWriter pageWriter;
@@ -103,33 +107,42 @@ public class ChunkWriterImpl implements IChunkWriter {
    * @param schema schema of this measurement
    */
   public ChunkWriterImpl(IMeasurementSchema schema) {
-    this.measurementSchema = schema;
-    this.compressor = ICompressor.getCompressor(schema.getCompressor());
-    this.encryptParam = EncryptUtils.getEncryptParameter();
-    this.pageBuffer = new PublicBAOS();
-
-    this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
-    this.maxNumberOfPointsInPage =
-        TSFileDescriptor.getInstance().getConfig().getMaxNumberOfPointsInPage();
-    // initial check of memory usage. So that we have enough data to make an initial prediction
-    this.valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
-
-    // init statistics for this chunk and page
-    this.statistics = Statistics.getStatsByType(measurementSchema.getType());
-
-    this.pageWriter = new PageWriter(measurementSchema, encryptParam);
-
-    this.pageWriter.setTimeEncoder(measurementSchema.getTimeEncoder());
-    this.pageWriter.setValueEncoder(measurementSchema.getValueEncoder());
-
-    // check if the measurement schema uses SDT
-    checkSdtEncoding();
+    this(schema, EncryptUtils.getEncryptParameter(), 0);
   }
 
   public ChunkWriterImpl(IMeasurementSchema schema, EncryptParameter encryptParam) {
+    this(schema, encryptParam, 0);
+  }
+
+  /**
+   * Creates a chunk writer whose value encoder reserves space for the expected page value count.
+   *
+   * @param schema schema of this measurement
+   * @param encryptParam encryption parameters
+   * @param initialValueCount expected number of values in a page
+   */
+  public ChunkWriterImpl(
+      IMeasurementSchema schema, EncryptParameter encryptParam, int initialValueCount) {
+    this(schema, encryptParam, initialValueCount, 0);
+  }
+
+  /**
+   * Creates a chunk writer with initial value encoder and output-buffer capacities.
+   *
+   * @param schema schema of this measurement
+   * @param encryptParam encryption parameters
+   * @param initialValueCount expected number of values in a page
+   * @param valueOutInitialCapacity initial encoded values buffer capacity in bytes
+   */
+  public ChunkWriterImpl(
+      IMeasurementSchema schema,
+      EncryptParameter encryptParam,
+      int initialValueCount,
+      int valueOutInitialCapacity) {
     this.measurementSchema = schema;
     this.compressor = ICompressor.getCompressor(schema.getCompressor());
     this.encryptParam = encryptParam;
+    this.chunkOrdinal = nextChunkOrdinal();
     this.pageBuffer = new PublicBAOS();
 
     this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
@@ -141,10 +154,10 @@ public class ChunkWriterImpl implements IChunkWriter {
     // init statistics for this chunk and page
     this.statistics = Statistics.getStatsByType(measurementSchema.getType());
 
-    this.pageWriter = new PageWriter(measurementSchema, this.encryptParam);
-
-    this.pageWriter.setTimeEncoder(measurementSchema.getTimeEncoder());
-    this.pageWriter.setValueEncoder(measurementSchema.getValueEncoder());
+    this.pageWriter =
+        new PageWriter(
+            measurementSchema, this.encryptParam, initialValueCount, valueOutInitialCapacity);
+    this.pageWriter.setChunkOrdinal(chunkOrdinal);
 
     // check if the measurement schema uses SDT
     checkSdtEncoding();
@@ -159,6 +172,12 @@ public class ChunkWriterImpl implements IChunkWriter {
       IMeasurementSchema schema, boolean isMerging, EncryptParameter encryptParam) {
     this(schema, encryptParam);
     this.isMerging = isMerging;
+  }
+
+  private long nextChunkOrdinal() {
+    return encryptParam != null && encryptParam.isTdePageAead()
+        ? encryptParam.nextChunkOrdinal()
+        : -1;
   }
 
   private void checkSdtEncoding() {
@@ -322,18 +341,20 @@ public class ChunkWriterImpl implements IChunkWriter {
     try {
       if (numOfPages == 0) { // record the firstPageStatistics
         this.firstPageStatistics = pageWriter.getStatistics();
-        this.sizeWithoutStatistic = pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, true);
+        this.sizeWithoutStatistic =
+            pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, true, numOfPages);
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
         byte[] b = pageBuffer.toByteArray();
         pageBuffer.reset();
         pageBuffer.write(b, 0, this.sizeWithoutStatistic);
         firstPageStatistics.serialize(pageBuffer);
         pageBuffer.write(b, this.sizeWithoutStatistic, b.length - this.sizeWithoutStatistic);
-        pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false);
+        pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
         firstPageStatistics = null;
       } else {
-        pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false);
+        pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
       }
+      pageDataSize += pageWriter.getLastPageDataSize();
 
       // update statistics of this chunk
       numOfPages++;
@@ -360,10 +381,15 @@ public class ChunkWriterImpl implements IChunkWriter {
 
     // reinit this chunk writer
     pageBuffer.reset();
+    pageDataSize = 0;
     numOfPages = 0;
     sizeWithoutStatistic = 0;
     firstPageStatistics = null;
     this.statistics = Statistics.getStatsByType(measurementSchema.getType());
+    this.chunkOrdinal = nextChunkOrdinal();
+    if (pageWriter != null) {
+      pageWriter.setChunkOrdinal(chunkOrdinal);
+    }
   }
 
   @Override
@@ -380,7 +406,10 @@ public class ChunkWriterImpl implements IChunkWriter {
       return 0;
     }
     // return the serialized size of the chunk header + all pages
-    return ChunkHeader.getSerializedSize(measurementSchema.getMeasurementName(), pageBuffer.size())
+    return ChunkHeader.getSerializedSize(
+            measurementSchema.getMeasurementName(),
+            pageBuffer.size(),
+            chunkOrdinal >= 0 ? encryptParam.getChunkAuthenticationSize() : 0)
         + (long) pageBuffer.size();
   }
 
@@ -432,6 +461,41 @@ public class ChunkWriterImpl implements IChunkWriter {
    */
   public void writePageHeaderAndDataIntoBuff(ByteBuffer data, PageHeader header)
       throws PageException {
+    if (chunkOrdinal >= 0) {
+      throw new org.apache.tsfile.exception.encrypt.EncryptException(
+          Messages.get("error.write.aead_raw_page_copy_unsupported"));
+    }
+    writePageHeaderAndDataIntoBuffInternal(data, header);
+  }
+
+  /**
+   * Writes a compressed but unencrypted page body using the target chunk encryption context. The
+   * page body is encrypted by this writer according to the target encryption mode.
+   */
+  public void writePlaintextPageHeaderAndDataIntoBuff(
+      ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
+    ByteBuffer pageData =
+        PageBodyEncoder.encryptPageBody(
+            compressedPlaintextPageData,
+            plaintextPageHeader.getUncompressedSize(),
+            encryptParam,
+            numOfPages,
+            chunkOrdinal);
+    PageHeader pageHeader = plaintextPageHeader;
+    if (pageData != compressedPlaintextPageData) {
+      pageHeader =
+          new PageHeader(
+              plaintextPageHeader.getUncompressedSize(),
+              pageData.remaining(),
+              plaintextPageHeader.getStatistics());
+      pageHeader.setModified(plaintextPageHeader.isModified());
+    }
+    writePageHeaderAndDataIntoBuffInternal(pageData, pageHeader);
+  }
+
+  /** Page serialization hook for subclasses that need to track the written page layout. */
+  protected void writePageHeaderAndDataIntoBuffInternal(ByteBuffer data, PageHeader header)
+      throws PageException {
     // write the page header to pageBuffer
     try {
       logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
@@ -470,6 +534,7 @@ public class ChunkWriterImpl implements IChunkWriter {
     }
     numOfPages++;
     // write page content to temp PBAOS
+    pageDataSize += data.remaining();
     try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
       channel.write(data);
     } catch (IOException e) {
@@ -505,12 +570,14 @@ public class ChunkWriterImpl implements IChunkWriter {
         statistics,
         pageBuffer.size(),
         numOfPages,
-        0);
+        0,
+        chunkOrdinal,
+        encryptParam);
 
     long dataOffset = writer.getPos();
 
     // write all pages of this column
-    writer.writeBytesToStream(pageBuffer);
+    writer.writeBytesToStream(pageBuffer, pageDataSize);
 
     int dataSize = (int) (writer.getPos() - dataOffset);
     if (dataSize != pageBuffer.size()) {
@@ -540,6 +607,10 @@ public class ChunkWriterImpl implements IChunkWriter {
 
   public int getNumOfPages() {
     return numOfPages;
+  }
+
+  public long getChunkOrdinal() {
+    return chunkOrdinal;
   }
 
   public ByteBuffer getByteBuffer() {

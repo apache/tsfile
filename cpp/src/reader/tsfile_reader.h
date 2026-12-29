@@ -20,14 +20,16 @@
 #ifndef READER_TSFILE_READER_H
 #define READER_TSFILE_READER_H
 
+#include <memory>
+
 #include "common/row_record.h"
 #include "common/tsfile_common.h"
 #include "expression.h"
-#include "file/read_file.h"
+#include "file/random_access_read_file.h"
+#include "reader/prepared_series.h"
 #include "reader/table_query_executor.h"
 namespace storage {
 class TsFileExecutor;
-class ReadFile;
 class ResultSet;
 struct MeasurementSchema;
 }  // namespace storage
@@ -48,6 +50,10 @@ class TsFileReader {
    public:
     TsFileReader();
     ~TsFileReader();
+    TsFileReader(const TsFileReader&) = delete;
+    TsFileReader& operator=(const TsFileReader&) = delete;
+    TsFileReader(TsFileReader&& other) = delete;
+    TsFileReader& operator=(TsFileReader&& other) = delete;
     /**
      * @brief open the tsfile
      *
@@ -56,18 +62,27 @@ class TsFileReader {
      */
     int open(const std::string& file_path);
     /**
+     * @brief open an initialized random-access source
+     *
+     * The reader takes ownership of @p read_file.
+     */
+    int open(std::unique_ptr<RandomAccessReadFile> read_file);
+    /**
      * @brief close the tsfile, this method should be called after the
      * query is finished
      *
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int close();
+    unsigned char get_file_version() const;
     /**
-     * @brief query the tsfile by the query expression,Users can construct
-     * their own query expressions to query tsfile
+     * @brief Query tree-model series using a query expression.
      *
-     * @param [in] qe the query expression
-     * @param [out] ret_qds the result set
+     * @param [in] qe Heap-allocated query expression. This call takes ownership
+     * of it and its tree even on failure, including when the reader is closed.
+     * Do not reuse or delete it after calling query().
+     * @param [out] ret_qds Release the result with destroy_query_data_set().
+     * On failure this is set to nullptr.
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int query(storage::QueryExpression* qe, ResultSet*& ret_qds);
@@ -99,22 +114,19 @@ class TsFileReader {
               const std::vector<std::string>& columns_names, int64_t start_time,
               int64_t end_time, ResultSet*& result_set, int batch_size = -1);
 
-    /**
-     * @brief query the tsfile by the table name, columns names, start time
-     * and end time, tag filter. this method is used to query the tsfile by the
-     * table model.
-     *
-     * @param [in] table_name the table name
-     * @param [in] columns_names the columns names
-     * @param [in] start_time the start time
-     * @param [in] end_time the end time
-     * @param [in] tag_filter the tag filter
-     * @param [out] result_set the result set
-     */
+    // Each expression may be null. The result owns its query-time bindings.
+    // The caller owns both expressions. Each query binds the referenced TAG
+    // and FIELD names to this table and owns the resulting filters.
     int query(const std::string& table_name,
-              const std::vector<std::string>& columns_names, int64_t start_time,
-              int64_t end_time, ResultSet*& result_set, Filter* tag_filter,
-              int batch_size = 0);
+              const std::vector<std::string>& columns, int64_t start_time,
+              int64_t end_time, ResultSet*& result_set,
+              const Expression* tag_filter,
+              const Expression* field_filter = nullptr, int batch_size = 0);
+    int query(const std::string& table_name,
+              const std::vector<std::string>& columns, int64_t start_time,
+              int64_t end_time, int offset, int limit, ResultSet*& result_set,
+              const Expression* tag_filter = nullptr,
+              const Expression* field_filter = nullptr, int batch_size = 0);
 
     /**
      * @brief Query tree-model time series by row with offset and limit.
@@ -127,6 +139,40 @@ class TsFileReader {
      */
     int queryByRow(std::vector<std::string>& path_list, int offset, int limit,
                    ResultSet*& result_set);
+
+    int prepare_series(const FileGeneration& generation,
+                       const PreparedLocator& locator,
+                       std::shared_ptr<PreparedSeries>& prepared);
+    int prepare_series(
+        const FileGeneration& generation, const PreparedLocator& locator,
+        const std::shared_ptr<PreparedSeries>& aligned_time_owner,
+        std::shared_ptr<PreparedSeries>& prepared);
+    /**
+     * @brief Resolve one table column selected by @p tag_filter into a reusable
+     * prepared series.
+     *
+     * The device lookup and timeseries-index parse happen once; repeated
+     * `query_prepared()` calls then skip both. The filter must match exactly
+     * one device, otherwise E_NOT_SUPPORT is returned so that callers can fall
+     * back to the regular table query path.
+     *
+     * @param [in] table_name the table name
+     * @param [in] column_name the measurement (field) column name
+     * @param [in] tag_filter the device tag filter; nullptr means no filter
+     * @param [out] prepared the prepared series
+     */
+    int prepare_table_series(const std::string& table_name,
+                             const std::string& column_name,
+                             const Expression* tag_filter,
+                             std::shared_ptr<PreparedSeries>& prepared);
+    int query_prepared(const std::shared_ptr<PreparedSeries>& prepared,
+                       int64_t start_time, int64_t end_time, int offset,
+                       int limit, ResultSet*& result_set,
+                       uint32_t block_rows = 0);
+    int query_prepared_multi(
+        const std::vector<std::shared_ptr<PreparedSeries>>& prepared,
+        int64_t start_time, int64_t end_time, int offset, int limit,
+        ResultSet*& result_set, uint32_t block_rows = 0);
 
     /**
      * @brief Query table-model data by row with offset/limit pushdown.
@@ -143,13 +189,14 @@ class TsFileReader {
      * @param offset         Number of leading rows to skip (>= 0).
      * @param limit          Maximum rows to return. < 0 means unlimited.
      * @param[out] result_set  The result set containing query results.
-     * @param tag_filter     Optional tag filter for filtering by tag columns.
      * @return Returns 0 on success, or a non-zero error code on failure.
      */
     int queryByRow(const std::string& table_name,
-                   const std::vector<std::string>& column_names, int offset,
+                   const std::vector<std::string>& columns, int offset,
                    int limit, ResultSet*& result_set,
-                   Filter* tag_filter = nullptr, int batch_size = 0);
+                   const Expression* tag_filter = nullptr,
+                   const Expression* field_filter = nullptr,
+                   int batch_size = 0);
 
     int query_table_on_tree(const std::vector<std::string>& measurement_names,
                             int64_t star_time, int64_t end_time,
@@ -167,11 +214,23 @@ class TsFileReader {
     /**
      * @brief get all devices in the tsfile
      *
+     * @note Retained for backward compatibility. This signature cannot report
+     * error codes; read failures return an empty list. Avoid this overload in
+     * new code: use the error-reporting overload and check its return code.
+     *
      * @param table_name the table name
      * @return std::vector<std::shared_ptr<IDeviceID>> the device id list
      */
     std::vector<std::shared_ptr<IDeviceID>> get_all_devices(
         std::string table_name);
+
+    /**
+     * Error-reporting table-scoped overload. The output is empty on failure.
+     * A missing table or a table without devices returns E_OK and an empty
+     * list, matching the legacy overload.
+     */
+    int get_all_devices(std::string table_name,
+                        std::vector<std::shared_ptr<IDeviceID>>& device_ids);
 
     /**
      * @brief get all devices in the tsfile
@@ -186,6 +245,9 @@ class TsFileReader {
      * @return std::vector<std::shared_ptr<IDeviceID>> the device list
      */
     std::vector<std::shared_ptr<IDeviceID>> get_all_devices();
+
+    /** Error-reporting overload. The output is empty on failure. */
+    int get_all_devices(std::vector<std::shared_ptr<IDeviceID>>& device_ids);
 
     /**
      * @brief get the timeseries schema by the device id and measurement name
@@ -204,47 +266,102 @@ class TsFileReader {
      * Only devices that exist in the file are included in the result.
      * If device_ids is empty, returns an empty map.
      *
+     * @note Retained for backward compatibility. This signature cannot report
+     * error codes; read failures return an empty map. Avoid this overload in
+     * new code: use the error-reporting overload and check its return code.
+     *
      * @param device_ids device list to query
      * @return map: IDeviceID -> list of timeseries metadata (only existing)
      */
     DeviceTimeseriesMetadataMap get_timeseries_metadata(
         const std::vector<std::shared_ptr<IDeviceID>>& device_ids);
 
+    /** Error-reporting overload. Missing devices are skipped; the output is
+     * empty on read failure. Metadata remains valid until the next metadata
+     * call or until the reader is closed, as with the legacy overload. */
+    int get_timeseries_metadata(
+        const std::vector<std::shared_ptr<IDeviceID>>& device_ids,
+        DeviceTimeseriesMetadataMap& result);
+
     /**
      * @brief Get timeseries metadata for all devices in the file.
+     *
+     * @note Retained for backward compatibility. This signature cannot report
+     * error codes; read failures return an empty map. Avoid this overload in
+     * new code: use the error-reporting overload and check its return code.
      *
      * @return map: IDeviceID -> list of timeseries metadata
      */
     DeviceTimeseriesMetadataMap get_timeseries_metadata();
 
+    /** Error-reporting overload. The output is empty on failure. */
+    int get_timeseries_metadata(DeviceTimeseriesMetadataMap& result);
+
+    /** Return a copy of all file-level properties, preserving null values. */
+    TsFileProperties get_tsfile_properties();
+
     /**
      * @brief get the table schema by the table name
+     *
+     * @note Retained for backward compatibility. This signature cannot report
+     * error codes; both a missing table and a read failure return null. Avoid
+     * this overload in new code: use the error-reporting overload and check
+     * its return code.
      *
      * @param table_name the table name
      * @return std::shared_ptr<TableSchema> the table schema
      */
     std::shared_ptr<TableSchema> get_table_schema(
         const std::string& table_name);
+
+    /**
+     * @brief Get the table schema by table name.
+     *
+     * @param table_name the table name
+     * @param[out] table_schema the resolved schema, null on failure
+     * @return Returns 0 on success, E_TABLE_NOT_EXIST when the table is
+     *         absent, or a non-zero read error code on metadata failure.
+     */
+    int get_table_schema(const std::string& table_name,
+                         std::shared_ptr<TableSchema>& table_schema);
     /**
      * @brief get all table schemas in the tsfile
+     *
+     * @note Retained for backward compatibility. This signature cannot report
+     * error codes; read failures return an empty list. Avoid this overload in
+     * new code: use the error-reporting overload and check its return code.
      *
      * @return std::vector<std::shared_ptr<TableSchema>> the table schema list
      */
     std::vector<std::shared_ptr<TableSchema>> get_all_table_schemas();
 
+    /** Error-reporting overload. The output is empty on failure. */
+    int get_all_table_schemas(
+        std::vector<std::shared_ptr<TableSchema>>& table_schemas);
+
    private:
-    int ensure_table_query_executor(int batch_size);
+    int open_source(std::unique_ptr<RandomAccessReadFile> read_file,
+                    unsigned char file_version);
+    TableQueryExecutor& table_query_executor();
+    int query_table(const std::string& table_name,
+                    const std::vector<std::string>& columns,
+                    TimeFilter::Ptr time_filter, int offset, int limit,
+                    ResultSet*& result_set, const Expression* tag_filter,
+                    const Expression* field_filter, int batch_size);
     int get_timeseries_metadata_impl(
-        std::shared_ptr<IDeviceID> device_id,
+        const std::shared_ptr<IDeviceID>& device_id,
         std::vector<std::shared_ptr<ITimeseriesIndex>>& result);
     int get_all_devices(std::vector<std::shared_ptr<IDeviceID>>& device_ids,
-                        std::shared_ptr<MetaIndexNode> index_node,
+                        const std::shared_ptr<MetaIndexNode>& index_node,
                         common::PageArena& pa);
-    storage::ReadFile* read_file_;
+    std::unique_ptr<storage::RandomAccessReadFile> read_file_;
     storage::TsFileExecutor* tsfile_executor_;
     storage::TableQueryExecutor* table_query_executor_;
-    int table_query_executor_batch_size_;
+    unsigned char file_version_ = 0;
     common::PageArena tsfile_reader_meta_pa_;
+    // Test-only hook for the unbounded-arena-growth regression check.
+    friend class TsFileReaderMetaArenaTest;
+    friend class TableQueryTestReader;
 };
 
 }  // namespace storage

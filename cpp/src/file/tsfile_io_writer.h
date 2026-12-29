@@ -28,8 +28,8 @@
 #include "common/global.h"
 #include "common/schema.h"
 #include "common/tsfile_common.h"
+#include "random_access_write_file.h"
 #include "reader/bloom_filter.h"
-#include "write_file.h"
 
 namespace storage {
 
@@ -56,7 +56,13 @@ class TsFileIOWriter {
     typedef DeviceNodeMap::iterator DeviceNodeMapIterator;
 
    public:
-    static const uint32_t WRITE_STREAM_PAGE_SIZE = 512;  // FIXME
+    // Pending bytes drain to the file one page at a time, so this is both the
+    // write() granularity and the per-flush allocation unit. 512 bytes turned
+    // a chunk flush into dozens of tiny write() syscalls and page allocations;
+    // 64 KiB keeps a chunk's data in one or two pages without wasting much
+    // memory on the trailing page.
+    static constexpr uint32_t WRITE_STREAM_PAGE_SIZE = 64 * 1024;
+
    public:
     TsFileIOWriter()
         : meta_allocator_(),
@@ -85,10 +91,14 @@ class TsFileIOWriter {
         }
     }
     ~TsFileIOWriter() { destroy(); }
-    int init(WriteFile* write_file);
+    int init(RandomAccessWriteFile* write_file);
     void destroy();
 
     void set_generate_table_schema(bool generate_table_schema);
+    int add_tsfile_property(const std::string& key, const uint8_t* value,
+                            uint32_t value_len);
+    int add_tsfile_property(const std::string& key,
+                            const std::vector<uint8_t>& value);
     int start_file();
     int start_flush_chunk_group(std::shared_ptr<IDeviceID> device_id,
                                 bool is_aligned = false);
@@ -105,9 +115,11 @@ class TsFileIOWriter {
     int end_flush_chunk(Statistic* chunk_statistic);
     int end_flush_chunk_group(bool is_aligned = false);
     int end_file();
+    bool footer_rollback_failed() const { return footer_rollback_failed_; }
 
-    FORCE_INLINE std::string get_file_path() { return file_->get_file_path(); }
+    FORCE_INLINE std::string get_file_path() { return file_->file_path(); }
     FORCE_INLINE std::shared_ptr<Schema> get_schema() { return schema_; }
+    int64_t get_meta_size() const;
 
    private:
     int write_log_index_range();
@@ -148,13 +160,13 @@ class TsFileIOWriter {
                                        std::shared_ptr<MetaIndexNode>& ret_node,
                                        MetaIndexNodeType node_type);
     int add_cur_index_node_to_queue(
-        std::shared_ptr<MetaIndexNode> node,
+        const std::shared_ptr<MetaIndexNode>& node,
         common::SimpleList<std::shared_ptr<MetaIndexNode>>* queue) const;
     int alloc_meta_index_node_queue(
         FileIndexWritingMemManager& wmm,
         common::SimpleList<std::shared_ptr<MetaIndexNode>>*& queue);
     int add_device_node(DeviceNodeMap& device_map,
-                        std::shared_ptr<IDeviceID> device_id,
+                        const std::shared_ptr<IDeviceID>& device_id,
                         common::SimpleList<std::shared_ptr<MetaIndexNode>>*
                             measurement_index_node_queue,
                         FileIndexWritingMemManager& wmm);
@@ -180,10 +192,6 @@ class TsFileIOWriter {
 
     int write_separator_marker(int64_t& meta_offset);
 
-    // for bloom filter
-    int init_bloom_filter(BloomFilter& filter);
-    int32_t get_path_count(common::SimpleList<ChunkGroupMeta*>& cgm_list);
-
     // for open file
     void add_ts_time_index_entry(TimeseriesIndex& ts_index);
 
@@ -191,13 +199,21 @@ class TsFileIOWriter {
     /** For RestorableTsFileIOWriter: append a recovered ChunkGroupMeta. */
     void push_chunk_group_meta(ChunkGroupMeta* cgm) {
         chunk_group_meta_list_.push_back(cgm);
+        if (cgm->device_id_) {
+            // The footer merges groups in file order. Append to the last
+            // recovered group so new chunks follow all earlier ones.
+            chunk_group_meta_index_[cgm->device_id_] = cgm;
+        }
     }
-    /** True when chunk_group_meta_list_ has a prefix loaded from recovery;
-     * destroy() must not free device_id_/statistic_ for that prefix only. */
-    bool chunk_group_meta_from_recovery_ = false;
-    /** Recovered ChunkGroupMeta* -> chunk_meta_list_.size() at attach (pointer
-     * keys avoid idx skew). */
-    std::map<ChunkGroupMeta*, uint32_t> recovery_chunk_meta_prefix_;
+    /** Chunks/CGMs allocated from meta_allocator_ via start_flush_chunk*()
+     * (post-recovery for the restorable writer, all chunks for the normal
+     * writer).  destroy() iterates these directly to free the heap-allocated
+     * PageArena owned by each statistic and the shared_ptr<IDeviceID> held
+     * by each new CGM, without touching recovery-owned entries that live in
+     * RestorableTsFileIOWriter::self_check_arena_. */
+    std::vector<ChunkMeta*> appended_chunk_metas_;
+    std::vector<ChunkGroupMeta*> appended_chunk_group_metas_;
+    bool destroyed_ = false;
     /**
      * Recovery only: set file_base_offset_ so that cur_file_position() returns
      * correct absolute offsets.  After recovery the writer behaves as if the
@@ -214,25 +230,33 @@ class TsFileIOWriter {
     ChunkGroupMeta* cur_chunk_group_meta_;
     int32_t chunk_meta_count_;  // for debug
     common::SimpleList<ChunkGroupMeta*> chunk_group_meta_list_;
+    // O(log N) lookup for an existing ChunkGroupMeta by device id, replacing
+    // the O(N) linear scan through chunk_group_meta_list_ per device.  Keyed by
+    // IDeviceID *content* (IDeviceIDComparator compares segment-by-segment), so
+    // distinct devices whose joined name strings would collide — e.g.
+    // ("a.","b") and ("a",".b") both render as "a..b" via get_device_name() —
+    // stay separate.
+    std::map<std::shared_ptr<IDeviceID>, ChunkGroupMeta*, IDeviceIDComparator>
+        chunk_group_meta_index_;
     bool use_prev_alloc_cgm_;  // chunk group meta
     std::shared_ptr<IDeviceID> cur_device_name_;
-    WriteFile* file_;
+    RandomAccessWriteFile* file_;
     bool write_file_created_;
     bool generate_table_schema_;
     std::shared_ptr<Schema> schema_;
     std::string encrypt_level_;
     std::string encrypt_type_;
     std::string encrypt_key_;
-    bool is_aligned_;
-    /** Recovery only: absolute file offset at which write_stream_ logically
-     * begins.  Normal (non-recovery) path keeps this at 0. */
+    TsFileProperties tsfile_properties_;
+    bool is_aligned_ = false;
+    bool footer_rollback_failed_ = false;
+    /** Absolute file offset at which the pending write stream begins. */
     int64_t file_base_offset_ = 0;
-    /** Set after destroy() completes; avoids double cleanup when
-     * RestorableTsFileIOWriter::close() calls destroy() before
-     * self_check_arena_.destroy(), then ~TsFileIOWriter runs again. */
-    bool destroyed_ = false;
 
     friend class RestorableTsFileIOWriter;  // uses push_chunk_group_meta
+#ifdef ENABLE_TEST
+    friend class ChunkMetaAllocationTest;
+#endif
 };
 
 }  // end namespace storage

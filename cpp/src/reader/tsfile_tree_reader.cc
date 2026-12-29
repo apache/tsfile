@@ -76,7 +76,8 @@ std::vector<MeasurementSchema> TsFileTreeReader::get_device_schema(
 std::vector<std::string> TsFileTreeReader::get_all_device_ids() {
     std::vector<std::string> ret_device_ids;
     auto device_ids = tsfile_reader_->get_all_device_ids();
-    for (auto device_id : device_ids) {
+    ret_device_ids.reserve(device_ids.size());
+    for (const auto& device_id : device_ids) {
         ret_device_ids.emplace_back(device_id->get_device_name());
     }
     return ret_device_ids;

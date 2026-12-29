@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "file/tsfile_io_reader.h"
-#include "reader/expression.h"
+#include "reader/filter/tag_filter.h"
 
 namespace storage {
 
@@ -33,24 +33,28 @@ class DeviceMetaIterator {
    public:
     explicit DeviceMetaIterator(TsFileIOReader* io_reader,
                                 MetaIndexNode* meat_index_node,
-                                const Filter* id_filter)
+                                const TagFilter* id_filter)
         : io_reader_(io_reader),
           id_filter_(id_filter),
           should_split_device_name(false),
           direct_lookup_done_(false) {
-        meta_index_nodes_.push(meat_index_node);
+        // A valid schema-only table has no device index.  Treat a null root as
+        // an empty iterator instead of dereferencing it during has_next().
+        if (meat_index_node != nullptr) {
+            meta_index_nodes_.push({meat_index_node, false});
+            if (id_filter_) direct_device_id_ = id_filter_->exact_device_id();
+        }
         pa_.init(512, common::MOD_DEVICE_META_ITER);
-        try_setup_direct_lookup(meat_index_node);
     }
 
     DeviceMetaIterator(TsFileIOReader* io_reader,
                        const std::vector<MetaIndexNode*>& meta_index_node_list,
-                       const Filter* id_filter)
+                       const TagFilter* id_filter)
         : io_reader_(io_reader),
           id_filter_(id_filter),
           direct_lookup_done_(false) {
         for (auto meta_index_node : meta_index_node_list) {
-            meta_index_nodes_.push(meta_index_node);
+            meta_index_nodes_.push({meta_index_node, false});
         }
         should_split_device_name = true;
         pa_.init(512, common::MOD_DEVICE_META_ITER);
@@ -60,7 +64,7 @@ class DeviceMetaIterator {
 
     void destroy_remaining_cached_devices();
 
-    bool has_next();
+    int has_next(bool& has_next);
 
     int next(std::pair<std::shared_ptr<IDeviceID>, MetaIndexNode*>& ret_meta);
 
@@ -69,20 +73,21 @@ class DeviceMetaIterator {
     int load_leaf_device(MetaIndexNode* meta_index_node);
     int load_internal_node(MetaIndexNode* meta_index_node);
 
-    void try_setup_direct_lookup(MetaIndexNode* root_node);
     int load_results_direct();
 
     TsFileIOReader* io_reader_;
-    std::queue<MetaIndexNode*> meta_index_nodes_;
+    // The bool tracks ownership: roots borrowed from file metadata are false;
+    // descendants allocated in pa_ are true and need explicit destruction.
+    std::queue<std::pair<MetaIndexNode*, bool>> meta_index_nodes_;
     std::queue<std::pair<std::shared_ptr<IDeviceID>, MetaIndexNode*>>
         result_cache_;
-    const Filter* id_filter_;
+    const TagFilter* id_filter_;
     common::PageArena pa_;
     bool should_split_device_name;
 
+    int read_error_ = common::E_OK;
     bool direct_lookup_done_;
     std::shared_ptr<IDeviceID> direct_device_id_;
-    MetaIndexNode* direct_root_node_ = nullptr;
 };
 
 }  // end namespace storage

@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -183,6 +183,42 @@ TEST_F(TsFileTreeReaderTest, ReadTreeByTable) {
     ASSERT_EQ(row_cnt, 10);
     reader.destroy_query_data_set(result);
     reader.close();
+}
+
+TEST_F(TsFileTreeReaderTest, QueryTableOnTreeEmptyDevice) {
+    TsFileTreeWriter writer(&write_file_);
+    std::string device_id;
+    MeasurementSchema schema("s1", INT32);
+    ASSERT_EQ(E_OK, writer.register_timeseries(device_id, &schema));
+    TsRecord record(device_id, 10);
+    ASSERT_EQ(E_OK, record.add_point("s1", int32_t{42}));
+    ASSERT_EQ(E_OK, writer.write(record));
+    ASSERT_EQ(E_OK, writer.flush());
+    ASSERT_EQ(E_OK, writer.close());
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    for (const auto& measurements :
+         std::vector<std::vector<std::string>>{{}, {"s1"}}) {
+        SCOPED_TRACE(::testing::PrintToString(measurements));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(E_OK, reader.query_table_on_tree(measurements, INT64_MIN,
+                                                   INT64_MAX, result));
+        ASSERT_NE(nullptr, result);
+        auto metadata = result->get_metadata();
+        ASSERT_EQ(2u, metadata->get_column_count());
+        EXPECT_EQ("s1", metadata->get_column_name(2));
+        bool has_next = false;
+        ASSERT_EQ(E_OK, result->next(has_next));
+        ASSERT_TRUE(has_next);
+        EXPECT_EQ(10, result->get_value<int64_t>(1));
+        EXPECT_EQ(42, result->get_value<int32_t>(2));
+        ASSERT_EQ(E_OK, result->next(has_next));
+        EXPECT_FALSE(has_next);
+        reader.destroy_query_data_set(result);
+    }
+    ASSERT_EQ(E_OK, reader.close());
+    remove(file_name_.c_str());
 }
 
 TEST_F(TsFileTreeReaderTest, ReadTreeByTableIrrergular) {
@@ -507,5 +543,50 @@ TEST_F(TsFileTreeReaderTest, QueryTableOnTreeMissingMeasurement) {
     if (result != nullptr) {
         reader.destroy_query_data_set(result);
     }
+    reader.close();
+}
+
+// Regression: query_table_on_tree with an inverted time range (start > end) on
+// a non-aligned tree device must yield zero rows, not E_NOT_SUPPORT.  The chunk
+// time span straddles both bounds and single-chunk timeseries carry no
+// per-chunk statistic, so the device-level early-skip does NOT short-circuit;
+// the empty value-column result previously fell through to the time-only
+// fallback -> alloc_multi_ssi() (aligned-only) -> E_NOT_SUPPORT.
+TEST_F(TsFileTreeReaderTest, QueryTableOnTreeInvertedTimeRange) {
+    std::string device_id = "root.Device1";
+    std::vector<std::string> measurement_ids = {"m1", "m2", "m3"};
+    {
+        TsFileTreeWriter writer(&write_file_);
+        for (auto const& m : measurement_ids) {
+            auto* schema = new storage::MeasurementSchema(m, TSDataType::INT32);
+            ASSERT_EQ(E_OK, writer.register_timeseries(device_id, schema));
+            delete schema;
+        }
+        for (int i = 0; i < 100; i++) {
+            TsRecord record(device_id, static_cast<int64_t>(i - 50));
+            for (auto const& m : measurement_ids) {
+                record.add_point(m, static_cast<int32_t>(i));
+            }
+            ASSERT_EQ(E_OK, writer.write(record));
+        }
+        writer.flush();
+        writer.close();
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    ResultSet* result = nullptr;
+    int ret = reader.query_table_on_tree(measurement_ids, 10, -10, result);
+    ASSERT_EQ(E_OK, ret);
+    auto* trs = (storage::TableResultSet*)result;
+    bool has_next = false;
+    int row_cnt = 0;
+    int next_ret = E_OK;
+    while (IS_SUCC(next_ret = trs->next(has_next)) && has_next) {
+        row_cnt++;
+    }
+    EXPECT_EQ(E_OK, next_ret);
+    EXPECT_EQ(0, row_cnt);
+    reader.destroy_query_data_set(result);
     reader.close();
 }

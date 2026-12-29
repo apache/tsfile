@@ -1,0 +1,172 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* Test code: CRC-32 (IEEE 802.3, reflected, polynomial 16#EDB88320, init and final XOR
+   16#FFFFFFFF) over a range of the message, as the Codesys TSF_Crc32.st. The message is the
+   writer's segments in order; positions are logical message offsets, the CRC continues across
+   segment borders. The state is kept in "TSF_Crc32State", so a long range can be processed
+   over several cycles. Unlike Codesys, four bits per step with a 16-entry table (an S7-1200
+   is much slower per instruction). Needs the library and TSF_TestTypes.udt. *)
+
+(* Entry Index (0-15) of the 4-bit CRC-32 table. *)
+FUNCTION "TSF_CrcNibble" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Index : DWord;
+   END_VAR
+
+BEGIN
+	CASE DWORD_TO_INT(#Index) OF
+	    0: #TSF_CrcNibble := 16#00000000;
+	    1: #TSF_CrcNibble := 16#1DB71064;
+	    2: #TSF_CrcNibble := 16#3B6E20C8;
+	    3: #TSF_CrcNibble := 16#26D930AC;
+	    4: #TSF_CrcNibble := 16#76DC4190;
+	    5: #TSF_CrcNibble := 16#6B6B51F4;
+	    6: #TSF_CrcNibble := 16#4DB26158;
+	    7: #TSF_CrcNibble := 16#5005713C;
+	    8: #TSF_CrcNibble := 16#EDB88320;
+	    9: #TSF_CrcNibble := 16#F00F9344;
+	    10: #TSF_CrcNibble := 16#D6D6A3E8;
+	    11: #TSF_CrcNibble := 16#CB61B38C;
+	    12: #TSF_CrcNibble := 16#9B64C2B0;
+	    13: #TSF_CrcNibble := 16#86D3D2D4;
+	    14: #TSF_CrcNibble := 16#A00AE278;
+	    ELSE
+	        #TSF_CrcNibble := 16#BDBDF21C;
+	END_CASE;
+END_FUNCTION
+
+(* Block offset of logical message offset I (I < Writer.MsgLength). *)
+FUNCTION "TSF_MsgOffset" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      I : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Writer : "TSF_Writer";
+   END_VAR
+
+BEGIN
+	IF #I < #Writer.SegLength[1] THEN
+	    #TSF_MsgOffset := #Writer.SegStart[1] + #I;
+	ELSIF #I < #Writer.SegLength[1] + #Writer.SegLength[2] THEN
+	    #TSF_MsgOffset := #Writer.SegStart[2] + (#I - #Writer.SegLength[1]);
+	ELSE
+	    #TSF_MsgOffset := #Writer.SegStart[3] + (#I - #Writer.SegLength[1] - #Writer.SegLength[2]);
+	END_IF;
+END_FUNCTION
+
+(* Byte I of the message. *)
+FUNCTION "TSF_MsgByte" : Byte
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      I : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_Writer";
+   END_VAR
+
+BEGIN
+	#TSF_MsgByte := "TSF_GetByte"(Off := "TSF_MsgOffset"(I := #I, Writer := #Writer), Block := #Block);
+END_FUNCTION
+
+(* Starts a CRC over the logical message range [FromPos, EndPos). *)
+FUNCTION "TSF_Crc32Start" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      FromPos : DInt;
+      EndPos : DInt;
+   END_VAR
+   VAR_IN_OUT
+      CrcState : "TSF_Crc32State";
+   END_VAR
+
+BEGIN
+	#CrcState.Crc := 16#FFFFFFFF;
+	#CrcState.Pos := #FromPos;
+	#CrcState.EndPos := #EndPos;
+	#CrcState.Done := #FromPos >= #EndPos;
+	#CrcState.Result := 0;
+END_FUNCTION
+
+(* Processes up to MaxBytesPerCall bytes (0 = all); returns TRUE when the range is done, then
+   CrcState.Result holds the CRC. *)
+FUNCTION "TSF_Crc32Run" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      MaxBytesPerCall : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_Writer";
+      CrcState : "TSF_Crc32State";
+   END_VAR
+   VAR_TEMP
+      Stop : DInt;
+      C : DWord;
+   END_VAR
+
+BEGIN
+	#Stop := #CrcState.EndPos;
+	IF #MaxBytesPerCall > 0 AND #CrcState.Pos + #MaxBytesPerCall < #Stop THEN
+	    #Stop := #CrcState.Pos + #MaxBytesPerCall;
+	END_IF;
+	#C := #CrcState.Crc;
+	WHILE #CrcState.Pos < #Stop DO
+	    #C := #C XOR BYTE_TO_DWORD("TSF_MsgByte"(I := #CrcState.Pos, Block := #Block, Writer := #Writer));
+	    #C := SHR(IN := #C, N := 4) XOR "TSF_CrcNibble"(Index := #C AND 16#0000000F);
+	    #C := SHR(IN := #C, N := 4) XOR "TSF_CrcNibble"(Index := #C AND 16#0000000F);
+	    #CrcState.Pos := #CrcState.Pos + 1;
+	END_WHILE;
+	#CrcState.Crc := #C;
+	IF #CrcState.Pos >= #CrcState.EndPos THEN
+	    #CrcState.Done := TRUE;
+	    #CrcState.Result := #C XOR 16#FFFFFFFF;
+	END_IF;
+	#TSF_Crc32Run := #CrcState.Done;
+END_FUNCTION
+
+(* CRC-32 of the whole message in one call; 0 if the writer holds no message. *)
+FUNCTION "TSF_MessageCrc" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+      Writer : "TSF_Writer";
+   END_VAR
+   VAR_TEMP
+      CrcState : "TSF_Crc32State";
+      Finished : Bool;
+   END_VAR
+
+BEGIN
+	IF #Writer.State <> 2 AND #Writer.State <> 3 THEN
+	    #TSF_MessageCrc := 0;
+	    RETURN;
+	END_IF;
+	"TSF_Crc32Start"(FromPos := 0, EndPos := #Writer.MsgLength, CrcState := #CrcState);
+	#Finished := "TSF_Crc32Run"(MaxBytesPerCall := 0, Block := #Block, Writer := #Writer, CrcState := #CrcState);
+	#TSF_MessageCrc := #CrcState.Result;
+END_FUNCTION

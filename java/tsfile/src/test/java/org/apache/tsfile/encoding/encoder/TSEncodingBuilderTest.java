@@ -19,6 +19,7 @@
 
 package org.apache.tsfile.encoding.encoder;
 
+import org.apache.tsfile.encoding.decoder.IntRleDecoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.write.UnSupportedDataTypeException;
@@ -26,6 +27,8 @@ import org.apache.tsfile.write.UnSupportedDataTypeException;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -60,6 +63,43 @@ public class TSEncodingBuilderTest {
           }
         }
       }
+    }
+  }
+
+  // Size-aware RLE factory calls preserve the selected encoder for integer and float data types.
+  @Test
+  public void testRleEncoderFactoryWithInitialValueCount() {
+    int initialValueCount = 128;
+    TSEncodingBuilder rleBuilder = TSEncodingBuilder.getEncodingBuilder(TSEncoding.RLE);
+
+    Assert.assertTrue(
+        rleBuilder.getEncoder(TSDataType.INT32, initialValueCount) instanceof IntRleEncoder);
+    Assert.assertTrue(
+        rleBuilder.getEncoder(TSDataType.INT64, initialValueCount) instanceof LongRleEncoder);
+    Assert.assertTrue(
+        rleBuilder.getEncoder(TSDataType.FLOAT, initialValueCount) instanceof FloatEncoder);
+    Assert.assertTrue(
+        rleBuilder.getEncoder(TSDataType.DOUBLE, initialValueCount) instanceof FloatEncoder);
+  }
+
+  // The size-aware factory preserves the requested integer codec and remains encodable.
+  @Test
+  public void testRleFactoryInitialCapacityEncoderCanFlush() throws Exception {
+    int initialValueCount = 32;
+    Encoder encoder =
+        TSEncodingBuilder.getEncodingBuilder(TSEncoding.RLE)
+            .getEncoder(TSDataType.INT32, initialValueCount);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+    for (int value = 0; value < initialValueCount; value++) {
+      encoder.encode(value, output);
+    }
+    encoder.flush(output);
+
+    ByteBuffer encodedValues = ByteBuffer.wrap(output.toByteArray());
+    IntRleDecoder decoder = new IntRleDecoder();
+    for (int value = 0; value < initialValueCount; value++) {
+      Assert.assertEquals(value, decoder.readInt(encodedValues));
     }
   }
 }

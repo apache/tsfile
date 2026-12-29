@@ -93,7 +93,7 @@ struct Field {
             }
             default: {
                 assert(false);
-                std::cout << "unknown data type" << std::endl;
+                std::cout << "unknown data type" << '\n';
             }
         }
     }
@@ -114,7 +114,7 @@ struct Field {
             case common::TSDataType::DOUBLE:
                 return value_.dval_;
             default:
-                std::cout << "unknown data type" << std::endl;
+                std::cout << "unknown data type" << '\n';
                 break;
         }
         return -1;  // when data type is unknown
@@ -188,8 +188,8 @@ FORCE_INLINE Field* make_null_literal() {
 
 class RowRecord {
    public:
-    explicit RowRecord(uint32_t col_num) : col_num_(col_num) {
-        fields_ = new std::vector<Field*>();
+    explicit RowRecord(uint32_t col_num)
+        : time_(0), col_num_(col_num), fields_(new std::vector<Field*>()) {
         fields_->reserve(col_num);
         for (uint32_t i = 0; i < col_num; ++i) {
             Field* val = make_null_literal();
@@ -197,8 +197,8 @@ class RowRecord {
         }
     }
 
-    RowRecord(int64_t time, uint32_t col_num) : time_(time), col_num_(col_num) {
-        fields_ = new std::vector<Field*>();
+    RowRecord(int64_t time, uint32_t col_num)
+        : time_(time), col_num_(col_num), fields_(new std::vector<Field*>()) {
         fields_->reserve(col_num_);
         for (uint32_t i = 0; i < col_num_; ++i) {
             Field* val = make_null_literal();
@@ -206,11 +206,13 @@ class RowRecord {
         }
     }
 
+    RowRecord(const RowRecord&) = delete;
+    RowRecord& operator=(const RowRecord&) = delete;
+
     ~RowRecord() {
         if (fields_) {
-            int size = fields_->size();
-            for (int i = 0; i < size; ++i) {
-                delete fields_->at(i);
+            for (Field* field : *fields_) {
+                delete field;
             }
             delete fields_;
         }

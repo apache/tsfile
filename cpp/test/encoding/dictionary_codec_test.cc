@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -55,6 +55,54 @@ TEST_F(DictionaryTest, DictionaryEncoder) {
     }
 }
 
+TEST_F(DictionaryTest, ReadJavaBinaryDictionary) {
+    // Java DictionaryEncoder: empty, NUL-prefixed binary, embedded/trailing
+    // NUL, and repeated dictionary entries.
+    const uint8_t java_bytes[] = {8,  0, 8,  0,  1,   255, 127, 6,
+                                  97, 0, 98, 10, 116, 97,  105, 108,
+                                  0,  5, 2,  3,  6,   27,  64};
+    const std::vector<std::string> expected = {"",
+                                               std::string("\0\1\xff\x7f", 4),
+                                               std::string("a\0b", 3),
+                                               std::string("tail\0", 5),
+                                               std::string("\0\1\xff\x7f", 4),
+                                               ""};
+    common::ByteStream stream(16, common::MOD_DICENCODE_OBJ);
+    ASSERT_EQ(stream.write_buf(java_bytes, sizeof(java_bytes)), common::E_OK);
+    DictionaryDecoder decoder;
+    decoder.init();
+    for (const auto& value : expected) {
+        ASSERT_TRUE(decoder.has_next(stream));
+        std::string decoded;
+        ASSERT_EQ(decoder.read_string(decoded, stream), common::E_OK);
+        ASSERT_EQ(decoded, value);
+    }
+    ASSERT_FALSE(decoder.has_next(stream));
+}
+
+TEST_F(DictionaryTest, DictionaryPreservesBinaryStrings) {
+    const std::vector<std::string> values = {"",
+                                             std::string("\0\1\xff\x7f", 4),
+                                             std::string("a\0b", 3),
+                                             std::string("tail\0", 5),
+                                             std::string("\0\1\xff\x7f", 4),
+                                             ""};
+    DictionaryEncoder encoder;
+    common::ByteStream stream(16, common::MOD_DICENCODE_OBJ);
+    encoder.init();
+    for (const auto& value : values) encoder.encode(value, stream);
+    ASSERT_EQ(encoder.flush(stream), common::E_OK);
+    DictionaryDecoder decoder;
+    decoder.init();
+    for (const auto& expected : values) {
+        ASSERT_TRUE(decoder.has_next(stream));
+        std::string decoded;
+        ASSERT_EQ(decoder.read_string(decoded, stream), common::E_OK);
+        ASSERT_EQ(decoded, expected);
+    }
+    ASSERT_FALSE(decoder.has_next(stream));
+}
+
 TEST_F(DictionaryTest, DictionaryEncoderAndDecoder) {
     DictionaryEncoder encoder;
     common::ByteStream stream(1024, common::MOD_DICENCODE_OBJ);
@@ -69,17 +117,22 @@ TEST_F(DictionaryTest, DictionaryEncoderAndDecoder) {
     DictionaryDecoder decoder;
     decoder.init();
 
+    std::string decoded;
     ASSERT_TRUE(decoder.has_next(stream));
-    ASSERT_EQ(decoder.read_string(stream), "apple");
+    ASSERT_EQ(decoder.read_string(decoded, stream), common::E_OK);
+    ASSERT_EQ(decoded, "apple");
 
     ASSERT_TRUE(decoder.has_next(stream));
-    ASSERT_EQ(decoder.read_string(stream), "banana");
+    ASSERT_EQ(decoder.read_string(decoded, stream), common::E_OK);
+    ASSERT_EQ(decoded, "banana");
 
     ASSERT_TRUE(decoder.has_next(stream));
-    ASSERT_EQ(decoder.read_string(stream), "cherry");
+    ASSERT_EQ(decoder.read_string(decoded, stream), common::E_OK);
+    ASSERT_EQ(decoded, "cherry");
 
     ASSERT_TRUE(decoder.has_next(stream));
-    ASSERT_EQ(decoder.read_string(stream), "apple");
+    ASSERT_EQ(decoder.read_string(decoded, stream), common::E_OK);
+    ASSERT_EQ(decoded, "apple");
 }
 
 TEST_F(DictionaryTest, DictionaryEncoderAndDecoderOneItem) {
@@ -94,7 +147,9 @@ TEST_F(DictionaryTest, DictionaryEncoderAndDecoderOneItem) {
     decoder.init();
 
     ASSERT_TRUE(decoder.has_next(stream));
-    ASSERT_EQ(decoder.read_string(stream), "apple");
+    std::string decoded;
+    ASSERT_EQ(decoder.read_string(decoded, stream), common::E_OK);
+    ASSERT_EQ(decoded, "apple");
 
     ASSERT_FALSE(decoder.has_next(stream));
 }
@@ -116,7 +171,9 @@ TEST_F(DictionaryTest, DictionaryEncoderAndDecoderRepeatedItems) {
 
     for (char c = 'a'; c <= 'z'; c++) {
         for (int i = 0; i < 100; i++) {
-            ASSERT_EQ(decoder.read_string(stream), std::string(c, 3));
+            std::string decoded;
+            ASSERT_EQ(decoder.read_string(decoded, stream), common::E_OK);
+            ASSERT_EQ(decoded, std::string(c, 3));
         }
     }
 }
@@ -165,7 +222,8 @@ TEST_F(DictionaryTest,
 
     // Decode and verify all strings
     for (const auto& expected_str : test_strings) {
-        std::string decoded_str = decoder.read_string(stream);
+        std::string decoded_str;
+        ASSERT_EQ(decoder.read_string(decoded_str, stream), common::E_OK);
         ASSERT_EQ(decoded_str, expected_str);
     }
 }

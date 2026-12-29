@@ -20,6 +20,7 @@
 #include "common/tsfile_common.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 
 #include "common/logger/elog.h"
@@ -51,46 +52,6 @@ int TimeseriesIndex::add_chunk_meta(ChunkMeta* chunk_meta,
 
 /* ================ TSMIterator ================ */
 int TSMIterator::init() {
-    // sort chunk_group_meta_list_ ： {[measurementA, offsetA1], [measurementB,
-    // offsetB1], [measurementA, offsetA2], [measurementB, offsetB2]} ->
-    // {[measurementA, offsetA1], [measurementA, offsetA2], [measurementB,
-    // offsetB1], [measurementB, offsetB2]}
-    for (auto chunk_group_meta_iter = chunk_group_meta_list_.begin();
-         chunk_group_meta_iter != chunk_group_meta_list_.end();
-         chunk_group_meta_iter++) {
-        auto chunk_meta_list = chunk_group_meta_iter.get()->chunk_meta_list_;
-        // Use a map to group chunks by measurement_name_
-        std::map<common::String, std::vector<ChunkMeta*>> groups;
-        std::vector<common::String> order;
-        for (auto it = chunk_meta_list.begin(); it != chunk_meta_list.end();
-             it++) {
-            auto* chunk_meta = it.get();
-            if (groups.find(chunk_meta->measurement_name_) == groups.end()) {
-                order.push_back(chunk_meta->measurement_name_);
-            }
-            groups[chunk_meta->measurement_name_].push_back(chunk_meta);
-        }
-
-        // Sort each group of chunk metas by offset
-        for (auto it = groups.begin(); it != groups.end(); ++it) {
-            std::vector<ChunkMeta*>& group = it->second;
-            std::sort(group.begin(), group.end(),
-                      [](ChunkMeta* a, ChunkMeta* b) {
-                          return a->offset_of_chunk_header_ <
-                                 b->offset_of_chunk_header_;
-                      });
-        }
-        // Clear and refill chunk_group_meta_list
-        chunk_group_meta_iter.get()->chunk_meta_list_.clear();
-        for (const auto& measurement_name : order) {
-            for (auto chunk_meta : groups[measurement_name]) {
-                chunk_group_meta_iter.get()->chunk_meta_list_.push_back(
-                    chunk_meta);
-            }
-        }
-    }
-
-    // FIXME empty list
     chunk_group_meta_iter_ = chunk_group_meta_list_.begin();
     while (chunk_group_meta_iter_ != chunk_group_meta_list_.end()) {
         chunk_meta_iter_ =
@@ -106,9 +67,17 @@ int TSMIterator::init() {
             auto& merged =
                 tsm_chunk_meta_info_[chunk_group_meta_iter_.get()->device_id_];
             for (auto& m_entry : tmp) {
+                // Sort this chunk group's view without replacing nodes in the
+                // writer's metadata arena on each index build.
+                auto& chunks = m_entry.second;
+                // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
+                std::sort(chunks.begin(), chunks.end(),
+                          [](const ChunkMeta* a, const ChunkMeta* b) {
+                              return a->offset_of_chunk_header_ <
+                                     b->offset_of_chunk_header_;
+                          });
                 auto& vec = merged[m_entry.first];
-                vec.insert(vec.end(), m_entry.second.begin(),
-                           m_entry.second.end());
+                vec.insert(vec.end(), chunks.begin(), chunks.end());
             }
         }
 
@@ -120,6 +89,16 @@ int TSMIterator::init() {
     }
     tsm_device_iter_ = tsm_chunk_meta_info_.begin();
     return E_OK;
+}
+
+int32_t TSMIterator::get_path_count() const {
+    // Each device/measurement pair contributes one Bloom filter entry,
+    // regardless of how many flushes produced its chunks.
+    int32_t path_count = 0;
+    for (const auto& device : tsm_chunk_meta_info_) {
+        path_count += device.second.size();
+    }
+    return path_count;
 }
 
 bool TSMIterator::has_next() const {
@@ -157,7 +136,9 @@ int TSMIterator::get_next(std::shared_ptr<IDeviceID>& ret_device_id,
     ret_ts_index.set_ts_meta_type(meta_type);
     ret_ts_index.set_measurement_name(ret_measurement_name);
     ret_ts_index.set_data_type(data_type);
-    ret_ts_index.init_statistic(data_type);
+    if (RET_FAIL(ret_ts_index.init_statistic(data_type))) {
+        return ret;
+    }
 
     SimpleList<ChunkMeta*>::Iterator ts_chunk_meta_iter =
         chunk_meta_list_of_this_ts.begin();
@@ -172,6 +153,7 @@ int TSMIterator::get_next(std::shared_ptr<IDeviceID>& ret_device_id,
         ret_ts_index.finish();
     }
     if (UNLIKELY(ret_device_id == nullptr)) {
+        // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
         ret = E_TSFILE_WRITER_META_ERR;
         // log_err("null device name from chunk_group_meta_iter, ret=%d", ret);
         ASSERT(false);
@@ -180,37 +162,101 @@ int TSMIterator::get_next(std::shared_ptr<IDeviceID>& ret_device_id,
     return ret;
 }
 
-int TsFileMeta::serialize_to(common::ByteStream& out) {
+int TsFileMeta::serialize_to(common::ByteStream& out,
+                             int32_t& serialized_size) {
+    serialized_size = 0;
+    const size_t max_property_size =
+        static_cast<size_t>(std::numeric_limits<int32_t>::max());
+    if (tsfile_properties_.size() > max_property_size) {
+        return common::E_OUT_OF_RANGE;
+    }
+    for (const auto& tsfile_property : tsfile_properties_) {
+        if (tsfile_property.first.size() > max_property_size ||
+            (!tsfile_property.second.is_null &&
+             tsfile_property.second.value.size() > max_property_size)) {
+            return common::E_OUT_OF_RANGE;
+        }
+    }
+
+    int ret = common::E_OK;
     auto start_idx = out.total_size();
-    common::SerializationUtil::write_var_uint(
-        table_metadata_index_node_map_.size(), out);
+    if (RET_FAIL(common::SerializationUtil::write_var_uint(
+            table_metadata_index_node_map_.size(), out))) {
+        return ret;
+    }
     for (auto& idx_nodes_iter : table_metadata_index_node_map_) {
-        common::SerializationUtil::write_var_str(idx_nodes_iter.first, out);
-        idx_nodes_iter.second->serialize_to(out);
+        if (RET_FAIL(common::SerializationUtil::write_var_str(
+                idx_nodes_iter.first, out))) {
+            return ret;
+        } else if (RET_FAIL(idx_nodes_iter.second->serialize_to(out))) {
+            return ret;
+        }
     }
 
-    common::SerializationUtil::write_var_uint(table_schemas_.size(), out);
+    if (RET_FAIL(common::SerializationUtil::write_var_uint(
+            table_schemas_.size(), out))) {
+        return ret;
+    }
     for (auto& table_schema_iter : table_schemas_) {
-        common::SerializationUtil::write_var_str(table_schema_iter.first, out);
-        table_schema_iter.second->serialize_to(out);
+        if (RET_FAIL(common::SerializationUtil::write_var_str(
+                table_schema_iter.first, out))) {
+            return ret;
+        } else if (RET_FAIL(table_schema_iter.second->serialize_to(out))) {
+            return ret;
+        }
     }
 
-    common::SerializationUtil::write_i64(meta_offset_, out);
+    if (RET_FAIL(common::SerializationUtil::write_i64(meta_offset_, out))) {
+        return ret;
+    }
 
     if (bloom_filter_ != nullptr) {
-        bloom_filter_->serialize_to(out);
+        if (RET_FAIL(bloom_filter_->serialize_to(out))) {
+            return ret;
+        }
     } else {
-        common::SerializationUtil::write_ui8(0, out);
+        if (RET_FAIL(common::SerializationUtil::write_ui8(0, out))) {
+            return ret;
+        }
     }
 
-    common::SerializationUtil::write_var_int(tsfile_properties_.size(), out);
+    if (RET_FAIL(common::SerializationUtil::write_var_int(
+            static_cast<int32_t>(tsfile_properties_.size()), out))) {
+        return ret;
+    }
     for (const auto& tsfile_property : tsfile_properties_) {
-        common::SerializationUtil::write_var_str(tsfile_property.first, out);
-        common::SerializationUtil::write_var_char_ptr(tsfile_property.second,
-                                                      out);
+        if (RET_FAIL(common::SerializationUtil::write_var_str(
+                tsfile_property.first, out))) {
+            return ret;
+        }
+        const TsFilePropertyValue& value = tsfile_property.second;
+        if (value.is_null) {
+            if (RET_FAIL(common::SerializationUtil::write_var_int(
+                    NO_STR_TO_READ, out))) {
+                return ret;
+            }
+        } else {
+            if (RET_FAIL(common::SerializationUtil::write_var_int(
+                    static_cast<int32_t>(value.value.size()), out))) {
+                return ret;
+            }
+            if (!value.value.empty()) {
+                if (RET_FAIL(out.write_buf(
+                        value.value.data(),
+                        static_cast<uint32_t>(value.value.size())))) {
+                    return ret;
+                }
+            }
+        }
     }
 
-    return out.total_size() - start_idx;
+    const uint64_t total_size = out.total_size() - start_idx;
+    if (total_size >
+        static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+        return common::E_OUT_OF_RANGE;
+    }
+    serialized_size = static_cast<int32_t>(total_size);
+    return common::E_OK;
 }
 
 int TsFileMeta::deserialize_from(common::ByteStream& in) {
@@ -228,7 +274,9 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
 #endif
 
     uint32_t index_node_map_size = 0;
-    SerializationUtil::read_var_uint(index_node_map_size, in);
+    if (RET_FAIL(SerializationUtil::read_var_uint(index_node_map_size, in))) {
+        return ret;
+    }
     for (uint32_t i = 0; i < index_node_map_size; i++) {
         std::string key;
         common::SerializationUtil::read_var_str(key, in);
@@ -238,7 +286,10 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
     }
 
     uint32_t table_schemas_size = 0;
-    common::SerializationUtil::read_var_uint(table_schemas_size, in);
+    if (RET_FAIL(
+            common::SerializationUtil::read_var_uint(table_schemas_size, in))) {
+        return ret;
+    }
     for (uint32_t i = 0; i < table_schemas_size; i++) {
         std::string table_name;
         common::SerializationUtil::read_var_str(table_name, in);
@@ -249,26 +300,97 @@ int TsFileMeta::deserialize_from(common::ByteStream& in) {
         table_schemas_.emplace(table_name, std::move(table_schema));
     }
 
-    common::SerializationUtil::read_i64(meta_offset_, in);
+    if (RET_FAIL(common::SerializationUtil::read_i64(meta_offset_, in))) {
+        return ret;
+    }
 
-    bloom_filter_->deserialize_from(in);
+    // Like Java's TsFileMetadata, accept metadata ending after metaOffset
+    // or after the bloom filter. A field that starts must be complete.
+    if (in.remaining_size() > 0 &&
+        RET_FAIL(bloom_filter_->deserialize_from(in))) {
+        return ret;
+    }
 
+    tsfile_properties_.clear();
+    if (in.remaining_size() == 0) {
+        return common::E_OK;
+    }
     int32_t tsfile_properties_size = 0;
-    common::SerializationUtil::read_var_int(tsfile_properties_size, in);
+    if (RET_FAIL(common::SerializationUtil::read_var_int(tsfile_properties_size,
+                                                         in))) {
+        return ret;
+    }
+    if (tsfile_properties_size < 0) {
+        return common::E_TSFILE_CORRUPTED;
+    }
     for (int i = 0; i < tsfile_properties_size; i++) {
-        std::string key, *value;
-        common::SerializationUtil::read_var_str(key, in);
-        common::SerializationUtil::read_var_char_ptr(value, in);
-        tsfile_properties_.emplace(key, value);
+        std::string key;
+        int32_t key_len = 0;
+        int32_t value_len = 0;
+        if (RET_FAIL(common::SerializationUtil::read_var_int(key_len, in))) {
+            return ret;
+        } else if (key_len < 0) {
+            return common::E_TSFILE_CORRUPTED;
+        }
+        if (static_cast<uint64_t>(key_len) > in.remaining_size()) {
+            return common::E_TSFILE_CORRUPTED;
+        }
+        key.resize(static_cast<size_t>(key_len));
+        if (key_len > 0) {
+            uint32_t read_len = 0;
+            if (RET_FAIL(in.read_buf(reinterpret_cast<uint8_t*>(&key[0]),
+                                     static_cast<uint32_t>(key_len),
+                                     read_len))) {
+                return ret;
+            } else if (read_len != static_cast<uint32_t>(key_len)) {
+                return common::E_BUF_NOT_ENOUGH;
+            }
+        }
+        if (RET_FAIL(common::SerializationUtil::read_var_int(value_len, in))) {
+            return ret;
+        }
+
+        TsFilePropertyValue value;
+        if (value_len == NO_STR_TO_READ) {
+            value.is_null = true;
+        } else if (value_len < 0) {
+            return common::E_TSFILE_CORRUPTED;
+        } else {
+            if (static_cast<uint64_t>(value_len) > in.remaining_size()) {
+                return common::E_TSFILE_CORRUPTED;
+            }
+            value.is_null = false;
+            value.value.resize(static_cast<size_t>(value_len));
+            if (value_len > 0) {
+                uint32_t read_len = 0;
+                if (RET_FAIL(
+                        in.read_buf(value.value.data(), value_len, read_len))) {
+                    return ret;
+                } else if (read_len != static_cast<uint32_t>(value_len)) {
+                    return common::E_BUF_NOT_ENOUGH;
+                }
+            }
+        }
+        tsfile_properties_.emplace(key, std::move(value));
     }
     return ret;
 }
 
 /* ================ MetaIndexNode ================ */
 int MetaIndexNode::binary_search_children(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
     std::shared_ptr<IComparable> key, bool exact_search,
     std::shared_ptr<IMetaIndexEntry>& ret_index_entry,
     int64_t& ret_end_offset) {
+    return binary_search_children(std::move(key), exact_search, ret_index_entry,
+                                  ret_end_offset, *pa_);
+}
+
+int MetaIndexNode::binary_search_children(
+    // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
+    std::shared_ptr<IComparable> key, bool exact_search,
+    std::shared_ptr<IMetaIndexEntry>& ret_index_entry, int64_t& ret_end_offset,
+    common::PageArena& result_pa) {
 #if DEBUG_SE
     std::cout << "MetaIndexNode::binary_search_children start, name=" << key
               << ", exact_search=" << exact_search
@@ -319,7 +441,7 @@ int MetaIndexNode::binary_search_children(
             return E_NOT_EXIST;
         }
     }
-    ret_index_entry = children_[l]->clone(pa_);
+    ret_index_entry = children_[l]->clone(&result_pa);
     if (l == (int)children_.size() - 1) {
         ret_end_offset = this->end_offset_;
     } else {

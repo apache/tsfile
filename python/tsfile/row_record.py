@@ -22,11 +22,11 @@ from tsfile.field import Field
 class RowRecord(object):
     def __init__(self, device_id, timestamp, field_list: list = None):
         self.__timestamp = timestamp
-        self.__field_list = field_list
+        self.__field_list = field_list if field_list is not None else []
         self.__device_id = device_id
 
     def add_field(self, field_name, value, data_type):
-        self.__field_list.append(Field.get_field(field_name, value, data_type))
+        self.__field_list.append(Field(field_name, value, data_type))
 
     def __str__(self):
         str_list = [str(self.__timestamp)]

@@ -19,13 +19,21 @@
 package org.apache.tsfile.utils;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.common.constant.TsFileConstant;
+import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.read.common.Path;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.BitSet;
+import java.util.Collection;
+import java.util.Iterator;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiConsumer;
 
 import static org.apache.tsfile.utils.RamUsageEstimator.sizeOfLongArray;
 
@@ -131,6 +139,97 @@ public class BloomFilter {
     return ret;
   }
 
+  /**
+   * Tests measurements of one device against this filter. Bit i in the result corresponds to the
+   * ith measurement in iteration order. A null measurement has a clear bit. An empty measurement
+   * tests the device's time-column path. For an empty device, both path forms (with and without the
+   * leading separator) are checked.
+   *
+   * @throws NullPointerException if the device or the measurement collection is null
+   */
+  public BitSet mightContainBatch(IDeviceID device, Collection<String> measurements) {
+    Objects.requireNonNull(device);
+    Objects.requireNonNull(measurements);
+    BitSet matches = new BitSet(measurements.size());
+    if (measurements.isEmpty()) {
+      return matches;
+    }
+    String prefix = device.toString() + TsFileConstant.PATH_SEPARATOR;
+    Murmur128Hash.PrefixHasher hasher = createPrefixHasher(prefix);
+    int index = 0;
+    for (String measurement : measurements) {
+      if (mightContainMeasurement(prefix, hasher, measurement)) {
+        matches.set(index);
+      }
+      index++;
+    }
+    return matches;
+  }
+
+  /**
+   * Removes measurements that this filter rules out, using the same path rules as {@link
+   * #mightContainBatch}. Calls {@code onAbsent} with the device and each removed measurement
+   * immediately after removal. Measurements left in the set may still be absent from the file.
+   *
+   * <p>If the set contains {@code null}, this method treats it as absent, removes it, and calls
+   * {@code onAbsent.accept(device, null)}.
+   *
+   * @param measurements a mutable set whose iterator supports removal
+   * @param onAbsent receives each removal and must not modify the set
+   * @throws NullPointerException if any argument is null
+   */
+  public void removeNotExistingMeasurements(
+      IDeviceID device, Set<String> measurements, BiConsumer<IDeviceID, String> onAbsent) {
+    Objects.requireNonNull(device);
+    Objects.requireNonNull(measurements);
+    Objects.requireNonNull(onAbsent);
+    if (measurements.isEmpty()) {
+      return;
+    }
+    String prefix = device.toString() + TsFileConstant.PATH_SEPARATOR;
+    Murmur128Hash.PrefixHasher hasher = createPrefixHasher(prefix);
+    Iterator<String> iterator = measurements.iterator();
+    while (iterator.hasNext()) {
+      String measurement = iterator.next();
+      if (!mightContainMeasurement(prefix, hasher, measurement)) {
+        iterator.remove();
+        onAbsent.accept(device, measurement);
+      }
+    }
+  }
+
+  private Murmur128Hash.PrefixHasher createPrefixHasher(String prefix) {
+    // The file's existing hashes use the default charset. Stateful encodings and byte-order marks
+    // can make encoding the prefix and suffix separately differ from encoding the full path.
+    if (!StandardCharsets.UTF_8.equals(Charset.defaultCharset())) {
+      return null;
+    }
+    return new Murmur128Hash.PrefixHasher(
+        prefix.getBytes(StandardCharsets.UTF_8), SEEDS, hashFunctionSize);
+  }
+
+  private boolean mightContainMeasurement(
+      String prefix, Murmur128Hash.PrefixHasher hasher, String measurement) {
+    if (measurement == null) {
+      return false;
+    }
+    boolean matchesFullPath =
+        hasher == null ? contains(prefix + measurement) : mightContain(hasher, measurement);
+    // For an empty device the prefix is just the separator. Also check the bare measurement.
+    return matchesFullPath
+        || (TsFileConstant.PATH_SEPARATOR.equals(prefix) && contains(measurement));
+  }
+
+  private boolean mightContain(Murmur128Hash.PrefixHasher hasher, String measurement) {
+    hasher.setSuffix(measurement.getBytes(StandardCharsets.UTF_8));
+    for (int i = 0; i < hashFunctionSize; i++) {
+      if (!bits.get(bitIndex(hasher.hash(i), size))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   public byte[] serialize() {
     return bits.toByteArray();
   }
@@ -161,7 +260,10 @@ public class BloomFilter {
   }
 
   private static int hash(String value, int cap, int seed) {
-    int res = Murmur128Hash.hash(value, seed);
+    return bitIndex(Murmur128Hash.hash(value, seed), cap);
+  }
+
+  private static int bitIndex(int res, int cap) {
     if (res == Integer.MIN_VALUE) {
       res = 0;
     }

@@ -29,11 +29,14 @@ int DeviceOrderedTsBlockReader::has_next(bool& has_next) {
         return common::E_OK;
     }
 
-    if (current_reader_ != nullptr &&
-        IS_SUCC(current_reader_->has_next(has_next)) && has_next) {
-        return common::E_OK;
-    }
     if (current_reader_ != nullptr) {
+        ret = current_reader_->has_next(has_next);
+        if (IS_FAIL(ret)) {
+            return ret;
+        }
+        if (has_next) {
+            return common::E_OK;
+        }
         remaining_offset_ = current_reader_->get_remaining_offset();
         remaining_limit_ = current_reader_->get_remaining_limit();
         delete current_reader_;
@@ -48,26 +51,29 @@ int DeviceOrderedTsBlockReader::has_next(bool& has_next) {
             has_next = false;
             return common::E_OK;
         }
-        if (!device_task_iterator_->has_next()) {
+        if (RET_FAIL(device_task_iterator_->has_next(has_next))) {
+            return ret;
+        }
+        if (!has_next) {
             break;
         }
         DeviceQueryTask* task = nullptr;
-        if (IS_FAIL(device_task_iterator_->next(task))) {
+        ret = device_task_iterator_->next(task);
+        if (IS_FAIL(ret)) {
             return ret;
         }
         if (current_reader_) {
             delete current_reader_;
             current_reader_ = nullptr;
         }
-        current_reader_ = new SingleDeviceTsBlockReader(
-            task, block_size_, metadata_querier_, tsfile_io_reader_,
-            time_filter_, field_filter_);
+        current_reader_ = new SingleDeviceTsBlockReader(tsfile_io_reader_);
         if (current_reader_ == nullptr) {
             return common::E_OOM;
         }
-        if (RET_FAIL(current_reader_->init(task, block_size_, time_filter_,
-                                           field_filter_, remaining_offset_,
-                                           remaining_limit_))) {
+        current_reader_->set_reusable_block(&reusable_block_);
+        if (RET_FAIL(current_reader_->init(
+                task, block_size_, time_filter_.get(), field_filter_.get(),
+                remaining_offset_, remaining_limit_))) {
             delete current_reader_;
             current_reader_ = nullptr;
             return ret;
@@ -95,9 +101,14 @@ int DeviceOrderedTsBlockReader::next(common::TsBlock*& ret_block) {
     int ret = common::E_OK;
     bool next = false;
     if (RET_FAIL(has_next(next)) || !next) {
-    } else if (RET_FAIL(current_reader_->next(ret_block))) {
+        return ret;
     }
-    return ret;
+    // has_next() only reports true after a reader has been created; keep an
+    // explicit guard so a future change cannot dereference null here.
+    if (UNLIKELY(current_reader_ == nullptr)) {
+        return common::E_INVALID_ARG;
+    }
+    return current_reader_->next(ret_block);
 }
 
 void DeviceOrderedTsBlockReader::close() {
@@ -108,14 +119,8 @@ void DeviceOrderedTsBlockReader::close() {
     if (device_task_iterator_) {
         device_task_iterator_->flush_remaining_device_meta_cache();
     }
-    if (time_filter_ != nullptr) {
-        delete time_filter_;
-        time_filter_ = nullptr;
-    }
-    if (field_filter_ != nullptr) {
-        delete field_filter_;
-        field_filter_ = nullptr;
-    }
+    time_filter_.reset();
+    field_filter_.reset();
 }
 
 }  // namespace storage

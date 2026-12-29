@@ -32,8 +32,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
@@ -372,6 +374,42 @@ public class SprintzDecoderTest {
   }
 
   @Test
+  public void testSprintzBlockAnchorsRemainBigEndian() throws IOException {
+    float floatValue = Float.intBitsToFloat(0x7fc12345);
+    ByteArrayOutputStream floatOutput = new ByteArrayOutputStream();
+    FloatSprintzEncoder floatEncoder = new FloatSprintzEncoder();
+    for (int index = 0; index < 9; index++) {
+      floatEncoder.encode(floatValue, floatOutput);
+    }
+    floatEncoder.flush(floatOutput);
+    assertArrayEquals(
+        ByteBuffer.allocate(Float.BYTES).putFloat(floatValue).array(),
+        Arrays.copyOfRange(floatOutput.toByteArray(), 1, 1 + Float.BYTES));
+
+    double doubleValue = Double.longBitsToDouble(0x7ff8123456789abcL);
+    ByteArrayOutputStream doubleOutput = new ByteArrayOutputStream();
+    DoubleSprintzEncoder doubleEncoder = new DoubleSprintzEncoder();
+    for (int index = 0; index < 9; index++) {
+      doubleEncoder.encode(doubleValue, doubleOutput);
+    }
+    doubleEncoder.flush(doubleOutput);
+    assertArrayEquals(
+        ByteBuffer.allocate(Double.BYTES).putDouble(doubleValue).array(),
+        Arrays.copyOfRange(doubleOutput.toByteArray(), 1, 1 + Double.BYTES));
+
+    long longValue = 0x0123456789abcdefL;
+    ByteArrayOutputStream longOutput = new ByteArrayOutputStream();
+    LongSprintzEncoder longEncoder = new LongSprintzEncoder();
+    for (int index = 0; index < 9; index++) {
+      longEncoder.encode(longValue, longOutput);
+    }
+    longEncoder.flush(longOutput);
+    assertArrayEquals(
+        ByteBuffer.allocate(Long.BYTES).putLong(longValue).array(),
+        Arrays.copyOfRange(longOutput.toByteArray(), 1, 1 + Long.BYTES));
+  }
+
+  @Test
   public void testFloatZeroNumber() throws IOException {
     Encoder encoder = new FloatSprintzEncoder();
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -588,6 +626,202 @@ public class SprintzDecoderTest {
         }
         fail();
       }
+    }
+  }
+
+  @Test
+  public void testFloatMinimumResidualInPackedBlock() throws IOException {
+    float[] values = {
+      -1, 1, -Float.MAX_VALUE, Float.MAX_VALUE, -Float.MIN_VALUE, Float.MIN_VALUE, -0.0f, 0.0f, 0.0f
+    };
+    assertFloatPackedBlock(values, Integer.SIZE, -1);
+  }
+
+  @Test
+  public void testFloatMaxSignedCodeInPackedBlock() throws IOException {
+    // The first prediction is zero. The bit pattern of 2.0 maps to Integer.MAX_VALUE.
+    float[] values = {0, 2, 2, 2, 2, 2, 2, 2, 2};
+    assertFloatPackedBlock(values, Integer.SIZE - 1, Integer.MAX_VALUE);
+  }
+
+  private void assertFloatPackedBlock(float[] values, int bitWidth, int firstCode)
+      throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new FloatSprintzEncoder();
+    for (float value : values) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+
+    ByteBuffer block = ByteBuffer.wrap(out.toByteArray());
+    assertEquals(bitWidth, block.get(0));
+    // The first code occupies the high bitWidth bits after the header and base value.
+    assertEquals(firstCode, block.getInt(1 + Float.BYTES) >>> (Integer.SIZE - bitWidth));
+    Decoder decoder = new FloatSprintzDecoder();
+    for (float expected : values) {
+      assertEquals(Float.floatToIntBits(expected), Float.floatToIntBits(decoder.readFloat(block)));
+    }
+  }
+
+  @Test
+  public void testDoubleMinimumResidualInPackedBlock() throws IOException {
+    double[] values = {
+      -1,
+      1,
+      -Double.MAX_VALUE,
+      Double.MAX_VALUE,
+      -Double.MIN_VALUE,
+      Double.MIN_VALUE,
+      -0.0,
+      0.0,
+      0.0
+    };
+    assertDoublePackedBlock(values, Long.SIZE, -1);
+  }
+
+  @Test
+  public void testDoubleMaxSignedCodeInPackedBlock() throws IOException {
+    // The first prediction is zero. The bit pattern of 2.0 maps to Long.MAX_VALUE.
+    double[] values = {0, 2, 2, 2, 2, 2, 2, 2, 2};
+    assertDoublePackedBlock(values, Long.SIZE - 1, Long.MAX_VALUE);
+  }
+
+  private void assertDoublePackedBlock(double[] values, int bitWidth, long firstCode)
+      throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new DoubleSprintzEncoder();
+    for (double value : values) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+
+    ByteBuffer block = ByteBuffer.wrap(out.toByteArray());
+    assertEquals(bitWidth, block.get(0));
+    // The first code occupies the high bitWidth bits after the header and base value.
+    assertEquals(firstCode, block.getLong(1 + Double.BYTES) >>> (Long.SIZE - bitWidth));
+    Decoder decoder = new DoubleSprintzDecoder();
+    for (double expected : values) {
+      assertEquals(
+          Double.doubleToLongBits(expected), Double.doubleToLongBits(decoder.readDouble(block)));
+    }
+  }
+
+  @Test
+  public void testIntIntMinResidual() throws IOException {
+    // With the FIRE predictor reset at the start of a block, the first
+    // prediction equals the previous value, so 0 -> Integer.MIN_VALUE is a
+    // residual of exactly Integer.MIN_VALUE: the one residual the classic
+    // ZigZag mapping cannot represent, encoded as the 0xFFFFFFFF sentinel.
+    Encoder encoder = new IntSprintzEncoder();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    List<Integer> values = new ArrayList<>();
+    values.add(0);
+    values.add(Integer.MIN_VALUE);
+    for (int i = 1; i <= 7; i++) {
+      values.add(i);
+    }
+    // A trailing value keeps the final block short so hasNext() drains it.
+    values.add(42);
+    for (int value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    Decoder decoder = new IntSprintzDecoder();
+    for (int i = 0; i < values.size(); i++) {
+      if (decoder.hasNext(buffer)) {
+        assertEquals(values.get(i).intValue(), decoder.readInt(buffer));
+      } else {
+        fail("missing value at index " + i);
+      }
+    }
+    if (decoder.hasNext(buffer)) {
+      fail("extra values remain");
+    }
+  }
+
+  @Test
+  public void testLongIntMinResidual() throws IOException {
+    // Integer.MIN_VALUE analog: the 0xFFFFFFFFFFFFFFFF sentinel must decode
+    // back to Long.MIN_VALUE.
+    Encoder encoder = new LongSprintzEncoder();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    List<Long> values = new ArrayList<>();
+    values.add(0L);
+    values.add(Long.MIN_VALUE);
+    for (long i = 1; i <= 7; i++) {
+      values.add(i);
+    }
+    values.add(42L);
+    for (long value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    Decoder decoder = new LongSprintzDecoder();
+    for (int i = 0; i < values.size(); i++) {
+      if (decoder.hasNext(buffer)) {
+        assertEquals(values.get(i).longValue(), decoder.readLong(buffer));
+      } else {
+        fail("missing value at index " + i);
+      }
+    }
+    if (decoder.hasNext(buffer)) {
+      fail("extra values remain");
+    }
+  }
+
+  @Test
+  public void testIntWideRangeRoundTrip() throws IOException {
+    Encoder encoder = new IntSprintzEncoder();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    List<Integer> values = new ArrayList<>();
+    for (int r = 0; r < 1000; r++) {
+      int v = (int) ((long) r * 2654435761L);
+      values.add(v);
+      encoder.encode(v, baos);
+    }
+    encoder.flush(baos);
+
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    Decoder decoder = new IntSprintzDecoder();
+    for (int i = 0; i < values.size(); i++) {
+      if (decoder.hasNext(buffer)) {
+        assertEquals(values.get(i).intValue(), decoder.readInt(buffer));
+      } else {
+        fail("missing value at index " + i);
+      }
+    }
+    if (decoder.hasNext(buffer)) {
+      fail("extra values remain");
+    }
+  }
+
+  @Test
+  public void testLongWideRangeRoundTrip() throws IOException {
+    Encoder encoder = new LongSprintzEncoder();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    List<Long> values = new ArrayList<>();
+    for (int r = 0; r < 1000; r++) {
+      long v = (long) r * 0x9E3779B97F4A7C15L;
+      values.add(v);
+      encoder.encode(v, baos);
+    }
+    encoder.flush(baos);
+
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    Decoder decoder = new LongSprintzDecoder();
+    for (int i = 0; i < values.size(); i++) {
+      if (decoder.hasNext(buffer)) {
+        assertEquals(values.get(i).longValue(), decoder.readLong(buffer));
+      } else {
+        fail("missing value at index " + i);
+      }
+    }
+    if (decoder.hasNext(buffer)) {
+      fail("extra values remain");
     }
   }
 }

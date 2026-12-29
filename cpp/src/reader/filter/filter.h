@@ -19,6 +19,8 @@
 #ifndef READER_FILTER_BASIC_FILTER_H
 #define READER_FILTER_BASIC_FILTER_H
 
+#include <memory>
+#include <typeinfo>
 #include <vector>
 
 #include "common/allocator/my_string.h"
@@ -54,14 +56,69 @@ class Filter {
         ASSERT(false);
         return false;
     }
-    virtual bool satisfyRow(int time,
-                            std::vector<std::string*> segments) const {
-        ASSERT(false);
-        return false;
-    }
+    // Time filters return disjoint closed intervals in ascending order.
+    // The caller owns the vector and each interval.
     virtual std::vector<TimeRange*>* get_time_ranges() {
         ASSERT(false);
         return nullptr;
+    }
+
+    // True when the predicate accepts every timestamp (e.g. TimeBetween over
+    // the full int64 range). Callers may then skip per-row evaluation.
+    virtual bool is_unbounded_time_filter() const { return false; }
+    // True when this time filter selects one contiguous interval: inside a
+    // BOUNDARY page's [row_begin, row_end) range every timestamp matches (e.g.
+    // TimeBetween, one-sided Gt/Lt), so the range can be bulk-copied. Discrete
+    // sets (TimeIn) or negated forms (NOT BETWEEN / NotEq) may contain holes
+    // and must still be checked per value. Defaults to false; only explicitly
+    // contiguous time filters override it to true.
+    virtual bool is_contiguous_time_filter() const { return false; }
+
+    // Batch time filter: evaluate time filter on an array of timestamps.
+    // Writes true/false into @mask for each element.
+    // Returns the number of elements that passed (mask[i] == true).
+    // Default: scalar fallback using satisfy_start_end_time.
+    virtual int satisfy_batch_time(const int64_t* times, int count,
+                                   bool* mask) {
+        int pass = 0;
+        for (int i = 0; i < count; ++i) {
+            mask[i] = satisfy_start_end_time(times[i], times[i]);
+            if (mask[i]) ++pass;
+        }
+        return pass;
+    }
+
+    // Global time pushdown needs an independent copy for each series.
+    // Custom predicates must override clone() to participate. A null result
+    // makes pushdown fail with E_INVALID_ARG.
+    virtual std::unique_ptr<Filter> clone() const { return nullptr; }
+
+   protected:
+    template <typename T>
+    static std::unique_ptr<Filter> clone_leaf(const T& leaf) {
+        // An inherited clone must never discard a subclass's predicate.
+        if (typeid(leaf) != typeid(T)) {
+            return nullptr;
+        }
+        return std::unique_ptr<Filter>(new T(leaf));
+    }
+
+    struct TimeRangesDeleter {
+        void operator()(std::vector<TimeRange*>* ranges) const {
+            for (auto* range : *ranges) {
+                delete range;
+            }
+            delete ranges;
+        }
+    };
+    using OwnedTimeRanges =
+        std::unique_ptr<std::vector<TimeRange*>, TimeRangesDeleter>;
+
+    static void append_time_range(std::vector<TimeRange*>& ranges,
+                                  int64_t start, int64_t end) {
+        // Grow the owning vector before allocating the interval.
+        ranges.push_back(nullptr);
+        ranges.back() = new TimeRange(start, end);
     }
 };
 

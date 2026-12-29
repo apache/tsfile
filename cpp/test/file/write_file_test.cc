@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <fstream>
 
 using namespace storage;
@@ -140,4 +141,127 @@ TEST_F(WriteFileTest, TruncateFile) {
                              std::istreambuf_iterator<char>());
     EXPECT_EQ(file_content, "Hello, ");
     remove(file_name.c_str());
+}
+
+#include "file/tsfile_io_writer.h"
+
+namespace storage {
+class ChunkMetaAllocationTest : public ::testing::Test {
+   protected:
+    static PageArena& metadata(TsFileIOWriter& writer) {
+        return writer.meta_allocator_;
+    }
+
+    static bool& alignment(TsFileIOWriter& writer) {
+        return writer.is_aligned_;
+    }
+
+    static ByteStream& output(TsFileIOWriter& writer) {
+        return writer.write_stream_;
+    }
+};
+
+TEST_F(ChunkMetaAllocationTest, InitClearsAlignmentBeforeFirstChunkGroup) {
+    TsFileIOWriter writer;
+    EXPECT_FALSE(alignment(writer));
+    // A caller built with the old inline constructor may leave this flag set.
+    alignment(writer) = true;
+    ASSERT_EQ(writer.init(nullptr), E_OK);
+
+    ByteStream data(MOD_DEFAULT);
+    std::string name = "s";
+    ASSERT_EQ(
+        writer.start_flush_chunk(data, name, INT32, PLAIN, UNCOMPRESSED, 1),
+        E_OK);
+    ChunkHeader header;
+    ASSERT_EQ(header.deserialize_from(output(writer)), E_OK);
+    EXPECT_EQ(header.chunk_type_, ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
+}
+
+TEST_F(ChunkMetaAllocationTest, FailureAfterStringStatisticAllowsRetry) {
+    TsFileIOWriter writer;
+    ASSERT_EQ(writer.init(nullptr), E_OK);
+    auto& arena = metadata(writer);
+    // Reserve a page that can fit the statistic after alignment, but forces
+    // ChunkMeta to request a new page. Only that second allocation should fail.
+    constexpr size_t alignment = alignof(std::max_align_t);
+    arena.init(sizeof(StringStatistic) + 2 * alignment, MOD_TSFILE_WRITER_META);
+    ASSERT_NE(arena.alloc(1), nullptr);
+    const auto before = writer.get_meta_size();
+    ByteStream data(MOD_DEFAULT);
+    std::string name = "s";
+    TEST_fail_next_mem_alloc(MOD_TSFILE_WRITER_META);
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OOM);
+    EXPECT_GE(writer.get_meta_size() - before,
+              static_cast<int64_t>(sizeof(StringStatistic)));
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OK);
+    ChunkHeader header;
+    ASSERT_EQ(header.deserialize_from(output(writer)), E_OK);
+    EXPECT_EQ(header.chunk_type_, ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
+}
+}  // namespace storage
+
+TEST(TsFileIOWriterLifecycle, FailedChunkStatisticCanBeRetried) {
+    TsFileIOWriter writer;
+    ASSERT_EQ(writer.init(nullptr), E_OK);
+    ByteStream data(MOD_DEFAULT);
+    std::string name = "s";
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, UNKNOWN, PLAIN, UNCOMPRESSED, 1),
+        E_TYPE_NOT_SUPPORTED);
+    EXPECT_EQ(writer.get_meta_size(), 0);
+    TEST_fail_next_mem_alloc(MOD_TSFILE_WRITER_META);
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OOM);
+    EXPECT_EQ(writer.get_meta_size(), 0);
+    EXPECT_EQ(
+        writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
+        E_OK);
+}
+
+// Regression: TsFileIOWriter::init() used to leave destroyed_=true after a
+// previous destroy(), so the second destroy() (during ~TsFileIOWriter())
+// short-circuited and skipped meta_allocator_.destroy() /
+// write_stream_.destroy() / file_ cleanup, leaking everything from the
+// new lifecycle.  Verify init() rearms the lifecycle by checking destroy()
+// runs again cleanly.
+TEST(TsFileIOWriterLifecycle, DestroyInitDestroyIsClean) {
+    std::string fn = "tsfile_iowriter_lifecycle.dat";
+    remove(fn.c_str());
+
+    WriteFile wf1;
+    int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+    flags |= O_BINARY;
+#endif
+    ASSERT_EQ(wf1.create(fn, flags, 0666), E_OK);
+
+    TsFileIOWriter w;
+    ASSERT_EQ(w.init(&wf1), E_OK);
+    w.destroy();
+
+    // Re-init against a fresh WriteFile (same writer object).  Under the
+    // old bug, destroyed_ stays true here.
+    remove(fn.c_str());
+    WriteFile wf2;
+    ASSERT_EQ(wf2.create(fn, flags, 0666), E_OK);
+    ASSERT_EQ(w.init(&wf2), E_OK);
+
+    // get_meta_size() reads meta_allocator_.get_total_used_bytes(); on a
+    // fresh init() this should be 0 (the allocator was reinitialised).
+    // If destroyed_ had been left true the allocator pages from before
+    // would still be there.
+    EXPECT_EQ(w.get_meta_size(), 0);
+
+    // Trigger second destroy() — must not crash on the re-initialised
+    // resources.
+    w.destroy();
+
+    wf2.close();
+    remove(fn.c_str());
 }

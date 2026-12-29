@@ -19,8 +19,10 @@
 #ifndef READER_COLUMN_MAPPING_H
 #define READER_COLUMN_MAPPING_H
 
+#include <unordered_set>
+
 #include "common/schema.h"
-#include "expression.h"
+
 namespace storage {
 class ColumnMapping {
    public:
@@ -45,10 +47,8 @@ class ColumnMapping {
         return common::E_OK;
     }
 
-    int add(const Expression& measurementFilter) {
-        // TODO: get measurements in the filter and add them to
-        // field_columns_
-        return common::E_OK;
+    void add_filter_columns(const std::vector<std::string>& names) {
+        field_columns_.insert(names.begin(), names.end());
     }
 
     const std::vector<int>& get_column_pos(

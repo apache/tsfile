@@ -1,0 +1,184 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* Test code: the sample generators of the recording cases, identical to StPatterns.java in the
+   reference writer and the Codesys
+   TSF_TestPatterns.st. Values are built from integers x 0.125, so every FLOAT/DOUBLE value is
+   exact. Needs the library and TSF_TestTypes.udt. *)
+
+(* xorshift32: x ^= x << 13; x ^= x >> 17; x ^= x << 5; returns the new x (unsigned). *)
+FUNCTION "TSF_Xorshift32" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      X : DWord;
+   END_VAR
+
+BEGIN
+	#X := #X XOR SHL(IN := #X, N := 13);
+	#X := #X XOR SHR(IN := #X, N := 17);
+	#X := #X XOR SHL(IN := #X, N := 5);
+	#TSF_Xorshift32 := #X;
+END_FUNCTION
+
+FUNCTION "TSF_PatternStart" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Seed : DWord;
+   END_VAR
+   VAR_IN_OUT
+      G : "TSF_PatternState";
+   END_VAR
+
+BEGIN
+	#G.Rng := #Seed;
+	#G.K := 0;
+	#G.Stamp.Hi := 0;
+	#G.Stamp.Lo := 0;
+	#G.Bits.Hi := 0;
+	#G.Bits.Lo := 0;
+	#G.Finished := FALSE;
+END_FUNCTION
+
+(* The first timestamp of every pattern: 16#0000019AF232B200 (TSF_TestVectors.T0 in Codesys). *)
+FUNCTION "TSF_PatternT0" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+
+BEGIN
+	#TSF_PatternT0 := "TSF_I64Make"(Hi := 16#0000019A, Lo := 16#F232B200);
+END_FUNCTION
+
+(* Raw bits of a FLOAT (DataType 3) or DOUBLE value given as LReal (exact: multiples of 0.125). *)
+FUNCTION "TSF_ValueBits" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      DataType : USInt;
+      Value : LReal;
+   END_VAR
+   VAR_TEMP
+      Res : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	IF #DataType = 3 THEN
+	    #Res.Hi := 0;
+	    #Res.Lo := "TSF_RealToBits"(Value := LREAL_TO_REAL(#Value));
+	    #TSF_ValueBits := #Res;
+	ELSE
+	    #TSF_ValueBits := "TSF_LRealToBits"(Value := #Value);
+	END_IF;
+END_FUNCTION
+
+(* base + step * m: BOOLEAN m mod 2 = 1; INT32/INT64 20 + m; FLOAT/DOUBLE 20 + 0.125 m. *)
+FUNCTION "TSF_StepValueBits" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      DataType : USInt;
+      M : DInt;
+   END_VAR
+
+BEGIN
+	CASE #DataType OF
+	    0:
+	        #TSF_StepValueBits := "TSF_I64FromDInt"(Value := #M MOD 2);
+	    1, 2:
+	        #TSF_StepValueBits := "TSF_I64FromDInt"(Value := 20 + #M);
+	    ELSE
+	        #TSF_StepValueBits := "TSF_ValueBits"(DataType := #DataType, Value := 20.0 + 0.125 * DINT_TO_LREAL(#M));
+	END_CASE;
+END_FUNCTION
+
+(* Noisy value from the next random number(s) (INT64 takes two). *)
+FUNCTION "TSF_NoisyValueBits" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      DataType : USInt;
+   END_VAR
+   VAR_IN_OUT
+      G : "TSF_PatternState";
+   END_VAR
+   VAR_TEMP
+      Rnd : UDInt;
+      Res : "TSF_Int64";
+      Scaled : LReal;
+   END_VAR
+
+BEGIN
+	#Rnd := DWORD_TO_UDINT("TSF_Xorshift32"(X := #G.Rng));
+	CASE #DataType OF
+	    0:
+	        #TSF_NoisyValueBits := "TSF_I64FromDInt"(Value := UDINT_TO_DINT(#Rnd MOD 2));
+	    1:
+	        #TSF_NoisyValueBits := "TSF_I64FromDInt"(Value := UDINT_TO_DINT(#Rnd MOD 2001) - 1000);
+	    2:
+	        // (high << 32) + r2 with r2 unsigned: high in Hi, r2 in Lo
+	        #Res.Hi := DINT_TO_DWORD(UDINT_TO_DINT(#Rnd MOD 2001) - 1000);
+	        #Res.Lo := "TSF_Xorshift32"(X := #G.Rng);
+	        #TSF_NoisyValueBits := #Res;
+	    ELSE
+	        #Scaled := UDINT_TO_LREAL(#Rnd MOD 16001) - 8000.0;
+	        #TSF_NoisyValueBits := "TSF_ValueBits"(DataType := #DataType, Value := #Scaled * 0.125);
+	END_CASE;
+END_FUNCTION
+
+(* Computes sample G.K into G.Stamp and G.Bits (the caller increments G.K after the append).
+   Patterns: 1 single, 2 regular, 3 irregular, 4 constant, 5 noisy, 6 fill. *)
+FUNCTION "TSF_PatternNext" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Pattern : USInt;
+      DataType : USInt;
+   END_VAR
+   VAR_IN_OUT
+      G : "TSF_PatternState";
+   END_VAR
+   VAR_TEMP
+      Step : DInt;
+   END_VAR
+
+BEGIN
+	// timestamp
+	CASE #Pattern OF
+	    1:
+	        #G.Stamp := "TSF_PatternT0"();
+	    3:
+	        IF #G.K = 0 THEN
+	            #G.Stamp := "TSF_PatternT0"();
+	        ELSE
+	            #Step := 1000 + UDINT_TO_DINT(DWORD_TO_UDINT("TSF_Xorshift32"(X := #G.Rng)) MOD 500);
+	            #G.Stamp := "TSF_I64Add"(A := #G.Stamp, B := "TSF_I64FromDInt"(Value := #Step));
+	        END_IF;
+	    ELSE
+	        #G.Stamp := "TSF_I64Add"(A := "TSF_PatternT0"(), B := "TSF_I64FromDInt"(Value := 1000 * #G.K));
+	END_CASE;
+	// value
+	CASE #Pattern OF
+	    1, 4:
+	        #G.Bits := "TSF_StepValueBits"(DataType := #DataType, M := 0);
+	    5:
+	        #G.Bits := "TSF_NoisyValueBits"(DataType := #DataType, G := #G);
+	    ELSE
+	        #G.Bits := "TSF_StepValueBits"(DataType := #DataType, M := #G.K / 60);
+	END_CASE;
+END_FUNCTION

@@ -24,7 +24,7 @@
 #include "common/tsfile_common.h"
 #include "compress/compressor.h"
 #include "encoding/decoder.h"
-#include "file/read_file.h"
+#include "file/random_access_read_file.h"
 #include "reader/filter/filter.h"
 #include "reader/ichunk_reader.h"
 
@@ -48,7 +48,7 @@ class ChunkReader : public IChunkReader {
           time_in_(),
           value_in_(),
           uncompressed_buf_(nullptr) {}
-    int init(ReadFile* read_file, common::String m_name,
+    int init(RandomAccessReadFile* read_file, common::String m_name,
              common::TSDataType data_type, Filter* time_filter) override;
     void reset() override;
     void destroy() override;
@@ -87,10 +87,11 @@ class ChunkReader : public IChunkReader {
         common::CompressionType compression_type);
     int get_cur_page_header();
     int read_from_file_and_rewrap(int want_size = 0);
-    bool cur_page_statisify_filter(Filter* filter);
+    bool cur_page_may_satisfy_filter(Filter* filter);
+    bool cur_page_fully_satisfies_filter(Filter* filter);
     int skip_cur_page();
     int decode_cur_page_data(common::TsBlock*& ret_tsblock, Filter* filter,
-                             common::PageArena& pa);
+                             common::PageArena& pa, int* row_offset = nullptr);
     bool prev_page_not_finish() const {
         return (time_decoder_ && time_decoder_->has_remaining(time_in_)) ||
                time_in_.has_remaining();
@@ -100,19 +101,36 @@ class ChunkReader : public IChunkReader {
                                                common::ByteStream& value_in,
                                                common::TsBlock* ret_tsblock,
                                                Filter* filter,
-                                               common::PageArena* pa = nullptr);
+                                               common::PageArena* pa = nullptr,
+                                               int* remaining_offset = nullptr);
     int i32_DECODE_TYPED_TV_INTO_TSBLOCK(common::ByteStream& time_in,
                                          common::ByteStream& value_in,
                                          common::RowAppender& row_appender,
                                          Filter* filter);
+    int i32_DECODE_TV_BATCH(common::ByteStream& time_in,
+                            common::ByteStream& value_in,
+                            common::RowAppender& row_appender, Filter* filter,
+                            int& row_offset);
+    int i64_DECODE_TV_BATCH(common::ByteStream& time_in,
+                            common::ByteStream& value_in,
+                            common::RowAppender& row_appender, Filter* filter,
+                            int& row_offset);
+    int float_DECODE_TV_BATCH(common::ByteStream& time_in,
+                              common::ByteStream& value_in,
+                              common::RowAppender& row_appender, Filter* filter,
+                              int& row_offset);
+    int double_DECODE_TV_BATCH(common::ByteStream& time_in,
+                               common::ByteStream& value_in,
+                               common::RowAppender& row_appender,
+                               Filter* filter, int& row_offset);
     int STRING_DECODE_TYPED_TV_INTO_TSBLOCK(common::ByteStream& time_in,
                                             common::ByteStream& value_in,
                                             common::RowAppender& row_appender,
                                             common::PageArena& pa,
-                                            Filter* filter);
+                                            Filter* filter, int& row_offset);
 
    private:
-    ReadFile* read_file_;
+    RandomAccessReadFile* read_file_;
     ChunkMeta* chunk_meta_;
     common::String measurement_name_;
     ChunkHeader chunk_header_;
@@ -131,7 +149,7 @@ class ChunkReader : public IChunkReader {
      * also refer to offset within the chunk (including chunk header).
      * It advanced by step of a page header or a page tv data.
      */
-    common::ByteStream in_stream_{common::MOD_CHUNK_READER};
+    common::ByteStream in_stream_;
     int32_t file_data_buf_size_;
     uint32_t chunk_visit_offset_;
 
@@ -141,8 +159,8 @@ class ChunkReader : public IChunkReader {
 
     Decoder* time_decoder_;
     Decoder* value_decoder_;
-    common::ByteStream time_in_{common::MOD_CHUNK_READER};
-    common::ByteStream value_in_{common::MOD_CHUNK_READER};
+    common::ByteStream time_in_;
+    common::ByteStream value_in_;
     char* uncompressed_buf_;
 };
 

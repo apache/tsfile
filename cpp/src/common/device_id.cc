@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include "common/tag_order.h"
 #include "constant/tsfile_constant.h"
 #ifdef ENABLE_ANTLR4
 #include "parser/path_nodes_generator.h"
@@ -103,6 +104,16 @@ std::string StringArrayDeviceID::get_device_name() const {
 }
 
 void StringArrayDeviceID::init_prefix_segments() {
+    // Idempotent: device IDs are cached and reused across queries, so clear
+    // previous prefixes before rebuilding to avoid accumulation and leaks.
+    for (const auto& prefix_segment : prefix_segments_) {
+        delete prefix_segment;
+    }
+    prefix_segments_.clear();
+    if (segments_.empty()) {
+        return;
+    }
+
 #ifdef ENABLE_ANTLR4
     auto splits = storage::PathNodesGenerator::invokeParser(*segments_[0]);
 #else
@@ -130,6 +141,7 @@ int StringArrayDeviceID::serialize(common::ByteStream& write_stream) {
 
 int StringArrayDeviceID::deserialize(common::ByteStream& read_stream) {
     int ret = common::E_OK;
+
     uint32_t num_segments;
     if (RET_FAIL(common::SerializationUtil::read_var_uint(num_segments,
                                                           read_stream))) {
@@ -144,7 +156,7 @@ int StringArrayDeviceID::deserialize(common::ByteStream& read_stream) {
 
     segments_.clear();
     for (uint32_t i = 0; i < num_segments; ++i) {
-        std::string* segment;
+        std::string* segment = nullptr;
         if (RET_FAIL(common::SerializationUtil::read_var_char_ptr(
                 segment, read_stream))) {
             delete segment;
@@ -168,19 +180,19 @@ const std::vector<std::string*>& StringArrayDeviceID::get_segments() const {
 }
 
 bool StringArrayDeviceID::operator<(const IDeviceID& other) {
-    auto other_segments = other.get_segments();
+    const auto& other_segments = other.get_segments();
     return std::lexicographical_compare(
         segments_.begin(), segments_.end(), other_segments.begin(),
         other_segments.end(), [](const std::string* a, const std::string* b) {
             if (a == nullptr && b == nullptr) return false;  // equal
             if (a == nullptr) return true;   // nullptr < any string
             if (b == nullptr) return false;  // any string > nullptr
-            return *a < *b;
+            return compare_tag_values(*a, *b) < 0;
         });
 }
 
 bool StringArrayDeviceID::operator==(const IDeviceID& other) {
-    auto other_segments = other.get_segments();
+    const auto& other_segments = other.get_segments();
     return (segments_.size() == other_segments.size()) &&
            std::equal(segments_.begin(), segments_.end(),
                       other_segments.begin(),
@@ -227,9 +239,9 @@ std::vector<std::string> StringArrayDeviceID::split_device_id_string(
     if (segment_cnt == 1) {
         // "root" -> {"root"}
         final_segments.push_back(splits[0]);
-    } else if (segment_cnt <
-               static_cast<size_t>(storage::DEFAULT_SEGMENT_NUM_FOR_TABLE_NAME +
-                                   1)) {
+    } else if (segment_cnt < static_cast<size_t>(
+                                 storage::DEFAULT_SEGMENT_NUM_FOR_TABLE_NAME) +
+                                 1) {
         // "root.a" -> {"root", "a"}
         // "root.a.b" -> {"root.a", "b"}
         std::string table_name = std::accumulate(

@@ -18,6 +18,123 @@
     under the License.
 
 -->
+
+# Apache TsFile 2.5.1
+
+## New Features
+
+- [C++/C/Python] Writers can opt in to storing records with the same timestamp as separate rows. This process-wide option records the `allowNonDecreasingTimestamps` file property when enabled. Writers require strictly increasing timestamps by default, and Java writers continue to require strict ordering. [#1085](https://github.com/apache/tsfile/pull/1085)
+- [C++/C/Python] Table queries accept separate TAG and FIELD expressions that reference columns by name. A FIELD can be used for filtering even when it is omitted from the result columns. Pagination applies `offset` and `limit` after filtering. Python provides `col()` for building expressions. [#1186](https://github.com/apache/tsfile/pull/1186), [#1195](https://github.com/apache/tsfile/pull/1195)
+- [C++/Python] Added cached range reads for S3-compatible object storage. Python can open `s3://` and `oss://` URIs directly in builds with the native S3 backend enabled. [#1159](https://github.com/apache/tsfile/pull/1159)
+- [C++/C/Python] Added support for writing TsFiles to memory. Python can also write to binary file-like objects, including object-storage output streams. [#1094](https://github.com/apache/tsfile/pull/1094), [#1107](https://github.com/apache/tsfile/pull/1107)
+- [Python] `TsFileDataFrame` can read tables with different FIELD columns across TsFiles. It merges readable FIELD columns in first-seen order and fills missing values with `NaN`. Files can append TAG columns after the existing TAG columns. [#1120](https://github.com/apache/tsfile/pull/1120)
+- [Java] Added pluggable page-level authenticated encryption (AEAD). Readers and writers can use a registered `IEncryptProvider` to encrypt and authenticate page data and verify chunk locations within the file. [#866](https://github.com/apache/tsfile/pull/866)
+- [C++/Python] Added ALP encoding for FLOAT and DOUBLE with automatic acceleration on CPUs that support AVX2. Reading ALP-encoded series requires a native library with ALP support. [#966](https://github.com/apache/tsfile/pull/966), [#1116](https://github.com/apache/tsfile/pull/1116)
+- [C/Python] Added configuration APIs for enabling parallel reads and writes and setting the size of the native thread pool. [#1092](https://github.com/apache/tsfile/pull/1092)
+
+## Improvements
+
+- [C++/Python] Reduced metadata reads by caching device index nodes and batch-loading a device's time-series indexes. Python can reuse prepared series for repeated table queries on the same device when the query has no FIELD filter. [#1091](https://github.com/apache/tsfile/pull/1091), [#1095](https://github.com/apache/tsfile/pull/1095), [#1082](https://github.com/apache/tsfile/pull/1082)
+- [C++] Scans reuse result blocks and LZ4 decompression buffers, fill repeated TAG values in batches, and avoid repeatedly decoding the same time page. Added batch decoding for RLE bit packing, SPRINTZ, and GORILLA_V1, and batch skipping within decoded SPRINTZ blocks. [#1088](https://github.com/apache/tsfile/pull/1088), [#1089](https://github.com/apache/tsfile/pull/1089), [#1093](https://github.com/apache/tsfile/pull/1093), [#1097](https://github.com/apache/tsfile/pull/1097), [#1078](https://github.com/apache/tsfile/pull/1078), [#1110](https://github.com/apache/tsfile/pull/1110), [#1112](https://github.com/apache/tsfile/pull/1112), [#1191](https://github.com/apache/tsfile/pull/1191)
+- [C++] Added Java-compatible floating-point RLE and GORILLA_V1 encodings and expanded the configurable default encodings by data type. Added bidirectional Java and C++ table-model tests for encoding and compression combinations. [#1068](https://github.com/apache/tsfile/pull/1068), [#1070](https://github.com/apache/tsfile/pull/1070)
+- [CLI] `tsfile-cli` stages row-oriented query output on disk and streams exports through temporary files to reduce memory usage on large result sets. CSV imports can specify ALP or GORILLA_V1 for FLOAT and DOUBLE, and RLE for BOOLEAN, FLOAT, and DOUBLE. [#1108](https://github.com/apache/tsfile/pull/1108)
+- [Packaging] Added builds for portable C/C++ SDKs, Linux DEB and RPM packages, prebuilt Homebrew bottles, Windows SDK and CLI archives, and wheels for CPython 3.9–3.14. [#1016](https://github.com/apache/tsfile/pull/1016)
+
+## Bug Fixes
+
+- [Java/C++] Fixed incorrect SPRINTZ readback for wide-range integers and floating-point values with sign changes. Java and C++ now use the same encoding and decoding rules for prediction residuals that require all 32 or 64 bits. [#1158](https://github.com/apache/tsfile/pull/1158), [#1200](https://github.com/apache/tsfile/pull/1200)
+- [C++] Fixed TS_2DIFF arithmetic at integer limits. FLOAT and DOUBLE writers now honor each measurement's `max_point_number` setting. [#1201](https://github.com/apache/tsfile/pull/1201), [#1198](https://github.com/apache/tsfile/pull/1198)
+- [C++] Fixed decoding of Java-written BOOLEAN and INT64 RLE data. Dictionary-encoded strings now preserve embedded NUL bytes. [#1019](https://github.com/apache/tsfile/pull/1019), [#1068](https://github.com/apache/tsfile/pull/1068), [#1022](https://github.com/apache/tsfile/pull/1022)
+- [C++] Aligned queries continue scanning after a page is filtered out entirely. Fixed read errors at the end of multi-column chunks, missed FIELD predicates, and incorrect pruning of qualifying rows from pages that partially overlap a `NOT BETWEEN` range. [#1044](https://github.com/apache/tsfile/pull/1044), [#1098](https://github.com/apache/tsfile/pull/1098), [#1026](https://github.com/apache/tsfile/pull/1026), [#1150](https://github.com/apache/tsfile/pull/1150)
+- [C++] Queries preserve a NULL column for an existing series with no data in the requested time range. Scans decode only as many rows as fit in the remaining result block and return an error when the block cannot hold a single row. [#1146](https://github.com/apache/tsfile/pull/1146), [#1045](https://github.com/apache/tsfile/pull/1045), [#1149](https://github.com/apache/tsfile/pull/1149), [#1154](https://github.com/apache/tsfile/pull/1154), [#1155](https://github.com/apache/tsfile/pull/1155)
+- [C++] Aligned Bloom filter hashing and device index ordering with Java, fixing lookups for non-ASCII device paths and range queries on Unicode TAG values. Reads and recovery also handle long measurement names in chunk headers. [#1079](https://github.com/apache/tsfile/pull/1079), [#1192](https://github.com/apache/tsfile/pull/1192), [#1205](https://github.com/apache/tsfile/pull/1205)
+- [C++] Fixed missing property values when serializing measurement schemas and preserved the column index and other schema state when moving a `TableSchema`. [#1018](https://github.com/apache/tsfile/pull/1018), [#1032](https://github.com/apache/tsfile/pull/1032)
+- [C++/Python] Rejects table batches and non-aligned tree writes with out-of-order timestamps before any data from the operation is written. Callers can continue using the writer after rejection. Tree writes also reject records with duplicate measurement names. [#1152](https://github.com/apache/tsfile/pull/1152), [#1176](https://github.com/apache/tsfile/pull/1176)
+- [C++] Fixed concurrent use of a shared `TsFileWriter`, bounded memory retained by repeated device metadata lookups, and made queries on a closed reader return an error. [#1147](https://github.com/apache/tsfile/pull/1147), [#967](https://github.com/apache/tsfile/pull/967), [#1030](https://github.com/apache/tsfile/pull/1030), [#1151](https://github.com/apache/tsfile/pull/1151)
+- [C++] Rejects malformed data, including invalid string lengths, invalid SPRINTZ block counts and dictionary entry counts, truncated ZigZag data, and mismatched row counts in aligned value pages. [#1126](https://github.com/apache/tsfile/pull/1126), [#1127](https://github.com/apache/tsfile/pull/1127), [#1128](https://github.com/apache/tsfile/pull/1128), [#1129](https://github.com/apache/tsfile/pull/1129), [#1157](https://github.com/apache/tsfile/pull/1157)
+- [Java] Validates declared lengths and entry counts before allocating memory or reading strings, binary values, and maps from a `ByteBuffer`. [#1008](https://github.com/apache/tsfile/pull/1008)
+- [Python] Fixed misaligned Tablet values after adding or removing columns, inconsistent case handling for added column names, and errors reading `NaN` or infinity from FLOAT fields. [#1180](https://github.com/apache/tsfile/pull/1180), [#1182](https://github.com/apache/tsfile/pull/1182), [#1153](https://github.com/apache/tsfile/pull/1153)
+
+## Upgrade Notes
+
+- [Java/C++] If you use SPRINTZ and your data can produce prediction residuals that occupy the full 32-bit or 64-bit width, **upgrade readers before switching writers to 2.5.1**. Older readers may decode those values incorrectly. [#1158](https://github.com/apache/tsfile/pull/1158), [#1200](https://github.com/apache/tsfile/pull/1200)
+- [C++] For table-model calls to `query` or `queryByRow`, replace TAG filters that refer to columns by position with expressions that use column names. When passing a TAG filter and an explicit `batch_size`, pass `nullptr` for the FIELD expression before `batch_size`. [#1186](https://github.com/apache/tsfile/pull/1186)
+- [Java] Removed `IDeviceID.isTableModel()`. To identify a table-model device, use `getTableName()` to look up its registered table schema. [#998](https://github.com/apache/tsfile/pull/998)
+
+## Acknowledgments
+
+Thank you to everyone who uses Apache TsFile. We’re grateful to contributors from the TsFile project and the wider open-source community who helped make 2.5.1 possible by reporting issues, verifying fixes, reviewing changes, and contributing code, tests, and documentation. Our thanks go to [@Alchuang22-dev](https://github.com/Alchuang22-dev), [@Caideyipi](https://github.com/Caideyipi), [@DaZuiZui](https://github.com/DaZuiZui), [@dragonknightk](https://github.com/dragonknightk), [@luoluoyuyu](https://github.com/luoluoyuyu), [@PDGGK](https://github.com/PDGGK), [@raboof](https://github.com/raboof), [@Rayan-and-beyond](https://github.com/Rayan-and-beyond), [@umrndem](https://github.com/umrndem), [@zhangxinyao88](https://github.com/zhangxinyao88), and everyone who contributed to this release.
+
+# Apache TsFile 2.5.0
+
+## New Features
+
+- [Go] Added table-model read and write APIs backed by the C++ library, with Tablet and Arrow batch writes, time-range and TAG filtering, pagination, and Arrow batch reads. (#929, #949)
+- [Python] Added opt-in persistent dataset indexes and a native query runtime for `TsFileDataFrame`, supporting indexed row slicing and time-range queries across multiple TsFile files. (#911)
+- [Java/C++/Python] Added read and write support for binary file-level properties. (#882, #897)
+- [Java] Added optional table point counting and a tool to inspect and repair stored table point counts. (#882)
+- [C++/Python] Added seekable random-access data sources, including Python binary file objects and remote files opened through libraries such as `fsspec`. (#939)
+- [C++/Python] Added an optional memory-mapped local file read backend with `PREAD`, `MMAP`, and `AUTO` modes. (#920)
+- [C++] Added CHIMP, RLBE, and CAMEL encodings, Zstandard compression, and optional LZMA2 compression, with Java/C++ compatibility coverage. (#905)
+- [C++] Added `tsfile-cli`, a command-line tool for tree-model and table-model inspection, filtered reads, CSV/NDJSON export, CSV import, and physical file layout inspection with `sketch`. (#829, #838, #915, #994, #996, #997, #1002)
+- [Tools] Added reusable agent skills for TsFile development and `tsfile-cli` workflows. (#907)
+
+## Improvements
+
+- [Python] Accelerated dataset-index metadata lookups with Cython and descriptor caching, added configurable read-cache and concurrency limits, and added an index-trust option for immutable datasets. (#959, #1004)
+- [Python] Aligned Python exceptions and error codes with the native library for consistent error reporting. (#870)
+- [C++] Improved batch read throughput with faster Gorilla decoding, bulk column output, and aligned row-offset pushdown. (#873, #898, #863)
+- [C++] Added static-library builds and configurable system or verified source-archive dependency sourcing, including offline builds from cached archives. (#894, #905)
+- [Java] Added buffered input and configurable `TsFileInput` construction for readers. (#868, #869)
+- [Java] Streamlined data-type handling, cached page-reader type services, and moved type dispatch outside batch read and write loops. (#872, #955, #963)
+- [Java] Reduced query merge overhead and boxing allocations with primitive long heaps and sets. (#906)
+- [Java] Optimized small bitmaps with a long-backed implementation and added range-query APIs. (#871, #884)
+- [Java] Added batched null writes and independent bitmap offsets to `ValuePageWriter` for efficient nullable-column writes. (#948)
+
+## Bug Fixes
+
+- [Java] Propagated `IOException` from table-writer `close()` so flush and file-finalization failures are reported to callers instead of being swallowed. (#899)
+- [C++] Fixed loss of buffered data when closing writers by flushing pending rows before finalizing the file. (#969)
+- [C++/Python] Fixed silent data loss from table-read failures by propagating metadata, decoding, and I/O errors to callers. (#970)
+- [C++] Fixed scans ending prematurely when a decoded page contains no rows matching the filter, allowing later matching pages and chunks to be read. (#975)
+- [C++] Fixed value/timestamp misalignment when aligned records or Tablets omit measurements, including null padding and synchronized page sealing across columns. (#968)
+- [C++] Fixed empty aligned value-page headers and page advancement so leading, intermediate, and consecutive all-null pages do not hide or corrupt subsequent data. (#976, #1001)
+- [C++/Python] Fixed residual row-offset handling in non-aligned page decoding, correcting indexed dataset slices across page and chunk boundaries. (#1007)
+- [C++] Stopped writing empty chunks for registered but unwritten non-aligned measurements, preventing Java readers from rejecting otherwise valid files as crashed. (#909)
+- [C++] Fixed UTF-8 file paths on Windows for reads, writes, and recovery, and prevented existing output files from being overwritten. (#927)
+- [C++] Fixed TS_2DIFF FLOAT/DOUBLE page decoding, wide INT64 decoding, SIMD min/max statistics, and Gorilla sentinel-value handling. (#901, #947, #883)
+- [Java/C++] Fixed RLBE decoding of malformed blocks by validating block sizes, segment widths, and run lengths. (#913)
+- [C++] Fixed reader schema reporting and append recovery to use the encoding and compression stored in the latest chunk instead of library defaults or stale chunk settings. (#926)
+- [C++] Preserved shared time statistics in filtered table metadata so FIELD null counts can be calculated correctly. (#989)
+- [Java] Fixed `VectorMeasurementSchema` stream deserialization for per-column compressors and partial stream reads. (#941)
+- [Java] Fixed dictionary primitive-value lookup through dictionary IDs, corrected `TimeColumn` position counts, and completed its typed accessors. (#961)
+- [Python] Fixed omitted BOOLEAN and TIMESTAMP dataset fields and preserved null field values during Arrow-to-NumPy conversion. (#935, #942)
+- [Python] Fixed DataFrame subsets closing shared readers and guarded dataset-index access after close to prevent invalid reads and crashes. (#946, #999)
+- [C++] Fixed double-free, memory-leak, and null-dereference paths in readers, compressors, Tablets, containers, and C API string getters. (#879, #881)
+- [Java] Strengthened encryption metadata length and implementation-type validation while preserving compatibility with custom encryption implementations. (#925, #956)
+
+# Apache TsFile 2.4.0
+
+## New Features
+
+- [Python] Extended `TsFileDataFrame` to support tree-model TsFile files. (#816)
+- [Java] Added `Tablet.serializedSize()` for exact serialized-size calculation and pre-allocation of serialization buffers. (#824)
+
+## Improvements
+
+- [C++] Improved read and write throughput with batch codec APIs, single-pass TsBlock decoding, AVX2/NEON SIMD paths, chunk-level parallel reads, and column-parallel writes. (#823)
+- [C++] Optimized timeseries metadata loading by eliminating repeated index traversal and I/O, and accelerated exact TAG lookups for single-TAG tables with direct B-tree lookup. (#815)
+- [Java] Optimized timeseries metadata reads by reusing device metadata offsets and reduced redundant metadata-index work. (#840)
+
+## Bug Fixes
+
+- [Java/C++] Fixed cross-language compatibility for FLOAT and DOUBLE data encoded with TS_2DIFF, including overflow-page handling and time-decoder selection. (#796)
+- [C++] Fixed writer flush-offset handling for multi-gigabyte TsFile files, with tree-model and table-model regression coverage beyond 4 GB. (#839)
+- [C++/Python] Fixed crashes and ambiguous device paths involving null TAG values. Python now exposes structured `SeriesPath` values and uses `\N` as the unambiguous null-TAG path marker. (#848)
+- [C++] Fixed aligned table null handling, null-TAG metadata-cache collisions, and memory leaks in reader teardown paths. (#823)
+- [Java] Fixed table-size accounting when writing metadata for the first table. (#840)
+
+
 # Apache TsFile 2.3.1
 
 ## New Features

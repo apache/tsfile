@@ -9,19 +9,33 @@ on:
       - develop
       - iotdb
       - rc/*
-    paths-ignore:
-      - 'docs/**'
-      - 'cpp/**'
-      - 'python/**'
+    paths:
+      - '.github/workflows/unit-test-java.yml'
+      - '.mvn/**'
+      - 'mvnw'
+      - 'mvnw.cmd'
+      - 'pom.xml'
+      - 'checkstyle.xml'
+      - 'compat/compatibility-matrix.csv'
+      - 'java/**'
+      - 'st/**'
+      - '!**.md'
   pull_request:
     branches:
       - develop
       - iotdb
       - rc/*
-    paths-ignore:
-      - 'docs/**'
-      - 'cpp/**'
-      - 'python/**'
+    paths:
+      - '.github/workflows/unit-test-java.yml'
+      - '.mvn/**'
+      - 'mvnw'
+      - 'mvnw.cmd'
+      - 'pom.xml'
+      - 'checkstyle.xml'
+      - 'compat/compatibility-matrix.csv'
+      - 'java/**'
+      - 'st/**'
+      - '!**.md'
   # Enable manually starting builds, and allow forcing updating of SNAPSHOT dependencies.
   workflow_dispatch:
     inputs:
@@ -51,18 +65,19 @@ jobs:
     steps:
 
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up JDK ${{ matrix.java }}
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.java }}
 
       # Setup caching of the artifacts in the .m2 directory, so they don't have to
       # all be downloaded again for every build.
-      - name: Cache Maven packages
-        uses: actions/cache@v5
+      - name: Restore Maven packages
+        id: m2-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
@@ -87,4 +102,11 @@ jobs:
       - name: Build and test with Maven
         shell: bash
         run: |
-          ./mvnw${{ steps.platform_suffix.outputs.platform_suffix }} -P with-java clean verify
+          ./mvnw${{ steps.platform_suffix.outputs.platform_suffix }} -P with-java,with-st clean verify
+
+      - name: Save Maven packages
+        if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}

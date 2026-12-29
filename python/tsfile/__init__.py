@@ -70,7 +70,12 @@ from .tablet import *
 from .field import *
 from .date_utils import *
 from .exceptions import *
-from .tsfile_reader import TsFileReaderPy as TsFileReader, ResultSetPy as ResultSet
+from .tsfile_reader import (
+    TsFileReaderPy as TsFileReader,
+    ResultSetPy as ResultSet,
+    s3_available,
+)
+from .expression import Expression, col
 from .tag_filter import (
     TagFilter,
     tag_eq,
@@ -81,11 +86,24 @@ from .tag_filter import (
     tag_gteq,
     tag_regexp,
     tag_not_regexp,
+    tag_is_null,
+    tag_is_not_null,
     tag_between,
     tag_not_between,
 )
 from .tsfile_writer import TsFileWriterPy as TsFileWriter
-from .tsfile_py_cpp import get_tsfile_config, set_tsfile_config
+from .tsfile_py_cpp import (
+    get_file_read_backend,
+    get_tsfile_config,
+    set_file_read_backend,
+    get_parallel_read_enabled,
+    get_parallel_write_enabled,
+    get_thread_count,
+    set_parallel_read_enabled,
+    set_parallel_write_enabled,
+    set_thread_count,
+    set_tsfile_config,
+)
 from .tsfile_table_writer import TsFileTableWriter
 from .utils import to_dataframe, dataframe_to_tsfile
-from .dataset import TsFileDataFrame, Timeseries, AlignedTimeseries
+from .dataset import TsFileDataFrame, Timeseries, AlignedTimeseries, SeriesPath

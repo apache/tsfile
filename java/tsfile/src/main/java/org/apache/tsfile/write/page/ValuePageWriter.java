@@ -22,12 +22,10 @@ import org.apache.tsfile.compress.ICompressor;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
-import org.apache.tsfile.encrypt.IEncryptor;
 import org.apache.tsfile.enums.TSDataType;
-import org.apache.tsfile.file.metadata.enums.CompressionType;
-import org.apache.tsfile.file.metadata.enums.EncryptionType;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
@@ -37,8 +35,6 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.io.Serializable;
 import java.nio.ByteBuffer;
-import java.nio.channels.Channels;
-import java.nio.channels.WritableByteChannel;
 
 /**
  * This writer is used to write value into a page. It consists of a value encoder and respective
@@ -50,6 +46,7 @@ public class ValuePageWriter {
   private final ICompressor compressor;
 
   private final EncryptParameter encryptParam;
+  private long chunkOrdinal = -1;
 
   // value
   private Encoder valueEncoder;
@@ -65,19 +62,16 @@ public class ValuePageWriter {
 
   private int size;
 
+  private int lastPageDataSize;
+
   private final PublicBAOS bitmapOut;
 
   private static final int MASK = 1 << 7;
 
+  private static final byte[] NULL_BITMAP_BATCH = new byte[1024];
+
   public ValuePageWriter(Encoder valueEncoder, ICompressor compressor, TSDataType dataType) {
-    this.valueOut = new PublicBAOS();
-    this.bitmap = 0;
-    this.size = 0;
-    this.bitmapOut = new PublicBAOS();
-    this.valueEncoder = valueEncoder;
-    this.statistics = Statistics.getStatsByType(dataType);
-    this.compressor = compressor;
-    this.encryptParam = EncryptUtils.getEncryptParameter();
+    this(valueEncoder, compressor, dataType, EncryptUtils.getEncryptParameter());
   }
 
   public ValuePageWriter(
@@ -85,7 +79,40 @@ public class ValuePageWriter {
       ICompressor compressor,
       TSDataType dataType,
       EncryptParameter encryptParam) {
-    this.valueOut = new PublicBAOS();
+    this(valueEncoder, compressor, dataType, encryptParam, new PublicBAOS());
+  }
+
+  /** Creates a page writer with an initial capacity in bytes for the encoded values buffer. */
+  public ValuePageWriter(
+      Encoder valueEncoder,
+      ICompressor compressor,
+      TSDataType dataType,
+      int valueOutInitialCapacity) {
+    this(
+        valueEncoder,
+        compressor,
+        dataType,
+        EncryptUtils.getEncryptParameter(),
+        valueOutInitialCapacity);
+  }
+
+  /** Creates a page writer with explicit encryption and an initial encoded values capacity. */
+  public ValuePageWriter(
+      Encoder valueEncoder,
+      ICompressor compressor,
+      TSDataType dataType,
+      EncryptParameter encryptParam,
+      int valueOutInitialCapacity) {
+    this(valueEncoder, compressor, dataType, encryptParam, new PublicBAOS(valueOutInitialCapacity));
+  }
+
+  private ValuePageWriter(
+      Encoder valueEncoder,
+      ICompressor compressor,
+      TSDataType dataType,
+      EncryptParameter encryptParam,
+      PublicBAOS valueOut) {
+    this.valueOut = valueOut;
     this.bitmap = 0;
     this.size = 0;
     this.bitmapOut = new PublicBAOS();
@@ -155,6 +182,34 @@ public class ValuePageWriter {
     if (!isNull) {
       valueEncoder.encode(value, valueOut);
       statistics.update(time, value);
+    }
+  }
+
+  /** Write consecutive null values without encoding values or updating statistics. */
+  public void writeNull(int count) {
+    if (count <= 0) {
+      return;
+    }
+
+    int remaining = count;
+    while (remaining > 0 && size % 8 != 0) {
+      setBit(true);
+      remaining--;
+    }
+
+    // At a byte boundary, eight nulls are a zero byte. Reuse a bounded buffer for large runs.
+    int fullByteCount = remaining / 8;
+    while (fullByteCount > 0) {
+      int batchSize = Math.min(fullByteCount, NULL_BITMAP_BATCH.length);
+      bitmapOut.write(NULL_BITMAP_BATCH, 0, batchSize);
+      size += batchSize * 8;
+      fullByteCount -= batchSize;
+      remaining -= batchSize * 8;
+    }
+
+    while (remaining > 0) {
+      setBit(true);
+      remaining--;
     }
   }
 
@@ -241,6 +296,108 @@ public class ValuePageWriter {
     }
   }
 
+  public void write(
+      long[] timestamps,
+      boolean[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
+      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
+      setBit(isNull);
+      if (!isNull) {
+        valueEncoder.encode(values[i], valueOut);
+        statistics.update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void write(
+      long[] timestamps,
+      int[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
+      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
+      setBit(isNull);
+      if (!isNull) {
+        valueEncoder.encode(values[i], valueOut);
+        statistics.update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void write(
+      long[] timestamps,
+      long[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
+      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
+      setBit(isNull);
+      if (!isNull) {
+        valueEncoder.encode(values[i], valueOut);
+        statistics.update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void write(
+      long[] timestamps,
+      float[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
+      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
+      setBit(isNull);
+      if (!isNull) {
+        valueEncoder.encode(values[i], valueOut);
+        statistics.update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void write(
+      long[] timestamps,
+      double[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
+      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
+      setBit(isNull);
+      if (!isNull) {
+        valueEncoder.encode(values[i], valueOut);
+        statistics.update(timestamps[i], values[i]);
+      }
+    }
+  }
+
+  public void write(
+      long[] timestamps,
+      Binary[] values,
+      BitMap bitMap,
+      int bitMapOffset,
+      int batchSize,
+      int arrayOffset) {
+    for (int i = arrayOffset; i < batchSize + arrayOffset; i++) {
+      boolean isNull = bitMap.isMarked(bitMapOffset + i - arrayOffset);
+      setBit(isNull);
+      if (!isNull) {
+        valueEncoder.encode(values[i], valueOut);
+        statistics.update(timestamps[i], values[i]);
+      }
+    }
+  }
+
   /** flush all data remained in encoders. */
   private void prepareEndWriteOnePage() throws IOException {
     valueEncoder.flush(valueOut);
@@ -272,6 +429,13 @@ public class ValuePageWriter {
   /** write the page header and data into the PageWriter's output stream. */
   public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first)
       throws IOException {
+    return writePageHeaderAndDataIntoBuff(pageBuffer, first, first ? 0 : -1);
+  }
+
+  /** write the page header and data into the PageWriter's output stream. */
+  public int writePageHeaderAndDataIntoBuff(PublicBAOS pageBuffer, boolean first, int pageIndex)
+      throws IOException {
+    lastPageDataSize = 0;
     if (size == 0) {
       return 0;
     } else if (statistics.getCount() == 0) {
@@ -281,22 +445,11 @@ public class ValuePageWriter {
 
     ByteBuffer pageData = getUncompressedBytes();
     int uncompressedSize = pageData.remaining();
-    int compressedSize;
-    byte[] compressedBytes = null;
-
-    if (compressor.getType().equals(CompressionType.UNCOMPRESSED)) {
-      compressedSize = uncompressedSize;
-    } else if (compressor.getType().equals(CompressionType.GZIP)) {
-      compressedBytes =
-          compressor.compress(pageData.array(), pageData.position(), uncompressedSize);
-      compressedSize = compressedBytes.length;
-    } else {
-      compressedBytes = new byte[compressor.getMaxBytesForCompression(uncompressedSize)];
-      // data is never a directByteBuffer now, so we can use data.array()
-      compressedSize =
-          compressor.compress(
-              pageData.array(), pageData.position(), uncompressedSize, compressedBytes);
-    }
+    ByteBuffer pageBody =
+        PageBodyEncoder.encode(
+            pageData, uncompressedSize, compressor, encryptParam, pageIndex, chunkOrdinal);
+    int pageBodySize = pageBody.remaining();
+    lastPageDataSize = pageBodySize;
 
     // write the page header to IOWriter
     int sizeWithoutStatistic = 0;
@@ -304,41 +457,21 @@ public class ValuePageWriter {
       sizeWithoutStatistic +=
           ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
       sizeWithoutStatistic +=
-          ReadWriteForEncodingUtils.writeUnsignedVarInt(compressedSize, pageBuffer);
+          ReadWriteForEncodingUtils.writeUnsignedVarInt(pageBodySize, pageBuffer);
     } else {
       ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
-      ReadWriteForEncodingUtils.writeUnsignedVarInt(compressedSize, pageBuffer);
+      ReadWriteForEncodingUtils.writeUnsignedVarInt(pageBodySize, pageBuffer);
       statistics.serialize(pageBuffer);
     }
-    IEncryptor encryptor = IEncryptor.getEncryptor(encryptParam);
     // write page content to temp PBAOS
     logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
-    if (compressor.getType().equals(CompressionType.UNCOMPRESSED)) {
-      if (encryptor.getEncryptionType().equals(EncryptionType.UNENCRYPTED)) {
-        try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
-          channel.write(pageData);
-        }
-      } else {
-        byte[] encryptedBytes = null;
-        encryptedBytes = encryptor.encrypt(pageData.array(), pageData.position(), uncompressedSize);
-        // data is never a directByteBuffer now, so we can use data.array()
-        int encryptedSize = encryptedBytes.length;
-        pageBuffer.write(encryptedBytes, 0, encryptedSize);
-      }
-
-    } else {
-      if (encryptor.getEncryptionType().equals(EncryptionType.UNENCRYPTED)) {
-        pageBuffer.write(compressedBytes, 0, compressedSize);
-      } else {
-        byte[] encryptedBytes = null;
-        encryptedBytes = encryptor.encrypt(compressedBytes, 0, compressedSize);
-        // data is never a directByteBuffer now, so we can use data.array()
-        int encryptedSize = encryptedBytes.length;
-        pageBuffer.write(encryptedBytes, 0, encryptedSize);
-      }
-    }
+    pageBuffer.write(pageBody.array(), pageBody.arrayOffset() + pageBody.position(), pageBodySize);
     logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
     return sizeWithoutStatistic;
+  }
+
+  public int getLastPageDataSize() {
+    return lastPageDataSize;
   }
 
   /**
@@ -358,6 +491,10 @@ public class ValuePageWriter {
     bitmap = 0;
     valueOut.reset();
     statistics = Statistics.getStatsByType(dataType);
+  }
+
+  public void setChunkOrdinal(long chunkOrdinal) {
+    this.chunkOrdinal = chunkOrdinal;
   }
 
   public void setValueEncoder(Encoder encoder) {

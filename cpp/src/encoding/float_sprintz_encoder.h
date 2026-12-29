@@ -21,6 +21,7 @@
 #define FLOAT_SPRINTZ_ENCODER_H
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -76,6 +77,10 @@ class FloatSprintzEncoder : public SprintzEncoder {
         values_.push_back(value);
 
         if (values_.size() == (size_t)block_size_ + 1) {
+            // Seed prediction with the same NaN representation bit_pack()
+            // writes.
+            values_[0] = common::int_to_float(
+                common::float_to_int_canonical(values_[0]));
             fire_pred_.reset();
             for (int i = 1; i <= block_size_; ++i) {
                 convert_buffer_[i - 1] = predict(values_[i], values_[i - 1]);
@@ -149,17 +154,29 @@ class FloatSprintzEncoder : public SprintzEncoder {
         int32_t prev_bits = common::float_to_int(prev_value);
         int32_t raw_pred = 0;
         if (predict_method_ == "delta") {
-            raw_pred = curr_bits - prev_bits;
+            raw_pred = static_cast<int32_t>(static_cast<uint32_t>(curr_bits) -
+                                            static_cast<uint32_t>(prev_bits));
         } else if (predict_method_ == "fire") {
             int32_t pred = fire_pred_.predict(prev_bits);
-            int32_t err = curr_bits - pred;
+            int32_t err = static_cast<int32_t>(
+                static_cast<uint32_t>(curr_bits) - static_cast<uint32_t>(pred));
             fire_pred_.train(prev_bits, curr_bits, err);
             raw_pred = err;
         } else {
             // unsupported
             ASSERT(false);
         }
-        return (raw_pred <= 0) ? -2 * raw_pred : 2 * raw_pred - 1;
+        // Residuals are modular; map in unsigned arithmetic so that sign
+        // changes in the IEEE bit pattern cannot overflow.
+        if (raw_pred == std::numeric_limits<int32_t>::min()) {
+            return static_cast<int32_t>(std::numeric_limits<uint32_t>::max());
+        }
+        if (raw_pred <= 0) {
+            return static_cast<int32_t>(uint32_t(2) *
+                                        static_cast<uint32_t>(-raw_pred));
+        }
+        return static_cast<int32_t>(
+            uint32_t(2) * static_cast<uint32_t>(raw_pred) - 1);
     }
 
    private:

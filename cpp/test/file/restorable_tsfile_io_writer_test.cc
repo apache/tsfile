@@ -34,12 +34,15 @@
 #include "common/schema.h"
 #include "common/tablet.h"
 #include "common/tsfile_common.h"
+#include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/tsfile_reader.h"
 #include "reader/tsfile_tree_reader.h"
+#include "writer/time_chunk_writer.h"
 #include "writer/tsfile_table_writer.h"
 #include "writer/tsfile_tree_writer.h"
 #include "writer/tsfile_writer.h"
+#include "writer/value_chunk_writer.h"
 
 namespace storage {
 class ResultSet;
@@ -118,6 +121,27 @@ class RestorableTsFileIOWriterTest : public ::testing::Test {
         CorruptFileTail(file_name_, num_bytes);
     }
 
+    // Flush one page without a footer so recovery has to decode its statistics.
+    void WriteUnfinishedInt64Chunk(bool aligned,
+                                   TSEncoding header_encoding = PLAIN) {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        std::vector<MeasurementSchema*> schemas{
+            new MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)};
+        TsRecord row(1, "d1");
+        ASSERT_EQ(row.add_point("s1", int64_t{11}), E_OK);
+        if (aligned) {
+            ASSERT_EQ(writer.register_aligned_timeseries("d1", schemas), E_OK);
+            ASSERT_EQ(writer.write_record_aligned(row), E_OK);
+        } else {
+            ASSERT_EQ(writer.register_timeseries("d1", schemas), E_OK);
+            ASSERT_EQ(writer.write_record(row), E_OK);
+        }
+        // Override only the header to test invalid codec pairs on read.
+        schemas.front()->encoding_ = header_encoding;
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+
     std::string file_name_;
 
     static std::string generate_random_string(int length) {
@@ -141,6 +165,73 @@ class RestorableTsFileIOWriterTest : public ::testing::Test {
 // Open behavior: empty file, bad magic, complete file, truncated file,
 // header-only
 // -----------------------------------------------------------------------------
+
+TEST_F(RestorableTsFileIOWriterTest, ScanRetainsLongMeasurementName) {
+    const std::string name((1 << 20) + 1, 'n');
+    // Leave the flushed chunk on disk without writing a footer.
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        ASSERT_EQ(
+            writer.register_timeseries("d1", MeasurementSchema(name, INT64)),
+            E_OK);
+        TsRecord row(1, "d1");
+        ASSERT_EQ(row.add_point(name, int64_t(11)), E_OK);
+        ASSERT_EQ(writer.write_record(row), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+    }
+    const auto data_end = GetCurrentFileSize();
+
+    RestorableTsFileIOWriter recovery;
+    ASSERT_EQ(recovery.open(file_name_, false), E_OK);
+    EXPECT_EQ(recovery.get_truncated_size(), data_end);
+    const auto& groups = recovery.get_recovered_chunk_group_metas();
+    ASSERT_EQ(groups.size(), 1u);
+    auto& chunks = groups.front()->chunk_meta_list_;
+    ASSERT_EQ(chunks.size(), 1u);
+    EXPECT_EQ(chunks.front()->measurement_name_.to_std_string(), name);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, FailedDecoderInitDoesNotTruncateFile) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(false));
+    const auto data_end = GetCurrentFileSize();
+    const auto saved = g_config_value_.time_encoding_type_;
+    g_config_value_.time_encoding_type_ = ALP;
+    RestorableTsFileIOWriter failed;
+    const int ret = failed.open(file_name_, true);
+    g_config_value_.time_encoding_type_ = saved;
+    EXPECT_EQ(ret, E_INVALID_ARG);
+    EXPECT_EQ(GetCurrentFileSize(), data_end);
+
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    EXPECT_EQ(retry.get_recovered_chunk_group_metas().size(), 1u);
+    EXPECT_EQ(retry.get_truncated_size(), data_end);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, AlignedCodecAllocationFailureAllowsRetry) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(true));
+    const auto data_end = GetCurrentFileSize();
+    for (auto mod : {MOD_COMPRESSOR_OBJ, MOD_DECODER_OBJ}) {
+        SCOPED_TRACE(mod);
+        RestorableTsFileIOWriter failed;
+        TEST_fail_next_mem_alloc(mod);
+        EXPECT_EQ(failed.open(file_name_, true), E_OOM);
+        EXPECT_EQ(GetCurrentFileSize(), data_end);
+    }
+    RestorableTsFileIOWriter retry;
+    ASSERT_EQ(retry.open(file_name_, true), E_OK);
+    EXPECT_EQ(retry.get_recovered_chunk_group_metas().size(), 1u);
+    EXPECT_EQ(retry.get_truncated_size(), data_end);
+}
+
+TEST_F(RestorableTsFileIOWriterTest, InvalidValueEncodingDoesNotTruncateFile) {
+    ASSERT_NO_FATAL_FAILURE(WriteUnfinishedInt64Chunk(false, DICTIONARY));
+    const auto data_end = GetCurrentFileSize();
+    RestorableTsFileIOWriter failed;
+    EXPECT_EQ(failed.open(file_name_, true), E_INVALID_ARG);
+    EXPECT_EQ(GetCurrentFileSize(), data_end);
+}
 
 TEST_F(RestorableTsFileIOWriterTest, OpenEmptyFile) {
     RestorableTsFileIOWriter writer;
@@ -400,8 +491,17 @@ TEST_F(RestorableTsFileIOWriterTest,
     TsFileTreeReader reader;
     ASSERT_EQ(reader.open(file_name_), E_OK);
     ASSERT_EQ(reader.get_all_device_ids().size(), 2u);
-    // Multi-round corruption/recovery should keep the file readable.
-    ASSERT_EQ(CountTreeReaderRows(reader, {"s1", "s2"}), 4);
+    // The initial pair and all three recovered pairs must remain in order.
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK, reader.query(reader.get_all_device_ids(), {"s1", "s2"},
+                                 INT64_MIN, INT64_MAX, rows));
+    auto it = rows->iterator();
+    for (int64_t timestamp = 1; timestamp <= 8; ++timestamp) {
+        ASSERT_TRUE(it.hasNext());
+        EXPECT_EQ(timestamp, it.next()->get_timestamp());
+    }
+    EXPECT_FALSE(it.hasNext());
+    reader.destroy_query_data_set(rows);
     reader.close();
 }
 
@@ -438,6 +538,78 @@ TEST_F(RestorableTsFileIOWriterTest,
         }
         ASSERT_EQ(tree_writer.close(), E_OK);
     }
+}
+
+TEST_F(RestorableTsFileIOWriterTest,
+       NonAlignedTabletChecksEachRecoveredSeriesAtItsFirstValue) {
+    TsFileWriter tw;
+    ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+    ASSERT_EQ(
+        tw.register_timeseries(
+            "root.d1", MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    ASSERT_EQ(
+        tw.register_timeseries(
+            "root.d1", MeasurementSchema("s2", INT64, PLAIN, UNCOMPRESSED)),
+        E_OK);
+    // Both device IDs have the same table-name prefix.
+    std::vector<MeasurementSchema*> aligned_schemas{
+        new MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)};
+    ASSERT_EQ(tw.register_aligned_timeseries("root.d2", aligned_schemas), E_OK);
+    TsRecord aligned(30, "root.d2");
+    aligned.add_point("s1", int64_t(30));
+    ASSERT_EQ(tw.write_tree(aligned), E_OK);
+    TsRecord earlier(5, "root.d1");
+    earlier.add_point("s2", static_cast<int64_t>(5));
+    ASSERT_EQ(tw.write_record(earlier), E_OK);
+    TsRecord record(15, "root.d1");
+    record.add_point("s1", static_cast<int64_t>(15));
+    ASSERT_EQ(tw.write_record(record), E_OK);
+    ASSERT_EQ(tw.flush(), E_OK);
+    ASSERT_EQ(tw.close(), E_OK);
+
+    CorruptCurrentFileTail(3);
+
+    RestorableTsFileIOWriter rw;
+    ASSERT_EQ(rw.open(file_name_, true), E_OK);
+    ASSERT_TRUE(rw.can_write());
+
+    TsFileWriter tw2;
+    ASSERT_EQ(tw2.init(&rw), E_OK);
+
+    std::vector<MeasurementSchema> schema_vec;
+    schema_vec.emplace_back("s1", INT64, PLAIN, UNCOMPRESSED);
+    schema_vec.emplace_back("s2", INT64, PLAIN, UNCOMPRESSED);
+    Tablet tablet("root.d1",
+                  std::make_shared<std::vector<MeasurementSchema>>(schema_vec),
+                  2);
+    ASSERT_EQ(tablet.add_timestamp(0, 7), E_OK);
+    ASSERT_EQ(tablet.add_timestamp(1, 10), E_OK);
+    const int64_t values[2] = {0, 10};  // row 0 is null for s1
+    const uint8_t nulls[1] = {0x01};
+    ASSERT_EQ(tablet.set_column_values(0u, values, nulls, 2), E_OK);
+
+    ASSERT_EQ(tablet.add_value(0, 1u, static_cast<int64_t>(7)), E_OK);
+    // s2 can take 7, but s1 cannot take 10 after 15.
+    EXPECT_EQ(tw2.write_tablet(tablet), E_OUT_OF_ORDER);
+    record.timestamp_ = 12;
+    EXPECT_EQ(tw2.write_record(record), E_OUT_OF_ORDER);
+
+    ASSERT_EQ(tablet.add_timestamp(1, 16), E_OK);
+    ASSERT_EQ(tw2.write_tree(tablet), E_OK);
+    ASSERT_EQ(tw2.flush(), E_OK);
+    TsRecord next(8, "root.d1");
+    next.add_point("s2", static_cast<int64_t>(8));
+    ASSERT_EQ(tw2.write_tree(next), E_OK);
+    EXPECT_EQ(tw2.write_tree(aligned), E_OUT_OF_ORDER);
+    aligned.timestamp_ = 31;
+    ASSERT_EQ(tw2.write_tree(aligned), E_OK);
+    ASSERT_EQ(tw2.close(), E_OK);
+
+    TsFileTreeReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ASSERT_EQ(CountTreeReaderRows(reader, {"s1", "s2"}), 7);
+    reader.close();
 }
 
 // -----------------------------------------------------------------------------
@@ -483,6 +655,84 @@ TEST_F(RestorableTsFileIOWriterTest, AlignedTimeseriesRecoverAndWrite) {
     ASSERT_EQ(reader.get_all_device_ids().size(), 1u);
     ASSERT_EQ(CountTreeReaderRows(reader, {"s1", "s2"}), 3);
     reader.close();
+}
+
+TEST_F(RestorableTsFileIOWriterTest,
+       RecoveredAlignedDeviceRejectsMeasurementRegistration) {
+    std::string device = "d1";
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        std::vector<MeasurementSchema*> schemas{
+            new MeasurementSchema("s0", INT64, PLAIN, UNCOMPRESSED),
+            new MeasurementSchema("s1", INT64, PLAIN, UNCOMPRESSED)};
+        ASSERT_EQ(writer.register_aligned_timeseries(device, schemas), E_OK);
+        TsRecord record(0, device);
+        record.add_point("s0", int64_t(100));
+        // s1 is registered but entirely NULL before recovery.
+        ASSERT_EQ(writer.write_record_aligned(record), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+    CorruptCurrentFileTail(3);
+
+    RestorableTsFileIOWriter recovery;
+    ASSERT_EQ(recovery.open(file_name_, true), E_OK);
+    ASSERT_TRUE(recovery.can_write());
+    {
+        TsFileTreeWriter writer(&recovery);
+        for (const std::string& name : {"extra", "s0"}) {
+            auto* schema =
+                new MeasurementSchema(name, INT64, PLAIN, UNCOMPRESSED);
+            int ret = writer.register_timeseries(
+                device, std::vector<MeasurementSchema*>{schema});
+            EXPECT_EQ(ret, E_INVALID_ARG);
+            if (ret != E_OK) {
+                delete schema;
+            }
+        }
+        MeasurementSchema schema("nonaligned_extra", INT64, PLAIN,
+                                 UNCOMPRESSED);
+        EXPECT_EQ(writer.register_timeseries(device, &schema), E_INVALID_ARG);
+        TsRecord record(1, device);
+        record.add_point("s0", int64_t(101));
+        record.add_point("s1", int64_t(201));
+        ASSERT_EQ(writer.write(record), E_OK);
+
+        // The restriction belongs to the recovered device, not the whole file.
+        std::string other_device = "d2";
+        std::vector<MeasurementSchema*> schemas{
+            new MeasurementSchema("s0", INT64, PLAIN, UNCOMPRESSED)};
+        ASSERT_EQ(writer.register_timeseries(other_device, schemas), E_OK);
+        TsRecord other(2, other_device);
+        other.add_point("s0", int64_t(302));
+        ASSERT_EQ(writer.write(other), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+
+    TsFileTreeReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query({device}, {"s0", "s1"}, 0, 10, result), E_OK);
+    auto it = result->iterator();
+    int row = 0;
+    while (it.hasNext()) {
+        RowRecord* record = it.next();
+        EXPECT_EQ(record->get_timestamp(), row);
+        EXPECT_EQ(record->get_field(1)->type_, INT64);
+        EXPECT_EQ(record->get_field(1)->value_.lval_, 100 + row);
+        if (row == 0) {
+            EXPECT_EQ(record->get_field(2)->type_, NULL_TYPE);
+        } else {
+            EXPECT_EQ(record->get_field(2)->type_, INT64);
+            EXPECT_EQ(record->get_field(2)->value_.lval_, 201);
+        }
+        row++;
+    }
+    EXPECT_EQ(row, 2);
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.close(), E_OK);
 }
 
 // -----------------------------------------------------------------------------
@@ -581,6 +831,118 @@ TEST_F(RestorableTsFileIOWriterTest, TableWriterRecoverAndWrite) {
     ASSERT_EQ(row_num, 40);
     table_reader.destroy_query_data_set(tmp_result_set);
     table_reader.close();
+}
+
+static void WriteAlignedGroup(TsFileIOWriter& writer,
+                              const std::vector<std::string*>& segments,
+                              int64_t timestamp) {
+    auto device = std::make_shared<StringArrayDeviceID>(segments);
+    ASSERT_EQ(E_OK, writer.start_flush_chunk_group(device, true));
+
+    TimeChunkWriter times;
+    std::string time_name;
+    const auto time_compression = g_config_value_.time_compress_type_;
+    ASSERT_EQ(E_OK, times.init(time_name, TS_2DIFF, time_compression));
+    ASSERT_EQ(E_OK, times.write(timestamp));
+    ASSERT_EQ(E_OK, times.end_encode_chunk());
+    ASSERT_EQ(E_OK, writer.start_flush_chunk(times.get_chunk_data(), time_name,
+                                             VECTOR, TS_2DIFF, time_compression,
+                                             times.num_of_pages()));
+    ASSERT_EQ(E_OK, writer.flush_chunk(times.get_chunk_data()));
+    ASSERT_EQ(E_OK, writer.end_flush_chunk(times.get_chunk_statistic()));
+
+    ValueChunkWriter values;
+    std::string value_name = "v";
+    ASSERT_EQ(E_OK, values.init(value_name, INT64, PLAIN, UNCOMPRESSED));
+    ASSERT_EQ(E_OK, values.write(timestamp, timestamp * 10, false));
+    ASSERT_EQ(E_OK, values.end_encode_chunk());
+    ASSERT_EQ(E_OK, writer.start_flush_chunk(
+                        values.get_chunk_data(), value_name, INT64, PLAIN,
+                        UNCOMPRESSED, values.num_of_pages()));
+    ASSERT_EQ(E_OK, writer.flush_chunk(values.get_chunk_data()));
+    ASSERT_EQ(E_OK, writer.end_flush_chunk(values.get_chunk_statistic()));
+    ASSERT_EQ(E_OK, writer.end_flush_chunk_group(true));
+}
+
+// Older writers omitted a missing TAG but stored an explicit null. Write
+// both representations of one device and leave the file without a footer.
+static void WriteLegacyTrailingNullGroups(const std::string& file_name) {
+    WriteFile file;
+    ASSERT_EQ(E_OK, file.create(file_name, GetWriteCreateFlags(), 0666));
+    TsFileIOWriter writer;
+    ASSERT_EQ(E_OK, writer.init(&file));
+    ASSERT_EQ(E_OK, writer.start_file());
+    std::string table = "t";
+    std::string site = "A";
+    ASSERT_NO_FATAL_FAILURE(WriteAlignedGroup(writer, {&table, &site}, 8));
+    ASSERT_NO_FATAL_FAILURE(
+        WriteAlignedGroup(writer, {&table, &site, nullptr}, 10));
+    ASSERT_EQ(E_OK, file.close());
+}
+
+TEST_F(RestorableTsFileIOWriterTest, LegacyTrailingNullRejectsOlderTime) {
+    ASSERT_NO_FATAL_FAILURE(WriteLegacyTrailingNullGroups(file_name_));
+    RestorableTsFileIOWriter recovery;
+    ASSERT_EQ(E_OK, recovery.open(file_name_, true));
+    ASSERT_TRUE(recovery.can_write());
+    TsFileTableWriter writer(&recovery);
+    // The trailing null is the only evidence of a second TAG in this file.
+    auto schema = writer.get_table_schema();
+    ASSERT_NE(nullptr, schema);
+    ASSERT_EQ(1, schema->find_id_column_order("__level2"));
+
+    Tablet row({"__level1", "__level2", "v"}, {STRING, STRING, INT64}, 1);
+    ASSERT_EQ(E_OK, row.add_timestamp(0, 9));
+    ASSERT_EQ(E_OK, row.add_value(0, "__level1", "A"));
+    ASSERT_EQ(E_OK, row.add_value(0, "v", int64_t(99)));
+    EXPECT_EQ(E_OUT_OF_ORDER, writer.write_table(row));
+    EXPECT_EQ(E_OK, writer.close());
+}
+
+TEST_F(RestorableTsFileIOWriterTest, LegacyTrailingNullKeepsOneDeviceOnAppend) {
+    ASSERT_NO_FATAL_FAILURE(WriteLegacyTrailingNullGroups(file_name_));
+    {
+        RestorableTsFileIOWriter recovery;
+        ASSERT_EQ(E_OK, recovery.open(file_name_, true));
+        ASSERT_TRUE(recovery.can_write());
+        TsFileTableWriter writer(&recovery);
+        Tablet row({"__level1", "v"}, {STRING, INT64}, 1);
+        ASSERT_EQ(E_OK, row.add_timestamp(0, 12));
+        ASSERT_EQ(E_OK, row.add_value(0, "__level1", "A"));
+        ASSERT_EQ(E_OK, row.add_value(0, "v", int64_t(202)));
+        ASSERT_EQ(E_OK, writer.write_table(row));
+        ASSERT_EQ(E_OK, writer.close());
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    std::vector<std::shared_ptr<IDeviceID>> devices;
+    ASSERT_EQ(E_OK, reader.get_all_devices("t", devices));
+    ASSERT_EQ(1u, devices.size());
+    DeviceTimeseriesMetadataMap metadata;
+    ASSERT_EQ(E_OK, reader.get_timeseries_metadata(devices, metadata));
+    ASSERT_EQ(1u, metadata.size());
+    const auto& fields = metadata.begin()->second;
+    ASSERT_EQ(1u, fields.size());
+    EXPECT_EQ("v", fields.front()->get_measurement_name().to_std_string());
+    const auto* stats = fields.front()->get_statistic();
+    ASSERT_NE(nullptr, stats);
+    EXPECT_EQ(3, stats->count_);
+    EXPECT_EQ(8, stats->start_time_);
+    EXPECT_EQ(12, stats->end_time_);
+
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(E_OK, reader.query("t", {"v"}, 0, 20, rows));
+    bool has_next = false;
+    for (int64_t timestamp : {8, 10, 12}) {
+        ASSERT_EQ(E_OK, rows->next(has_next));
+        ASSERT_TRUE(has_next);
+        EXPECT_EQ(timestamp, rows->get_value<int64_t>(1));
+    }
+    ASSERT_EQ(E_OK, rows->next(has_next));
+    EXPECT_FALSE(has_next);
+    reader.destroy_query_data_set(rows);
+    EXPECT_EQ(E_OK, reader.close());
 }
 
 TEST_F(RestorableTsFileIOWriterTest, TableWriterRecoverAndWrite1) {
@@ -855,7 +1217,7 @@ TEST_F(RestorableTsFileIOWriterTest,
             continue;
         }
         const std::string device_name = device_id->get_device_name();
-        if (device_name.find("null.null.null") == std::string::npos) {
+        if (device_name != table_name) {
             continue;
         }
         bool checked_f4 = false;
@@ -994,4 +1356,196 @@ TEST_F(RestorableTsFileIOWriterTest,
         }
         ASSERT_EQ(table_writer2.close(), E_OK);
     }
+}
+
+// Regression: recovery of an aligned single-page value chunk must consult the
+// page's not-null bitmap to bind each decoded value to its real timestamp.
+// The bug paired non-null values densely with times[0..N-1], so a column whose
+// only non-null entry sat at the tail surfaced start_time/end_time equal to
+// the head of the time chunk, which then leaked through chunk-level time
+// filters.
+TEST_F(RestorableTsFileIOWriterTest, RecoveryAlignedSparseStatRespectsBitmap) {
+    const int64_t kBase = 100;
+    const int kRowCount = 10;
+    const int kNonNullRow = 7;
+    const std::string table_name = "sparse_aligned_t";
+    std::vector<MeasurementSchema*> ms_vec;
+    ms_vec.push_back(new MeasurementSchema("device", STRING));
+    ms_vec.push_back(new MeasurementSchema("s1", INT64));
+    std::vector<ColumnCategory> cats = {ColumnCategory::TAG,
+                                        ColumnCategory::FIELD};
+    TableSchema table_schema(table_name, ms_vec, cats);
+    {
+        WriteFile wf;
+        ASSERT_EQ(wf.create(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        TsFileTableWriter tw(&wf, &table_schema);
+        Tablet tablet(table_schema.get_measurement_names(),
+                      table_schema.get_data_types(), kRowCount);
+        tablet.set_table_name(table_name);
+        for (int i = 0; i < kRowCount; i++) {
+            tablet.add_timestamp(i, kBase + i);
+            tablet.add_value(i, "device", "d0");
+            // Only row kNonNullRow gets a value; the rest stay null.
+            if (i == kNonNullRow) {
+                tablet.add_value(i, "s1", static_cast<int64_t>(999));
+            }
+        }
+        ASSERT_EQ(tw.write_table(tablet), E_OK);
+        ASSERT_EQ(tw.flush(), E_OK);
+        ASSERT_EQ(tw.close(), E_OK);
+        wf.close();
+    }
+
+    CorruptCurrentFileTail(3);
+
+    RestorableTsFileIOWriter rw;
+    ASSERT_EQ(rw.open(file_name_, true), E_OK);
+
+    const std::vector<ChunkGroupMeta*>& cgms =
+        rw.get_recovered_chunk_group_metas();
+    ASSERT_FALSE(cgms.empty());
+
+    bool found_value_chunk = false;
+    for (ChunkGroupMeta* cgm : cgms) {
+        if (cgm == nullptr) continue;
+        for (auto it = cgm->chunk_meta_list_.begin();
+             it != cgm->chunk_meta_list_.end(); it++) {
+            ChunkMeta* cm = it.get();
+            if (cm == nullptr) continue;
+            if (cm->measurement_name_.to_std_string() != "s1") continue;
+            ASSERT_NE(cm->statistic_, nullptr);
+            // Exactly one non-null row at timestamp kBase + kNonNullRow.
+            EXPECT_EQ(cm->statistic_->count_, 1);
+            EXPECT_EQ(cm->statistic_->start_time_, kBase + kNonNullRow);
+            EXPECT_EQ(cm->statistic_->end_time_, kBase + kNonNullRow);
+            found_value_chunk = true;
+        }
+    }
+    EXPECT_TRUE(found_value_chunk);
+}
+
+// Sparse aligned records (a row only carries a subset of the device's
+// measurements, without explicit NULL DataPoints) must survive a crash +
+// recovery: the recovered chunk statistics have to describe the rows that
+// really carry a value, and continued sparse writes have to stay row-aligned
+// with the time column.
+TEST_F(RestorableTsFileIOWriterTest,
+       AlignedTimeseriesRecoverAndWriteNullValue) {
+    using namespace std;
+    const string device = "d1";
+    // even rows carry s1..s3, odd rows carry s4..s6
+    vector<string> even_names = {"s1", "s2", "s3"};
+    vector<string> odd_names = {"s4", "s5", "s6"};
+    {
+        TsFileWriter tw;
+        ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);
+        std::vector<MeasurementSchema*> schemas;
+        schemas.push_back(new MeasurementSchema("s1", BOOLEAN));
+        schemas.push_back(new MeasurementSchema("s2", INT32));
+        schemas.push_back(new MeasurementSchema("s3", TEXT));
+        schemas.push_back(new MeasurementSchema("s4", INT64));
+        schemas.push_back(new MeasurementSchema("s5", FLOAT));
+        schemas.push_back(new MeasurementSchema("s6", STRING));
+        ASSERT_EQ(tw.register_aligned_timeseries(device, schemas), E_OK);
+        for (int i = 0; i < 10; i++) {
+            TsRecord record(i, device);
+            if (i % 2 == 0) {
+                record.add_point(even_names[0], true);
+                record.add_point(even_names[1], static_cast<int32_t>(i));
+                record.add_point(even_names[2], "even");
+            } else {
+                record.add_point(odd_names[0], static_cast<int64_t>(i));
+                record.add_point(odd_names[1], static_cast<float>(i));
+                record.add_point(odd_names[2], "odd");
+            }
+            ASSERT_EQ(tw.write_record_aligned(record), E_OK);
+        }
+        ASSERT_EQ(tw.flush(), E_OK);
+        ASSERT_EQ(tw.close(), E_OK);
+    }
+
+    CorruptCurrentFileTail(3);
+
+    RestorableTsFileIOWriter rw;
+    ASSERT_EQ(rw.open(file_name_, true), E_OK);
+    ASSERT_TRUE(rw.can_write());
+    {
+        // Keep writing sparse rows after the recovery point.
+        TsFileTreeWriter tw2(&rw);
+        for (int i = 10; i < 20; i++) {
+            TsRecord record(i, device);
+            if (i % 2 == 0) {
+                record.add_point(even_names[0], true);
+                record.add_point(even_names[1], static_cast<int32_t>(i));
+                record.add_point(even_names[2], "even");
+            } else {
+                record.add_point(odd_names[0], static_cast<int64_t>(i));
+                record.add_point(odd_names[1], static_cast<float>(i));
+                record.add_point(odd_names[2], "odd");
+            }
+            ASSERT_EQ(tw2.write(record), E_OK);
+        }
+        ASSERT_EQ(tw2.flush(), E_OK);
+        ASSERT_EQ(tw2.close(), E_OK);
+    }
+
+    TsFileTreeReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    DeviceTimeseriesMetadataMap metadata = reader.get_timeseries_metadata();
+    std::map<std::string, storage::ITimeseriesIndex*> meta_by_name;
+    for (auto& entry : metadata) {
+        for (auto& ts_idx : entry.second) {
+            meta_by_name[ts_idx->get_measurement_name().to_std_string()] =
+                ts_idx.get();
+        }
+    }
+    ASSERT_EQ(meta_by_name.size(), 6u);
+    // Columns carried by the even rows: 5 points before the crash + 5 after,
+    // spanning timestamp 0..18.
+    for (auto& name : even_names) {
+        EXPECT_EQ(meta_by_name[name]->get_statistic()->count_, 10);
+        EXPECT_EQ(meta_by_name[name]->get_statistic()->start_time_, 0);
+        EXPECT_EQ(meta_by_name[name]->get_statistic()->end_time_, 18);
+    }
+    // Columns carried by the odd rows: first value at timestamp 1, last at 19.
+    for (auto& name : odd_names) {
+        EXPECT_EQ(meta_by_name[name]->get_statistic()->count_, 10);
+        EXPECT_EQ(meta_by_name[name]->get_statistic()->start_time_, 1);
+        EXPECT_EQ(meta_by_name[name]->get_statistic()->end_time_, 19);
+    }
+
+    vector<string> measurement_names = {"s1", "s2", "s3", "s4", "s5", "s6"};
+    ASSERT_EQ(CountTreeReaderRows(reader, measurement_names), 20);
+
+    ResultSet* result_set = nullptr;
+    vector<string> device_ids = {device};
+    ASSERT_EQ(reader.query(device_ids, measurement_names, 0, 100, result_set),
+              E_OK);
+    auto it = result_set->iterator();
+    int row = 0;
+    while (it.hasNext()) {
+        RowRecord* rec = it.next();
+        ASSERT_NE(rec, nullptr);
+        EXPECT_EQ(rec->get_timestamp(), row);
+        for (int c = 0; c < 3; c++) {
+            Field* field = rec->get_field(c + 1);
+            if (row % 2 == 0) {
+                EXPECT_NE(field->type_, common::NULL_TYPE);
+            } else {
+                EXPECT_EQ(field->type_, common::NULL_TYPE);
+            }
+        }
+        for (int c = 3; c < 6; c++) {
+            Field* field = rec->get_field(c + 1);
+            if (row % 2 == 0) {
+                EXPECT_EQ(field->type_, common::NULL_TYPE);
+            } else {
+                EXPECT_NE(field->type_, common::NULL_TYPE);
+            }
+        }
+        row++;
+    }
+    EXPECT_EQ(row, 20);
+    reader.destroy_query_data_set(result_set);
+    reader.close();
 }

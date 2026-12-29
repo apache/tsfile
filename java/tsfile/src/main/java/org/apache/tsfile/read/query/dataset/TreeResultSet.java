@@ -21,9 +21,14 @@ package org.apache.tsfile.read.query.dataset;
 
 import org.apache.tsfile.annotations.TsFileApi;
 import org.apache.tsfile.file.metadata.StringArrayDeviceID;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.Field;
 import org.apache.tsfile.read.common.Path;
+import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.write.record.TSRecord;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.HashMap;
@@ -36,6 +41,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 public class TreeResultSet extends AbstractResultSet {
+  private static final Logger LOGGER = LoggerFactory.getLogger(TreeResultSet.class);
   private QueryDataSet queryDataSet;
   private List<String> deviceList;
   private List<String> measurementList;
@@ -78,7 +84,11 @@ public class TreeResultSet extends AbstractResultSet {
 
   @TsFileApi
   public void close() {
-    // nothing to be done
+    try {
+      queryDataSet.close();
+    } catch (IOException e) {
+      LOGGER.error(Messages.get("log.read.tree_result_set_close_error"), e);
+    }
   }
 
   @Override
@@ -119,36 +129,7 @@ public class TreeResultSet extends AbstractResultSet {
             Integer pathIdx = pathIndexMap.get(path);
             if (pathIdx != null) {
               Field field = currentRow.getField(pathIdx);
-              switch (field.getDataType()) {
-                case INT32:
-                case DATE:
-                  record.addPoint(measurement, field.getIntV());
-                  break;
-                case INT64:
-                case TIMESTAMP:
-                  record.addPoint(measurement, field.getLongV());
-                  break;
-                case FLOAT:
-                  record.addPoint(measurement, field.getFloatV());
-                  break;
-                case DOUBLE:
-                  record.addPoint(measurement, field.getDoubleV());
-                  break;
-                case STRING:
-                case TEXT:
-                  record.addPoint(measurement, field.getStringValue());
-                  break;
-                case BLOB:
-                  record.addPoint(measurement, field.getBinaryV().getValues());
-                  break;
-                case BOOLEAN:
-                  record.addPoint(measurement, field.getBoolV());
-                  break;
-                case VECTOR:
-                case UNKNOWN:
-                default:
-                  break;
-              }
+              Type.fromTsDataType(field.getDataType()).addPoint(record, measurement, field);
             } else {
               record.dataPointList.add(null);
             }

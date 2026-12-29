@@ -28,9 +28,20 @@
        width="400"/>
 </p>
 
-[![codecov](https://codecov.io/github/apache/tsfile/graph/badge.svg?token=0Y8MVAB3K1)](https://codecov.io/github/apache/tsfile)
-[![Maven Central](https://img.shields.io/maven-central/v/org.apache.tsfile/tsfile-parent.svg)](https://central.sonatype.com/artifact/org.apache.tsfile/tsfile-parent)
-[![PyPI](https://img.shields.io/pypi/v/tsfile.svg)](https://pypi.org/project/tsfile)
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="Apache License 2.0"/></a>
+  <a href="https://tsfile.apache.org/"><img src="https://img.shields.io/badge/docs-latest-blue.svg" alt="Documentation"/></a>
+  <a href="https://central.sonatype.com/artifact/org.apache.tsfile/tsfile-parent"><img src="https://img.shields.io/maven-central/v/org.apache.tsfile/tsfile-parent.svg" alt="Maven Central"/></a>
+  <a href="https://pypi.org/project/tsfile"><img src="https://img.shields.io/pypi/v/tsfile.svg" alt="PyPI"/></a>
+  <a href="https://tsfile.apache.org/Download/"><img src="https://img.shields.io/badge/C%2FC%2B%2B-download-blue.svg" alt="C/C++ binary packages"/></a>
+  <br/>
+  <a href="https://github.com/apache/tsfile/actions/workflows/compatibility-test.yml"><img src="https://github.com/apache/tsfile/actions/workflows/compatibility-test.yml/badge.svg?branch=develop&amp;event=push" alt="Java and C++ compatibility tests"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?label=coverage" alt="Overall coverage"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/java"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=java&amp;label=Java" alt="Java coverage"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/cpp"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=cpp&amp;label=C%2B%2B" alt="C++ coverage"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/python/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=python&amp;label=Python" alt="Python coverage"/></a>
+  <a href="https://app.codecov.io/github/apache/tsfile/tree/develop/go/tsfile"><img src="https://img.shields.io/codecov/c/github/apache/tsfile/develop?flag=go&amp;label=Go" alt="Go coverage"/></a>
+</p>
 
 ## Introduction
 
@@ -90,7 +101,7 @@ TsFile adopts a columnar storage design, similar to other file formats, primaril
 
 ## Encoding and Compression
 
-TsFile employs advanced encoding and compression techniques to optimize storage and access for time series data. It uses methods like run-length encoding (RLE), bit-packing, and Snappy for efficient compression, allowing separate encoding of timestamp and value columns for better data processing. Its unique encoding algorithms are designed specifically for the characteristics of time series data in IoT scenarios, focusing on regular time intervals and the correlation among series. 
+TsFile employs advanced encoding and compression techniques to optimize storage and access for time series data. Timestamps and value columns are encoded separately, using methods such as TS_2DIFF, run-length encoding (RLE), GORILLA, CHIMP, SPRINTZ, RLBE, and DICTIONARY, and compressed with LZ4 (the default), Zstandard, Snappy, GZIP, or LZMA2. Its unique encoding algorithms are designed specifically for the characteristics of time series data in IoT scenarios, focusing on regular time intervals and the correlation among series.
 
 Its uniqueness lies in the encoding algorithm designed specifically for time series data characteristics, focusing on the correlation between time attributes and data.
 
@@ -111,14 +122,18 @@ Its development facilitates efficient data encoding, compression, and access, re
 
 | Data Type    | Recommended Encoding       | Recommended Compression |
 |---------|------------|--------|
+| BOOLEAN | RLE        | LZ4    |
 | INT32   | TS_2DIFF   | LZ4    |
+| DATE    | TS_2DIFF   | LZ4    |
 | INT64   | TS_2DIFF   | LZ4    |
+| TIMESTAMP | TS_2DIFF | LZ4    |
 | FLOAT   | GORILLA    | LZ4    |
 | DOUBLE  | GORILLA    | LZ4    |
-| BOOLEAN | RLE        | LZ4    |
-| TEXT    | DICTIONARY | LZ4    |
+| TEXT    | PLAIN      | LZ4    |
+| STRING  | PLAIN      | LZ4    |
+| BLOB    | PLAIN      | LZ4    |
 
-more see [Docs](https://iotdb.apache.org/UserGuide/latest/Basic-Concept/Encoding-and-Compression.html)
+For the full encoding/compression matrix, see [Docs](https://iotdb.apache.org/UserGuide/latest/Technical-Insider/Encoding-and-Compression.html)
 
 ## Build and Use TsFile
 
@@ -127,3 +142,82 @@ more see [Docs](https://iotdb.apache.org/UserGuide/latest/Basic-Concept/Encoding
 [C++](./cpp/README.md)
 
 [Python](./python/README.md)
+
+## Command-Line Tool (tsfile-cli)
+
+Apache TsFile ships `tsfile-cli`, a single, pipe-friendly command-line tool for inspecting
+**and** importing `.tsfile` files directly from the shell. Commands such as `ls`, `meta`,
+`schema`, `stats`, `count`, `sketch`, `head`, and `cat` print rows to stdout and diagnostics to
+stderr, so they compose with `awk`, `jq`, `sort`, and friends; `export` writes rows or files, and
+`write` imports CSV into a new `.tsfile`. Output formats: `table` (the default), `ndjson`, and
+`csv`.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `ls`     | List the tables (table model) or devices (tree model) as `model, object` rows |
+| `meta`   | File summary: size, format version, and data model |
+| `schema` | Per-series data type, encoding, and compression |
+| `stats`  | FIELD statistics: count, null count, time range, min/max, first/last, and sum |
+| `count`  | Object/column counts — no synthetic total row |
+| `sketch` | Print the physical file sketch (chunk groups, chunks, pages), optionally to `-o` |
+| `head`   | Print the first N rows (default 10; `-n` to change) |
+| `cat`    | Print every matching row |
+| `export` | Export one object to `-o`, or multiple objects to `--output-dir`, using `--type` |
+| `write`  | Import CSV into a new table-model `.tsfile` |
+
+Use `ls`, `schema`, and `meta` for metadata-only discovery. `stats` can scan when
+statistics are unavailable, and table-model `count` scans rows. `head`, `cat`, `export`,
+and `sketch` read the actual data or layout.
+
+### Examples
+
+```bash
+tsfile-cli ls data.tsfile                          # list tables / devices
+tsfile-cli meta data.tsfile                        # file overview (size, version, model)
+tsfile-cli head -n 20 data.tsfile                  # first 20 rows
+tsfile-cli cat -m temp -m humidity -f csv data.tsfile # stream selected columns as CSV
+
+# import CSV into a new table-model .tsfile
+printf 'time,id1,s1\n0,dev,0\n1,dev,10\n' \
+  | tsfile-cli write --table t1 --tag id1 STRING --field s1 INT64 \
+      --stdin -o out.tsfile
+```
+
+### Building
+
+> **Platform support.** Building `tsfile-cli` from source is currently supported on **Linux
+> and macOS** only. Standalone, pre-built releases of the tool are planned for a later date.
+
+`tsfile-cli` is built together with the C++ module, so building that module with Maven from
+the repository root includes it in the build output:
+
+```bash
+./mvnw clean package -P with-cpp
+```
+
+This produces the executable at `cpp/target/build/bin/tsfile-cli`, alongside the shared
+library it depends on, `libtsfile`, under `cpp/target/build/lib/` (`libtsfile.so` on Linux,
+`libtsfile.dylib` on macOS). `tsfile-cli` loads `libtsfile` at runtime, so to use it the
+library must sit where the dynamic linker can find it — keep it under `cpp/target/build/lib`
+and put that directory on the library search path, or copy `libtsfile` next to the binary
+(or into a system library directory):
+
+```bash
+# Linux
+export LD_LIBRARY_PATH=cpp/target/build/lib:$LD_LIBRARY_PATH
+# macOS
+export DYLD_LIBRARY_PATH=cpp/target/build/lib:$DYLD_LIBRARY_PATH
+
+cpp/target/build/bin/tsfile-cli --version
+cpp/target/build/bin/tsfile-cli --help
+```
+
+See [`cpp/tools/README.md`](./cpp/tools/README.md) for the full command and option reference.
+
+## Website Contributions
+
+For changes to the [Apache TsFile website](https://tsfile.apache.org/), open a pull request
+with the [`docs/dev`](https://github.com/apache/tsfile/tree/docs/dev) branch as the base
+branch.

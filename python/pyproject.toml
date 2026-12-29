@@ -21,14 +21,16 @@ requires = [
     "setuptools>=69",
     "wheel", 
     "Cython>=3", 
-    "numpy>=1.26.4,<3"
+    "numpy>=1.26.4; python_version<'3.13'",
+    "numpy>=2.1.0; python_version>='3.13' and python_version<'3.14'",
+    "numpy>=2.3.2; python_version>='3.14'"
     ]
 
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "tsfile"
-version = "2.3.2.dev"
+version = "2.6.0.dev"
 requires-python = ">=3.9"
 description = "TsFile Python"
 readme = {file = "README.md", content-type = "text/markdown"}
@@ -36,12 +38,16 @@ maintainers = [
     {name = "Apache TsFile Developers", email = "dev@tsfile.apache.org"}
 ]
 dependencies = [
-    "numpy>=1.26.4,<3",
-    "pandas>=2.0,<2.3; python_full_version < '3.14.0'",
-    "pandas>=2.3.3; python_full_version >= '3.14.0'",
-    "pyarrow>=16.0,<18; python_version<'3.10'",
-    "pyarrow>=18.0,<20; python_version>='3.10' and python_version<'3.14'",
-    "pyarrow>=22.0,<24; python_version>='3.14'"
+    "numpy>=1.26.4; python_version<'3.13'",
+    "numpy>=2.1.0; python_version>='3.13' and python_version<'3.14'",
+    "numpy>=2.3.2; python_version>='3.14'",
+    "pandas>=2.0.0; python_version<'3.12'",
+    "pandas>=2.1.1; python_version>='3.12' and python_version<'3.13'",
+    "pandas>=2.2.3; python_version>='3.13' and python_version<'3.14'",
+    "pandas>=2.3.3; python_version>='3.14'",
+    "pyarrow>=16.0; python_version<'3.13'",
+    "pyarrow>=18.0; python_version>='3.13' and python_version<'3.14'",
+    "pyarrow>=22.0; python_version>='3.14'"
 ]
 
 [project.urls]
@@ -52,22 +58,25 @@ Issues = "https://github.com/apache/tsfile/issues"
 
 [tool.setuptools]
 package-dir = {"" = "."}
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["tsfile*"]
+namespaces = false
 
 [tool.setuptools.package-data]
 tsfile = [
-    "*.pxd",
-    "*.pxi",
-    "*.so",
-    "*.so.*",
-    "*.dylib",
-    "*.dylib.*",
-    "*.dll",
-    "*.dll.a",
-    "*.lib",
-    "*.lib.a",
-    "include/**/*"
+    "libtsfile.so*",
+    "libtsfile*.dylib",
+    "tsfile.dll",
+    "libtsfile.dll",
+    "libstdc++-6.dll",
+    "libgcc_s_seh-1.dll",
+    "libwinpthread-1.dll",
+    "licenses/*"
 ]
+
+[tool.coverage.run]
+plugins = ["Cython.Coverage"]
+include = ["tsfile/*"]

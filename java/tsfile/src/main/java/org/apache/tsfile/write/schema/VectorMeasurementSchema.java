@@ -30,6 +30,8 @@ import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.utils.StringContainer;
 
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -420,9 +422,11 @@ public class VectorMeasurementSchema
     vectorMeasurementSchema.unifiedCompressor = ReadWriteIOUtils.readByte(inputStream);
     if (vectorMeasurementSchema.unifiedCompressor == NO_UNIFIED_COMPRESSOR) {
       byte[] compressors = new byte[measurementSize + 1];
-      int read = inputStream.read(compressors);
-      if (read != measurementSize) {
-        throw new IOException(Messages.get("error.write.schema_vector_unexpected_end_of_stream"));
+      try {
+        new DataInputStream(inputStream).readFully(compressors);
+      } catch (EOFException e) {
+        throw new IOException(
+            Messages.get("error.write.schema_vector_unexpected_end_of_stream"), e);
       }
       vectorMeasurementSchema.compressors = compressors;
     }
@@ -479,7 +483,15 @@ public class VectorMeasurementSchema
 
   @Override
   public int hashCode() {
-    return Objects.hash(deviceId, types, encodings, unifiedCompressor, compressors);
+    // The arrays are compared by content in equals(), so hash their contents
+    // as well: array identity hashing would give equal schemas different
+    // hashes.
+    return Objects.hash(
+        deviceId,
+        Arrays.hashCode(types),
+        Arrays.hashCode(encodings),
+        unifiedCompressor,
+        Arrays.hashCode(compressors));
   }
 
   /** compare by vector name */

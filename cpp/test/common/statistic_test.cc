@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -19,6 +19,8 @@
 #include "common/statistic.h"
 
 #include <gtest/gtest.h>
+
+#include <new>
 
 namespace storage {
 TEST(BooleanStatisticTest, BasicFunctionality) {
@@ -125,6 +127,34 @@ TEST(Int64StatisticTest, BasicFunctionality) {
     EXPECT_EQ(stat_deserialized.last_value_, stat.last_value_);
 }
 
+TEST(Int64StatisticTest, BatchPreservesWideSignedExtremaAcrossLanes) {
+    const int64_t wide = int64_t{1} << 60;
+    const int64_t timestamps[] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    const int64_t values[] = {0,         -wide - 7,  wide + 1,
+                              wide + 9,  -wide - 11, -wide - 17,
+                              wide + 13, 23,         -31};
+    Int64Statistic stat;
+    // Start with an empty statistic; the first value seeds both lanes.
+    stat.update_batch(timestamps, values, 5);
+    EXPECT_EQ(stat.count_, 5);
+    EXPECT_EQ(stat.min_value_, -wide - 11);
+    EXPECT_EQ(stat.max_value_, wide + 9);
+    EXPECT_EQ(stat.first_value_, 0);
+    EXPECT_EQ(stat.last_value_, -wide - 11);
+    EXPECT_EQ(stat.start_time_, 0);
+    EXPECT_EQ(stat.end_time_, 4);
+
+    // The next batch supplies new extrema in opposite SIMD lanes.
+    stat.update_batch(timestamps + 5, values + 5, 4);
+    EXPECT_EQ(stat.count_, 9);
+    EXPECT_EQ(stat.min_value_, -wide - 17);
+    EXPECT_EQ(stat.max_value_, wide + 13);
+    EXPECT_EQ(stat.first_value_, 0);
+    EXPECT_EQ(stat.last_value_, -31);
+    EXPECT_EQ(stat.start_time_, 0);
+    EXPECT_EQ(stat.end_time_, 8);
+}
+
 TEST(FloatStatisticTest, BasicFunctionality) {
     FloatStatistic stat;
 
@@ -219,6 +249,113 @@ TEST(TimeStatisticTest, BasicFunctionality) {
     EXPECT_EQ(stat.count_, 2);
     EXPECT_EQ(stat.start_time_, 1000);
     EXPECT_EQ(stat.end_time_, 2000);
+}
+
+class StatisticConstructionTest : public ::testing::Test {
+   protected:
+    // Fail after the factory has acquired storage, as a statistic allocating
+    // its own variable-length buffer can do.
+    struct ThrowingStatistic : Int32Statistic {
+        ThrowingStatistic() { throw std::bad_alloc(); }
+    };
+
+    static int create(common::PageArena* arena, Statistic*& stat) {
+        return StatisticFactory::create<ThrowingStatistic>(arena, stat);
+    }
+};
+
+TEST_F(StatisticConstructionTest, HeapConstructorFailureReleasesStorage) {
+    Int32Statistic sentinel;
+    Statistic* stat = &sentinel;
+    auto& memory = common::ModStat::get_instance();
+    const auto before = memory.get_stat(common::MOD_STATISTIC_OBJ);
+    EXPECT_EQ(create(nullptr, stat), common::E_OOM);
+    EXPECT_EQ(stat, nullptr);
+    EXPECT_EQ(memory.get_stat(common::MOD_STATISTIC_OBJ), before);
+}
+
+TEST_F(StatisticConstructionTest, ArenaConstructorFailureAllowsRetry) {
+    common::PageArena arena;
+    arena.init(1024, common::MOD_STATISTIC_OBJ);
+    Statistic* stat = nullptr;
+    EXPECT_EQ(create(&arena, stat), common::E_OOM);
+    EXPECT_EQ(stat, nullptr);
+    EXPECT_GE(arena.get_total_used_bytes(),
+              static_cast<int64_t>(sizeof(ThrowingStatistic)));
+    ASSERT_EQ(
+        StatisticFactory::alloc_chunk_statistic(common::INT32, arena, stat),
+        common::E_OK);
+    ASSERT_NE(stat, nullptr);
+    EXPECT_EQ(stat->get_type(), common::INT32);
+    stat->destroy();
+}
+
+TEST(StatisticFactoryTest, NullArenaClearsOutput) {
+    Int32Statistic sentinel;
+    Statistic* stat = &sentinel;
+    EXPECT_EQ(
+        StatisticFactory::alloc_statistic_with_pa(common::INT32, nullptr, stat),
+        common::E_INVALID_ARG);
+    EXPECT_EQ(stat, nullptr);
+    StatisticFactory::free(nullptr);
+}
+
+TEST(StatisticFactoryTest, UnsupportedDataTypeReturnsTypeError) {
+    common::PageArena pa;
+    pa.init(1024, common::MOD_STATISTIC_OBJ);
+    const common::TSDataType unsupported[] = {
+        common::UNKNOWN,
+        common::NULL_TYPE,
+        common::INVALID_DATATYPE,
+        static_cast<common::TSDataType>(99),
+    };
+    Int32Statistic sentinel;
+    for (common::TSDataType dt : unsupported) {
+        Statistic* stat = &sentinel;
+        EXPECT_EQ(StatisticFactory::alloc_statistic(dt, stat),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(stat, nullptr);
+        stat = &sentinel;
+        EXPECT_EQ(StatisticFactory::alloc_chunk_statistic(dt, pa, stat),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(stat, nullptr);
+        stat = &sentinel;
+        EXPECT_EQ(StatisticFactory::alloc_statistic_with_pa(dt, &pa, stat),
+                  common::E_TYPE_NOT_SUPPORTED);
+        EXPECT_EQ(stat, nullptr);
+    }
+}
+
+TEST(StatisticFactoryTest, SupportedDataTypesReturnAllocatedStatistics) {
+    common::PageArena pa;
+    pa.init(4096, common::MOD_STATISTIC_OBJ);
+    const common::TSDataType supported[] = {
+        common::BOOLEAN, common::DATE,      common::INT32,  common::INT64,
+        common::FLOAT,   common::DOUBLE,    common::STRING, common::TEXT,
+        common::BLOB,    common::TIMESTAMP, common::VECTOR,
+    };
+    for (common::TSDataType dt : supported) {
+        SCOPED_TRACE(dt);
+        Statistic* heap_stat = nullptr;
+        ASSERT_EQ(StatisticFactory::alloc_statistic(dt, heap_stat),
+                  common::E_OK);
+        ASSERT_NE(heap_stat, nullptr);
+        EXPECT_EQ(heap_stat->get_type(), dt);
+        StatisticFactory::free(heap_stat);
+        Statistic* chunk_stat = nullptr;
+        ASSERT_EQ(StatisticFactory::alloc_chunk_statistic(dt, pa, chunk_stat),
+                  common::E_OK);
+        ASSERT_NE(chunk_stat, nullptr);
+        EXPECT_EQ(chunk_stat->get_type(), dt);
+        chunk_stat->destroy();
+        Statistic* arena_stat = nullptr;
+        ASSERT_EQ(
+            StatisticFactory::alloc_statistic_with_pa(dt, &pa, arena_stat),
+            common::E_OK);
+        ASSERT_NE(arena_stat, nullptr);
+        EXPECT_EQ(arena_stat->get_type(), dt);
+        // The owning arena releases these statistics as a group.
+    }
 }
 
 }  // namespace storage

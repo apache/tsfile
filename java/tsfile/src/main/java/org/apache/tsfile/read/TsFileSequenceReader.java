@@ -6,9 +6,9 @@
  * to you under the Apache License, Version 2.0 (the
  * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
- * <p>
+ *
  * http://www.apache.org/licenses/LICENSE-2.0
- * <p>
+ *
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -30,16 +30,19 @@ import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.encrypt.IDecryptor;
+import org.apache.tsfile.encrypt.PageCryptoContext;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.NotCompatibleTsFileException;
 import org.apache.tsfile.exception.StopReadTsFileByInterruptException;
 import org.apache.tsfile.exception.TsFileRuntimeException;
 import org.apache.tsfile.exception.TsFileStatisticsMistakesException;
+import org.apache.tsfile.exception.encrypt.EncryptException;
 import org.apache.tsfile.exception.read.FileVersionTooOldException;
 import org.apache.tsfile.file.IMetadataIndexEntry;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.header.ChunkGroupHeader;
 import org.apache.tsfile.file.header.ChunkHeader;
+import org.apache.tsfile.file.header.FileEncryptionHeader;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.AbstractAlignedChunkMetadata;
 import org.apache.tsfile.file.metadata.AbstractAlignedTimeSeriesMetadata;
@@ -66,6 +69,7 @@ import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.common.Path;
+import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.controller.CachedChunkLoaderImpl;
 import org.apache.tsfile.read.controller.MetadataQuerierByFileImpl;
 import org.apache.tsfile.read.reader.TsFileInput;
@@ -84,16 +88,19 @@ import org.apache.tsfile.write.schema.Schema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.io.Serializable;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
@@ -109,9 +116,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.LongConsumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 public class TsFileSequenceReader implements AutoCloseable {
+
+  private static final int BASE_FILE_HEADER_SIZE =
+      TSFileConfig.MAGIC_STRING.getBytes(TSFileConfig.STRING_CHARSET).length + Byte.BYTES;
 
   private static final Logger logger = LoggerFactory.getLogger(TsFileSequenceReader.class);
   private static final Logger resourceLogger = LoggerFactory.getLogger("FileMonitor");
@@ -146,6 +157,13 @@ public class TsFileSequenceReader implements AutoCloseable {
 
   private EncryptParameter dataEncryptParam = null;
 
+  private EncryptParameter fileEncryptionParam;
+  private long maxChunkOrdinal = -1;
+
+  private long dataStartOffset = BASE_FILE_HEADER_SIZE;
+  private boolean fileEncryptionHeaderLoaded;
+  private int firstDataMarker = -1;
+
   /**
    * Create a file reader of the given file. The reader will read the tail of the file to get the
    * file metadata size.Then the reader will skip the first
@@ -167,7 +185,7 @@ public class TsFileSequenceReader implements AutoCloseable {
       return result;
     }
 
-    int headerLength = TSFileConfig.MAGIC_STRING.getBytes().length + Byte.BYTES;
+    long headerLength = getDataStartOffset();
     if (checkFile.length() < headerLength) {
       return result;
     }
@@ -314,6 +332,7 @@ public class TsFileSequenceReader implements AutoCloseable {
 
     try {
       loadFileVersion(ioSizeRecorder);
+      ensureFileEncryptionHeaderLoaded(ioSizeRecorder);
       if (loadMetadataSize) {
         loadMetadataSize(ioSizeRecorder);
       }
@@ -378,8 +397,34 @@ public class TsFileSequenceReader implements AutoCloseable {
     this.tsFileInput = input;
     this.file = input.getFilePath();
     try {
+      ensureFileEncryptionHeaderLoaded(null);
       if (loadMetadataSize) { // NOTE no autoRepair here
         loadMetadataSize();
+      }
+    } catch (Throwable e) {
+      tsFileInput.close();
+      throw e;
+    }
+  }
+
+  public TsFileSequenceReader(
+      TsFileInput input,
+      boolean loadMetadataSize,
+      boolean cacheDeviceMetadata,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
+    this.tsFileInput = input;
+    this.file = input.getFilePath();
+    this.cacheDeviceMetadata = cacheDeviceMetadata;
+    if (resourceLogger.isDebugEnabled()) {
+      resourceLogger.debug("{} reader is opened. {}", file, getClass().getName());
+    }
+
+    try {
+      loadFileVersion(ioSizeRecorder);
+      ensureFileEncryptionHeaderLoaded(ioSizeRecorder);
+      if (loadMetadataSize) {
+        loadMetadataSize(ioSizeRecorder);
       }
     } catch (Throwable e) {
       tsFileInput.close();
@@ -405,6 +450,7 @@ public class TsFileSequenceReader implements AutoCloseable {
    */
   public TsFileSequenceReader(TsFileInput input, long fileMetadataPos, int fileMetadataSize) {
     this.tsFileInput = input;
+    this.file = input.getFilePath();
     this.fileMetadataPos = fileMetadataPos;
     this.fileMetadataSize = fileMetadataSize;
   }
@@ -422,13 +468,14 @@ public class TsFileSequenceReader implements AutoCloseable {
   private void loadFileVersion(LongConsumer ioSizeRecorder) throws IOException {
     try {
       tsFileInput.position(TSFileConfig.MAGIC_STRING.getBytes(TSFileConfig.STRING_CHARSET).length);
-      final ByteBuffer buffer = ByteBuffer.allocate(Byte.BYTES);
+      final ByteBuffer buffer = ByteBuffer.allocate(2 * Byte.BYTES);
+      int bytesRead = ReadWriteIOUtils.readAsPossible(tsFileInput, buffer);
       if (ioSizeRecorder != null) {
-        ioSizeRecorder.accept(Byte.BYTES);
+        ioSizeRecorder.accept(bytesRead);
       }
-      tsFileInput.read(buffer);
       buffer.flip();
       fileVersion = buffer.get();
+      firstDataMarker = buffer.hasRemaining() ? Byte.toUnsignedInt(buffer.get()) : -1;
 
       checkFileVersion();
       configDeserializer();
@@ -437,6 +484,71 @@ public class TsFileSequenceReader implements AutoCloseable {
     } catch (Exception e) {
       tsFileInput.close();
       throw new NotCompatibleTsFileException(e);
+    }
+  }
+
+  private void loadFileEncryptionHeader(LongConsumer ioSizeRecorder) throws IOException {
+    long savedPosition = tsFileInput.position();
+    dataStartOffset = BASE_FILE_HEADER_SIZE;
+    fileEncryptionParam = null;
+    try {
+      if (tsFileInput.size() <= BASE_FILE_HEADER_SIZE) {
+        return;
+      }
+      boolean markerPrefetched = firstDataMarker >= 0;
+      tsFileInput.position(BASE_FILE_HEADER_SIZE + (markerPrefetched ? Byte.BYTES : 0));
+      int marker = markerPrefetched ? firstDataMarker : tsFileInput.wrapAsInputStream().read();
+      if (marker < 0) {
+        throw new EOFException();
+      }
+      if (marker != MetaMarker.ENCRYPTION_HEADER) {
+        switch ((byte) marker) {
+          case MetaMarker.CHUNK_GROUP_HEADER,
+              MetaMarker.CHUNK_HEADER,
+              MetaMarker.SEPARATOR,
+              MetaMarker.VERSION,
+              MetaMarker.OPERATION_INDEX_RANGE,
+              MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER,
+              MetaMarker.TIME_CHUNK_HEADER,
+              MetaMarker.VALUE_CHUNK_HEADER,
+              MetaMarker.ONLY_ONE_PAGE_TIME_CHUNK_HEADER,
+              MetaMarker.ONLY_ONE_PAGE_VALUE_CHUNK_HEADER -> {}
+          default -> MetaMarker.handleUnexpectedMarker((byte) marker);
+        }
+        if (ioSizeRecorder != null && !markerPrefetched) {
+          ioSizeRecorder.accept(Byte.BYTES);
+        }
+        return;
+      }
+
+      fileEncryptionParam = FileEncryptionHeader.deserialize(tsFileInput.wrapAsInputStream());
+      dataStartOffset = tsFileInput.position();
+      if (ioSizeRecorder != null) {
+        ioSizeRecorder.accept(
+            dataStartOffset - BASE_FILE_HEADER_SIZE - (markerPrefetched ? Byte.BYTES : 0));
+      }
+    } catch (EncryptException e) {
+      throw new IOException(e.getMessage(), e);
+    } finally {
+      tsFileInput.position(savedPosition);
+    }
+  }
+
+  public long getDataStartOffset() throws IOException {
+    ensureFileEncryptionHeaderLoaded(null);
+    return dataStartOffset;
+  }
+
+  public boolean hasFileEncryptionHeader() throws IOException {
+    ensureFileEncryptionHeaderLoaded(null);
+    return fileEncryptionParam != null;
+  }
+
+  private synchronized void ensureFileEncryptionHeaderLoaded(LongConsumer ioSizeRecorder)
+      throws IOException {
+    if (!fileEncryptionHeaderLoaded) {
+      loadFileEncryptionHeader(ioSizeRecorder);
+      fileEncryptionHeaderLoaded = true;
     }
   }
 
@@ -583,6 +695,11 @@ public class TsFileSequenceReader implements AutoCloseable {
     return getTableSchemaMap(null);
   }
 
+  /** Get the properties stored in the TsFile metadata. */
+  public Map<String, byte[]> getTsFileProperties() throws IOException {
+    return readFileMetadata().getTsFileProperties();
+  }
+
   public Map<String, TableSchema> getTableSchemaMap(LongConsumer ioSizeRecorder)
       throws IOException {
     if (tsFileMetaData != null && tsFileMetaData.hasTableSchemaMapCache()) {
@@ -640,7 +757,11 @@ public class TsFileSequenceReader implements AutoCloseable {
    * @param ioSizeRecorder can be null
    */
   public EncryptParameter getEncryptParam(LongConsumer ioSizeRecorder) throws IOException {
+    ensureFileEncryptionHeaderLoaded(ioSizeRecorder);
     if (dataEncryptParam != null) {
+      return dataEncryptParam;
+    } else if (fileEncryptionParam != null) {
+      dataEncryptParam = fileEncryptionParam;
       return dataEncryptParam;
     } else {
       if (fileMetadataSize != 0) {
@@ -662,7 +783,10 @@ public class TsFileSequenceReader implements AutoCloseable {
           return dataEncryptParam;
         }
       }
-      return EncryptUtils.getEncryptParameter(firstEncryptParam);
+      return EncryptUtils.getEncryptParameter(
+          firstEncryptParam != null && firstEncryptParam.isTdePageAead()
+              ? new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null)
+              : firstEncryptParam);
     }
   }
 
@@ -732,22 +856,23 @@ public class TsFileSequenceReader implements AutoCloseable {
       boolean ignoreNotExistDevice,
       LongConsumer ioSizeConsumer)
       throws IOException {
-    readFileMetadata(ioSizeConsumer);
-    MetadataIndexNode deviceMetadataIndexNode =
-        tsFileMetaData.getTableMetadataIndexNode(device.getTableName());
-    Pair<IMetadataIndexEntry, Long> metadataIndexPair =
-        getMetadataAndEndOffsetOfDeviceNode(deviceMetadataIndexNode, device, true, ioSizeConsumer);
-    if (metadataIndexPair == null) {
-      if (ignoreNotExistDevice) {
-        return null;
-      }
-      throw new IOException(
-          Messages.format("error.read.device_not_in_metadata_file", device, file));
-    }
-    ByteBuffer buffer =
-        readData(metadataIndexPair.left.getOffset(), metadataIndexPair.right, ioSizeConsumer);
-    MetadataIndexNode metadataIndexNode = deviceMetadataIndexNode;
-    if (!metadataIndexNode.getNodeType().equals(MetadataIndexNodeType.LEAF_MEASUREMENT)) {
+    return readTimeseriesMetadata(device, null, measurement, ignoreNotExistDevice, ioSizeConsumer);
+  }
+
+  public TimeseriesMetadata readTimeseriesMetadata(
+      IDeviceID device,
+      long[] deviceMetadataIndexNodeOffset,
+      String measurement,
+      boolean ignoreNotExistDevice,
+      LongConsumer ioSizeConsumer)
+      throws IOException {
+    Pair<IMetadataIndexEntry, Long> metadataIndexPair;
+    MetadataIndexNode metadataIndexNode;
+    ByteBuffer buffer;
+    if (deviceMetadataIndexNodeOffset != null) {
+      buffer =
+          readData(
+              deviceMetadataIndexNodeOffset[0], deviceMetadataIndexNodeOffset[1], ioSizeConsumer);
       try {
         metadataIndexNode =
             deserializeConfig.measurementMetadataIndexNodeBufferDeserializer.deserialize(
@@ -759,6 +884,36 @@ public class TsFileSequenceReader implements AutoCloseable {
       metadataIndexPair =
           getMetadataAndEndOffsetOfMeasurementNode(
               metadataIndexNode, measurement, false, ioSizeConsumer);
+    } else {
+      readFileMetadata(ioSizeConsumer);
+      MetadataIndexNode deviceMetadataIndexNode =
+          tsFileMetaData.getTableMetadataIndexNode(device.getTableName());
+      metadataIndexPair =
+          getMetadataAndEndOffsetOfDeviceNode(
+              deviceMetadataIndexNode, device, true, ioSizeConsumer);
+      if (metadataIndexPair == null) {
+        if (ignoreNotExistDevice) {
+          return null;
+        }
+        throw new IOException(
+            Messages.format("error.read.device_not_in_metadata_file", device, file));
+      }
+      buffer =
+          readData(metadataIndexPair.left.getOffset(), metadataIndexPair.right, ioSizeConsumer);
+      metadataIndexNode = deviceMetadataIndexNode;
+      if (!metadataIndexNode.getNodeType().equals(MetadataIndexNodeType.LEAF_MEASUREMENT)) {
+        try {
+          metadataIndexNode =
+              deserializeConfig.measurementMetadataIndexNodeBufferDeserializer.deserialize(
+                  buffer, deserializeConfig);
+        } catch (Exception e) {
+          logger.error(METADATA_INDEX_NODE_DESERIALIZE_ERROR, file);
+          throw e;
+        }
+        metadataIndexPair =
+            getMetadataAndEndOffsetOfMeasurementNode(
+                metadataIndexNode, measurement, false, ioSizeConsumer);
+      }
     }
     if (metadataIndexPair == null) {
       return null;
@@ -781,13 +936,15 @@ public class TsFileSequenceReader implements AutoCloseable {
       }
       // when the buffer length is over than Integer.MAX_VALUE,
       // using tsFileInput to get timeseriesMetadataList
-      tsFileInput.position(metadataIndexPair.left.getOffset());
-      while (tsFileInput.position() < metadataIndexPair.right) {
-        try {
-          timeseriesMetadataList.add(TimeseriesMetadata.deserializeFrom(tsFileInput, true));
-        } catch (Exception e1) {
-          logger.error(Messages.get("log.read.sequence_reader_tsm_deserialize_error"), file);
-          throw e1;
+      synchronized (this) {
+        tsFileInput.position(metadataIndexPair.left.getOffset());
+        while (tsFileInput.position() < metadataIndexPair.right) {
+          try {
+            timeseriesMetadataList.add(TimeseriesMetadata.deserializeFrom(tsFileInput, true));
+          } catch (Exception e1) {
+            logger.error(Messages.get("log.read.sequence_reader_tsm_deserialize_error"), file);
+            throw e1;
+          }
         }
       }
     }
@@ -872,8 +1029,21 @@ public class TsFileSequenceReader implements AutoCloseable {
       boolean ignoreNotExistDevice,
       LongConsumer ioSizeRecorder)
       throws IOException {
+    return readTimeseriesMetadata(
+        device, null, measurement, allSensors, ignoreNotExistDevice, ioSizeRecorder);
+  }
+
+  public List<TimeseriesMetadata> readTimeseriesMetadata(
+      IDeviceID device,
+      long[] deviceMetadataIndexNodeOffset,
+      String measurement,
+      Set<String> allSensors,
+      boolean ignoreNotExistDevice,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
     Pair<IMetadataIndexEntry, Long> metadataIndexPair =
-        getLeafMetadataIndexPair(device, measurement, ioSizeRecorder);
+        getLeafMetadataIndexPair(
+            device, deviceMetadataIndexNodeOffset, measurement, ioSizeRecorder);
     if (metadataIndexPair == null) {
       if (ignoreNotExistDevice) {
         return Collections.emptyList();
@@ -925,21 +1095,400 @@ public class TsFileSequenceReader implements AutoCloseable {
     return timeseriesMetadataList;
   }
 
-  /* Get leaf MetadataIndexPair which contains path */
-  private Pair<IMetadataIndexEntry, Long> getLeafMetadataIndexPair(
-      IDeviceID device, String measurement, LongConsumer ioSizeRecorder) throws IOException {
+  /**
+   * Reads the {@link TimeseriesMetadata} of the given measurements of a device, visiting each
+   * measurement leaf group that holds one of them at most once.
+   *
+   * @param deviceMetadataIndexNodeOffset measurement metadata index node offset of an external
+   *     TsFile; null to locate the device through the table metadata index
+   * @param measurements measurements to read, in any order
+   * @param ignoreNotExistDevice whether to return an empty map instead of throwing when the device
+   *     is not recorded in the file metadata
+   * @return the metadata of the measurements found in the visited leaf groups; absent measurements
+   *     are missing from the map
+   */
+  public Map<String, TimeseriesMetadata> readTimeseriesMetadataForMeasurements(
+      IDeviceID device,
+      long[] deviceMetadataIndexNodeOffset,
+      Collection<String> measurements,
+      boolean ignoreNotExistDevice,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
+    return readTimeseriesMetadataForMeasurements(
+        device,
+        deviceMetadataIndexNodeOffset,
+        measurements,
+        null,
+        null,
+        ignoreNotExistDevice,
+        ioSizeRecorder);
+  }
+
+  /**
+   * Reads the {@link TimeseriesMetadata} of the measurements that share a leaf group with one of
+   * {@code measurements}. Every searched measurement selects the leaf group that holds its floor
+   * key, and each visited group is read once.
+   *
+   * <p>An absent measurement still selects its floor group, so a group that holds none of the
+   * requested series is read when an absent measurement sorts into it. Pass {@code mayExist} to
+   * avoid those reads: a measurement is tested before it selects a group, and a rejected
+   * measurement selects nothing. The predicate must have no false negatives, because a {@link
+   * BloomFilter} has none; do not pass one for an offset-addressed external TsFile whose
+   * BloomFilter may not cover the series. It receives the bare measurement name, while a
+   * BloomFilter stores full {@code device.measurement} paths, so the caller has to build the path
+   * inside the predicate.
+   *
+   * <p>A searched measurement that is also requested for return is missing from the result only if
+   * {@code mayExist} rejected it (it then selects no group), or its floor group was visited and
+   * does not contain it (a measurement before the first key needs no read). A measurement in {@code
+   * returnedMeasurements} that is not in {@code measurements} is warmed only when it shares a
+   * visited group; a missing one is inconclusive, because its own group may not have been visited.
+   *
+   * @param measurements measurements that select the leaf groups to visit
+   * @param returnedMeasurements measurements to deserialize from the visited groups; null means
+   *     {@code measurements}. It may contain measurements outside {@code measurements}, which is
+   *     how a caller warms the metadata cache with the siblings of a single requested measurement
+   * @param mayExist optional filter tested on a measurement before it selects a group; null reads
+   *     every floor group. It receives the bare measurement name; build the full path for a
+   *     BloomFilter lookup.
+   * @return the metadata of the returned measurements found in the visited leaf groups
+   */
+  @SuppressWarnings("unchecked")
+  public Map<String, TimeseriesMetadata> readTimeseriesMetadataForMeasurements(
+      IDeviceID device,
+      long[] deviceMetadataIndexNodeOffset,
+      Collection<String> measurements,
+      Set<String> returnedMeasurements,
+      Predicate<String> mayExist,
+      boolean ignoreNotExistDevice,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
+    // the device is looked up even for an empty request, so an absent device is reported the same
+    // way as for a non-empty one
+    MetadataIndexNode measurementIndexNode =
+        getMeasurementMetadataIndexNode(device, deviceMetadataIndexNodeOffset, ioSizeRecorder);
+    if (measurementIndexNode == null) {
+      if (ignoreNotExistDevice) {
+        return Collections.emptyMap();
+      }
+      throw new IOException(
+          Messages.format("error.read.device_not_in_metadata_file", device, file));
+    }
+    if (measurements.isEmpty()) {
+      return Collections.emptyMap();
+    }
+    Set<String> returned =
+        returnedMeasurements != null
+            ? returnedMeasurements
+            : measurements instanceof Set
+                ? (Set<String>) measurements
+                : new HashSet<>(measurements);
+    // size from the searched set: the return set may include many cache-warming siblings that
+    // live in groups this call does not visit
+    Map<String, TimeseriesMetadata> result = new HashMap<>(Math.max(16, measurements.size()));
+    readMeasurementsInIndexNode(
+        measurementIndexNode, measurements, returned, mayExist, result, ioSizeRecorder);
+    return result;
+  }
+
+  public Map<String, TimeseriesMetadata> readTimeseriesMetadataForMeasurements(
+      IDeviceID device,
+      long[] deviceMetadataIndexNodeOffset,
+      Collection<String> measurements,
+      Set<String> returnedMeasurements,
+      boolean ignoreNotExistDevice,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
+    return readTimeseriesMetadataForMeasurements(
+        device,
+        deviceMetadataIndexNodeOffset,
+        measurements,
+        returnedMeasurements,
+        null,
+        ignoreNotExistDevice,
+        ioSizeRecorder);
+  }
+
+  public Map<String, TimeseriesMetadata> readTimeseriesMetadataForMeasurements(
+      IDeviceID device, Collection<String> measurements, boolean ignoreNotExistDevice)
+      throws IOException {
+    return readTimeseriesMetadataForMeasurements(
+        device, null, measurements, null, null, ignoreNotExistDevice, null);
+  }
+
+  private MetadataIndexNode getMeasurementMetadataIndexNode(
+      IDeviceID device, long[] deviceMetadataIndexNodeOffset, LongConsumer ioSizeRecorder)
+      throws IOException {
+    if (deviceMetadataIndexNodeOffset != null) {
+      ByteBuffer buffer =
+          readData(
+              deviceMetadataIndexNodeOffset[0], deviceMetadataIndexNodeOffset[1], ioSizeRecorder);
+      return deserializeMeasurementMetadataIndexNode(buffer);
+    }
     readFileMetadata(ioSizeRecorder);
-    MetadataIndexNode deviceMetadataIndexNode =
+    MetadataIndexNode deviceIndexNode =
         tsFileMetaData.getTableMetadataIndexNode(device.getTableName());
-    Pair<IMetadataIndexEntry, Long> metadataIndexPair =
-        getMetadataAndEndOffsetOfDeviceNode(deviceMetadataIndexNode, device, true, ioSizeRecorder);
-    if (metadataIndexPair == null) {
+    Pair<IMetadataIndexEntry, Long> deviceEntry =
+        getMetadataAndEndOffsetOfDeviceNode(deviceIndexNode, device, true, ioSizeRecorder);
+    if (deviceEntry == null) {
       return null;
     }
-    ByteBuffer buffer =
-        readData(metadataIndexPair.left.getOffset(), metadataIndexPair.right, ioSizeRecorder);
-    MetadataIndexNode metadataIndexNode = deviceMetadataIndexNode;
-    if (!metadataIndexNode.getNodeType().equals(MetadataIndexNodeType.LEAF_MEASUREMENT)) {
+    ByteBuffer buffer = readData(deviceEntry.left.getOffset(), deviceEntry.right, ioSizeRecorder);
+    return deserializeMeasurementMetadataIndexNode(buffer);
+  }
+
+  private MetadataIndexNode deserializeMeasurementMetadataIndexNode(ByteBuffer buffer)
+      throws IOException {
+    try {
+      return deserializeConfig.measurementMetadataIndexNodeBufferDeserializer.deserialize(
+          buffer, deserializeConfig);
+    } catch (Exception e) {
+      logger.error(METADATA_INDEX_NODE_DESERIALIZE_ERROR, file);
+      throw e;
+    }
+  }
+
+  private void readMeasurementsInIndexNode(
+      MetadataIndexNode node,
+      Collection<String> measurements,
+      Set<String> returned,
+      Predicate<String> mayExist,
+      Map<String, TimeseriesMetadata> result,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
+    List<IMetadataIndexEntry> children = node.getChildren();
+    if (children.isEmpty()) {
+      return;
+    }
+    if (MetadataIndexNodeType.LEAF_MEASUREMENT.equals(node.getNodeType())) {
+      boolean[] selected = new boolean[children.size()];
+      int remaining = children.size();
+      for (String measurement : measurements) {
+        int[] floors = floorChildren(children, measurement);
+        boolean tested = false;
+        boolean accepted = false;
+        for (int index : floors) {
+          if (index < 0 || selected[index]) {
+            continue;
+          }
+          if (!tested) {
+            tested = true;
+            accepted = mayExist == null || mayExist.test(measurement);
+          }
+          if (!accepted) {
+            break;
+          }
+          selected[index] = true;
+          if (--remaining == 0) {
+            break;
+          }
+        }
+        if (remaining == 0) {
+          break;
+        }
+      }
+      for (int i = 0; i < selected.length; i++) {
+        if (selected[i]) {
+          readLeafMeasurementGroup(node, i, returned, result, ioSizeRecorder);
+        }
+      }
+      return;
+    }
+    // an internal node: route each measurement to its floor child and read each visited child once
+    List<List<String>> buckets = new ArrayList<>(children.size());
+    for (int i = 0; i < children.size(); i++) {
+      buckets.add(null);
+    }
+    for (String measurement : measurements) {
+      int[] floors = floorChildren(children, measurement);
+      // probe the filter only when this name could add a child that no accepted name selected yet
+      boolean selectsNewChild = false;
+      for (int index : floors) {
+        if (index >= 0 && buckets.get(index) == null) {
+          selectsNewChild = true;
+          break;
+        }
+      }
+      if (selectsNewChild && mayExist != null && !mayExist.test(measurement)) {
+        continue;
+      }
+      for (int index : floors) {
+        if (index < 0) {
+          continue;
+        }
+        List<String> bucket = buckets.get(index);
+        if (bucket == null) {
+          bucket = new ArrayList<>();
+          buckets.set(index, bucket);
+        }
+        bucket.add(measurement);
+      }
+    }
+    for (int i = 0; i < buckets.size(); i++) {
+      List<String> bucket = buckets.get(i);
+      if (bucket != null) {
+        ByteBuffer buffer =
+            readData(children.get(i).getOffset(), childEndOffset(node, i), ioSizeRecorder);
+        readMeasurementsInIndexNode(
+            deserializeMeasurementMetadataIndexNode(buffer),
+            bucket,
+            returned,
+            mayExist,
+            result,
+            ioSizeRecorder);
+      }
+    }
+  }
+
+  /**
+   * Returns the floor child index under both orderings a TsFile may have been written with: Java
+   * indexes are sorted by UTF-16 code units, C++ indexes by UTF-8 bytes (code point order). The two
+   * disagree only for names that mix supplementary characters with the U+E000..U+FFFF range, so
+   * both candidates are returned when they differ and the caller visits both.
+   */
+  static int[] floorChildren(List<IMetadataIndexEntry> children, String key) {
+    int utf16Floor = floorChild(children, key, String::compareTo);
+    int codePointFloor = floorChild(children, key, TsFileSequenceReader::compareByCodePoint);
+    return utf16Floor == codePointFloor
+        ? new int[] {utf16Floor}
+        : new int[] {utf16Floor, codePointFloor};
+  }
+
+  private static int floorChild(
+      List<IMetadataIndexEntry> children, String key, Comparator<String> comparator) {
+    int low = 0;
+    int high = children.size() - 1;
+    int floor = -1;
+    while (low <= high) {
+      int mid = (low + high) >>> 1;
+      if (comparator.compare((String) children.get(mid).getCompareKey(), key) <= 0) {
+        floor = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return floor;
+  }
+
+  /** Compares two measurement names by Unicode code point, the order C++ writers use. */
+  private static int compareByCodePoint(String left, String right) {
+    int leftIndex = 0;
+    int rightIndex = 0;
+    while (leftIndex < left.length() && rightIndex < right.length()) {
+      int leftCodePoint = left.codePointAt(leftIndex);
+      int rightCodePoint = right.codePointAt(rightIndex);
+      if (leftCodePoint != rightCodePoint) {
+        return Integer.compare(leftCodePoint, rightCodePoint);
+      }
+      leftIndex += Character.charCount(leftCodePoint);
+      rightIndex += Character.charCount(rightCodePoint);
+    }
+    return Integer.compare(left.length() - leftIndex, right.length() - rightIndex);
+  }
+
+  private static long childEndOffset(MetadataIndexNode node, int childIndex) {
+    return childIndex == node.getChildren().size() - 1
+        ? node.getEndOffset()
+        : node.getChildren().get(childIndex + 1).getOffset();
+  }
+
+  private void readLeafMeasurementGroup(
+      MetadataIndexNode node,
+      int childIndex,
+      Set<String> returned,
+      Map<String, TimeseriesMetadata> result,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
+    long startOffset = node.getChildren().get(childIndex).getOffset();
+    long endOffset = childEndOffset(node, childIndex);
+    Predicate<String> isReturned = returned::contains;
+    if (endOffset - startOffset < Integer.MAX_VALUE) {
+      ByteBuffer buffer = readData(startOffset, endOffset, ioSizeRecorder);
+      while (buffer.hasRemaining()) {
+        TimeseriesMetadata metadata = deserializeTimeseriesMetadata(buffer, isReturned);
+        if (isReturned.test(metadata.getMeasurementId())) {
+          result.put(metadata.getMeasurementId(), metadata);
+        }
+      }
+      return;
+    }
+    // a group larger than Integer.MAX_VALUE cannot be held in one buffer
+    readLeafMeasurementGroupInStream(
+        tsFileInput, startOffset, endOffset, returned, result, ioSizeRecorder);
+  }
+
+  /**
+   * Reads a leaf group through the given input and records only the bytes a selective read actually
+   * consumes: the chunk lists skipped for measurements the caller does not return are excluded.
+   */
+  void readLeafMeasurementGroupInStream(
+      TsFileInput input,
+      long startOffset,
+      long endOffset,
+      Set<String> returned,
+      Map<String, TimeseriesMetadata> result,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
+    Predicate<String> isReturned = returned::contains;
+    synchronized (this) {
+      input.position(startOffset);
+      while (input.position() < endOffset) {
+        long recordStart = input.position();
+        TimeseriesMetadata metadata = deserializeTimeseriesMetadata(input, isReturned);
+        boolean returnedMeasurement = isReturned.test(metadata.getMeasurementId());
+        if (ioSizeRecorder != null) {
+          // the selective deserializer seeks past the chunk list of a series it does not return
+          long consumed = input.position() - recordStart;
+          if (!returnedMeasurement) {
+            consumed -= metadata.getDataSizeOfChunkMetaDataList();
+          }
+          ioSizeRecorder.accept(consumed);
+        }
+        if (returnedMeasurement) {
+          result.put(metadata.getMeasurementId(), metadata);
+        }
+      }
+    }
+  }
+
+  private TimeseriesMetadata deserializeTimeseriesMetadata(
+      ByteBuffer buffer, Predicate<String> decodeChunkMetadata) throws IOException {
+    try {
+      // skip the chunk metadata of the series this call does not return
+      return TimeseriesMetadata.deserializeFrom(buffer, decodeChunkMetadata, true, true);
+    } catch (Exception e) {
+      logger.error(Messages.get("log.read.sequence_reader_tsm_deserialize_error"), file);
+      throw e;
+    }
+  }
+
+  private TimeseriesMetadata deserializeTimeseriesMetadata(
+      TsFileInput input, Predicate<String> decodeChunkMetadata) throws IOException {
+    try {
+      return TimeseriesMetadata.deserializeFrom(input, decodeChunkMetadata, true, true);
+    } catch (StopReadTsFileByInterruptException e) {
+      throw e;
+    } catch (Exception e) {
+      logger.error(Messages.get("log.read.sequence_reader_tsm_deserialize_error"), file);
+      throw e;
+    }
+  }
+
+  /* Get leaf MetadataIndexPair which contains path */
+  private Pair<IMetadataIndexEntry, Long> getLeafMetadataIndexPair(
+      IDeviceID device,
+      long[] deviceMetadataIndexNodeOffset,
+      String measurement,
+      LongConsumer ioSizeRecorder)
+      throws IOException {
+    Pair<IMetadataIndexEntry, Long> metadataIndexPair;
+    MetadataIndexNode metadataIndexNode;
+    ByteBuffer buffer;
+    if (deviceMetadataIndexNodeOffset != null) {
+      buffer =
+          readData(
+              deviceMetadataIndexNodeOffset[0], deviceMetadataIndexNodeOffset[1], ioSizeRecorder);
       try {
         metadataIndexNode =
             deserializeConfig.measurementMetadataIndexNodeBufferDeserializer.deserialize(
@@ -948,10 +1497,33 @@ public class TsFileSequenceReader implements AutoCloseable {
         logger.error(METADATA_INDEX_NODE_DESERIALIZE_ERROR, file);
         throw e;
       }
+    } else {
+      readFileMetadata(ioSizeRecorder);
+      MetadataIndexNode deviceMetadataIndexNode =
+          tsFileMetaData.getTableMetadataIndexNode(device.getTableName());
       metadataIndexPair =
-          getMetadataAndEndOffsetOfMeasurementNode(
-              metadataIndexNode, measurement, false, ioSizeRecorder);
+          getMetadataAndEndOffsetOfDeviceNode(
+              deviceMetadataIndexNode, device, true, ioSizeRecorder);
+      if (metadataIndexPair == null) {
+        return null;
+      }
+      buffer =
+          readData(metadataIndexPair.left.getOffset(), metadataIndexPair.right, ioSizeRecorder);
+      metadataIndexNode = deviceMetadataIndexNode;
+      if (!metadataIndexNode.getNodeType().equals(MetadataIndexNodeType.LEAF_MEASUREMENT)) {
+        try {
+          metadataIndexNode =
+              deserializeConfig.measurementMetadataIndexNodeBufferDeserializer.deserialize(
+                  buffer, deserializeConfig);
+        } catch (Exception e) {
+          logger.error(METADATA_INDEX_NODE_DESERIALIZE_ERROR, file);
+          throw e;
+        }
+      }
     }
+    metadataIndexPair =
+        getMetadataAndEndOffsetOfMeasurementNode(
+            metadataIndexNode, measurement, false, ioSizeRecorder);
     return metadataIndexPair;
   }
 
@@ -1646,7 +2218,7 @@ public class TsFileSequenceReader implements AutoCloseable {
         needChunkMetadata);
   }
 
-  private void generateMetadataIndexUsingTsFileInput(
+  private synchronized void generateMetadataIndexUsingTsFileInput(
       IMetadataIndexEntry metadataIndex,
       long start,
       long end,
@@ -1937,7 +2509,15 @@ public class TsFileSequenceReader implements AutoCloseable {
    */
   public ChunkHeader readChunkHeader(byte chunkType) throws IOException {
     try {
-      return ChunkHeader.deserializeFrom(tsFileInput.wrapAsInputStream(), chunkType);
+      ensureFileEncryptionHeaderLoaded(null);
+      long chunkOffset = tsFileInput.position() - Byte.BYTES;
+      ChunkHeader header =
+          ChunkHeader.deserializeFrom(
+              tsFileInput.wrapAsInputStream(),
+              chunkType,
+              fileEncryptionParam == null ? 0 : fileEncryptionParam.getChunkAuthenticationSize());
+      authenticateChunkHeader(header, chunkOffset);
+      return header;
     } catch (StopReadTsFileByInterruptException e) {
       throw e;
     } catch (Throwable t) {
@@ -1956,7 +2536,15 @@ public class TsFileSequenceReader implements AutoCloseable {
   private ChunkHeader readChunkHeader(long position, LongConsumer ioSizeRecorder)
       throws IOException {
     try {
-      return ChunkHeader.deserializeFrom(tsFileInput, position, ioSizeRecorder);
+      ensureFileEncryptionHeaderLoaded(ioSizeRecorder);
+      ChunkHeader header =
+          ChunkHeader.deserializeFrom(
+              tsFileInput,
+              position,
+              ioSizeRecorder,
+              fileEncryptionParam == null ? 0 : fileEncryptionParam.getChunkAuthenticationSize());
+      authenticateChunkHeader(header, position);
+      return header;
     } catch (StopReadTsFileByInterruptException e) {
       throw e;
     } catch (Throwable t) {
@@ -1964,6 +2552,27 @@ public class TsFileSequenceReader implements AutoCloseable {
           Messages.get("log.read.sequence_reader_chunk_header_error"), t.getMessage(), file);
       throw t;
     }
+  }
+
+  /** Reads and authenticates a chunk header at its absolute marker offset. */
+  public ChunkHeader readChunkHeader(long position) throws IOException {
+    return readChunkHeader(position, null);
+  }
+
+  private void authenticateChunkHeader(ChunkHeader header, long chunkOffset) throws IOException {
+    if (fileEncryptionParam != null && header.getChunkOrdinal() < 0) {
+      throw new org.apache.tsfile.exception.encrypt.EncryptException(
+          Messages.get("error.write.invalid_chunk_ordinal"));
+    }
+    if (fileEncryptionParam != null) {
+      fileEncryptionParam.verifyChunkAuthentication(
+          header.getChunkAuthentication(), chunkOffset, header.getChunkOrdinal());
+    }
+    maxChunkOrdinal = Math.max(maxChunkOrdinal, header.getChunkOrdinal());
+  }
+
+  public long getMaxChunkOrdinal() {
+    return maxChunkOrdinal;
   }
 
   /**
@@ -2137,17 +2746,63 @@ public class TsFileSequenceReader implements AutoCloseable {
   }
 
   public ByteBuffer readPage(PageHeader header, CompressionType type) throws IOException {
+    return readPage(header, type, 0);
+  }
+
+  public ByteBuffer readPage(PageHeader header, CompressionType type, int pageIndex)
+      throws IOException {
+    if (fileEncryptionParam != null && fileEncryptionParam.isTdePageAead()) {
+      throw new IOException(Messages.get("error.encrypt.page_read_requires_chunk_ordinal"));
+    }
+    return readPage(header, type, pageIndex, -1);
+  }
+
+  public ByteBuffer readPage(
+      PageHeader header, CompressionType type, int pageIndex, long chunkOrdinal)
+      throws IOException {
     ByteBuffer buffer = readData(-1, header.getCompressedSize());
-    IDecryptor decryptor = IDecryptor.getDecryptor(getEncryptParam());
+    EncryptParameter encryptParameter = getEncryptParam();
+    IDecryptor decryptor = IDecryptor.getDecryptor(encryptParameter);
     if (header.getUncompressedSize() == 0) {
       return buffer;
     }
-    ByteBuffer finalBuffer = decrypt(decryptor, buffer);
+    ByteBuffer finalBuffer =
+        decrypt(decryptor, encryptParameter, buffer, header, pageIndex, chunkOrdinal);
     finalBuffer = uncompress(type, finalBuffer, header.getUncompressedSize());
     return finalBuffer;
   }
 
-  private static ByteBuffer decrypt(IDecryptor decryptor, ByteBuffer buffer) {
+  private static ByteBuffer decrypt(
+      IDecryptor decryptor,
+      EncryptParameter encryptParameter,
+      ByteBuffer buffer,
+      PageHeader header,
+      int pageIndex,
+      long chunkOrdinal)
+      throws IOException {
+    if (encryptParameter != null && encryptParameter.isTdePageAead()) {
+      PageCryptoContext pageCryptoContext =
+          PageCryptoContext.forDecryption(
+              encryptParameter,
+              header.getUncompressedSize(),
+              buffer.asReadOnlyBuffer(),
+              pageIndex,
+              chunkOrdinal);
+      byte[] plaintext =
+          decryptor.decryptPage(
+              buffer.array(),
+              buffer.arrayOffset() + buffer.position(),
+              buffer.remaining(),
+              pageCryptoContext);
+      if (plaintext.length != pageCryptoContext.getCompressedPlaintextSize()) {
+        throw new IOException(
+            Messages.format(
+                "error.encrypt.page_plaintext_size_mismatch",
+                pageCryptoContext.getCompressedPlaintextSize(),
+                plaintext.length));
+      }
+      return ByteBuffer.wrap(plaintext);
+    }
     if (decryptor == null || decryptor.getEncryptionType() == EncryptionType.UNENCRYPTED) {
       return buffer;
     }
@@ -2198,7 +2853,16 @@ public class TsFileSequenceReader implements AutoCloseable {
     if (resourceLogger.isDebugEnabled()) {
       resourceLogger.debug("{} reader is closed.", file);
     }
-    this.tsFileInput.close();
+    try {
+      this.tsFileInput.close();
+    } finally {
+      if (dataEncryptParam != null && dataEncryptParam.isTdePageAead()) {
+        dataEncryptParam.close();
+      }
+      if (fileEncryptionParam != null && fileEncryptionParam != dataEncryptParam) {
+        fileEncryptionParam.close();
+      }
+    }
   }
 
   public String getFileName() {
@@ -2339,7 +3003,7 @@ public class TsFileSequenceReader implements AutoCloseable {
     // ChunkMetadata of current ChunkGroup
     List<ChunkMetadata> chunkMetadataList = new ArrayList<>();
 
-    int headerLength = TSFileConfig.MAGIC_STRING.getBytes().length + Byte.BYTES;
+    long headerLength = getDataStartOffset();
     if (fileSize < headerLength) {
       return TsFileCheckStatus.INCOMPATIBLE_FILE;
     }
@@ -2389,6 +3053,7 @@ public class TsFileSequenceReader implements AutoCloseable {
                     chunkHeader.getCompressionType());
             measurementSchemaList.add(measurementSchema);
             dataType = chunkHeader.getDataType();
+            Type valueType = Type.fromTsDataType(dataType);
 
             Statistics<? extends Serializable> chunkStatistics =
                 Statistics.getStatsByType(dataType);
@@ -2425,7 +3090,12 @@ public class TsFileSequenceReader implements AutoCloseable {
                 Decoder valueDecoder =
                     Decoder.getDecoderByType(
                         chunkHeader.getEncodingType(), chunkHeader.getDataType());
-                ByteBuffer pageData = readPage(pageHeader, chunkHeader.getCompressionType());
+                ByteBuffer pageData =
+                    readPage(
+                        pageHeader,
+                        chunkHeader.getCompressionType(),
+                        0,
+                        chunkHeader.getChunkOrdinal());
                 TSEncoding configuredTimeEncoding =
                     TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder());
                 boolean isTimeColumn =
@@ -2466,34 +3136,7 @@ public class TsFileSequenceReader implements AutoCloseable {
                         continue;
                       }
                       long timeStamp = timeBatch.get(timeBatchIndex)[i];
-                      switch (dataType) {
-                        case INT32:
-                        case DATE:
-                          chunkStatistics.update(timeStamp, value.getInt());
-                          break;
-                        case INT64:
-                        case TIMESTAMP:
-                          chunkStatistics.update(timeStamp, value.getLong());
-                          break;
-                        case FLOAT:
-                          chunkStatistics.update(timeStamp, value.getFloat());
-                          break;
-                        case DOUBLE:
-                          chunkStatistics.update(timeStamp, value.getDouble());
-                          break;
-                        case BOOLEAN:
-                          chunkStatistics.update(timeStamp, value.getBoolean());
-                          break;
-                        case TEXT:
-                        case BLOB:
-                        case STRING:
-                        case OBJECT:
-                          chunkStatistics.update(timeStamp, value.getBinary());
-                          break;
-                        default:
-                          throw new IOException(
-                              Messages.format("error.read.unexpected_type", dataType));
-                      }
+                      valueType.update(chunkStatistics, timeStamp, value);
                     }
                   }
 
@@ -2507,34 +3150,7 @@ public class TsFileSequenceReader implements AutoCloseable {
                           timeDecoder);
                   BatchData batchData = reader.getAllSatisfiedPageData();
                   while (batchData.hasCurrent()) {
-                    switch (dataType) {
-                      case INT32:
-                      case DATE:
-                        chunkStatistics.update(batchData.currentTime(), batchData.getInt());
-                        break;
-                      case INT64:
-                      case TIMESTAMP:
-                        chunkStatistics.update(batchData.currentTime(), batchData.getLong());
-                        break;
-                      case FLOAT:
-                        chunkStatistics.update(batchData.currentTime(), batchData.getFloat());
-                        break;
-                      case DOUBLE:
-                        chunkStatistics.update(batchData.currentTime(), batchData.getDouble());
-                        break;
-                      case BOOLEAN:
-                        chunkStatistics.update(batchData.currentTime(), batchData.getBoolean());
-                        break;
-                      case TEXT:
-                      case BLOB:
-                      case STRING:
-                      case OBJECT:
-                        chunkStatistics.update(batchData.currentTime(), batchData.getBinary());
-                        break;
-                      default:
-                        throw new IOException(
-                            Messages.format("error.read.unexpected_type", dataType));
-                    }
+                    valueType.update(chunkStatistics, batchData);
                     batchData.next();
                   }
                 }
@@ -2618,6 +3234,9 @@ public class TsFileSequenceReader implements AutoCloseable {
         truncatedSize = this.position() - 1;
       }
     } catch (Exception e) {
+      if (org.apache.tsfile.exception.encrypt.EncryptException.isEncryptionFailure(e)) {
+        throw new IOException(e.getMessage(), e);
+      }
       logger.warn(
           Messages.get("log.read.sequence_reader_self_check_warn"),
           file,
@@ -2654,7 +3273,7 @@ public class TsFileSequenceReader implements AutoCloseable {
     long fileSize = checkFile.length();
     logger.info(Messages.get("log.read.sequence_reader_file_length"), fileSize);
 
-    int headerLength = TSFileConfig.MAGIC_STRING.getBytes().length + Byte.BYTES;
+    long headerLength = getDataStartOffset();
     if (fileSize < headerLength) {
       return TsFileCheckStatus.INCOMPATIBLE_FILE;
     }
@@ -2713,6 +3332,7 @@ public class TsFileSequenceReader implements AutoCloseable {
     byte marker = this.readMarker();
     ChunkHeader chunkHeader = this.readChunkHeader(marker);
     TSDataType dataType = chunkHeader.getDataType();
+    Type valueType = Type.fromTsDataType(dataType);
     Statistics<? extends Serializable> chunkStatistics = Statistics.getStatsByType(dataType);
     int dataSize = chunkHeader.getDataSize();
     if (((byte) (chunkHeader.getChunkType() & 0x3F)) == MetaMarker.CHUNK_HEADER) {
@@ -2730,7 +3350,8 @@ public class TsFileSequenceReader implements AutoCloseable {
       PageHeader pageHeader = this.readPageHeader(chunkHeader.getDataType(), false);
       Decoder valueDecoder =
           Decoder.getDecoderByType(chunkHeader.getEncodingType(), chunkHeader.getDataType());
-      ByteBuffer pageData = readPage(pageHeader, chunkHeader.getCompressionType());
+      ByteBuffer pageData =
+          readPage(pageHeader, chunkHeader.getCompressionType(), 0, chunkHeader.getChunkOrdinal());
       Decoder timeDecoder =
           Decoder.getDecoderByType(
               TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder()),
@@ -2740,33 +3361,7 @@ public class TsFileSequenceReader implements AutoCloseable {
               pageHeader, pageData, chunkHeader.getDataType(), valueDecoder, timeDecoder);
       BatchData batchData = reader.getAllSatisfiedPageData();
       while (batchData.hasCurrent()) {
-        switch (dataType) {
-          case INT32:
-          case DATE:
-            chunkStatistics.update(batchData.currentTime(), batchData.getInt());
-            break;
-          case INT64:
-          case TIMESTAMP:
-            chunkStatistics.update(batchData.currentTime(), batchData.getLong());
-            break;
-          case FLOAT:
-            chunkStatistics.update(batchData.currentTime(), batchData.getFloat());
-            break;
-          case DOUBLE:
-            chunkStatistics.update(batchData.currentTime(), batchData.getDouble());
-            break;
-          case BOOLEAN:
-            chunkStatistics.update(batchData.currentTime(), batchData.getBoolean());
-            break;
-          case TEXT:
-          case BLOB:
-          case STRING:
-          case OBJECT:
-            chunkStatistics.update(batchData.currentTime(), batchData.getBinary());
-            break;
-          default:
-            throw new IOException(Messages.format("error.read.unexpected_type", dataType));
-        }
+        valueType.update(chunkStatistics, batchData);
         batchData.next();
       }
       chunkHeader.increasePageNums(1);

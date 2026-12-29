@@ -29,13 +29,17 @@
 #include "format/output_format.h"
 
 namespace storage {
-class Filter;
+class TableSchema;
 class TsFileReader;
 }  // namespace storage
 
 namespace tsfile_cli {
 
-bool is_table_model(const ParsedArgs& args, storage::TsFileReader& reader);
+int resolve_table_model(const ParsedArgs& args, storage::TsFileReader& reader,
+                        bool& table_model, std::ostream& err);
+
+std::vector<std::shared_ptr<storage::TableSchema>> sorted_table_schemas(
+    storage::TsFileReader& reader);
 
 // Build the list of "device.measurement" paths to query for the tree model.
 // When args.device is set only that device is resolved (one targeted metadata
@@ -45,13 +49,15 @@ bool is_table_model(const ParsedArgs& args, storage::TsFileReader& reader);
 std::vector<std::string> collect_tree_query_paths(
     const ParsedArgs& args, storage::TsFileReader& reader);
 
-std::unique_ptr<storage::Filter> build_table_tag_filter(
-    const ParsedArgs& args, storage::TsFileReader& reader,
-    const std::string& table_name, std::ostream& err);
+// Resolve the projected schema and reject name collisions without scanning
+// rows or preparing output files. Export calls this for every object first.
+int validate_row_query_names(const ParsedArgs& args,
+                             storage::TsFileReader& reader, std::ostream& err);
 
 int run_row_query(const ParsedArgs& args, storage::TsFileReader& reader,
                   OutputFormat fmt, std::ostream& out, std::ostream& err,
-                  long long offset, long long limit);
+                  long long offset, long long limit,
+                  long long* emitted_rows = nullptr, bool stage_output = true);
 
 int cmd_ls(const ParsedArgs& args, storage::TsFileReader& reader,
            OutputFormat fmt, std::ostream& out, std::ostream& err);
@@ -67,9 +73,12 @@ int cmd_head(const ParsedArgs& args, storage::TsFileReader& reader,
              OutputFormat fmt, std::ostream& out, std::ostream& err);
 int cmd_cat(const ParsedArgs& args, storage::TsFileReader& reader,
             OutputFormat fmt, std::ostream& out, std::ostream& err);
-int cmd_sample(const ParsedArgs& args, storage::TsFileReader& reader,
+int cmd_export(const ParsedArgs& args, storage::TsFileReader& reader,
                OutputFormat fmt, std::ostream& out, std::ostream& err);
 int cmd_write(const ParsedArgs& args, std::ostream& out, std::ostream& err);
+int cmd_sketch(const ParsedArgs& args, std::ostream& out, std::ostream& err);
+int cmd_analyze(const ParsedArgs& args, storage::TsFileReader& reader,
+                OutputFormat fmt, std::ostream& out, std::ostream& err);
 
 }  // namespace tsfile_cli
 

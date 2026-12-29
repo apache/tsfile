@@ -19,64 +19,84 @@
 
 #include "global.h"
 
-#ifndef _WIN32
-#include <execinfo.h>
-#endif
-#include <stdlib.h>
-
-#include <thread>
+#include <atomic>
+#include <exception>
+#include <memory>
 
 #ifdef ENABLE_THREADS
 #include "common/thread_pool.h"
 #endif
+
+#ifndef _WIN32
+#include <execinfo.h>
+#include <strings.h>  // strncasecmp
+#endif
+#include <stdlib.h>
+#include <string.h>  // strlen
+
 #include "utils/injection.h"
-#include "utils/util_define.h"  // strncasecmp and other platform-compat shims
+#include "utils/util_define.h"  // strncasecmp -> _strnicmp shim on Windows
 
 namespace common {
 
+namespace {
+// Kept outside ConfigValue for ABI compatibility. It is also intentionally not
+// reset by init_common(), so callers may configure the first reader before
+// libtsfile_init().
+std::atomic<FileReadBackend> g_file_read_backend(FileReadBackend::PREAD);
+}  // namespace
+
 ColumnSchema g_time_column_schema;
-#ifdef ENABLE_THREADS
-ThreadPool* g_write_thread_pool_ = nullptr;
+
+// Choose these once in the library. Consumers of config.h may have been
+// compiled without the library's compression feature flags.
+#ifdef ENABLE_LZ4
+const CompressionType kTimeCompressionDefault = LZ4;
+const CompressionType kValueCompressionDefault = LZ4;
+#else
+const CompressionType kTimeCompressionDefault = UNCOMPRESSED;
+#ifdef ENABLE_SNAPPY
+const CompressionType kValueCompressionDefault = SNAPPY;
+#else
+const CompressionType kValueCompressionDefault = UNCOMPRESSED;
 #endif
-ConfigValue g_config_value_;
+#endif
+
+namespace {
+constexpr ConfigValue kDefaults{};
+}  // namespace
+ConfigValue g_config_value_ = kDefaults;
+#ifdef ENABLE_THREADS
+ThreadPool* g_thread_pool_ = nullptr;
+#endif
 
 void init_config_value() {
-    g_config_value_.tsblock_mem_inc_step_size_ = 8000;  // 8k
-    g_config_value_.tsblock_max_memory_ = 64000;        // 64k
-    // g_config_value_.tsblock_max_memory_ = 32;
-    g_config_value_.page_writer_max_point_num_ = 10000;
-    g_config_value_.page_writer_max_memory_bytes_ = 128 * 1024;  // 128 k
-    g_config_value_.max_degree_of_index_node_ = 256;
-    g_config_value_.tsfile_index_bloom_filter_error_percent_ = 0.05;
-    g_config_value_.record_count_for_next_mem_check_ = 100;
-    g_config_value_.chunk_group_size_threshold_ = 128 * 1024 * 1024;
-    g_config_value_.time_encoding_type_ = TS_2DIFF;
-    g_config_value_.time_data_type_ = INT64;
-#ifdef ENABLE_LZ4
-    g_config_value_.time_compress_type_ = LZ4;
-#else
-    g_config_value_.time_compress_type_ = UNCOMPRESSED;
-#endif
-    // Not support RLE yet.
-    g_config_value_.boolean_encoding_type_ = PLAIN;
-    g_config_value_.int32_encoding_type_ = TS_2DIFF;
-    g_config_value_.int64_encoding_type_ = TS_2DIFF;
-    g_config_value_.float_encoding_type_ = GORILLA;
-    g_config_value_.double_encoding_type_ = GORILLA;
-    g_config_value_.string_encoding_type_ = PLAIN;
-    // Default compression type is LZ4
-#ifdef ENABLE_LZ4
-    g_config_value_.default_compression_type_ = LZ4;
-#else
-    g_config_value_.default_compression_type_ = UNCOMPRESSED;
-#endif
-    unsigned int hw_cores = std::thread::hardware_concurrency();
-    if (hw_cores == 0) hw_cores = 1;  // fallback if detection fails
-    g_config_value_.parallel_write_enabled_ = (hw_cores > 1);
-    g_config_value_.write_thread_count_ =
-        static_cast<int32_t>(std::min(hw_cores, 64u));
-    // Enforce aligned page size limits strictly by default.
-    g_config_value_.strict_page_size_ = true;
+    g_config_value_.tsblock_mem_inc_step_size_ =
+        kDefaults.tsblock_mem_inc_step_size_;
+    g_config_value_.tsblock_max_memory_ = kDefaults.tsblock_max_memory_;
+    g_config_value_.page_writer_max_point_num_ =
+        kDefaults.page_writer_max_point_num_;
+    g_config_value_.page_writer_max_memory_bytes_ =
+        kDefaults.page_writer_max_memory_bytes_;
+    g_config_value_.max_degree_of_index_node_ =
+        kDefaults.max_degree_of_index_node_;
+    g_config_value_.tsfile_index_bloom_filter_error_percent_ =
+        kDefaults.tsfile_index_bloom_filter_error_percent_;
+    g_config_value_.record_count_for_next_mem_check_ =
+        kDefaults.record_count_for_next_mem_check_;
+    g_config_value_.chunk_group_size_threshold_ =
+        kDefaults.chunk_group_size_threshold_;
+    g_config_value_.time_encoding_type_ = kDefaults.time_encoding_type_;
+    g_config_value_.time_data_type_ = kDefaults.time_data_type_;
+    g_config_value_.time_compress_type_ = kDefaults.time_compress_type_;
+    g_config_value_.boolean_encoding_type_ = kDefaults.boolean_encoding_type_;
+    g_config_value_.int32_encoding_type_ = kDefaults.int32_encoding_type_;
+    g_config_value_.int64_encoding_type_ = kDefaults.int64_encoding_type_;
+    g_config_value_.float_encoding_type_ = kDefaults.float_encoding_type_;
+    g_config_value_.double_encoding_type_ = kDefaults.double_encoding_type_;
+    g_config_value_.string_encoding_type_ = kDefaults.string_encoding_type_;
+    g_config_value_.default_compression_type_ =
+        kDefaults.default_compression_type_;
 }
 
 extern TSEncoding get_value_encoder(TSDataType data_type) {
@@ -113,47 +133,103 @@ extern CompressionType get_default_compressor() {
     return g_config_value_.default_compression_type_;
 }
 
-void config_set_page_max_point_count(uint32_t page_max_point_count) {
+int config_set_page_max_point_count(uint32_t page_max_point_count) {
+    if (page_max_point_count == 0) {
+        return E_INVALID_ARG;
+    }
     g_config_value_.page_writer_max_point_num_ = page_max_point_count;
+    return E_OK;
 }
 
-void config_set_max_degree_of_index_node(uint32_t max_degree_of_index_node) {
+int config_set_max_degree_of_index_node(uint32_t max_degree_of_index_node) {
+    if (max_degree_of_index_node < 2u) {
+        return E_INVALID_ARG;
+    }
     g_config_value_.max_degree_of_index_node_ = max_degree_of_index_node;
-}
-
-void config_set_strict_page_size(bool strict_page_size) {
-    g_config_value_.strict_page_size_ = strict_page_size;
+    return E_OK;
 }
 
 void set_config_value() {}
-const char* s_data_type_names[8] = {"BOOLEAN", "INT32", "INT64",  "FLOAT",
-                                    "DOUBLE",  "TEXT",  "VECTOR", "STRING"};
+const char* s_data_type_names[12] = {"BOOLEAN",   "INT32", "INT64",  "FLOAT",
+                                     "DOUBLE",    "TEXT",  "VECTOR", "UNKNOWN",
+                                     "TIMESTAMP", "DATE",  "BLOB",   "STRING"};
 
-const char* s_encoding_names[12] = {
+const char* s_encoding_names[16] = {
     "PLAIN",      "DICTIONARY", "RLE",     "DIFF",   "TS_2DIFF", "BITMAP",
-    "GORILLA_V1", "REGULAR",    "GORILLA", "ZIGZAG", "FREQ",     "SPRINTZ"};
+    "GORILLA_V1", "REGULAR",    "GORILLA", "ZIGZAG", "FREQ",     "CHIMP",
+    "SPRINTZ",    "RLBE",       "CAMEL",   "ALP"};
 
-const char* s_compression_names[8] = {
-    "UNCOMPRESSED", "SNAPPY", "GZIP", "LZO", "SDT", "PAA", "PLA", "LZ4",
+const char* s_compression_names[10] = {
+    "UNCOMPRESSED", "SNAPPY", "GZIP", "LZO",  "SDT",
+    "PAA",          "PLA",    "LZ4",  "ZSTD", "LZMA2",
 };
 
 int init_common() {
     int ret = E_OK;
-    common::init_config_value();
     g_time_column_schema.data_type_ = INT64;
     g_time_column_schema.encoding_ = PLAIN;
     g_time_column_schema.compression_ = UNCOMPRESSED;
     g_time_column_schema.column_name_ = storage::TIME_COLUMN_NAME;
 #ifdef ENABLE_THREADS
-    // (Re)create the global write thread pool with the configured size.
-    delete g_write_thread_pool_;
-    size_t pool_size =
-        g_config_value_.write_thread_count_ > 0
-            ? static_cast<size_t>(g_config_value_.write_thread_count_)
-            : size_t{1};
-    g_write_thread_pool_ = new ThreadPool(pool_size);
+    // (Re)create the single global worker pool with the configured size.  All
+    // parallel write/read paths submit here; torn down in libtsfile_destroy().
+    delete g_thread_pool_;
+    size_t pool_size = g_config_value_.thread_count_ > 0
+                           ? static_cast<size_t>(g_config_value_.thread_count_)
+                           : size_t{1};
+    g_thread_pool_ = new ThreadPool(pool_size);
 #endif
     return ret;
+}
+
+int set_thread_count(int32_t count) {
+    if (count < 1 || count > 64) return E_INVALID_ARG;
+#ifdef ENABLE_THREADS
+    // If the global pool already exists (libtsfile_init has run) rebuild it at
+    // the new size so the change takes effect immediately instead of only at
+    // the next libtsfile_init().  This joins all current workers and recreates
+    // them, so the caller must ensure no reader, writer or result set is using
+    // the pool — intended for setup / benchmark reconfiguration, not
+    // mid-operation resizing.
+    if (g_thread_pool_ != nullptr) {
+        if (count == g_config_value_.thread_count_) {
+            return E_OK;  // already this size; do not join and respawn workers
+        }
+        // Build the replacement before touching the old pool so a failure
+        // (thread creation or allocation) leaves the old one intact, and never
+        // propagate an exception across the C API boundary.
+        std::unique_ptr<ThreadPool> new_pool;
+        try {
+            new_pool.reset(new ThreadPool(static_cast<size_t>(count)));
+        } catch (...) {
+            // Nothing may escape into the C API; keep the old pool intact.
+            return E_OOM;
+        }
+        ThreadPool* old_pool = g_thread_pool_;
+        g_thread_pool_ = new_pool.release();
+        g_config_value_.thread_count_ = count;
+        delete old_pool;
+        return E_OK;
+    }
+#endif
+    g_config_value_.thread_count_ = count;
+    return E_OK;
+}
+
+int set_file_read_backend(FileReadBackend backend) {
+    switch (backend) {
+        case FileReadBackend::AUTO:
+        case FileReadBackend::MMAP:
+        case FileReadBackend::PREAD:
+            g_file_read_backend.store(backend, std::memory_order_relaxed);
+            return E_OK;
+        default:
+            return E_INVALID_ARG;
+    }
+}
+
+FileReadBackend get_file_read_backend() {
+    return g_file_read_backend.load(std::memory_order_relaxed);
 }
 
 bool is_timestamp_column_name(const char* time_col_name) {
@@ -234,5 +310,15 @@ void print_backtrace() {
 #endif
 
 std::map<std::string, InjectPoint> g_all_inject_points;
+
+#ifdef ENABLE_TEST
+void enable_injection(const char* inject_point_name, int count) {
+    g_all_inject_points[inject_point_name] = InjectPoint{count};
+}
+
+void disable_injection(const char* inject_point_name) {
+    g_all_inject_points.erase(inject_point_name);
+}
+#endif
 
 }  // namespace common

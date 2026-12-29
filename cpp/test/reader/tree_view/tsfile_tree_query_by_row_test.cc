@@ -16,7 +16,6 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-#include <fcntl.h>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -25,12 +24,12 @@
 #include "common/global.h"
 #include "common/record.h"
 #include "common/schema.h"
-#include "common/tablet.h"
+#include "file/tsfile_io_writer.h"
 #include "file/write_file.h"
 #include "reader/tsfile_reader.h"
 #include "reader/tsfile_tree_reader.h"
+#include "writer/chunk_writer.h"
 #include "writer/tsfile_tree_writer.h"
-#include "writer/tsfile_writer.h"
 
 using namespace storage;
 using namespace common;
@@ -209,6 +208,94 @@ class TreeQueryByRowTest : public ::testing::Test {
     std::string file_name_;
     WriteFile write_file_;
 };
+
+// Regression: aligned value chunks store statistic_->count_ as the
+// non-null row count, not the total row count.  Whole-chunk offset skip
+// used to apply value_cm's count, so a sparse aligned chunk with 100 rows
+// and 10 non-nulls would jump over all 100 rows on offset=10 — leaving
+// the next chunks completely unread.  The fix only takes the whole-chunk
+// shortcut when time and value statistics agree on the row count, falling
+// through to per-row offset handling otherwise.
+TEST_F(TreeQueryByRowTest, SparseAlignedChunkOffsetCrossesChunks) {
+    using namespace storage;
+    libtsfile_destroy();
+    libtsfile_init();
+    // This test manages its own writer instead of the fixture's write_file_;
+    // close the fixture handle first so the remove() below succeeds on Windows
+    // (which can't delete a file that still has an open handle).
+    write_file_.close();
+    remove(file_name_.c_str());
+
+    // Tighten per-chunk capacity so two write_tablet_aligned calls produce
+    // two distinct aligned chunks (rather than being merged into one).
+    uint32_t prev_chunk_thresh = g_config_value_.chunk_group_size_threshold_;
+    g_config_value_.chunk_group_size_threshold_ = 64;
+    int64_t prev_record_check =
+        g_config_value_.record_count_for_next_mem_check_;
+    g_config_value_.record_count_for_next_mem_check_ = 1;
+
+    {
+        TsFileWriter writer;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(writer.open(file_name_, flags, 0666), E_OK);
+        const std::string device = "sparse_dev";
+        std::vector<MeasurementSchema*> reg;
+        reg.push_back(new MeasurementSchema("v0", INT64, PLAIN, UNCOMPRESSED));
+        writer.register_aligned_timeseries(device, reg);
+
+        // First aligned chunk: 20 timestamps but only every 4th row has a
+        // non-null value column (5 non-nulls).  Flush.
+        for (int i = 0; i < 20; i++) {
+            TsRecord r(static_cast<int64_t>(i), device);
+            DataPoint p("v0");
+            if (i % 4 == 0) p.set_i64(static_cast<int64_t>(i));
+            r.points_.push_back(p);
+            ASSERT_EQ(writer.write_record_aligned(r), E_OK);
+        }
+        ASSERT_EQ(writer.flush(), E_OK);
+
+        // Second aligned chunk: 20 more timestamps, every value non-null
+        // (all 20 non-nulls).
+        for (int i = 20; i < 40; i++) {
+            TsRecord r(static_cast<int64_t>(i), device);
+            DataPoint p("v0");
+            p.set_i64(static_cast<int64_t>(i));
+            r.points_.push_back(p);
+            ASSERT_EQ(writer.write_record_aligned(r), E_OK);
+        }
+        ASSERT_EQ(writer.flush(), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+    g_config_value_.chunk_group_size_threshold_ = prev_chunk_thresh;
+    g_config_value_.record_count_for_next_mem_check_ = prev_record_check;
+
+    // Query with offset=10 — enough to fully cover the first chunk's 5
+    // non-null statistic-reported rows, but NOT enough to cover the
+    // chunk's 20 actual rows.  Under the bug the entire first chunk was
+    // skipped, and offset_=10-5=5 would land 5 rows into the second
+    // chunk, returning rows 25..39 (15 rows).  With the fix the first
+    // chunk is decoded, 10 rows are eaten, leaving rows 10..39 (30 rows).
+    TsFileTreeReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    std::vector<std::string> devices = {"sparse_dev"};
+    std::vector<std::string> measurements = {"v0"};
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.queryByRow(devices, measurements, 10, -1, result), E_OK);
+    ASSERT_NE(result, nullptr);
+
+    auto timestamps = collect_timestamps(result);
+    EXPECT_EQ(timestamps.size(), static_cast<size_t>(30));
+    if (timestamps.size() == 30) {
+        for (size_t i = 0; i < timestamps.size(); i++) {
+            EXPECT_EQ(timestamps[i], static_cast<int64_t>(i + 10));
+        }
+    }
+    reader.destroy_query_data_set(result);
+    reader.close();
+}
 
 // Basic test: queryByRow returns correct total count with no offset/limit.
 TEST_F(TreeQueryByRowTest, NoOffsetNoLimit) {
@@ -433,6 +520,13 @@ TEST_F(TreeQueryByRowTest, OffsetExceedsTotalRows) {
     ASSERT_EQ(E_OK, reader.queryByRow(devices, measurements, 100, -1, result));
     ASSERT_NE(result, nullptr);
 
+    // Even with no rows, the column type must reflect the series' real type
+    // (INT64) rather than NULL_TYPE — downstream bindings map this onto their
+    // own type enums and reject NULL_TYPE (254).
+    auto meta = result->get_metadata();
+    ASSERT_EQ(2u, meta->get_column_count());
+    EXPECT_EQ(INT64, meta->get_column_type(2));
+
     auto timestamps = collect_timestamps(result);
     EXPECT_EQ(timestamps.size(), 0u);
 
@@ -453,6 +547,12 @@ TEST_F(TreeQueryByRowTest, LimitZero) {
     ResultSet* result = nullptr;
     ASSERT_EQ(E_OK, reader.queryByRow(devices, measurements, 0, 0, result));
     ASSERT_NE(result, nullptr);
+
+    // limit==0 pushes down to the scan iterator and produces no TsBlock; the
+    // metadata must still report the real column type (INT64), not NULL_TYPE.
+    auto meta = result->get_metadata();
+    ASSERT_EQ(2u, meta->get_column_count());
+    EXPECT_EQ(INT64, meta->get_column_type(2));
 
     auto timestamps = collect_timestamps(result);
     EXPECT_EQ(timestamps.size(), 0u);
@@ -1165,6 +1265,98 @@ TEST_F(TreeQueryByRowTest, MultiPath_OffsetAtMergedChunkBoundary) {
 // ============================================================
 // Multi-path: min_time_hint skips stale (out-of-order) chunks
 // ============================================================
+namespace {
+// Writes one non-aligned chunk group straight through TsFileIOWriter +
+// ChunkWriter.  TsFileWriter now rejects timestamps that do not follow the
+// series' last written one, so the stale-chunk fixtures below — which have to
+// contain a later flush whose time range lies entirely before an earlier
+// chunk's — are built at the chunk layer instead.  A fresh ChunkWriter per
+// group holds no history, so each group is internally ordered.
+void write_raw_chunk_group(
+    TsFileIOWriter& io_writer,
+    const std::shared_ptr<StringArrayDeviceID>& device_id,
+    const std::string& measurement_name, int64_t start_time, int64_t end_time,
+    int64_t value_scale) {
+    ASSERT_EQ(io_writer.start_flush_chunk_group(device_id, false), E_OK);
+    ChunkWriter chunk_writer;
+    ASSERT_EQ(
+        chunk_writer.init(measurement_name, TSDataType::INT64,
+                          TSEncoding::PLAIN, CompressionType::UNCOMPRESSED),
+        E_OK);
+    for (int64_t t = start_time; t < end_time; ++t) {
+        ASSERT_EQ(chunk_writer.write(t, t * value_scale), E_OK);
+    }
+    ASSERT_EQ(chunk_writer.end_encode_chunk(), E_OK);
+    std::string name = measurement_name;
+    ASSERT_EQ(io_writer.start_flush_chunk(chunk_writer.get_chunk_data(), name,
+                                          TSDataType::INT64, TSEncoding::PLAIN,
+                                          CompressionType::UNCOMPRESSED,
+                                          chunk_writer.num_of_pages()),
+              E_OK);
+    ASSERT_EQ(io_writer.flush_chunk(chunk_writer.get_chunk_data()), E_OK);
+    ASSERT_EQ(io_writer.end_flush_chunk(chunk_writer.get_chunk_statistic()),
+              E_OK);
+    ASSERT_EQ(io_writer.end_flush_chunk_group(false), E_OK);
+}
+
+void write_empty_device_pair(WriteFile& file,
+                             const std::string& exact_measurement,
+                             const std::string& java_measurement) {
+    TsFileIOWriter writer;
+    ASSERT_EQ(writer.init(&file), E_OK);
+    ASSERT_EQ(writer.start_file(), E_OK);
+    auto zero_segments = std::make_shared<StringArrayDeviceID>();
+    auto one_empty_segment =
+        std::make_shared<StringArrayDeviceID>(std::vector<std::string>{""});
+    ASSERT_NO_FATAL_FAILURE(write_raw_chunk_group(writer, zero_segments,
+                                                  exact_measurement, 1, 2, 1));
+    ASSERT_NO_FATAL_FAILURE(write_raw_chunk_group(writer, one_empty_segment,
+                                                  java_measurement, 2, 3, 1));
+    ASSERT_EQ(writer.end_file(), E_OK);
+}
+}  // namespace
+
+TEST_F(TreeQueryByRowTest, SingleNodePathPrefersExactEmptyDevice) {
+    ASSERT_NO_FATAL_FAILURE(write_empty_device_pair(write_file_, "s1", "s1"));
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    ASSERT_EQ(reader.get_all_devices().size(), 2u);
+    std::vector<std::string> paths{"s1"};
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.queryByRow(paths, 0, -1, result), E_OK);
+    std::unique_ptr<ResultSet> rows(result);
+    ASSERT_NE(rows, nullptr);
+    EXPECT_EQ(collect_timestamps(rows.get()), std::vector<int64_t>{1});
+}
+
+TEST_F(TreeQueryByRowTest, SingleNodePathDoesNotFallBackForMissingMeasurement) {
+    ASSERT_NO_FATAL_FAILURE(write_empty_device_pair(write_file_, "s1", "s2"));
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    Path path("s2");
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(QueryExpression::create({path}, nullptr), result),
+              E_OK);
+    std::unique_ptr<ResultSet> rows(result);
+    ASSERT_NE(rows, nullptr);
+    bool has_next = true;
+    ASSERT_EQ(rows->next(has_next), E_OK);
+    EXPECT_FALSE(has_next);
+
+    // Only the explicit Java device ID can read s2.
+    path.device_id_ =
+        std::make_shared<StringArrayDeviceID>(std::vector<std::string>{""});
+    ASSERT_EQ(reader.query(QueryExpression::create({path}, nullptr), result),
+              E_OK);
+    rows.reset(result);
+    ASSERT_NE(rows, nullptr);
+    ASSERT_EQ(rows->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(rows->get_row_record()->get_timestamp(), 2);
+}
+
 //
 // TsFile allows multiple flushes for the same path.  A later flush can
 // produce a chunk whose time range is entirely BEFORE the current merge
@@ -1187,39 +1379,19 @@ TEST_F(TreeQueryByRowTest, MultiPath_OffsetAtMergedChunkBoundary) {
 //   - No out-of-order or duplicate timestamps.
 TEST_F(TreeQueryByRowTest, MultiPath_TimeHint_SkipsStaleChunk) {
     {
-        TsFileTreeWriter writer(&write_file_);
-        std::string d1 = "d1", d2 = "d2";
-        auto* sd1 = new MeasurementSchema("s1", TSDataType::INT64);
-        auto* sd2 = new MeasurementSchema("s1", TSDataType::INT64);
-        ASSERT_EQ(E_OK, writer.register_timeseries(d1, sd1));
-        ASSERT_EQ(E_OK, writer.register_timeseries(d2, sd2));
-        delete sd1;
-        delete sd2;
+        TsFileIOWriter io_writer;
+        ASSERT_EQ(io_writer.init(&write_file_), E_OK);
+        ASSERT_EQ(io_writer.start_file(), E_OK);
+        auto d1 = std::make_shared<StringArrayDeviceID>("d1");
+        auto d2 = std::make_shared<StringArrayDeviceID>("d2");
 
         // d2 chunk1: t=50..59
-        for (int64_t t = 50; t < 60; ++t) {
-            TsRecord rec("d2", t);
-            rec.add_point("s1", t * 10);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-
+        write_raw_chunk_group(io_writer, d2, "s1", 50, 60, 10);
         // d1: t=0..99
-        for (int64_t t = 0; t < 100; ++t) {
-            TsRecord rec("d1", t);
-            rec.add_point("s1", t);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-
+        write_raw_chunk_group(io_writer, d1, "s1", 0, 100, 1);
         // d2 chunk2 (stale): t=0..9
-        for (int64_t t = 0; t < 10; ++t) {
-            TsRecord rec("d2", t);
-            rec.add_point("s1", t * 10);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-        writer.close();
+        write_raw_chunk_group(io_writer, d2, "s1", 0, 10, 10);
+        ASSERT_EQ(io_writer.end_file(), E_OK);
     }
 
     TsFileTreeReader reader;
@@ -1261,36 +1433,16 @@ TEST_F(TreeQueryByRowTest, MultiPath_TimeHint_SkipsStaleChunk) {
 // Verifies that offset counting is not confused by the skipped stale chunk.
 TEST_F(TreeQueryByRowTest, MultiPath_TimeHint_SkipsStaleChunk_WithOffset) {
     {
-        TsFileTreeWriter writer(&write_file_);
-        std::string d1 = "d1", d2 = "d2";
-        auto* sd1 = new MeasurementSchema("s1", TSDataType::INT64);
-        auto* sd2 = new MeasurementSchema("s1", TSDataType::INT64);
-        ASSERT_EQ(E_OK, writer.register_timeseries(d1, sd1));
-        ASSERT_EQ(E_OK, writer.register_timeseries(d2, sd2));
-        delete sd1;
-        delete sd2;
+        TsFileIOWriter io_writer;
+        ASSERT_EQ(io_writer.init(&write_file_), E_OK);
+        ASSERT_EQ(io_writer.start_file(), E_OK);
+        auto d1 = std::make_shared<StringArrayDeviceID>("d1");
+        auto d2 = std::make_shared<StringArrayDeviceID>("d2");
 
-        for (int64_t t = 50; t < 60; ++t) {
-            TsRecord rec("d2", t);
-            rec.add_point("s1", t * 10);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-
-        for (int64_t t = 0; t < 100; ++t) {
-            TsRecord rec("d1", t);
-            rec.add_point("s1", t);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-
-        for (int64_t t = 0; t < 10; ++t) {
-            TsRecord rec("d2", t);
-            rec.add_point("s1", t * 10);
-            ASSERT_EQ(E_OK, writer.write(rec));
-        }
-        ASSERT_EQ(E_OK, writer.flush());
-        writer.close();
+        write_raw_chunk_group(io_writer, d2, "s1", 50, 60, 10);
+        write_raw_chunk_group(io_writer, d1, "s1", 0, 100, 1);
+        write_raw_chunk_group(io_writer, d2, "s1", 0, 10, 10);
+        ASSERT_EQ(io_writer.end_file(), E_OK);
     }
 
     TsFileTreeReader reader;
@@ -1310,7 +1462,8 @@ TEST_F(TreeQueryByRowTest, MultiPath_TimeHint_SkipsStaleChunk_WithOffset) {
 
 // Pushdown is faster than full query + manual next: queryByRow(offset, limit)
 // skips at Chunk/Page level; old query then manual next decodes every row.
-// Timing tolerance 20% to allow measurement noise.
+// Use the same 50% tolerance as the table-view sibling test for cross-platform
+// timing noise; the test is DISABLED_ and intended for manual runs.
 TEST_F(TreeQueryByRowTest, DISABLED_QueryByRowFasterThanManualNext) {
     std::vector<std::string> devices = {"d1"};
     std::vector<std::string> measurements = {"s1"};
@@ -1320,7 +1473,8 @@ TEST_F(TreeQueryByRowTest, DISABLED_QueryByRowFasterThanManualNext) {
     write_test_file(devices, measurements, num_rows);
 
     const int num_iters = 5;
-    const double tolerance = 0.2;
+    const double tolerance =
+        0.5;  // 50% tolerance for cross-platform timing noise
 
     auto run_query_by_row = [this, &devices, &measurements, offset, limit]() {
         TsFileTreeReader reader;

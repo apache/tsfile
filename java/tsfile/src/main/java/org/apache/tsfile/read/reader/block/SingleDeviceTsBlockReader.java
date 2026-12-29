@@ -25,6 +25,7 @@ import org.apache.tsfile.file.metadata.IChunkMetadata;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.controller.IChunkLoader;
 import org.apache.tsfile.read.controller.IMetadataQuerier;
 import org.apache.tsfile.read.expression.ExpressionTree;
@@ -32,16 +33,14 @@ import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.query.executor.task.DeviceQueryTask;
 import org.apache.tsfile.read.reader.series.AbstractFileSeriesReader;
 import org.apache.tsfile.read.reader.series.FileSeriesReader;
-import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.TsPrimitiveType;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +60,7 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
   private final Map<String, IdColumnContext> idColumnContextMap;
 
   private Long nextTime;
+  private boolean closed;
 
   public SingleDeviceTsBlockReader(
       DeviceQueryTask task,
@@ -79,22 +79,27 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     this.measureColumnContextMap = new HashMap<>();
     this.idColumnContextMap = new HashMap<>();
 
-    final List<List<IChunkMetadata>> chunkMetadataLists =
-        metadataQuerier.getChunkMetadataLists(
-            task.getDeviceID(),
-            task.getColumnMapping().getMeasurementColumns(),
-            task.getIndexRoot());
+    try {
+      final List<List<IChunkMetadata>> chunkMetadataLists =
+          metadataQuerier.getChunkMetadataLists(
+              task.getDeviceID(),
+              task.getColumnMapping().getMeasurementColumns(),
+              task.getIndexRoot());
 
-    Filter timeFilter = timeExpression == null ? null : timeExpression.toFilter();
-    for (List<IChunkMetadata> chunkMetadataList : chunkMetadataLists) {
-      constructColumnContext(chunkMetadataList, chunkLoader, timeFilter);
-    }
+      Filter timeFilter = timeExpression == null ? null : timeExpression.toFilter();
+      for (List<IChunkMetadata> chunkMetadataList : chunkMetadataLists) {
+        constructColumnContext(chunkMetadataList, chunkLoader, timeFilter);
+      }
 
-    for (String idColumn : task.getColumnMapping().getIdColumns()) {
-      final List<Integer> columnPosInResult = task.getColumnMapping().getColumnPos(idColumn);
-      // the first segment in DeviceId is the table name
-      final int columnPosInId = task.getTableSchema().findIdColumnOrder(idColumn) + 1;
-      idColumnContextMap.put(idColumn, new IdColumnContext(columnPosInResult, columnPosInId));
+      for (String idColumn : task.getColumnMapping().getIdColumns()) {
+        final List<Integer> columnPosInResult = task.getColumnMapping().getColumnPos(idColumn);
+        // the first segment in DeviceId is the table name
+        final int columnPosInId = task.getTableSchema().findIdColumnOrder(idColumn) + 1;
+        idColumnContextMap.put(idColumn, new IdColumnContext(columnPosInResult, columnPosInId));
+      }
+    } catch (IOException | RuntimeException | Error e) {
+      closeAfterFailure(e);
+      throw e;
     }
   }
 
@@ -107,33 +112,63 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     final IChunkMetadata chunkMetadata = chunkMetadataList.get(0);
     AbstractFileSeriesReader seriesReader =
         new FileSeriesReader(chunkLoader, chunkMetadataList, timeFilter, false);
-    if (seriesReader.hasNextBatch()) {
-      if (chunkMetadata instanceof AbstractAlignedChunkMetadata) {
-        final List<String> currentChunkMeasurementNames =
-            seriesReader.getCurrentChunkMeasurementNames();
-        List<List<Integer>> posInResult = new ArrayList<>();
-        for (String currentChunkMeasurementName : currentChunkMeasurementNames) {
-          posInResult.add(task.getColumnMapping().getColumnPos(currentChunkMeasurementName));
+    try {
+      if (seriesReader.hasNextBatch()) {
+        if (chunkMetadata instanceof AbstractAlignedChunkMetadata) {
+          final List<String> currentChunkMeasurementNames =
+              seriesReader.getCurrentChunkMeasurementNames();
+          List<List<Integer>> posInResult = new ArrayList<>();
+          for (String currentChunkMeasurementName : currentChunkMeasurementNames) {
+            posInResult.add(task.getColumnMapping().getColumnPos(currentChunkMeasurementName));
+          }
+          measureColumnContextMap.put(
+              "",
+              new VectorMeasurementColumnContext(
+                  posInResult, seriesReader.nextBatch(), seriesReader));
+        } else {
+          final String measurementUid = chunkMetadata.getMeasurementUid();
+          measureColumnContextMap.put(
+              measurementUid,
+              new SingleMeasurementColumnContext(
+                  measurementUid,
+                  task.getColumnMapping().getColumnPos(measurementUid),
+                  seriesReader.nextBatch(),
+                  seriesReader));
         }
-        measureColumnContextMap.put(
-            "",
-            new VectorMeasurementColumnContext(
-                posInResult, seriesReader.nextBatch(), seriesReader));
       } else {
-        final String measurementUid = chunkMetadata.getMeasurementUid();
-        measureColumnContextMap.put(
-            measurementUid,
-            new SingleMeasurementColumnContext(
-                measurementUid,
-                task.getColumnMapping().getColumnPos(measurementUid),
-                seriesReader.nextBatch(),
-                seriesReader));
+        seriesReader.closeChunkReader();
       }
+    } catch (IOException | RuntimeException | Error e) {
+      try {
+        seriesReader.closeChunkReader();
+      } catch (IOException | RuntimeException | Error closeError) {
+        e.addSuppressed(closeError);
+      }
+      throw e;
     }
   }
 
   @Override
   public boolean hasNext() {
+    if (closed) {
+      return false;
+    }
+    try {
+      return prepareNextBlock();
+    } catch (IOException e) {
+      closeAfterFailure(e);
+      if (org.apache.tsfile.exception.encrypt.EncryptException.isEncryptionFailure(e)) {
+        throw new UncheckedIOException(e);
+      }
+      LOGGER.error(Messages.get("log.read.block_reader_fill_measurements_error"), e);
+      return false;
+    } catch (RuntimeException | Error e) {
+      closeAfterFailure(e);
+      throw e;
+    }
+  }
+
+  private boolean prepareNextBlock() throws IOException {
     if (!lastBlockReturned) {
       return true;
     }
@@ -160,13 +195,8 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
         }
       }
 
-      try {
-        fillMeasurements(minTimeColumns);
-        nextTime = null;
-      } catch (IOException e) {
-        LOGGER.error(Messages.get("log.read.block_reader_fill_measurements_error"), e);
-        return false;
-      }
+      fillMeasurements(minTimeColumns);
+      nextTime = null;
 
       // all columns have exhausted
       if (measureColumnContextMap.isEmpty()) {
@@ -232,69 +262,13 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
   }
 
   private void fillIdColumn(Column column, Object val, int startPos, int endPos) {
-    switch (column.getDataType()) {
-      case TEXT:
-      case STRING:
-      case BLOB:
-      case OBJECT:
-        if (val instanceof String) {
-          val = new Binary(((String) val), StandardCharsets.UTF_8);
-        }
-        Arrays.fill(column.getBinaries(), startPos, endPos, val);
-        break;
-      case BOOLEAN:
-        Arrays.fill(column.getBooleans(), startPos, endPos, ((boolean) val));
-        break;
-      case INT32:
-      case DATE:
-        Arrays.fill(column.getInts(), startPos, endPos, ((int) val));
-        break;
-      case INT64:
-      case TIMESTAMP:
-        Arrays.fill(column.getLongs(), startPos, endPos, ((long) val));
-        break;
-      case FLOAT:
-        Arrays.fill(column.getFloats(), startPos, endPos, ((float) val));
-        break;
-      case DOUBLE:
-        Arrays.fill(column.getDoubles(), startPos, endPos, ((double) val));
-        break;
-      default:
-        throw new IllegalArgumentException(
-            Messages.format("error.read.block_reader_unsupported_type", column.getDataType()));
-    }
+    Type.fromTsDataType(column.getDataType()).setTo(val, column, startPos, endPos);
     column.setPositionCount(endPos);
   }
 
-  private static void fillSingleMeasurementColumn(Column column, BatchData batchData, int pos) {
-    switch (batchData.getDataType()) {
-      case BOOLEAN:
-        column.getBooleans()[pos] = batchData.getBoolean();
-        break;
-      case DOUBLE:
-        column.getDoubles()[pos] = batchData.getDouble();
-        break;
-      case FLOAT:
-        column.getFloats()[pos] = batchData.getFloat();
-        break;
-      case INT32:
-      case DATE:
-        column.getInts()[pos] = batchData.getInt();
-        break;
-      case TEXT:
-      case STRING:
-      case BLOB:
-      case OBJECT:
-        column.getBinaries()[pos] = batchData.getBinary();
-        break;
-      case INT64:
-      case TIMESTAMP:
-        column.getLongs()[pos] = batchData.getLong();
-        break;
-      default:
-        throw new IllegalArgumentException(
-            Messages.format("error.read.block_reader_unsupported_type", batchData.getDataType()));
-    }
+  private static void fillSingleMeasurementColumn(
+      Column column, BatchData batchData, Type type, int pos) {
+    type.setTo(batchData, column, pos);
     column.setPositionCount(pos + 1);
   }
 
@@ -309,7 +283,46 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
 
   @Override
   public void close() throws Exception {
-    // nothing to be done
+    closeColumnReaders();
+  }
+
+  private void closeAfterFailure(Throwable failure) {
+    try {
+      closeColumnReaders();
+    } catch (IOException | RuntimeException | Error closeError) {
+      failure.addSuppressed(closeError);
+    }
+  }
+
+  private void closeColumnReaders() throws IOException {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    Throwable failure = null;
+    for (MeasurementColumnContext context : measureColumnContextMap.values()) {
+      try {
+        context.seriesReader.closeChunkReader();
+      } catch (IOException | RuntimeException | Error e) {
+        if (failure == null) {
+          failure = e;
+        } else {
+          failure.addSuppressed(e);
+        }
+      }
+    }
+    measureColumnContextMap.clear();
+    idColumnContextMap.clear();
+    nextTime = null;
+    if (failure instanceof IOException) {
+      throw (IOException) failure;
+    }
+    if (failure instanceof RuntimeException) {
+      throw (RuntimeException) failure;
+    }
+    if (failure instanceof Error) {
+      throw (Error) failure;
+    }
   }
 
   public abstract static class MeasurementColumnContext {
@@ -333,6 +346,8 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
 
     private final String columnName;
     private final List<Integer> posInResult;
+    // A measurement context keeps one data type across all batches, so bind its Type once.
+    private final Type type;
 
     public SingleMeasurementColumnContext(
         String columnName,
@@ -342,6 +357,7 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
       super(seriesReader, currentBatch);
       this.columnName = columnName;
       this.posInResult = posInResult;
+      this.type = Type.fromTsDataType(currentBatch.getDataType());
     }
 
     @Override
@@ -353,7 +369,7 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     void fillInto(TsBlock block, int position) {
       for (Integer pos : posInResult) {
         final Column column = block.getColumn(pos);
-        fillSingleMeasurementColumn(column, currentBatch, position);
+        fillSingleMeasurementColumn(column, currentBatch, type, position);
       }
     }
   }
@@ -381,37 +397,10 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
       for (int i = 0; i < vector.length; i++) {
         final TsPrimitiveType value = vector[i];
         final List<Integer> columnPositions = posInResult.get(i);
+        final Type type = value == null ? null : Type.fromTsDataType(value.getDataType());
         for (Integer pos : columnPositions) {
           if (value != null) {
-            switch (value.getDataType()) {
-              case TEXT:
-              case STRING:
-              case BLOB:
-              case OBJECT:
-                block.getColumn(pos).getBinaries()[blockRowNum] = value.getBinary();
-                break;
-              case INT32:
-              case DATE:
-                block.getColumn(pos).getInts()[blockRowNum] = value.getInt();
-                break;
-              case INT64:
-              case TIMESTAMP:
-                block.getColumn(pos).getLongs()[blockRowNum] = value.getLong();
-                break;
-              case BOOLEAN:
-                block.getColumn(pos).getBooleans()[blockRowNum] = value.getBoolean();
-                break;
-              case FLOAT:
-                block.getColumn(pos).getFloats()[blockRowNum] = value.getFloat();
-                break;
-              case DOUBLE:
-                block.getColumn(pos).getDoubles()[blockRowNum] = value.getDouble();
-                break;
-              default:
-                throw new IllegalArgumentException(
-                    Messages.format(
-                        "error.read.block_reader_unsupported_type", value.getDataType()));
-            }
+            type.setTo(value, block.getColumn(pos), blockRowNum);
           } else {
             block.getColumn(pos).setNull(blockRowNum, blockRowNum + 1);
           }

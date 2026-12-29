@@ -1,308 +1,159 @@
-name: Build TsFile wheels(multi-platform)
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Build Python development wheels
 
 on:
-  push:
-    branches:
-      - "rc/**"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Python development version, e.g. 2.5.1.dev0 or 2.5.1.dev2"
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    name: Build wheels on ${{ matrix.name }}
+    name: Build development wheels on ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x86_64
+          - name: manylinux_2_28-x86_64
             os: ubuntu-22.04
-            platform: linux
-            cibw_archs_linux: "x86_64"
-
-          - name: linux-aarch64
+            arch: x86_64
+          - name: manylinux_2_28-aarch64
             os: ubuntu-22.04-arm
-            platform: linux
-            cibw_archs_linux: "aarch64"
-
-          - name: macos-x86_64
+            arch: aarch64
+          - name: macos12-x86_64
             os: macos-15-intel
-            platform: macos
-            cibw_archs_macos: "x86_64"
-
-          - name: macos-arm64
-            os: macos-latest 
-            platform: macos
-            cibw_archs_macos: "arm64"
-#          Windows is handled by the build-windows job below
-    
+            arch: x86_64
+          - name: macos12-arm64
+            os: macos-latest
+            arch: arm64
+          - name: windows-msvc-x86_64
+            os: windows-2022
+            arch: AMD64
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          submodules: false
-          fetch-depth: 0
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      
+
+      - name: Set the requested development version
+        id: version
+        env:
+          PYTHON_DEV_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          python packaging/scripts/prepare_python_dev_version.py \
+            --version "$PYTHON_DEV_VERSION" --github-output "$GITHUB_OUTPUT"
+
       - name: Set up Java 17
-        uses: actions/setup-java@v5
+        if: runner.os != 'Linux'
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Install system deps (macOS)
-        if: matrix.platform == 'macos'
+      - name: Install macOS build prerequisites
+        if: runner.os == 'macOS'
         run: |
-          set -eux
-          brew update
-          brew install pkg-config || true
+          command -v cmake > /dev/null || brew install cmake
+          command -v pkg-config > /dev/null || brew install pkgconf
 
-      - name: Install build tools
+      - name: Configure the MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build the Windows Python SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          python -m pip install -U pip wheel
-          python -m pip install cibuildwheel==3.4.1
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $projectInclude = (Resolve-Path packaging/cmake/PythonSDK.cmake).Path
+          python packaging/scripts/run_maven_with_retry.py -Pwith-cpp package `
+            "-Dcpp.toolchain=msvc" `
+            "-Dbuild.type=Release" `
+            "-Dbuild.test=OFF" `
+            "-DskipTests" `
+            "-Dspotless.skip=true" `
+            "-Dtsfile.dependency.source=BUNDLED" `
+            "-Dtsfile.msvc.static.runtime=ON" `
+            "-Denable.lzma2=ON" `
+            "-Dtsfile.project.include=$projectInclude" `
+            "-Dtsfile.version.sync.skip=true"
+          $sdkRoot = Join-Path $PWD 'python-sdk'
+          cmake --install cpp/target/build --config Release --prefix $sdkRoot
+          python packaging/scripts/verify_windows_runtime.py "$sdkRoot"
+          # setup.py consumes DLLs and import libraries together under lib/.
+          Copy-Item "$sdkRoot/bin/*.dll" "$sdkRoot/lib/"
+          if (-not (Test-Path "$sdkRoot/lib/tsfile.lib")) { throw 'Missing MSVC import library' }
+          if (-not (Test-Path "$sdkRoot/lib/tsfile.dll")) { throw 'Missing TsFile DLL' }
 
-      - name: Pre-download virtualenv for cibuildwheel
-        run: |
-          if [ "$(uname)" = "Darwin" ]; then
-            CACHE_DIR="$HOME/Library/Caches/cibuildwheel"
-          else
-            CACHE_DIR="$HOME/.cache/cibuildwheel"
-          fi
-          mkdir -p "$CACHE_DIR"
-          TARGET="$CACHE_DIR/virtualenv-20.26.6.pyz"
-          if [ ! -f "$TARGET" ]; then
-            curl -sSL --retry 5 --retry-delay 15 --retry-all-errors \
-              -o "$TARGET" \
-              "https://github.com/pypa/get-virtualenv/raw/20.26.6/public/virtualenv.pyz"
-          fi
-          ls -la "$TARGET"
+      - name: Install wheel build tools
+        run: python -m pip install cibuildwheel==3.4.1
 
-      
-      - name: Build C++ core via Maven (macOS)
-        if: matrix.platform == 'macos'
-        shell: bash
+      - name: Build and smoke-test development wheels
         env:
-          MACOSX_DEPLOYMENT_TARGET: "12.0"
-          CFLAGS: "-mmacosx-version-min=12.0"
-          CXXFLAGS: "-mmacosx-version-min=12.0"
-          LDFLAGS: "-mmacosx-version-min=12.0"
-        run: |
-          set -euxo pipefail
-          chmod +x mvnw || true
-          ./mvnw -Pwith-cpp clean package \
-            -DskipTests -Dspotless.check.skip=true -Dspotless.apply.skip=true \
-            -Dbuild.test=OFF \
-            -Dcmake.args="-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
-          otool -l cpp/target/build/lib/libtsfile*.dylib | grep -A2 LC_VERSION_MIN_MACOSX || true
-            
-      - name: Build wheels via cibuildwheel
-        if: matrix.platform != 'macos'
-        env: 
-          CIBW_ARCHS_LINUX: ${{ matrix.cibw_archs_linux }}
-#          CIBW_ARCHS_WINDOWS: ${{ matrix.cibw_archs_windows }}
-
+          CIBW_ARCHS: ${{ matrix.arch }}
           CIBW_BUILD: "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
           CIBW_SKIP: "pp* *-musllinux*"
-
-          CIBW_MANYLINUX_X86_64_IMAGE: "manylinux_2_28"
-          CIBW_MANYLINUX_AARCH64_IMAGE: "manylinux_2_28"
-
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+          CIBW_BEFORE_ALL_LINUX: >-
+            bash packaging/scripts/build_python_sdk.sh
+            ${{ matrix.name }} ${{ steps.version.outputs.python_version }}
+          CIBW_BEFORE_ALL_MACOS: >-
+            bash packaging/scripts/build_python_sdk.sh
+            ${{ matrix.name }} ${{ steps.version.outputs.python_version }}
+          CIBW_ENVIRONMENT_LINUX: TSFILE_CPP_BUILD=/project/python-sdk
+          CIBW_ENVIRONMENT_MACOS: >-
+            TSFILE_CPP_BUILD="${{ github.workspace }}/python-sdk"
+            MACOSX_DEPLOYMENT_TARGET=12.0
+          CIBW_ENVIRONMENT_WINDOWS: >-
+            TSFILE_CPP_BUILD="${{ github.workspace }}/python-sdk"
           MACOSX_DEPLOYMENT_TARGET: "12.0"
-
-          CIBW_BEFORE_ALL_LINUX: |
-            set -euxo pipefail
-            if command -v yum >/dev/null 2>&1; then
-              yum install -y wget tar gzip pkgconfig libuuid-devel libblkid-devel
-            else
-              echo "Not a yum-based image?" ; exit 1
-            fi
-            ARCH="$(uname -m)"
-            mkdir -p /opt/java
-            if [ "$ARCH" = "x86_64" ]; then
-              JDK_URL="https://download.oracle.com/java/17/archive/jdk-17.0.12_linux-x64_bin.tar.gz"
-            else
-              # aarch64
-              JDK_URL="https://download.oracle.com/java/17/archive/jdk-17.0.12_linux-aarch64_bin.tar.gz"
-            fi
-            curl -L -o /tmp/jdk17.tar.gz "$JDK_URL"
-            tar -xzf /tmp/jdk17.tar.gz -C /opt/java
-            export JAVA_HOME=$(echo /opt/java/jdk-17.0.12*)
-            export PATH="$JAVA_HOME/bin:$PATH"
-            java -version
-
-            chmod +x mvnw || true
-            ./mvnw -Pwith-cpp clean package \
-              -DskipTests -Dbuild.test=OFF \
-              -Dspotless.check.skip=true -Dspotless.apply.skip=true
-            test -d cpp/target/build/lib && test -d cpp/target/build/include
-                
-          CIBW_TEST_COMMAND: >
-            python -c "import tsfile, tsfile.tsfile_reader as r; print('import-ok:')"
+          CIBW_TEST_COMMAND: python "{project}/packaging/tests/python_wheel_smoke.py"
           CIBW_BUILD_VERBOSITY: "1"
-        run: cibuildwheel --output-dir wheelhouse python
-      
-      - name: Build wheels via cibuildwheel (macOS)
-        if: matrix.platform == 'macos'
+        run: python -m cibuildwheel --output-dir wheelhouse python
+
+      - name: Check wheel contents and development version
         env:
-          CIBW_ARCHS_MACOS: ${{ matrix.cibw_archs_macos }}
-          CIBW_BUILD: "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
-#          CIBW_BUILD: "cp313-*"
-          CIBW_SKIP: "pp*"
-          CIBW_ENVIRONMENT_MACOS: "MACOSX_DEPLOYMENT_TARGET=12.0"
-          MACOSX_DEPLOYMENT_TARGET: "12.0"
-          CIBW_TEST_COMMAND: >
-            python -c "import tsfile, tsfile.tsfile_reader as r; print('import-ok:')"
-          CIBW_BUILD_VERBOSITY: "1"
-        run: cibuildwheel --output-dir wheelhouse python
+          PYTHON_DEV_VERSION: ${{ steps.version.outputs.python_version }}
+        shell: bash
+        run: |
+          python packaging/scripts/check_python_wheel.py \
+            --wheelhouse wheelhouse --expected-version "$PYTHON_DEV_VERSION"
 
-      - name: Upload wheels as artifact
+      - name: Upload development wheels
         uses: actions/upload-artifact@v7
         with:
-          name: tsfile-wheels-${{ matrix.name }}
+          name: tsfile-wheels-${{ steps.version.outputs.python_version }}-${{ matrix.name }}
           path: wheelhouse/*.whl
-
-  # ── Windows: build C++ once, then build wheels for each Python version ──
-  build-windows-cpp:
-    name: Build C++ core (Windows)
-    runs-on: windows-2022
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          submodules: false
-          fetch-depth: 0
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up MSYS2 / MinGW
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: true
-          install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-make
-            make
-
-      - name: Build C++ core via Maven
-        shell: msys2 {0}
-        run: |
-          set -euxo pipefail
-          export JAVA_HOME="$(cygpath "$JAVA_HOME")"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          java -version
-          chmod +x mvnw || true
-          ./mvnw -Pwith-cpp clean package \
-            -DskipTests -Dbuild.test=OFF \
-            -Dspotless.check.skip=true -Dspotless.apply.skip=true
-          test -d cpp/target/build/lib
-          test -d cpp/target/build/include
-          cp /mingw64/bin/libstdc++-6.dll cpp/target/build/lib/
-          cp /mingw64/bin/libgcc_s_seh-1.dll cpp/target/build/lib/
-          cp /mingw64/bin/libwinpthread-1.dll cpp/target/build/lib/
-
-      - name: Upload C++ build output
-        uses: actions/upload-artifact@v7
-        with:
-          name: tsfile-cpp-windows
-          path: |
-            cpp/target/build/lib/
-            cpp/target/build/include/
-
-  build-windows-wheels:
-    name: Build wheel (Windows, Python ${{ matrix.python-version }})
-    needs: build-windows-cpp
-    runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          submodules: false
-          fetch-depth: 0
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up MSYS2 / MinGW
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: false
-          install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-make
-            make
-
-      - name: Download C++ build output
-        uses: actions/download-artifact@v8
-        with:
-          name: tsfile-cpp-windows
-          path: cpp/target/build/
-
-      - name: Verify C++ artifacts exist
-        shell: msys2 {0}
-        run: |
-          set -euxo pipefail
-          ls -laR cpp/target/build/lib/
-          ls -laR cpp/target/build/include/
-          test -f cpp/target/build/lib/libtsfile.dll
-          test -f cpp/target/build/lib/libtsfile.dll.a
-          test -f cpp/target/build/lib/libstdc++-6.dll
-          test -f cpp/target/build/lib/libgcc_s_seh-1.dll
-          test -f cpp/target/build/lib/libwinpthread-1.dll
-
-      - name: Build wheel
-        shell: msys2 {0}
-        run: |
-          set -euxo pipefail
-          export JAVA_HOME="$(cygpath "$JAVA_HOME")"
-          export PYTHON_HOME="$(cygpath "$pythonLocation")"
-          export PATH="/mingw64/bin:$PYTHON_HOME:$PYTHON_HOME/Scripts:$JAVA_HOME/bin:$PATH"
-
-          # Build wheel via Maven (no clean — keep C++ artifacts from previous job)
-          chmod +x mvnw || true
-          cd python
-          BLACK_VER_PROP=""
-          case "${{ matrix.python-version }}" in
-            3.9) BLACK_VER_PROP="-Dblack.version=25.11.0" ;;
-          esac
-          ../mvnw package -DskipTests -Dmaven.test.skip=true \
-            -Dspotless.check.skip=true -Dspotless.apply.skip=true \
-            ${BLACK_VER_PROP}
-          ls -la dist/
-
-      - name: Verify wheel
-        shell: msys2 {0}
-        run: |
-          set -euxo pipefail
-          export PYTHON_HOME="$(cygpath "$pythonLocation")"
-          export PATH="$PYTHON_HOME:$PYTHON_HOME/Scripts:$PATH"
-          python -m pip install python/dist/*.whl
-          python -c "import tsfile, tsfile.tsfile_reader as r; print('import-ok')"
-
-      - name: Upload wheel
-        uses: actions/upload-artifact@v7
-        with:
-          name: tsfile-wheels-windows-py${{ matrix.python-version }}
-          path: python/dist/*.whl
+          if-no-files-found: error
+          retention-days: 14

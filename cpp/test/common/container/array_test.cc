@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -163,6 +163,18 @@ TEST_F(ArrayTest, CapacityShrink) {
 
     EXPECT_LT(arr.capacity(), ARRAY_INIT_CAPACITY);
     EXPECT_EQ(arr.size(), 0);
+}
+
+TEST_F(ArrayTest, ReallocFailurePreservesAllocation) {
+    common::Array<int> arr(1);
+    ASSERT_EQ(arr.init(), E_OK);
+    ASSERT_EQ(arr.append(7), E_OK);
+
+    common::TEST_fail_next_mem_realloc();
+    EXPECT_EQ(arr.append(8), E_OOM);
+    EXPECT_EQ(arr.size(), 1);
+    EXPECT_EQ(arr.capacity(), 1);
+    EXPECT_EQ(arr[0], 7);
 }
 
 }  // namespace common

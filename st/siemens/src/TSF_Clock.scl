@@ -1,0 +1,76 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: timestamps in milliseconds since 1970-01-01 UTC.
+   Needs "TSF_Int64" and TSF_Int64.scl. *)
+
+(* Milliseconds since 1970-01-01 of a DTL (UTC; DTL starts in 1970, so the result is never
+   negative). Days from the date with the integer calendar formula (March-based years, no
+   tables), then days x 86,400,000 plus the milliseconds of the day. *)
+FUNCTION "TSF_DtlToMs" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : DTL;
+   END_VAR
+   VAR_TEMP
+      Year : DInt;
+      Month : DInt;
+      Era : DInt;
+      YearOfEra : DInt;
+      DayOfYear : DInt;
+      DayOfEra : DInt;
+      Days : DInt;
+      MsOfDay : DInt;
+      Res : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	#Year := UINT_TO_DINT(#Value.YEAR);
+	#Month := USINT_TO_DINT(#Value.MONTH);
+	// years start in March, so the leap day is the last day of the year
+	IF #Month <= 2 THEN
+	    #Year := #Year - 1;
+	    #Month := #Month + 9;
+	ELSE
+	    #Month := #Month - 3;
+	END_IF;
+	#Era := #Year / 400;
+	#YearOfEra := #Year - #Era * 400;
+	#DayOfYear := (153 * #Month + 2) / 5 + USINT_TO_DINT(#Value.DAY) - 1;
+	#DayOfEra := #YearOfEra * 365 + #YearOfEra / 4 - #YearOfEra / 100 + #DayOfYear;
+	#Days := #Era * 146097 + #DayOfEra - 719468;
+	#MsOfDay := ((USINT_TO_DINT(#Value.HOUR) * 60 + USINT_TO_DINT(#Value.MINUTE)) * 60
+	    + USINT_TO_DINT(#Value.SECOND)) * 1000 + UDINT_TO_DINT(#Value.NANOSECOND / 1000000);
+	#Res := "TSF_I64MulU"(Value := "TSF_I64FromDInt"(Value := #Days), Factor := 86400000);
+	#TSF_DtlToMs := "TSF_I64Add"(A := #Res, B := "TSF_I64FromDInt"(Value := #MsOfDay));
+END_FUNCTION
+
+(* The current time of the PLC clock: the system time (UTC) read with RD_SYS_T. *)
+FUNCTION "TSF_NowMs" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_TEMP
+      Now : DTL;
+      Ret : Int;
+   END_VAR
+
+BEGIN
+	#Ret := RD_SYS_T(OUT => #Now);
+	#TSF_NowMs := "TSF_DtlToMs"(Value := #Now);
+END_FUNCTION

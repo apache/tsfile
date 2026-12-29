@@ -27,7 +27,6 @@ import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.util.Vector;
 
 public class LongSprintzEncoder extends SprintzEncoder {
@@ -73,12 +72,7 @@ public class LongSprintzEncoder extends SprintzEncoder {
       throw new TsFileEncodingException(
           Messages.get("error.encoding.sprintz_encoder_unsupported_predict_method"));
     }
-    if (pred <= 0) {
-      pred = -2 * pred;
-    } else {
-      pred = 2 * pred - 1; // TODO:overflow
-    }
-    return pred;
+    return encodeResidual(pred);
   }
 
   @Override
@@ -94,7 +88,7 @@ public class LongSprintzEncoder extends SprintzEncoder {
     }
     packer.pack8Values(tmpBuffer, 0, bytes);
     ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(bitWidth, byteCache, 1);
-    byteCache.write(ByteBuffer.allocate(8).putLong(preValue).array());
+    writeBigEndian(preValue, Long.BYTES);
     byteCache.write(bytes, 0, bytes.length);
   }
 
@@ -118,7 +112,8 @@ public class LongSprintzEncoder extends SprintzEncoder {
       int size = values.size();
       size |= (1 << 7);
       ReadWriteForEncodingUtils.writeIntLittleEndianPaddedOnBitWidth(size, out, 1);
-      LongRleEncoder encoder = new LongRleEncoder();
+      // The remaining values are known at flush, so reserve their reference slots up front.
+      LongRleEncoder encoder = new LongRleEncoder(values.size());
       for (long val : values) {
         encoder.encode(val, out);
       }

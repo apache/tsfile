@@ -45,13 +45,33 @@ class VariableLengthVector : public Vector {
 
     // cppcheck-suppress missingOverride
     FORCE_INLINE void update_offset() OVERRIDE {
-        offset_ += variable_type_len_;
-        offset_ += last_value_len_;
+        // Self-contained advance: read the length prefix at the current
+        // offset from the buffer rather than relying on a side effect from
+        // a prior read(). This makes update_offset safe when callers skip
+        // reading variable-length columns for some rows (e.g. a row
+        // iterator that only consumes fixed-width columns).
+        uint32_t value_len = 0;
+        std::memcpy(&value_len, values_.get_data() + offset_,
+                    sizeof(value_len));
+        offset_ += variable_type_len_ + value_len;
     }
 
     // cppcheck-suppress missingOverride
     FORCE_INLINE void append(const char* value, uint32_t len) OVERRIDE {
         values_.append_variable_value(value, len);
+    }
+
+    int fill_repeated(const char* value, uint32_t len,
+                      uint32_t count) OVERRIDE {
+        if (count == 0) {
+            return common::E_OK;
+        }
+        const int ret = values_.fill_repeated_variable(value, len, count);
+        if (ret != common::E_OK) {
+            return ret;
+        }
+        add_row_nums(count);
+        return common::E_OK;
     }
 
     // cppcheck-suppress missingOverride

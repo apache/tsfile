@@ -1,0 +1,373 @@
+(*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ *)
+(* TsFile PLC writer: byte level writing (port of the Java ByteWriter, as the Codesys
+   TSF_Bytes.st). All offsets are 0-based from the first element of the block, whatever its
+   lower bound. Multi-byte values are written big-endian with shifts, independent of the CPU
+   byte order. Functions that write return the offset after the written bytes.
+   Needs "TSF_Int64" (TSF_Int64.udt). *)
+
+FUNCTION "TSF_PutByte" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+      Value : Byte;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+
+BEGIN
+	#Block[LOWER_BOUND(ARR := #Block, DIM := 1) + #Off] := #Value;
+	#TSF_PutByte := #Off + 1;
+END_FUNCTION
+
+FUNCTION "TSF_GetByte" : Byte
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+
+BEGIN
+	#TSF_GetByte := #Block[LOWER_BOUND(ARR := #Block, DIM := 1) + #Off];
+END_FUNCTION
+
+FUNCTION "TSF_PutDWord" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+      Value : DWord;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Base : DInt;
+   END_VAR
+
+BEGIN
+	#Base := LOWER_BOUND(ARR := #Block, DIM := 1) + #Off;
+	#Block[#Base] := DWORD_TO_BYTE(SHR(IN := #Value, N := 24));
+	#Block[#Base + 1] := DWORD_TO_BYTE(SHR(IN := #Value, N := 16));
+	#Block[#Base + 2] := DWORD_TO_BYTE(SHR(IN := #Value, N := 8));
+	#Block[#Base + 3] := DWORD_TO_BYTE(#Value);
+	#TSF_PutDWord := #Off + 4;
+END_FUNCTION
+
+FUNCTION "TSF_GetDWord" : DWord
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Base : DInt;
+   END_VAR
+
+BEGIN
+	#Base := LOWER_BOUND(ARR := #Block, DIM := 1) + #Off;
+	#TSF_GetDWord := SHL(IN := BYTE_TO_DWORD(#Block[#Base]), N := 24)
+	    OR SHL(IN := BYTE_TO_DWORD(#Block[#Base + 1]), N := 16)
+	    OR SHL(IN := BYTE_TO_DWORD(#Block[#Base + 2]), N := 8)
+	    OR BYTE_TO_DWORD(#Block[#Base + 3]);
+END_FUNCTION
+
+(* 8 bytes, Hi first (the Codesys TSF_PutLWord). *)
+FUNCTION "TSF_PutI64" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+      Value : "TSF_Int64";
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#O := "TSF_PutDWord"(Off := #Off, Value := #Value.Hi, Block := #Block);
+	#TSF_PutI64 := "TSF_PutDWord"(Off := #O, Value := #Value.Lo, Block := #Block);
+END_FUNCTION
+
+FUNCTION "TSF_GetI64" : "TSF_Int64"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Res : "TSF_Int64";
+   END_VAR
+
+BEGIN
+	#Res.Hi := "TSF_GetDWord"(Off := #Off, Block := #Block);
+	#Res.Lo := "TSF_GetDWord"(Off := #Off + 4, Block := #Block);
+	#TSF_GetI64 := #Res;
+END_FUNCTION
+
+(* Unsigned varint, minimal length (7 bits per byte, low group first). *)
+FUNCTION "TSF_PutUvarint" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+      Value : UDInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      V : UDInt;
+      O : DInt;
+   END_VAR
+
+BEGIN
+	#V := #Value;
+	#O := #Off;
+	WHILE #V > 16#7F DO
+	    #O := "TSF_PutByte"(Off := #O, Value := UDINT_TO_BYTE((#V MOD 128) + 128), Block := #Block);
+	    #V := #V / 128;
+	END_WHILE;
+	#TSF_PutUvarint := "TSF_PutByte"(Off := #O, Value := UDINT_TO_BYTE(#V), Block := #Block);
+END_FUNCTION
+
+FUNCTION "TSF_UvarintSize" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Value : UDInt;
+   END_VAR
+   VAR_TEMP
+      V : UDInt;
+      Num : DInt;
+   END_VAR
+
+BEGIN
+	#V := #Value;
+	#Num := 1;
+	WHILE #V > 16#7F DO
+	    #Num := #Num + 1;
+	    #V := #V / 128;
+	END_WHILE;
+	#TSF_UvarintSize := #Num;
+END_FUNCTION
+
+(* Unsigned varint padded to exactly 3 bytes (0 .. 2097151); used for the size fields that are
+   written at init and patched at prepare. *)
+FUNCTION "TSF_PutUvarint3" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+      Value : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      V : DWord;
+      Base : DInt;
+   END_VAR
+
+BEGIN
+	#V := DINT_TO_DWORD(#Value);
+	#Base := LOWER_BOUND(ARR := #Block, DIM := 1) + #Off;
+	#Block[#Base] := DWORD_TO_BYTE((#V AND 16#7F) OR 16#80);
+	#Block[#Base + 1] := DWORD_TO_BYTE((SHR(IN := #V, N := 7) AND 16#7F) OR 16#80);
+	#Block[#Base + 2] := DWORD_TO_BYTE(SHR(IN := #V, N := 14) AND 16#7F);
+	#TSF_PutUvarint3 := #Off + 3;
+END_FUNCTION
+
+(* Zigzag-length string: length byte (Length << 1) and Length bytes of Text starting at
+   character index FromPos (0-based; Text[FromPos + 1] in SCL). Length <= 63 is checked by the
+   caller. *)
+FUNCTION "TSF_PutZstr" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Off : DInt;
+      Text : String[254];
+      FromPos : Int;
+      Length : Int;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Base : DInt;
+      I : Int;
+   END_VAR
+
+BEGIN
+	#Base := LOWER_BOUND(ARR := #Block, DIM := 1) + #Off;
+	#Block[#Base] := INT_TO_BYTE(#Length * 2);
+	FOR #I := 0 TO #Length - 1 DO
+	    #Block[#Base + 1 + #I] := CHAR_TO_BYTE(#Text[#FromPos + #I + 1]);
+	END_FOR;
+	#TSF_PutZstr := #Off + 1 + #Length;
+END_FUNCTION
+
+(* Copies Length bytes inside the block (non-overlapping ranges). *)
+FUNCTION "TSF_CopyBytes" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Src : DInt;
+      Dst : DInt;
+      Length : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Lb : DInt;
+      I : DInt;
+   END_VAR
+
+BEGIN
+	#Lb := LOWER_BOUND(ARR := #Block, DIM := 1);
+	FOR #I := 0 TO #Length - 1 DO
+	    #Block[#Lb + #Dst + #I] := #Block[#Lb + #Src + #I];
+	END_FOR;
+	#TSF_CopyBytes := #Dst + #Length;
+END_FUNCTION
+
+(* Moves Length bytes from Src to Dst inside the block; the ranges may overlap. Returns
+   Dst + Length. *)
+FUNCTION "TSF_MoveBytes" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Src : DInt;
+      Dst : DInt;
+      Length : DInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Lb : DInt;
+      I : DInt;
+   END_VAR
+
+BEGIN
+	#Lb := LOWER_BOUND(ARR := #Block, DIM := 1);
+	IF #Dst > #Src THEN
+	    FOR #I := #Length - 1 TO 0 BY -1 DO
+	        #Block[#Lb + #Dst + #I] := #Block[#Lb + #Src + #I];
+	    END_FOR;
+	ELSIF #Dst < #Src THEN
+	    FOR #I := 0 TO #Length - 1 DO
+	        #Block[#Lb + #Dst + #I] := #Block[#Lb + #Src + #I];
+	    END_FOR;
+	END_IF;
+	#TSF_MoveBytes := #Dst + #Length;
+END_FUNCTION
+
+(* Writes the low Bits bits of Value (0..32) at bit position BitPos, most significant bit
+   first (bit 7 of a byte is its first bit). Other bits of the touched bytes are kept.
+   Returns the bit position after the written bits. *)
+FUNCTION "TSF_PutBits32" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      BitPos : DInt;
+      Value : DWord;
+      Bits : USInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Lb : DInt;
+      Pos : DInt;
+      Remaining : DInt;
+      Index : DInt;
+      Free : DInt;
+      Num : DInt;
+      Down : USInt;
+      Shift : USInt;
+      LowMask : Byte;
+      Chunk : Byte;
+      Mask : Byte;
+   END_VAR
+
+BEGIN
+	#Lb := LOWER_BOUND(ARR := #Block, DIM := 1);
+	#Pos := #BitPos;
+	#Remaining := USINT_TO_DINT(#Bits);
+	WHILE #Remaining > 0 DO
+	    #Index := #Lb + #Pos / 8;
+	    #Free := 8 - #Pos MOD 8;
+	    IF #Remaining < #Free THEN
+	        #Num := #Remaining;
+	    ELSE
+	        #Num := #Free;
+	    END_IF;
+	    #Down := DINT_TO_USINT(#Remaining - #Num);
+	    #Shift := DINT_TO_USINT(#Free - #Num);
+	    #LowMask := SHR(IN := BYTE#16#FF, N := DINT_TO_USINT(8 - #Num));
+	    #Chunk := DWORD_TO_BYTE(SHR(IN := #Value, N := #Down)) AND #LowMask;
+	    #Mask := SHL(IN := #LowMask, N := #Shift);
+	    #Block[#Index] := (#Block[#Index] AND NOT #Mask) OR SHL(IN := #Chunk, N := #Shift);
+	    #Remaining := #Remaining - #Num;
+	    #Pos := #Pos + #Num;
+	END_WHILE;
+	#TSF_PutBits32 := #Pos;
+END_FUNCTION
+
+(* Writes the low Bits bits of Value (0..64) at bit position BitPos, most significant bit
+   first; returns the bit position after the written bits. *)
+FUNCTION "TSF_PutBits" : DInt
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      BitPos : DInt;
+      Value : "TSF_Int64";
+      Bits : USInt;
+   END_VAR
+   VAR_IN_OUT
+      Block : Array[*] of Byte;
+   END_VAR
+   VAR_TEMP
+      Pos : DInt;
+   END_VAR
+
+BEGIN
+	IF #Bits > 32 THEN
+	    #Pos := "TSF_PutBits32"(BitPos := #BitPos, Value := #Value.Hi, Bits := #Bits - USINT#32, Block := #Block);
+	    #TSF_PutBits := "TSF_PutBits32"(BitPos := #Pos, Value := #Value.Lo, Bits := USINT#32, Block := #Block);
+	ELSE
+	    #TSF_PutBits := "TSF_PutBits32"(BitPos := #BitPos, Value := #Value.Lo, Bits := #Bits, Block := #Block);
+	END_IF;
+END_FUNCTION

@@ -39,11 +39,11 @@ public interface IEncryptor {
       if (IEncrypt.encryptMap.containsKey(className)) {
         return ((IEncrypt) IEncrypt.encryptMap.get(className).newInstance(key)).getEncryptor();
       }
-      Class<?> encryptClass = Class.forName(className);
-      java.lang.reflect.Constructor<?> constructor =
+      Class<? extends IEncrypt> encryptClass = EncryptUtils.loadEncryptClass(type);
+      java.lang.reflect.Constructor<? extends IEncrypt> constructor =
           encryptClass.getDeclaredConstructor(byte[].class);
       IEncrypt.encryptMap.put(className, constructor);
-      return ((IEncrypt) constructor.newInstance(key)).getEncryptor();
+      return constructor.newInstance(key).getEncryptor();
     } catch (ClassNotFoundException e) {
       throw new EncryptException(
           Messages.format("error.encrypt.encryptor_class_not_found", type), e);
@@ -57,6 +57,12 @@ public interface IEncryptor {
   }
 
   static IEncryptor getEncryptor(EncryptParameter encryptParam) {
+    if (encryptParam == null) {
+      return getEncryptor("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    }
+    if (encryptParam.isTdePageAead()) {
+      return EncryptUtils.getEncrypt(encryptParam).getEncryptor();
+    }
     String type = encryptParam.getType();
     byte[] key = encryptParam.getKey();
     return getEncryptor(type, key);
@@ -65,6 +71,12 @@ public interface IEncryptor {
   byte[] encrypt(byte[] data);
 
   byte[] encrypt(byte[] data, int offset, int size);
+
+  default byte[] encryptPage(
+      byte[] data, int offset, int size, PageCryptoContext pageCryptoContext) {
+    throw new EncryptException(
+        Messages.format("error.encrypt.page_aead_encrypt_unsupported", getClass().getName()));
+  }
 
   EncryptionType getEncryptionType();
 }

@@ -25,8 +25,8 @@ void DeviceTaskIterator::flush_remaining_device_meta_cache() {
     device_meta_iterator_->destroy_remaining_cached_devices();
 }
 
-bool DeviceTaskIterator::has_next() const {
-    return device_meta_iterator_->has_next();
+int DeviceTaskIterator::has_next(bool& has_next) const {
+    return device_meta_iterator_->has_next(has_next);
 }
 
 int DeviceTaskIterator::next(DeviceQueryTask*& task) {
@@ -37,6 +37,9 @@ int DeviceTaskIterator::next(DeviceQueryTask*& task) {
         task = DeviceQueryTask::create_device_query_task(
             device_meta_pair.first, column_names_, column_mapping_,
             device_meta_pair.second, table_schema_, pa_);
+        if (task != nullptr) {
+            created_tasks_.push_back(task);
+        }
     }
     return ret;
 }

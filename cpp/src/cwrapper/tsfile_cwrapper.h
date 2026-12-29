@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/stat.h>
 
@@ -56,7 +57,12 @@ typedef enum {
     TS_ENCODING_GORILLA = 8,
     TS_ENCODING_ZIGZAG = 9,
     TS_ENCODING_FREQ = 10,
+    TS_ENCODING_CHIMP = 11,
     TS_ENCODING_SPRINTZ = 12,
+    TS_ENCODING_RLBE = 13,
+    TS_ENCODING_CAMEL = 14,
+    /* Java supports read-only ALP decoding for FLOAT and DOUBLE. */
+    TS_ENCODING_ALP = 15,
     TS_ENCODING_INVALID = 255
 } TSEncoding;
 
@@ -69,8 +75,17 @@ typedef enum {
     TS_COMPRESSION_PAA = 5,
     TS_COMPRESSION_PLA = 6,
     TS_COMPRESSION_LZ4 = 7,
+    TS_COMPRESSION_ZSTD = 8,
+    TS_COMPRESSION_LZMA2 = 9,
     TS_COMPRESSION_INVALID = 255
 } CompressionType;
+
+/** Local-file read backend selected for subsequently opened readers. */
+typedef enum {
+    TSFILE_READ_BACKEND_AUTO = 0,
+    TSFILE_READ_BACKEND_MMAP = 1,
+    TSFILE_READ_BACKEND_PREAD = 2
+} TsFileReadBackend;
 
 typedef enum column_category {
     TAG = 0,
@@ -194,6 +209,13 @@ typedef struct TimeseriesMetadata {
     int32_t chunk_meta_count;
     TimeseriesStatistic statistic;
     TimeseriesStatistic timeline_statistic;
+    uint64_t value_metadata_offset;
+    uint32_t value_metadata_length;
+    uint64_t time_metadata_offset;
+    uint32_t time_metadata_length;
+    uint32_t time_chunk_meta_count;
+    uint16_t layout;
+    uint16_t locator_flags;
 } TimeseriesMetadata;
 
 /**
@@ -230,6 +252,21 @@ typedef struct DeviceTimeseriesMetadataMap {
     uint32_t device_count;
 } DeviceTimeseriesMetadataMap;
 
+/**
+ * @brief One file-level property with length-aware binary storage.
+ *
+ * @p key is allocated with one trailing NUL for convenience, while @p key_len
+ * is authoritative and preserves embedded NUL bytes. @p is_null distinguishes
+ * a null value from a non-null zero-length value.
+ */
+typedef struct TsFileProperty {
+    char* key;
+    uint32_t key_len;
+    uint8_t* value;
+    uint32_t value_len;
+    bool is_null;
+} TsFileProperty;
+
 /** Frees path, table_name, and segments inside @p d; zeros @p d. */
 void tsfile_device_id_free_contents(DeviceID* d);
 
@@ -247,13 +284,30 @@ typedef void* WriteFile;
 
 typedef void* TsFileReader;
 typedef void* TsFileWriter;
+typedef void* TsFileGenericWriter;
 
 // just reuse Tablet from c++
 typedef void* Tablet;
 typedef void* TsRecord;
 
 typedef void* ResultSet;
-typedef void* TagFilterHandle;
+typedef void* ExpressionHandle;
+typedef ExpressionHandle TagFilterHandle;
+typedef void* PreparedSeriesHandle;
+
+typedef struct TsFilePreparedLocator {
+    uint64_t mapped_index_identity;
+    uint32_t file_id;
+    uint64_t file_size;
+    uint64_t file_fingerprint;
+    uint32_t locator_id;
+    uint16_t layout;
+    uint16_t flags;
+    uint64_t value_metadata_offset;
+    uint32_t value_metadata_length;
+    uint64_t time_metadata_offset;
+    uint32_t time_metadata_length;
+} TsFilePreparedLocator;
 
 typedef struct arrow_schema {
     // Array type description
@@ -292,6 +346,70 @@ typedef int32_t ERRNO;
 typedef int64_t Timestamp;
 
 /**
+ * @brief Select the backend used by subsequently opened local TsFile readers.
+ *
+ * AUTO prefers memory mapping and falls back to pread, MMAP requires memory
+ * mapping, and PREAD preserves the traditional positioned-read path. Existing
+ * readers are unaffected.
+ *
+ * @param backend One of TSFILE_READ_BACKEND_AUTO, TSFILE_READ_BACKEND_MMAP,
+ * or TSFILE_READ_BACKEND_PREAD.
+ * @return RET_OK on success, or RET_INVALID_ARG for any other value.
+ */
+ERRNO tsfile_set_file_read_backend(int32_t backend);
+
+/** @return The backend configured for subsequently opened readers. */
+TsFileReadBackend tsfile_get_file_read_backend(void);
+
+/**
+ * @brief Enable/disable the parallel read path.
+ *
+ * The switch is consulted when a query opens its series iterators, so it
+ * applies to every subsequent read, not only to readers opened afterwards.
+ * The flags and the pool are read without synchronization: set them before
+ * starting queries/writes, not while another thread is reading or writing.
+ *
+ * @param enabled Non-zero to enable, zero to disable.
+ * @return RET_OK on success.
+ */
+ERRNO tsfile_set_parallel_read_enabled(int32_t enabled);
+
+/** @return Whether the parallel read path is enabled. */
+int tsfile_get_parallel_read_enabled(void);
+
+/**
+ * @brief Enable/disable the parallel write path.
+ *
+ * Consulted on every write, not only by writers opened afterwards.  Same
+ * concurrency rule as tsfile_set_parallel_read_enabled().
+ *
+ * @param enabled Non-zero to enable, zero to disable.
+ * @return RET_OK on success.
+ */
+ERRNO tsfile_set_parallel_write_enabled(int32_t enabled);
+
+/** @return Whether the parallel write path is enabled. */
+int tsfile_get_parallel_write_enabled(void);
+
+/**
+ * @brief Set the size of the global worker thread pool.
+ *
+ * Takes effect immediately when the library has been initialized (an existing
+ * pool is joined and recreated).  Readers and writers borrow the pool, so this
+ * must not be called while any reader, writer or result set is in use — it is
+ * meant for setup / benchmark reconfiguration.  With ENABLE_THREADS off this
+ * only records the value.
+ *
+ * @param count Number of worker threads, in [1, 64].
+ * @return RET_OK on success, RET_INVALID_ARG for an out-of-range count, or
+ * RET_OOM if the new pool could not be created (the old one is kept).
+ */
+ERRNO tsfile_set_thread_count(int32_t count);
+
+/** @return The configured worker thread count (1..64). */
+int32_t tsfile_get_thread_count(void);
+
+/**
  * @brief Get the encoding type for global time column
  *
  * @return uint8_t Time encoding type enum value (cast to uint8_t)
@@ -324,7 +442,7 @@ uint8_t get_global_compression();
  * @brief Sets the global time column encoding method
  *
  * Validates and sets the encoding type for time series timestamps.
- * Supported encodings: TS_2DIFF, PLAIN, GORILLA, ZIGZAG, RLE, SPRINTZ
+ * Supported encodings: PLAIN, TS_2DIFF
  *
  * @param encoding The encoding type to set (as uint8_t)
  * @return int E_OK on success, E_NOT_SUPPORT for invalid encoding
@@ -335,7 +453,7 @@ int set_global_time_encoding(uint8_t encoding);
  * @brief Sets the global time column compression method
  *
  * Validates and sets the compression type for time series timestamps.
- * Supported compressions: UNCOMPRESSED, SNAPPY, GZIP, LZO, LZ4
+ * Supported compressions: UNCOMPRESSED, SNAPPY, GZIP, LZO, LZ4, ZSTD, LZMA2
  *
  * @param compression The compression type to set (as uint8_t)
  * @return int E_OK on success, E_NOT_SUPPORT for invalid compression
@@ -350,9 +468,13 @@ int set_global_time_compression(uint8_t compression);
  * data type
  * @note Supported encodings per data type:
  *        - BOOLEAN: PLAIN only
- *        - INT32/INT64: PLAIN, TS_2DIFF, GORILLA, ZIGZAG, RLE, SPRINTZ
- *        - FLOAT/DOUBLE: PLAIN, TS_2DIFF, GORILLA, SPRINTZ
+ *        - INT32/DATE/INT64/TIMESTAMP: PLAIN, TS_2DIFF, GORILLA, ZIGZAG, RLE,
+ *          SPRINTZ, CHIMP, RLBE
+ *        - FLOAT: PLAIN, TS_2DIFF, GORILLA, SPRINTZ, CHIMP, RLBE, ALP
+ *        - DOUBLE: PLAIN, TS_2DIFF, GORILLA, SPRINTZ, CHIMP, RLBE, CAMEL, ALP
  *        - STRING: PLAIN, DICTIONARY
+ * @note Java can read ALP-encoded FLOAT and DOUBLE data but does not encode
+ * ALP.
  */
 int set_datatype_encoding(uint8_t data_type, uint8_t encoding);
 
@@ -360,9 +482,24 @@ int set_datatype_encoding(uint8_t data_type, uint8_t encoding);
  * @brief Set the global default compression type
  * @param compression Compression type to set
  * @return E_OK if success, E_NOT_SUPPORT if compression is not supported
- * @note Supported compressions: UNCOMPRESSED, SNAPPY, GZIP, LZO, LZ4
+ * @note Supported compressions: UNCOMPRESSED, SNAPPY, GZIP, LZO, LZ4, ZSTD,
+ *       LZMA2
  */
 int set_global_compression(uint8_t compression);
+
+/**
+ * @brief Allow equal (non-decreasing) timestamps when writing.
+ *
+ * When enabled, a timestamp equal to the previously written timestamp is
+ * accepted; only a strictly decreasing timestamp is rejected with
+ * E_OUT_OF_ORDER. Duplicate timestamps are preserved as separate rows (no
+ * write-time deduplication). Default is false, which rejects both equal and
+ * decreasing timestamps.
+ *
+ * @param enabled true to allow equal timestamps, false to keep strict ordering
+ * @return E_OK
+ */
+int set_allow_non_decreasing_timestamps(bool enabled);
 
 /*--------------------------TsFile Reader and Writer------------------------ */
 
@@ -379,6 +516,33 @@ int set_global_compression(uint8_t compression);
  */
 
 WriteFile write_file_new(const char* pathname, ERRNO* err_code);
+
+/**
+ * @brief Creates an in-memory WriteFile that accumulates bytes instead of
+ *        touching the filesystem.
+ *
+ * @param err_code [out] E_OK(0), or check error code in errno_define_c.h.
+ * @return WriteFile Valid handle on success.
+ * @note Use write_file_get_buffer() to obtain the serialized bytes (for
+ *       example, to upload to object storage). Free the buffer with
+ *       tsfile_free_buffer(). Free the handle with free_write_file() after the
+ *       TsFileWriter has been closed.
+ */
+WriteFile write_file_new_memory(ERRNO* err_code);
+
+/**
+ * @brief Copies the bytes written so far to a caller-owned buffer.
+ *
+ * @param write_file Valid in-memory WriteFile handle.
+ * @param buffer     [out] malloc'd copy of the bytes; free with
+ *                   tsfile_free_buffer().
+ * @param length     [out] Number of bytes in @p buffer.
+ * @return E_OK(0), RET_NOT_SUPPORT for a non-memory handle, or RET_OVERFLOW
+ *         when the file exceeds UINT32_MAX bytes (the length is 32-bit);
+ *         other errors as listed in errno_define_c.h.
+ */
+ERRNO write_file_get_buffer(WriteFile write_file, uint8_t** buffer,
+                            uint32_t* length);
 
 /**
  * @brief Creates a TsFileWriter for writing a TsFile.
@@ -427,13 +591,28 @@ TsFileWriter tsfile_writer_new_with_memory_threshold(WriteFile file,
 TsFileReader tsfile_reader_new(const char* pathname, ERRNO* err_code);
 
 /**
- * @brief Releases resources associated with a TsFileWriter.
+ * @brief Flushes pending data, finalizes the TsFile, and releases resources
+ * associated with a TsFileWriter.
  *
  * @param writer [in] Writer handle obtained from tsfile_writer_new().
  *                    After call: handle becomes invalid and must not be reused.
  * @return ERRNO - E_OK(0) on success, check error code in errno_define_c.h.
  */
 ERRNO tsfile_writer_close(TsFileWriter writer);
+
+/**
+ * @brief Adds or replaces a file-level property while the table writer is open.
+ *
+ * The key and value are copied immediately. A NULL value with value_len == 0
+ * represents a null property; a non-NULL value with value_len == 0 represents
+ * an empty byte array.
+ */
+ERRNO tsfile_writer_add_tsfile_property(TsFileWriter writer, const char* key,
+                                        uint32_t key_len, const uint8_t* value,
+                                        uint32_t value_len);
+
+/** Flushes buffered table data without closing the writer. */
+ERRNO tsfile_writer_flush(TsFileWriter writer);
 
 /**
  * @brief Releases resources associated with a TsFileReader.
@@ -468,7 +647,9 @@ ERRNO tsfile_reader_get_timeseries_metadata_all(
  *
  * @param devices NULL and length>0 is E_INVALID_ARG. length==0: empty result
  * (E_OK); @p devices is not read.
- * For each entry, @p path must be non-NULL (canonical device path).
+ * Nonempty @p segments are used as the exact device ID, preserving null tags.
+ * The segment array and its first (table name) entry must be non-NULL.
+ * With segment_count==0, @p path must be a non-NULL legacy tree device path.
  */
 ERRNO tsfile_reader_get_timeseries_metadata_for_devices(
     TsFileReader reader, const DeviceID* devices, uint32_t length,
@@ -476,6 +657,17 @@ ERRNO tsfile_reader_get_timeseries_metadata_for_devices(
 
 void tsfile_free_device_timeseries_metadata_map(
     DeviceTimeseriesMetadataMap* map);
+
+/**
+ * @brief Returns a heap-allocated array containing all file-level properties.
+ *
+ * Caller must release the result with tsfile_free_tsfile_properties().
+ */
+ERRNO tsfile_reader_get_tsfile_properties(TsFileReader reader,
+                                          TsFileProperty** out_properties,
+                                          uint32_t* out_length);
+
+void tsfile_free_tsfile_properties(TsFileProperty* properties, uint32_t length);
 
 /*--------------------------Tablet API------------------------ */
 
@@ -486,11 +678,13 @@ void tsfile_free_device_timeseries_metadata_map(
  * @param data_types [in] Data types array. Size=column_num.
  * @param column_num [in] Number of columns. Must be ≥1.
  * @param max_rows [in] Pre-allocated row capacity. Must be ≥1.
- * @return Tablet Valid handle.
+ * @param err_code [out] Receives RET_OK on success or the failure code. Must
+ *        not be NULL.
+ * @return Tablet Valid handle, or NULL on failure.
  * @note Call free_tablet() to release resources.
  */
 Tablet tablet_new(char** column_name_list, TSDataType* data_types,
-                  uint32_t column_num, uint32_t max_rows);
+                  uint32_t column_num, uint32_t max_rows, ERRNO* err_code);
 
 /**
  * @brief Gets current row count in the Tablet.
@@ -613,11 +807,87 @@ ERRNO tsfile_writer_register_device(TsFileWriter writer,
  */
 
 ERRNO tsfile_writer_write(TsFileWriter writer, Tablet tablet);
+
+/**
+ * @brief Writes one Arrow C Data Interface record batch to the table bound to
+ * the writer.
+ *
+ * The input array and schema remain owned by the caller. The time column is
+ * selected by its zero-based child index and must contain non-null int64 or
+ * nanosecond timestamp values.
+ */
+ERRNO tsfile_writer_write_arrow(TsFileWriter writer, ArrowArray* array,
+                                ArrowSchema* schema, int time_col_index);
 // ERRNO tsfile_writer_write_tablet(TsFileWriter writer, Tablet tablet);
 // ERRNO tsfile_writer_write_ts_record(TsFileWriter writer, TsRecord record);
 // ERRNO tsfile_writer_flush_data(TsFileWriter writer);
 
 /*-------------------TsFile reader query data------------------ */
+
+/** Deserialize one exact Dataset Index locator into a reusable series.
+ * trust_index skips source generation checks; locator bounds remain checked.
+ */
+PreparedSeriesHandle tsfile_reader_prepare_series(
+    TsFileReader reader, const TsFilePreparedLocator* locator, bool trust_index,
+    ERRNO* err_code);
+
+/** Prepare an aligned value locator by sharing an existing parsed time index.
+ * trust_index skips source generation checks; locator bounds remain checked.
+ */
+PreparedSeriesHandle tsfile_reader_prepare_series_with_time_owner(
+    TsFileReader reader, const TsFilePreparedLocator* locator,
+    PreparedSeriesHandle aligned_time_owner, bool trust_index, ERRNO* err_code);
+
+/** Release a prepared handle. Existing result sets remain independently owned.
+ */
+void tsfile_prepared_series_free(PreparedSeriesHandle prepared);
+
+/**
+ * Resolve one table column selected by a tag filter into a reusable series.
+ * The filter must match exactly one device; otherwise E_NOT_SUPPORT is
+ * returned and the caller should fall back to the regular table query.
+ */
+PreparedSeriesHandle tsfile_reader_prepare_table_series(
+    TsFileReader reader, const char* table_name, const char* column_name,
+    TagFilterHandle tag_filter, ERRNO* err_code);
+
+/**
+ * Query a prepared series without traversing the TsFile footer index.
+ * An inverted time range succeeds with an empty result set.
+ */
+ResultSet tsfile_reader_query_prepared(TsFileReader reader,
+                                       PreparedSeriesHandle prepared,
+                                       Timestamp start_time, Timestamp end_time,
+                                       int offset, int limit, ERRNO* err_code);
+
+/**
+ * Same as tsfile_reader_query_prepared, with an explicit TsBlock row
+ * capacity. block_rows == 0 keeps the default capacity.
+ */
+ResultSet tsfile_reader_query_prepared_ex(TsFileReader reader,
+                                          PreparedSeriesHandle prepared,
+                                          Timestamp start_time,
+                                          Timestamp end_time, int offset,
+                                          int limit, uint32_t block_rows,
+                                          ERRNO* err_code);
+
+/**
+ * Query multiple aligned prepared value columns sharing one time axis.
+ * An inverted time range succeeds with an empty result set.
+ */
+ResultSet tsfile_reader_query_prepared_multi(
+    TsFileReader reader, const PreparedSeriesHandle* prepared,
+    uint32_t prepared_count, Timestamp start_time, Timestamp end_time,
+    int offset, int limit, ERRNO* err_code);
+
+/**
+ * Same as tsfile_reader_query_prepared_multi, with an explicit TsBlock row
+ * capacity. block_rows == 0 keeps the default capacity.
+ */
+ResultSet tsfile_reader_query_prepared_multi_ex(
+    TsFileReader reader, const PreparedSeriesHandle* prepared,
+    uint32_t prepared_count, Timestamp start_time, Timestamp end_time,
+    int offset, int limit, uint32_t block_rows, ERRNO* err_code);
 
 /**
  * @brief Queries time series data from a specific table within time range.
@@ -627,7 +897,8 @@ ERRNO tsfile_writer_write(TsFileWriter writer, Tablet tablet);
  * @param columns [in] Array of column names to fetch.
  * @param column_num [in] Number of columns in array.
  * @param start_time [in] Start timestamp.
- * @param end_time [in] End timestamp. Must ≥ start_time.
+ * @param end_time [in] Inclusive end timestamp. If it precedes start_time,
+ * the query succeeds with an empty result set.
  * @return ResultSet Query results handle. Must be freed with
  * free_tsfile_result_set().
  */
@@ -636,9 +907,27 @@ ResultSet tsfile_query_table(TsFileReader reader, const char* table_name,
                              Timestamp start_time, Timestamp end_time,
                              ERRNO* err_code);
 
+/** Query tree-model columns; an inverted time range yields no rows. */
 ResultSet tsfile_query_table_on_tree(TsFileReader reader, char** columns,
                                      uint32_t column_num, Timestamp start_time,
                                      Timestamp end_time, ERRNO* err_code);
+
+/**
+ * @brief Query exact tree-model full paths within a time range.
+ *
+ * @param reader [in] Valid reader handle.
+ * @param paths [in] Array of full paths such as root.device.measurement.
+ * @param path_num [in] Number of paths; must be greater than zero.
+ * @param start_time [in] Inclusive start timestamp.
+ * @param end_time [in] Inclusive end timestamp. If it precedes start_time,
+ * the query succeeds with an empty result set.
+ * @param err_code [out] Error code; must not be NULL.
+ * @return ResultSet handle on success, or NULL on failure.
+ */
+ResultSet tsfile_reader_query_tree(TsFileReader reader, char** paths,
+                                   uint32_t path_num, Timestamp start_time,
+                                   Timestamp end_time, ERRNO* err_code);
+
 /**
  * @brief Query time series (tree model) by row with offset/limit.
  *
@@ -681,6 +970,18 @@ ResultSet tsfile_reader_query_table_by_row(
     TsFileReader reader, const char* table_name, char** column_names,
     int column_names_len, int offset, int limit, TagFilterHandle tag_filter,
     int batch_size, ERRNO* err_code);
+
+/**
+ * @brief Query table data with composable time, tag, pagination, and batch
+ * options.
+ */
+ResultSet tsfile_reader_query_table(TsFileReader reader, const char* table_name,
+                                    char** column_names,
+                                    uint32_t column_names_len,
+                                    Timestamp start_time, Timestamp end_time,
+                                    int offset, int limit,
+                                    TagFilterHandle tag_filter, int batch_size,
+                                    ERRNO* err_code);
 
 ResultSet tsfile_query_table_batch(TsFileReader reader, const char* table_name,
                                    char** columns, uint32_t column_num,
@@ -742,17 +1043,17 @@ TSFILE_RESULT_SET_GET_VALUE_BY_NAME(double);
 /**
  * @brief Gets string value from current row by column name.
  *
- * @return char* - String pointer. Caller must free this ptr after usage.
+ * @return char* - String pointer. The caller owns it and must release it with
+ * tsfile_free_buffer() so the deallocator matches the allocating module.
  */
 char* tsfile_result_set_get_value_by_name_string(ResultSet result_set,
                                                  const char* column_name);
 
 /**
- * @brief Gets value from current row by column_index[0 <= column_index <<
- * column_num] (generic types).
+ * @brief Gets a value from the current row by 1-based column index.
  *
  * @param result_set [in] Valid ResultSet with active row (after next()=true).
- * @param column_name [in] Existing column index in result schema.
+ * @param column_index [in] Existing column index in [1, column_num].
  * @return type-value, return type-specific value.
  * @note Generated for: bool, int32_t, int64_t, float, double
  */
@@ -770,10 +1071,24 @@ TSFILE_RESULT_SET_GET_VALUE_BY_INDEX(bool);
 /**
  * @brief Gets string value from current row by column index.
  *
- * @return char* - String pointer. Caller must free this ptr after usage.
+ * @return char* - String pointer. The caller owns it and must release it with
+ * tsfile_free_buffer() so the deallocator matches the allocating module.
  */
 char* tsfile_result_set_get_value_by_index_string(ResultSet result_set,
                                                   uint32_t column_index);
+
+/**
+ * @brief Copies a binary value from the current row by 1-based column index.
+ *
+ * The caller owns the returned buffer and must release it with
+ * tsfile_free_buffer(). An empty non-null value returns E_OK with a NULL
+ * buffer and length zero. A NULL cell returns E_INVALID_ARG; check
+ * tsfile_result_set_is_null_by_index() first.
+ */
+ERRNO tsfile_result_set_get_value_by_index_binary(ResultSet result_set,
+                                                  uint32_t column_index,
+                                                  uint8_t** out_value,
+                                                  uint32_t* out_length);
 
 /**
  * @brief Checks if the current row's column value is NULL by column name.
@@ -788,7 +1103,7 @@ bool tsfile_result_set_is_null_by_name(ResultSet result_set,
 /**
  * @brief Checks if the current row's column value is NULL by column index.
  *
- * @param column_index [in] Column position (0 ≤ index < result_column_count).
+ * @param column_index [in] Column position in [1, result_column_count].
  * @return bool - true: Value is NULL or index out of range, false: Valid value.
  */
 bool tsfile_result_set_is_null_by_index(ResultSet result_set,
@@ -810,7 +1125,7 @@ ResultSetMetaData tsfile_result_set_get_metadata(ResultSet result_set);
 /**
  * @brief Gets column name by index from metadata.
  *
- * @param column_index [in] Column position (0 ≤ index < column_num).
+ * @param column_index [in] Column position in [1, column_num].
  * @return const char* Read-only string. NULL if index invalid.
  */
 char* tsfile_result_set_metadata_get_column_name(ResultSetMetaData result_set,
@@ -836,46 +1151,171 @@ int tsfile_result_set_metadata_get_column_num(ResultSetMetaData result_set);
 //                                              const char* device_id);
 
 /**
- * @brief Gets specific table's schema in the tsfile.
- *
- * @return TableSchema, contains table and column info.
- * @note Caller should call free_table_schema to free the tableschema.
+ * @brief Gets a table schema using the legacy value-returning API.
+ * @return A populated schema, or a zero-initialized schema when the lookup
+ * fails. Use tsfile_reader_get_table_schema_checked() when the error code is
+ * required.
+ * @note Release the returned schema's contents with free_table_schema().
  */
 TableSchema tsfile_reader_get_table_schema(TsFileReader reader,
                                            const char* table_name);
+
 /**
- * @brief Gets all table schema in the tsfile.
- *
- * @return TableSchema, contains table and column info.
- * @note Caller should call free_table_schema and free to free the ptr.
+ * @brief Gets one table schema and returns the error code directly.
+ * @param out_schema Required output storage with no owned allocations.
+ * It is zero-initialized on failure; partial results are released internally.
+ * @return RET_OK on success, or the lookup, read, or allocation error.
+ * @note On success, release the contents with free_table_schema(*out_schema).
+ * The caller owns the output storage itself.
+ */
+ERRNO tsfile_reader_get_table_schema_checked(TsFileReader reader,
+                                             const char* table_name,
+                                             TableSchema* out_schema);
+
+/**
+ * @brief Gets all table schemas using the legacy pointer-returning API.
+ * @return Schema array, or NULL when there are no tables or an error occurs.
+ * Use tsfile_reader_get_all_table_schemas_checked() when the error code is
+ * required.
+ * @note size is zero on failure. Release the result with
+ * tsfile_free_table_schema_array().
  */
 TableSchema* tsfile_reader_get_all_table_schemas(TsFileReader reader,
                                                  uint32_t* size);
 
 /**
- * @brief Gets all timeseries schema in the tsfile.
- *
- * @return DeviceSchema list, contains timeseries info.
- * @note Caller should call free_device_schema and free to free the ptr.
+ * @brief Gets all table schemas and returns the error code directly.
+ * Both output parameters are required. Non-null outputs are set to NULL/0
+ * before work begins and remain empty on failure. An empty file result is
+ * successful with RET_OK and NULL/0 outputs.
+ * @note On success, release the result with tsfile_free_table_schema_array().
+ * Partial results are released internally on failure.
+ */
+ERRNO tsfile_reader_get_all_table_schemas_checked(TsFileReader reader,
+                                                  TableSchema** out_schemas,
+                                                  uint32_t* out_size);
+
+/**
+ * @brief Compatibility API reporting errors through a required error_code.
+ * Returns NULL for an empty result or an error; error_code distinguishes them.
+ * size is zero on failure. Ownership is the same as the checked array API.
+ */
+TableSchema* tsfile_reader_get_all_table_schemas_with_error(TsFileReader reader,
+                                                            uint32_t* size,
+                                                            ERRNO* error_code);
+
+/**
+ * @brief Gets all timeseries schemas using the legacy pointer-returning API.
+ * Use tsfile_reader_get_all_timeseries_schemas_checked() when the error code
+ * is required.
+ * @return Array on success, or NULL for an empty result or an error.
+ * @note size is zero on failure. Release the result with
+ * tsfile_free_device_schema_array().
  */
 DeviceSchema* tsfile_reader_get_all_timeseries_schemas(TsFileReader reader,
                                                        uint32_t* size);
 
-// ---------- Tag Filter API ----------
+/**
+ * @brief Gets all timeseries schemas and returns the error code directly.
+ * Both output parameters are required. Non-null outputs are set to NULL/0
+ * before work begins and remain empty on failure. No devices is a successful
+ * result with RET_OK and NULL/0 outputs.
+ * @note On success, release the result with
+ * tsfile_free_device_schema_array(). Partial results are released internally
+ * on failure.
+ */
+ERRNO tsfile_reader_get_all_timeseries_schemas_checked(
+    TsFileReader reader, DeviceSchema** out_schemas, uint32_t* out_size);
+
+// ---------- Table expressions ----------
+
+#define TSFILE_MAX_EXPRESSION_DEPTH 512
+
+typedef enum {
+    TS_OPERATOR_EQ = 0,
+    TS_OPERATOR_NEQ = 1,
+    TS_OPERATOR_LT = 2,
+    TS_OPERATOR_LTEQ = 3,
+    TS_OPERATOR_GT = 4,
+    TS_OPERATOR_GTEQ = 5,
+    TS_OPERATOR_REGEXP = 6,
+    TS_OPERATOR_NOT_REGEXP = 7,
+    TS_OPERATOR_IS_NULL = 8,
+    TS_OPERATOR_IS_NOT_NULL = 9,
+} ExpressionOp;
+
+typedef union {
+    bool boolean;
+    int64_t integer;
+    double real;
+    const char* string;
+} ExpressionValue;
+
+/** BOOLEAN, INT64, DOUBLE or STRING. UTF-8 strings use an explicit byte count.
+ */
+typedef struct {
+    TSDataType type;
+    ExpressionValue value;
+    size_t string_length;
+} ExpressionLiteral;
 
 /**
- * @brief Tag filter comparison operators.
+ * Create an unbound expression. Names and string bytes are copied. Pass NULL
+ * for the value of IS_NULL and IS_NOT_NULL. REGEXP and NOT_REGEXP require a
+ * string TAG or FIELD column. A malformed REGEXP or NOT_REGEXP pattern
+ * returns RET_INVALID_ARG. On failure *out is NULL. Free successful
+ * expressions with tsfile_expression_free.
  */
-typedef enum {
-    TAG_FILTER_EQ = 0,
-    TAG_FILTER_NEQ = 1,
-    TAG_FILTER_LT = 2,
-    TAG_FILTER_LTEQ = 3,
-    TAG_FILTER_GT = 4,
-    TAG_FILTER_GTEQ = 5,
-    TAG_FILTER_REGEXP = 6,
-    TAG_FILTER_NOT_REGEXP = 7,
-} TagFilterOp;
+ERRNO tsfile_expression_create(const char* column, ExpressionOp op,
+                               const ExpressionLiteral* value,
+                               ExpressionHandle* out);
+ERRNO tsfile_expression_between(const char* column,
+                                const ExpressionLiteral* lower,
+                                const ExpressionLiteral* upper, bool is_not,
+                                ExpressionHandle* out);
+
+/** On success the parent owns the operands. On failure the caller retains them.
+ * Binary operands must be distinct. A leaf has depth 1. Combining beyond
+ * TSFILE_MAX_EXPRESSION_DEPTH returns NULL. Free only the root of a composed
+ * expression. */
+ExpressionHandle tsfile_expression_and(ExpressionHandle left,
+                                       ExpressionHandle right);
+ExpressionHandle tsfile_expression_or(ExpressionHandle left,
+                                      ExpressionHandle right);
+ExpressionHandle tsfile_expression_not(ExpressionHandle child);
+void tsfile_expression_free(ExpressionHandle expression);
+
+/**
+ * Queries borrow both optional expressions until the call returns. Bindings
+ * belong to the result. Offset and limit count matching rows. A nonpositive
+ * batch size selects row mode. Use the row variant to omit the time range.
+ * Numeric FIELD literals must bind exactly when either type is integral.
+ * FLOAT and DOUBLE allow rounding. Finite overflow fails binding.
+ */
+ResultSet tsfile_query_table_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, Timestamp start_time, Timestamp end_time, int offset,
+    int limit, ExpressionHandle tag_filter, ExpressionHandle field_filter,
+    int batch_size, ERRNO* err_code);
+ResultSet tsfile_query_table_by_row_with_filters(
+    TsFileReader reader, const char* table_name, char** columns,
+    uint32_t column_num, int offset, int limit, ExpressionHandle tag_filter,
+    ExpressionHandle field_filter, int batch_size, ERRNO* err_code);
+
+// ---------- Tag Filter API ----------
+
+// Compatibility with the original TAG operators.
+typedef ExpressionOp TagFilterOp;
+#define TAG_FILTER_EQ TS_OPERATOR_EQ
+#define TAG_FILTER_NEQ TS_OPERATOR_NEQ
+#define TAG_FILTER_LT TS_OPERATOR_LT
+#define TAG_FILTER_LTEQ TS_OPERATOR_LTEQ
+#define TAG_FILTER_GT TS_OPERATOR_GT
+#define TAG_FILTER_GTEQ TS_OPERATOR_GTEQ
+#define TAG_FILTER_REGEXP TS_OPERATOR_REGEXP
+#define TAG_FILTER_NOT_REGEXP TS_OPERATOR_NOT_REGEXP
+#define TAG_FILTER_IS_NULL TS_OPERATOR_IS_NULL
+#define TAG_FILTER_IS_NOT_NULL TS_OPERATOR_IS_NOT_NULL
 
 /**
  * @brief Create a tag filter with a comparison operator.
@@ -884,7 +1324,8 @@ typedef enum {
  * index).
  * @param table_name [in] Table name whose schema defines the TAG columns.
  * @param column_name [in] Name of the TAG column to filter on.
- * @param value [in] Comparison value (string).
+ * @param value [in] Comparison value (string). Ignored for
+ * TAG_FILTER_IS_NULL / TAG_FILTER_IS_NOT_NULL (may be NULL).
  * @param op [in] Comparison operator (TagFilterOp).
  * @param err_code [out] Error code. E_OK(0) on success.
  * @return TagFilterHandle on success; NULL on failure.
@@ -905,32 +1346,96 @@ TagFilterHandle tsfile_tag_filter_between(TsFileReader reader,
                                           bool is_not, ERRNO* err_code);
 
 /**
- * @brief Combine two tag filters with AND.
+ * Create a tag filter and return the error code directly. out_filter is
+ * required and is set to NULL on failure. Unlike the legacy create API,
+ * a missing table is reported as RET_TABLE_NOT_EXIST, not RET_INVALID_ARG.
+ * Release a successful result with tsfile_tag_filter_free().
+ */
+ERRNO tsfile_tag_filter_create_checked(TsFileReader reader,
+                                       const char* table_name,
+                                       const char* column_name,
+                                       const char* value, TagFilterOp op,
+                                       TagFilterHandle* out_filter);
+
+/**
+ * Create a BETWEEN tag filter and return the error code directly.
+ * Output ownership and missing-table handling match the checked create API.
+ */
+ERRNO tsfile_tag_filter_between_checked(TsFileReader reader,
+                                        const char* table_name,
+                                        const char* column_name,
+                                        const char* lower, const char* upper,
+                                        bool is_not,
+                                        TagFilterHandle* out_filter);
+
+/**
+ * @brief Create a tag equality filter: column == value.
+ *
+ * @param reader [in] Valid TsFileReader handle (used to resolve column index).
+ * @param table_name [in] Target table name.
+ * @param column_name [in] Tag column name.
+ * @param value [in] Value to compare against.
+ * @return TagFilterHandle on success, NULL on failure.
+ * @note Retained for backward compatibility. New code should use the checked
+ * create API and check its error code. Free with tsfile_tag_filter_free().
+ */
+TagFilterHandle tsfile_tag_filter_eq(TsFileReader reader,
+                                     const char* table_name,
+                                     const char* column_name,
+                                     const char* value);
+
+TagFilterHandle tsfile_tag_filter_neq(TsFileReader reader,
+                                      const char* table_name,
+                                      const char* column_name,
+                                      const char* value);
+
+TagFilterHandle tsfile_tag_filter_lt(TsFileReader reader,
+                                     const char* table_name,
+                                     const char* column_name,
+                                     const char* value);
+
+TagFilterHandle tsfile_tag_filter_lteq(TsFileReader reader,
+                                       const char* table_name,
+                                       const char* column_name,
+                                       const char* value);
+
+TagFilterHandle tsfile_tag_filter_gt(TsFileReader reader,
+                                     const char* table_name,
+                                     const char* column_name,
+                                     const char* value);
+
+TagFilterHandle tsfile_tag_filter_gteq(TsFileReader reader,
+                                       const char* table_name,
+                                       const char* column_name,
+                                       const char* value);
+
+/**
+ * @brief Logical AND of two tag filters. Takes ownership of left and right
+ * only on success. Returns NULL on failure; the caller still owns the inputs.
  */
 TagFilterHandle tsfile_tag_filter_and(TagFilterHandle left,
                                       TagFilterHandle right);
 
 /**
- * @brief Combine two tag filters with OR.
+ * @brief Logical OR of two tag filters. Takes ownership of left and right
+ * only on success. Returns NULL on failure; the caller still owns the inputs.
  */
 TagFilterHandle tsfile_tag_filter_or(TagFilterHandle left,
                                      TagFilterHandle right);
 
 /**
- * @brief Negate a tag filter.
+ * @brief Logical NOT of a tag filter. Takes ownership of filter only on
+ * success. Returns NULL on failure; the caller still owns the input.
  */
 TagFilterHandle tsfile_tag_filter_not(TagFilterHandle filter);
 
 /**
- * @brief Free a tag filter and all its children.
+ * @brief Free a tag filter handle.
  */
 void tsfile_tag_filter_free(TagFilterHandle filter);
 
 /**
- * @brief Query table with tag filter.
- *
- * @param batch_size <= 0 means row-by-row return mode,
- *                   > 0 means return TsBlock with the specified block size.
+ * @brief Batch query with tag filter support.
  */
 ResultSet tsfile_query_table_with_tag_filter(
     TsFileReader reader, const char* table_name, char** columns,
@@ -946,6 +1451,140 @@ void free_timeseries_schema(TimeseriesSchema schema);
 void free_table_schema(TableSchema schema);
 void free_column_schema(ColumnSchema schema);
 void free_write_file(WriteFile* write_file);
+
+/**
+ * @brief Releases a schema array returned by the reader APIs.
+ *
+ * Frees the contents of every schema, then the array itself, with the same
+ * allocator that produced them. Use this for
+ * tsfile_reader_get_all_table_schemas*() and
+ * tsfile_reader_get_all_timeseries_schemas*() results instead of freeing
+ * elements and the array individually from another module.
+ */
+void tsfile_free_table_schema_array(TableSchema* schemas, uint32_t length);
+void tsfile_free_device_schema_array(DeviceSchema* schemas, uint32_t length);
+
+/**
+ * @brief Releases a buffer allocated by this C wrapper.
+ *
+ * Result-value getters such as tsfile_result_set_get_value_by_index_string()
+ * and tsfile_result_set_get_value_by_index_binary() return caller-owned
+ * buffers. Release them here instead of calling free() in a binding: the
+ * deallocator then lives in the same module (and CRT) as the allocator, which
+ * matters for static-runtime builds where each DLL owns a separate heap.
+ */
+void tsfile_free_buffer(void* buffer);
+
+// ---------- Generic Writer API ----------
+//
+// Safety rules:
+// - No C++ exception (e.g. std::bad_alloc) is allowed to cross this API:
+//   allocation failures are reported as RET_OOM, and null/invalid
+//   arguments as RET_INVALID_ARG (handle constructors additionally return
+//   NULL).
+// - tsfile_generic_writer_close(NULL) is a no-op returning RET_OK.
+//
+// Ownership and lifetime rules:
+// - tsfile_generic_writer_new returns an owning handle. The caller owns the
+//   returned handle until it is passed to tsfile_generic_writer_close, which
+//   flushes, closes and deletes it.
+// - Input schemas (TableSchema, TimeseriesSchema, DeviceSchema) and strings
+//   (pathname, target_name, device_id, keys) are borrowed for the duration of
+//   the call only; the writer does not retain them after the call returns.
+// - Tablets are not consumed by the writer: after
+//   tsfile_generic_writer_write_tree_tablet or
+//   tsfile_generic_writer_write_table_tablet the tablet remains caller-owned
+//   and must be freed by the caller (e.g. via free_tablet).
+
+/**
+ * @brief Create a new generic writer.
+ * @param pathname file path of the TsFile to write; must not be NULL
+ * @param memory_threshold in-memory buffer threshold in bytes
+ * @param err_code out parameter receiving the error code; may be NULL, in
+ *        which case the call fails silently with a NULL return
+ * @return an owning handle to the new writer, or NULL on failure with
+ *         *err_code set (unless err_code was NULL)
+ */
+TsFileGenericWriter tsfile_generic_writer_new(const char* pathname,
+                                              uint64_t memory_threshold,
+                                              ERRNO* err_code);
+
+/**
+ * @brief Create a tablet whose rows target the named table.
+ * @param target_name name of the target table (borrowed); NULL selects the
+ *        table-less constructor
+ * @param column_name_list column names (borrowed); must not be NULL when
+ *        column_num > 0, and no entry may be NULL
+ * @param data_types data types of the columns (borrowed); must not be NULL
+ *        when column_num > 0
+ * @param column_num number of columns; must be >= 0
+ * @param max_rows maximum number of rows the tablet can hold; must satisfy
+ *        0 < max_rows < 2^30
+ * @return a caller-owned tablet, or NULL if the arguments are invalid or
+ *         memory allocation fails
+ */
+Tablet tablet_new_with_target_name(const char* target_name,
+                                   char** column_name_list,
+                                   TSDataType* data_types, int column_num,
+                                   int max_rows);
+
+/**
+ * @brief Register a table schema with the writer. The schema is borrowed for
+ *        the duration of the call.
+ */
+ERRNO tsfile_generic_writer_register_table(TsFileGenericWriter writer,
+                                           TableSchema* schema);
+
+/**
+ * @brief Register a timeseries schema for a device with the writer. The
+ *        device_id string and schema are borrowed for the duration of the
+ *        call.
+ */
+ERRNO tsfile_generic_writer_register_timeseries(TsFileGenericWriter writer,
+                                                const char* device_id,
+                                                const TimeseriesSchema* schema);
+
+/**
+ * @brief Register a device schema with the writer. The device schema is
+ *        borrowed for the duration of the call.
+ */
+ERRNO tsfile_generic_writer_register_device(TsFileGenericWriter writer,
+                                            const DeviceSchema* device_schema);
+
+/**
+ * @brief Write a tree-model tablet. The tablet remains caller-owned after the
+ *        call returns.
+ */
+ERRNO tsfile_generic_writer_write_tree_tablet(TsFileGenericWriter writer,
+                                              Tablet tablet);
+
+/**
+ * @brief Write a table-model tablet. The tablet remains caller-owned after
+ *        the call returns.
+ */
+ERRNO tsfile_generic_writer_write_table_tablet(TsFileGenericWriter writer,
+                                               Tablet tablet);
+
+/**
+ * @brief Flush pending data to the file.
+ */
+ERRNO tsfile_generic_writer_flush(TsFileGenericWriter writer);
+
+/**
+ * @brief Add a key/value TsFile property to the writer. The key and value
+ *        buffers are borrowed for the duration of the call.
+ */
+ERRNO tsfile_generic_writer_add_tsfile_property(TsFileGenericWriter writer,
+                                                const char* key,
+                                                uint32_t key_len,
+                                                const uint8_t* value,
+                                                uint32_t value_len);
+
+/**
+ * @brief Flush, close and delete the writer. After this call the handle must
+ *        not be used.
+ */
+ERRNO tsfile_generic_writer_close(TsFileGenericWriter writer);
 
 // ---------- !For Python API! ----------
 
@@ -1015,6 +1654,11 @@ ERRNO _tsfile_writer_close(TsFileWriter writer);
 
 // Flush Chunk into tsfile from current tsFileWriter
 ERRNO _tsfile_writer_flush(TsFileWriter writer);
+
+// Add or replace a file-level property on the generic writer used by Python.
+ERRNO _tsfile_writer_add_tsfile_property(TsFileWriter writer, const char* key,
+                                         uint32_t key_len, const uint8_t* value,
+                                         uint32_t value_len);
 
 // Queries time-series data for a specific device within a given time range.
 ResultSet _tsfile_reader_query_device(TsFileReader reader,

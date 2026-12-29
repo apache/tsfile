@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -25,6 +25,8 @@
 #include <random>
 #include <string>
 #include <vector>
+
+#include "compress/compressor_factory.h"
 
 namespace {
 
@@ -94,8 +96,12 @@ TEST_F(LZOTest, TestBytes1) {
     compressor.after_uncompress(decompressed_buf);
 }
 
-TEST_F(LZOTest, TestBytes2) {
-    storage::LZOCompressor compressor;
+TEST_F(LZOTest, FactoryCompressorCanBeReused) {
+    storage::Compressor* codec = nullptr;
+    ASSERT_EQ(storage::CompressorFactory::alloc_compressor(common::LZO, codec),
+              common::E_OK);
+    ASSERT_NE(codec, nullptr);
+    auto& compressor = *codec;
 
     int n = 500000;
     std::string input = RandomString(n);
@@ -125,5 +131,74 @@ TEST_F(LZOTest, TestBytes2) {
 
     compressor.after_compress(compressed_buf);
     compressor.after_uncompress(decompressed_buf);
+    storage::CompressorFactory::free(codec);
+}
+
+TEST_F(LZOTest, DestroyAfterReleasedBuffersIsSafe) {
+    storage::LZOCompressor compressor;
+    std::string input(4096, 'L');
+    char* compressed = nullptr;
+    uint32_t compressed_len = 0;
+    ASSERT_EQ(compressor.compress(&input[0], input.size(), compressed,
+                                  compressed_len),
+              common::E_OK);
+
+    char* uncompressed = nullptr;
+    uint32_t uncompressed_len = 0;
+    ASSERT_EQ(compressor.uncompress(compressed, compressed_len, uncompressed,
+                                    uncompressed_len),
+              common::E_OK);
+    compressor.after_compress(compressed);
+    compressor.after_uncompress(uncompressed);
+
+    compressor.destroy();
+    compressor.destroy();
+}
+
+TEST_F(LZOTest, CompressReallocFailureReleasesTemporaryBuffer) {
+    storage::LZOCompressor compressor;
+    std::string input(1024, 'L');
+    char* compressed = nullptr;
+    uint32_t compressed_len = 0;
+    int64_t memory_before =
+        common::ModStat::get_instance().get_stat(common::MOD_COMPRESSOR_OBJ);
+
+    common::TEST_fail_next_mem_realloc();
+    EXPECT_EQ(compressor.compress(&input[0], input.size(), compressed,
+                                  compressed_len),
+              common::E_OOM);
+    EXPECT_EQ(compressed, nullptr);
+    EXPECT_EQ(compressed_len, 0u);
+    EXPECT_EQ(
+        common::ModStat::get_instance().get_stat(common::MOD_COMPRESSOR_OBJ),
+        memory_before);
+    compressor.destroy();
+}
+
+TEST_F(LZOTest, UncompressReallocFailureReleasesTemporaryBuffer) {
+    storage::LZOCompressor compressor;
+    std::string input(1024, 'L');
+    char* compressed = nullptr;
+    uint32_t compressed_len = 0;
+    ASSERT_EQ(compressor.compress(&input[0], input.size(), compressed,
+                                  compressed_len),
+              common::E_OK);
+
+    char* uncompressed = nullptr;
+    uint32_t uncompressed_len = 0;
+    int64_t memory_before =
+        common::ModStat::get_instance().get_stat(common::MOD_COMPRESSOR_OBJ);
+    common::TEST_fail_next_mem_realloc();
+    EXPECT_EQ(compressor.uncompress(compressed, compressed_len, uncompressed,
+                                    uncompressed_len),
+              common::E_OOM);
+    EXPECT_EQ(uncompressed, nullptr);
+    EXPECT_EQ(uncompressed_len, 0u);
+    EXPECT_EQ(
+        common::ModStat::get_instance().get_stat(common::MOD_COMPRESSOR_OBJ),
+        memory_before);
+
+    compressor.after_compress(compressed);
+    compressor.destroy();
 }
 }  // namespace

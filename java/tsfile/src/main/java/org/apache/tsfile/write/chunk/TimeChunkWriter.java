@@ -35,6 +35,7 @@ import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
+import org.apache.tsfile.write.page.PageBodyEncoder;
 import org.apache.tsfile.write.page.TimePageWriter;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 
@@ -57,11 +58,14 @@ public class TimeChunkWriter {
   private CompressionType compressionType;
 
   private EncryptParameter encryptParam;
+  private long chunkOrdinal = -1;
 
   /** all pages of this chunk. */
   private PublicBAOS pageBuffer;
 
   private int numOfPages;
+
+  private long pageDataSize;
 
   /** write data into current page */
   private TimePageWriter pageWriter;
@@ -96,6 +100,7 @@ public class TimeChunkWriter {
     this.encodingType = encodingType;
     this.compressionType = compressionType;
     this.encryptParam = EncryptUtils.getEncryptParameter();
+    this.chunkOrdinal = nextChunkOrdinal();
     this.pageBuffer = new PublicBAOS();
 
     this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
@@ -110,6 +115,7 @@ public class TimeChunkWriter {
     this.pageWriter =
         new TimePageWriter(
             timeEncoder, ICompressor.getCompressor(compressionType), this.encryptParam);
+    this.pageWriter.setChunkOrdinal(chunkOrdinal);
   }
 
   public TimeChunkWriter(
@@ -122,6 +128,7 @@ public class TimeChunkWriter {
     this.encodingType = encodingType;
     this.compressionType = compressionType;
     this.encryptParam = encryptParam;
+    this.chunkOrdinal = nextChunkOrdinal();
     this.pageBuffer = new PublicBAOS();
 
     this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
@@ -135,10 +142,17 @@ public class TimeChunkWriter {
 
     this.pageWriter =
         new TimePageWriter(timeEncoder, ICompressor.getCompressor(compressionType), encryptParam);
+    this.pageWriter.setChunkOrdinal(chunkOrdinal);
   }
 
   public void write(long time) {
     pageWriter.write(time);
+  }
+
+  private long nextChunkOrdinal() {
+    return encryptParam != null && encryptParam.isTdePageAead()
+        ? encryptParam.nextChunkOrdinal()
+        : -1;
   }
 
   public void write(long[] timestamps, int batchSize, int arrayOffset) {
@@ -184,18 +198,20 @@ public class TimeChunkWriter {
     try {
       if (numOfPages == 0) { // record the firstPageStatistics
         this.firstPageStatistics = pageWriter.getStatistics();
-        this.sizeWithoutStatistic = pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, true);
+        this.sizeWithoutStatistic =
+            pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, true, numOfPages);
       } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
         byte[] b = pageBuffer.toByteArray();
         pageBuffer.reset();
         pageBuffer.write(b, 0, this.sizeWithoutStatistic);
         firstPageStatistics.serialize(pageBuffer);
         pageBuffer.write(b, this.sizeWithoutStatistic, b.length - this.sizeWithoutStatistic);
-        pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false);
+        pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
         firstPageStatistics = null;
       } else {
-        pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false);
+        pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, false, numOfPages);
       }
+      pageDataSize += pageWriter.getLastPageDataSize();
 
       // update statistics of this chunk
       numOfPages++;
@@ -209,6 +225,41 @@ public class TimeChunkWriter {
   }
 
   public void writePageHeaderAndDataIntoBuff(ByteBuffer data, PageHeader header)
+      throws PageException {
+    if (chunkOrdinal >= 0) {
+      throw new org.apache.tsfile.exception.encrypt.EncryptException(
+          Messages.get("error.write.aead_raw_page_copy_unsupported"));
+    }
+    writePageHeaderAndDataIntoBuffInternal(data, header);
+  }
+
+  /**
+   * Writes a compressed but unencrypted page body using the target chunk encryption context. The
+   * page body is encrypted by this writer according to the target encryption mode.
+   */
+  public void writePlaintextPageHeaderAndDataIntoBuff(
+      ByteBuffer compressedPlaintextPageData, PageHeader plaintextPageHeader) throws PageException {
+    ByteBuffer pageData =
+        PageBodyEncoder.encryptPageBody(
+            compressedPlaintextPageData,
+            plaintextPageHeader.getUncompressedSize(),
+            encryptParam,
+            numOfPages,
+            chunkOrdinal);
+    PageHeader pageHeader = plaintextPageHeader;
+    if (pageData != compressedPlaintextPageData) {
+      pageHeader =
+          new PageHeader(
+              plaintextPageHeader.getUncompressedSize(),
+              pageData.remaining(),
+              plaintextPageHeader.getStatistics());
+      pageHeader.setModified(plaintextPageHeader.isModified());
+    }
+    writePageHeaderAndDataIntoBuffInternal(pageData, pageHeader);
+  }
+
+  /** Page serialization hook for subclasses that need to track the written page layout. */
+  protected void writePageHeaderAndDataIntoBuffInternal(ByteBuffer data, PageHeader header)
       throws PageException {
     // write the page header to pageBuffer
     try {
@@ -245,6 +296,7 @@ public class TimeChunkWriter {
     }
     numOfPages++;
     // write page content to temp PBAOS
+    pageDataSize += data.remaining();
     try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
       channel.write(data);
     } catch (IOException e) {
@@ -258,10 +310,15 @@ public class TimeChunkWriter {
 
     // reinit this chunk writer
     pageBuffer.reset();
+    pageDataSize = 0;
     numOfPages = 0;
     sizeWithoutStatistic = 0;
     firstPageStatistics = null;
     this.statistics = new TimeStatistics();
+    this.chunkOrdinal = nextChunkOrdinal();
+    if (pageWriter != null) {
+      pageWriter.setChunkOrdinal(chunkOrdinal);
+    }
   }
 
   public long estimateMaxSeriesMemSize() {
@@ -276,7 +333,10 @@ public class TimeChunkWriter {
       return 0;
     }
     // return the serialized size of the chunk header + all pages
-    return ChunkHeader.getSerializedSize(measurementId, pageBuffer.size())
+    return ChunkHeader.getSerializedSize(
+            measurementId,
+            pageBuffer.size(),
+            chunkOrdinal >= 0 ? encryptParam.getChunkAuthenticationSize() : 0)
         + (long) pageBuffer.size();
   }
 
@@ -322,12 +382,14 @@ public class TimeChunkWriter {
         statistics,
         pageBuffer.size(),
         numOfPages,
-        TsFileConstant.TIME_COLUMN_MASK);
+        TsFileConstant.TIME_COLUMN_MASK,
+        chunkOrdinal,
+        encryptParam);
 
     long dataOffset = writer.getPos();
 
     // write all pages of this column
-    writer.writeBytesToStream(pageBuffer);
+    writer.writeBytesToStream(pageBuffer, pageDataSize);
 
     int dataSize = (int) (writer.getPos() - dataOffset);
     if (dataSize != pageBuffer.size()) {

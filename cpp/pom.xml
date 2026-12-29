@@ -22,7 +22,7 @@
     <parent>
         <groupId>org.apache.tsfile</groupId>
         <artifactId>tsfile-parent</artifactId>
-        <version>2.3.2-SNAPSHOT</version>
+        <version>2.6.0-SNAPSHOT</version>
     </parent>
     <artifactId>tsfile-cpp</artifactId>
     <packaging>pom</packaging>
@@ -34,13 +34,58 @@
         <coverage.enabled>OFF</coverage.enabled>
         <build.type>Release</build.type>
         <enable.asan>OFF</enable.asan>
+        <!--
+            Sanitizer check set used when enable.asan is ON. The binding build
+            (-Dtsfile.sanitizer=address) activates the with-sanitizer profile,
+            which selects the address-only check set that setup.py applies to
+            the Cython extensions as well.
+        -->
+        <tsfile.sanitizer.checks>address,undefined</tsfile.sanitizer.checks>
         <build.test>ON</build.test>
+        <!--
+            Parallelism for the CMake build. ./mvnw exports
+            CMAKE_BUILD_PARALLEL_LEVEL with the host core count, which the
+            profile below forwards here; this value is the fallback for a plain
+            `mvn` invocation. Override either way with
+            -Dcmake.build.parallel.level=N.
+        -->
+        <cmake.build.parallel.level>4</cmake.build.parallel.level>
+        <tsfile.build.shared>ON</tsfile.build.shared>
+        <tsfile.dependency.source>BUNDLED</tsfile.dependency.source>
+        <tsfile.dependency.offline>OFF</tsfile.dependency.offline>
+        <tsfile.dependency.cache>${project.build.directory}/dependency-cache</tsfile.dependency.cache>
         <enable.snappy>ON</enable.snappy>
         <enable.lz4>ON</enable.lz4>
         <enable.lzokay>ON</enable.lzokay>
         <enable.zlib>ON</enable.zlib>
+        <enable.zstd>ON</enable.zstd>
+        <enable.s3>ON</enable.s3>
+        <!--
+            Keep Maven's default build compatible with CMake 3.11-era
+            industrial toolchains. Bundled XZ Utils requires CMake 3.20+;
+            explicitly pass -Denable.lzma2=ON on a compatible build host.
+        -->
+        <enable.lzma2>OFF</enable.lzma2>
         <enable.antlr4>ON</enable.antlr4>
-        <enable.simde>OFF</enable.simde>
+        <enable.simd>ON</enable.simd>
+        <!--
+            Generate CPack configuration so the same build tree can produce
+            native packages (DEB/RPM/ZIP) without reconfiguring or rebuilding.
+            Off by default: consumers who only need the library should not pay
+            for packaging metadata.
+        -->
+        <enable.cpack>OFF</enable.cpack>
+        <!--
+            Windows native ZIPs use the static MSVC runtime. Maven is the
+            single parameter source, so this option is always passed even
+            though it is a no-op outside an MSVC build.
+        -->
+        <tsfile.msvc.static.runtime>OFF</tsfile.msvc.static.runtime>
+        <!--
+            Optional CMake project pre-include, used by the Windows package
+            job to run CheckStaticMSVCRuntime.cmake during configure.
+        -->
+        <tsfile.project.include/>
     </properties>
     <build>
         <sourceDirectory>${project.basedir}</sourceDirectory>
@@ -81,13 +126,24 @@
                                 <option>-DCOV_ENABLED=${coverage.enabled}</option>
                                 <option>-DCMAKE_BUILD_TYPE=${build.type}</option>
                                 <option>-DENABLE_ASAN=${enable.asan}</option>
+                                <option>-DTSFILE_SANITIZER_CHECKS=${tsfile.sanitizer.checks}</option>
                                 <option>-DBUILD_TEST=${build.test}</option>
+                                <option>-DTSFILE_BUILD_SHARED=${tsfile.build.shared}</option>
+                                <option>-DTSFILE_DEPENDENCY_SOURCE=${tsfile.dependency.source}</option>
+                                <option>-DTSFILE_DEPENDENCY_OFFLINE=${tsfile.dependency.offline}</option>
+                                <option>-DTSFILE_DEPENDENCY_CACHE=${tsfile.dependency.cache}</option>
                                 <option>-DENABLE_ANTLR4=${enable.antlr4}</option>
                                 <option>-DENABLE_SNAPPY=${enable.snappy}</option>
                                 <option>-DENABLE_LZ4=${enable.lz4}</option>
                                 <option>-DENABLE_LZOKAY=${enable.lzokay}</option>
                                 <option>-DENABLE_ZLIB=${enable.zlib}</option>
-                                <option>-DENABLE_SIMDE=${enable.simde}</option>
+                                <option>-DENABLE_ZSTD=${enable.zstd}</option>
+                                <option>-DENABLE_S3=${enable.s3}</option>
+                                <option>-DENABLE_LZMA2=${enable.lzma2}</option>
+                                <option>-DENABLE_SIMD=${enable.simd}</option>
+                                <option>-DTSFILE_ENABLE_CPACK=${enable.cpack}</option>
+                                <option>-DTSFILE_MSVC_STATIC_RUNTIME=${tsfile.msvc.static.runtime}</option>
+                                <option>-DCMAKE_PROJECT_TsFile_CPP_INCLUDE=${tsfile.project.include}</option>
                                 <!--
                                     The Visual Studio generator additionally
                                     needs -DCMAKE_GENERATOR_PLATFORM (and
@@ -99,8 +155,8 @@
                                     plugin's generate goal throw an NPE.
                                 -->
                             </options>
-                            <sourcePath />
-                            <targetPath />
+                            <sourcePath/>
+                            <targetPath/>
                         </configuration>
                     </execution>
                     <!-- Compile the test code -->
@@ -117,6 +173,15 @@
                                 generators such as the Makefile generators.
                             -->
                             <config>${build.type}</config>
+                            <!--
+                                CMake's build command runs the native tool serially
+                                unless a jobs count is given; see
+                                cmake.build.parallel.level.
+                            -->
+                            <options>
+                                <option>--parallel</option>
+                                <option>${cmake.build.parallel.level}</option>
+                            </options>
                         </configuration>
                     </execution>
                     <!-- Execute the tests -->
@@ -185,6 +250,23 @@
         </plugins>
     </build>
     <profiles>
+        <!--
+            ./mvnw exports CMAKE_BUILD_PARALLEL_LEVEL with the host core count.
+            Maven resolves plugin configuration before the build starts, so a
+            plugin execution cannot publish the value; it has to come from the
+            model. Without the variable, cmake.build.parallel.level applies.
+        -->
+        <profile>
+            <id>build-parallelism-from-env</id>
+            <activation>
+                <property>
+                    <name>env.CMAKE_BUILD_PARALLEL_LEVEL</name>
+                </property>
+            </activation>
+            <properties>
+                <cmake.build.parallel.level>${env.CMAKE_BUILD_PARALLEL_LEVEL}</cmake.build.parallel.level>
+            </properties>
+        </profile>
         <profile>
             <id>jenkins-build</id>
             <!-- This is needed by the groovy hack script -->
@@ -216,6 +298,61 @@
                     </plugin>
                 </plugins>
             </build>
+        </profile>
+        <!--
+            Native package jobs supply the complete version identity produced
+            by native_package_versions.py. The profile is activated only when
+            tsfile.archive.version is present; callers that enable CPack
+            directly keep the CMake defaults. All four values must be passed
+            together by packaging jobs.
+        -->
+        <profile>
+            <id>native-package-versions</id>
+            <activation>
+                <property>
+                    <name>tsfile.archive.version</name>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>com.googlecode.cmake-maven-project</groupId>
+                        <artifactId>cmake-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>cmake-generate-test-compile</id>
+                                <configuration>
+                                    <options combine.children="append">
+                                        <option>-DTSFILE_ARCHIVE_VERSION=${tsfile.archive.version}</option>
+                                        <option>-DTSFILE_DEBIAN_PACKAGE_VERSION=${tsfile.debian.package.version}</option>
+                                        <option>-DTSFILE_RPM_PACKAGE_VERSION=${tsfile.rpm.package.version}</option>
+                                        <option>-DTSFILE_RPM_PACKAGE_RELEASE=${tsfile.rpm.package.release}</option>
+                                    </options>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
+            <id>with-sanitizer</id>
+            <!--
+                Activated by -Dtsfile.sanitizer=<checks> (for example
+                -Dtsfile.sanitizer=address). Selects ASan and lets setup.py
+                instrument every Python extension with the same check set.
+                libtsfile and the extensions share one dynamically linked
+                sanitizer runtime, which the interpreter preloads.
+            -->
+            <activation>
+                <property>
+                    <name>tsfile.sanitizer</name>
+                </property>
+            </activation>
+            <properties>
+                <enable.asan>ON</enable.asan>
+                <tsfile.sanitizer.checks>${tsfile.sanitizer}</tsfile.sanitizer.checks>
+            </properties>
         </profile>
         <profile>
             <id>with-code-coverage</id>
@@ -282,6 +419,32 @@
                                 <configuration>
                                     <options combine.children="append">
                                         <option>-DCMAKE_GENERATOR_TOOLSET=${msvc.toolset}</option>
+                                    </options>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!--
+            Generate compile_commands.json for the standalone Cppcheck CI job.
+            This profile only changes the CMake configure step; it does not run
+            Cppcheck or add static analysis to normal C++ builds.
+        -->
+        <profile>
+            <id>with-cppcheck</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>com.googlecode.cmake-maven-project</groupId>
+                        <artifactId>cmake-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>cmake-generate-test-compile</id>
+                                <configuration>
+                                    <options combine.children="append">
+                                        <option>-DCMAKE_EXPORT_COMPILE_COMMANDS=ON</option>
                                     </options>
                                 </configuration>
                             </execution>

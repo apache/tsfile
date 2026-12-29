@@ -22,13 +22,28 @@
     <parent>
         <groupId>org.apache.tsfile</groupId>
         <artifactId>tsfile-parent</artifactId>
-        <version>2.3.2-SNAPSHOT</version>
+        <version>2.6.0-SNAPSHOT</version>
     </parent>
     <artifactId>tsfile-python</artifactId>
     <packaging>pom</packaging>
     <name>TsFile: Python</name>
     <properties>
         <unity.version>2.6.0</unity.version>
+        <!--
+            Root of the C++ build tree produced by '-Pwith-cpp'. When the Python
+            module is built on its own ('-Pwith-python-only') it reuses those
+            artifacts instead of rebuilding the native library. Override with
+            -Dtsfile.cpp.build=<path>.
+        -->
+        <tsfile.cpp.build>${project.basedir}/../cpp/target/build</tsfile.cpp.build>
+        <!--
+            Sanitizer check set for the Cython extensions. Empty means a normal
+            build; the with-sanitizer profile fills this from
+            -Dtsfile.sanitizer=<checks>. A sanitizer reactor never packages a
+            wheel, so sanitizer artifacts cannot be mistaken for releases.
+        -->
+        <tsfile.python.sanitizer/>
+        <tsfile.python.wheel.skip>false</tsfile.python.wheel.skip>
         <!-- Tell Sonar where to find the sources -->
         <sonar.sources>tsfile</sonar.sources>
         <sonar.cfamily.build-wrapper-output>${project.build.directory}/build-wrapper-output</sonar.cfamily.build-wrapper-output>
@@ -69,7 +84,37 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
+                <configuration>
+                    <!--
+                        Point setup.py at the C++ build tree produced by
+                        '-Pwith-cpp' so the native library is reused instead of
+                        being rebuilt by this module.
+                    -->
+                    <environmentVariables>
+                        <TSFILE_CPP_BUILD>${tsfile.cpp.build}</TSFILE_CPP_BUILD>
+                        <TSFILE_SANITIZER>${tsfile.python.sanitizer}</TSFILE_SANITIZER>
+                    </environmentVariables>
+                </configuration>
                 <executions>
+                    <!--
+                        Fail fast when the C++ artifacts required by this module
+                        are missing, instead of failing later inside setup.py.
+                    -->
+                    <execution>
+                        <id>check-cpp-build</id>
+                        <phase>validate</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${tsfile.cpp.check.skip}</skip>
+                            <executable>${python.exe.bin}</executable>
+                            <arguments>
+                                <argument>${project.basedir}/check_cpp_build.py</argument>
+                                <argument>${tsfile.cpp.build}</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
                     <!-- Create python virtual environment -->
                     <execution>
                         <id>python-venv</id>
@@ -142,7 +187,7 @@
                             <goal>exec</goal>
                         </goals>
                         <configuration>
-                            <skip>${skipTests:-false}</skip>
+                            <skip>${skipTests}</skip>
                             <executable>${python.venv.bin}${python.exe.bin}</executable>
                             <arguments>
                                 <argument>-m</argument>
@@ -159,7 +204,7 @@
                             <goal>exec</goal>
                         </goals>
                         <configuration>
-                            <skip>${skipTests:-false}</skip>
+                            <skip>${skipTests}</skip>
                             <executable>${python.venv.bin}pytest</executable>
                             <arguments>
                                 <argument>${project.basedir}/tests</argument>
@@ -173,6 +218,7 @@
                             <goal>exec</goal>
                         </goals>
                         <configuration>
+                            <skip>${tsfile.python.wheel.skip}</skip>
                             <executable>${python.venv.bin}${python.exe.bin}</executable>
                             <arguments>
                                 <argument>setup.py</argument>
@@ -189,12 +235,19 @@
                     <filesets>
                         <fileset>
                             <directory>${basedir}/tsfile</directory>
+                            <!-- Generated artifacts only. Hand-written
+                                 bridge sources (.h) live here too and must
+                                 survive clean. -->
                             <includes>
                                 <include>*.so*</include>
                                 <include>*.dylib</include>
                                 <include>*.dll</include>
-                                <include>*.h</include>
                                 <include>*.cpp</include>
+                                <!-- Cython-generated public API headers;
+                                     the hand-written bridge headers are left
+                                     alone. -->
+                                <include>tsfile_py_cpp.h</include>
+                                <include>tsfile_py_cpp_api.h</include>
                             </includes>
                         </fileset>
                         <fileset>
@@ -236,4 +289,51 @@
             </plugin>
         </plugins>
     </build>
+    <profiles>
+        <profile>
+            <id>with-sanitizer</id>
+            <!--
+                Activated by -Dtsfile.sanitizer=<checks>. The C++ module builds
+                with the same checks and a dynamic sanitizer runtime (see
+                cpp/pom.xml); setup.py instruments every native extension.
+
+                Wheel packaging and the ordinary pytest execution are both
+                disabled: sanitizer binaries must never be published, and the
+                pytest process cannot import the instrumented extensions unless
+                the sanitizer runtime is preloaded first (Maven does not do
+                that). Build with test-compile and run the ownership suite as
+                described in python/SANITIZER.md.
+            -->
+            <activation>
+                <property>
+                    <name>tsfile.sanitizer</name>
+                </property>
+            </activation>
+            <properties>
+                <tsfile.python.sanitizer>${tsfile.sanitizer}</tsfile.python.sanitizer>
+                <tsfile.python.wheel.skip>true</tsfile.python.wheel.skip>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <executions>
+                            <!--
+                                Merge with the base execution of the same id and
+                                override its skip; ${skipTests} would otherwise
+                                still be false.
+                            -->
+                            <execution>
+                                <id>run-python-tests</id>
+                                <configuration>
+                                    <skip>true</skip>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

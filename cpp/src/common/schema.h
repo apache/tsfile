@@ -101,7 +101,7 @@ struct MeasurementSchema {
                        compression_type_, out))) {
         }
         if (ret == common::E_OK) {
-            if (RET_FAIL(common::SerializationUtil::write_ui32(props_.size(),
+            if (RET_SUCC(common::SerializationUtil::write_ui32(props_.size(),
                                                                out))) {
                 for (const auto& prop : props_) {
                     if (RET_FAIL(common::SerializationUtil::write_str(
@@ -134,19 +134,27 @@ struct MeasurementSchema {
         encoding_ = static_cast<common::TSEncoding>(encoding);
         compression_type_ =
             static_cast<common::CompressionType>(compression_type);
-        uint32_t props_size;
+        uint32_t props_size = 0;
         if (ret == common::E_OK) {
             if (RET_FAIL(
                     common::SerializationUtil::read_ui32(props_size, in))) {
-                for (uint32_t i = 0; i < props_.size(); ++i) {
+            } else {
+                // Java MeasurementSchema.serializeTo writes an int count
+                // followed by count (key, value) string pairs.  Consuming
+                // them (rather than just the count) keeps the cursor
+                // aligned for whatever follows the schema in the stream
+                // (apache/tsfile#901: a schema carrying max_point_number
+                // props desynced the TsFileMeta bloom filter).  A corrupt
+                // count terminates on the first short read.
+                for (uint32_t i = 0; IS_SUCC(ret) && i < props_size; ++i) {
                     std::string key, value;
                     if (RET_FAIL(
                             common::SerializationUtil::read_str(key, in))) {
                     } else if (RET_FAIL(common::SerializationUtil::read_str(
                                    value, in))) {
+                    } else {
+                        props_.insert(std::make_pair(key, value));
                     }
-                    props_.insert(std::make_pair(key, value));
-                    if (IS_FAIL(ret)) break;
                 }
             }
         }
@@ -165,8 +173,18 @@ struct MeasurementSchemaGroup {
     // measurement_name -> MeasurementSchema
     MeasurementSchemaMap measurement_schema_map_;
     bool is_aligned_ = false;
+    bool has_last_time_ = false;
     TimeChunkWriter* time_chunk_writer_ = nullptr;
     int64_t last_time_ = INT64_MIN;
+
+    // Transferred to each non-aligned chunk writer on its first use after
+    // recovery.
+    std::map<std::string, int64_t> recovered_series_end_times_;
+
+    void update_last_time(int64_t timestamp) {
+        last_time_ = std::max(last_time_, timestamp);
+        has_last_time_ = true;
+    }
 
     ~MeasurementSchemaGroup() {
         if (time_chunk_writer_ != nullptr) {
@@ -198,19 +216,28 @@ class TableSchema {
      * in the table.
      */
     TableSchema(const std::string& table_name,
-                const std::vector<common::ColumnSchema>& column_schemas)
-        : table_name_(table_name), updatable_(false) {
-        to_lowercase_inplace(table_name_);
+                const std::vector<common::ColumnSchema>& column_schemas,
+                bool virtual_table = false)
+        : table_name_(table_name),
+          is_virtual_table_(virtual_table),
+          updatable_(false) {
+        // Virtual (tree-derived) schemas are case-sensitive; only real tables
+        // are normalized to lower case.
+        if (!is_virtual_table_) {
+            to_lowercase_inplace(table_name_);
+        }
         for (const common::ColumnSchema& column_schema : column_schemas) {
             column_schemas_.emplace_back(std::make_shared<MeasurementSchema>(
-                column_schema.get_column_name(),
-                column_schema.get_data_type()));
+                column_schema.get_column_name(), column_schema.get_data_type(),
+                column_schema.get_encoding(), column_schema.get_compression()));
             column_categories_.emplace_back(
                 column_schema.get_column_category());
         }
         int idx = 0;
         for (const auto& measurement_schema : column_schemas_) {
-            to_lowercase_inplace(measurement_schema->measurement_name_);
+            if (!is_virtual_table_) {
+                to_lowercase_inplace(measurement_schema->measurement_name_);
+            }
             column_pos_index_.insert(
                 std::make_pair(measurement_schema->measurement_name_, idx++));
         }
@@ -237,13 +264,17 @@ class TableSchema {
         }
     }
 
+    // Keep this explicit for the supported MSVC v141 toolset.
     TableSchema(TableSchema&& other) noexcept
         : table_name_(std::move(other.table_name_)),
           column_schemas_(std::move(other.column_schemas_)),
           column_categories_(std::move(other.column_categories_)),
+          column_pos_index_(std::move(other.column_pos_index_)),
+          is_virtual_table_(other.is_virtual_table_),
+          max_level_(other.max_level_),
           updatable_(other.updatable_) {}
 
-    TableSchema(const TableSchema& other) noexcept
+    TableSchema(const TableSchema& other)
         : table_name_(other.table_name_),
           column_categories_(other.column_categories_),
           updatable_(false) {
@@ -325,21 +356,23 @@ class TableSchema {
     int32_t get_columns_num() const { return column_schemas_.size(); }
 
     int find_column_index(const std::string& column_name) {
-        std::string lower_case_column_name = to_lower(column_name);
-        auto it = column_pos_index_.find(lower_case_column_name);
+        // Virtual tables match case-sensitively; real tables are lower-cased.
+        std::string lookup_name =
+
+            is_virtual_table_ ? column_name : to_lower(column_name);
+        auto it = column_pos_index_.find(lookup_name);
         if (it != column_pos_index_.end()) {
             return it->second;
         } else {
             int index = -1;
             for (size_t i = 0; i < column_schemas_.size(); ++i) {
-                if (column_schemas_[i]->measurement_name_ ==
-                    lower_case_column_name) {
+                if (column_schemas_[i]->measurement_name_ == lookup_name) {
                     index = static_cast<int>(i);
                     break;
                 }
             }
             if (index != -1) {
-                column_pos_index_[lower_case_column_name] = index;
+                column_pos_index_[lookup_name] = index;
             }
             return index;
         }
@@ -410,6 +443,7 @@ class TableSchema {
 
     std::vector<common::TSDataType> get_data_types() const {
         std::vector<common::TSDataType> ret;
+        ret.reserve(column_schemas_.size());
         for (const auto& measurement_schema : column_schemas_) {
             ret.emplace_back(measurement_schema->data_type_);
         }
@@ -440,12 +474,12 @@ class TableSchema {
     }
 
     int32_t find_id_column_order(const std::string& column_name) {
-        std::string lower_case_column_name = to_lower(column_name);
+        std::string lookup_name =
+            is_virtual_table_ ? column_name : to_lower(column_name);
 
         int column_order = 0;
         for (size_t i = 0; i < column_schemas_.size(); ++i) {
-            if (column_schemas_[i]->measurement_name_ ==
-                    lower_case_column_name &&
+            if (column_schemas_[i]->measurement_name_ == lookup_name &&
                 column_categories_[i] == common::ColumnCategory::TAG) {
                 return column_order;
             } else if (column_categories_[i] == common::ColumnCategory::TAG) {

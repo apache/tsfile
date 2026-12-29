@@ -22,7 +22,10 @@
 #include <stdint.h>
 
 #include <limits>
+#include <memory>
 #include <vector>
+
+#include "reader/filter/filter.h"
 
 namespace storage {
 
@@ -37,6 +40,8 @@ class TimeBetween;
 
 class TimeFilter {
    public:
+    using Ptr = std::unique_ptr<Filter>;
+
     static TimeEq* eq(int64_t value);
     static TimeGt* gt(int64_t value);
     static TimeGtEq* gt_eq(int64_t value);

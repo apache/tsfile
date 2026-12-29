@@ -199,7 +199,8 @@ public class CamelEncoder extends Encoder {
     out.writeInt(signBit, BITS_FOR_SIGN);
 
     value = Math.abs(value);
-    if (value > Long.MAX_VALUE
+    if (Double.isNaN(value)
+        || value > Long.MAX_VALUE
         || value == 0
         || Math.abs(Math.floor(Math.log10(value))) > DECIMAL_MAX_COUNT) {
       out.writeInt(CamelInnerEncodingType.GORILLA.getCode(), BITS_FOR_TYPE);

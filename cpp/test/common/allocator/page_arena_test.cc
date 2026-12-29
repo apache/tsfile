@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -53,6 +53,37 @@ TEST(PageArenaTest, AllocMoreThanPageSize) {
     void* ptr = page_arena.alloc(page_size * 2);
     ASSERT_NE(ptr, nullptr);
     page_arena.reset();
+}
+
+TEST(PageArenaTest, OversizedAllocationTracksUsedBytesAndPreservesData) {
+    PageArena arena;
+    arena.init(64, MOD_DEFAULT);
+    char* large = arena.alloc(256);
+    ASSERT_NE(large, nullptr);
+    memset(large, 'x', 256);
+    ASSERT_EQ(arena.get_total_used_bytes(), 256);
+
+    char* small = arena.alloc(8);
+    ASSERT_NE(small, nullptr);
+    memset(small, 'y', 8);
+    EXPECT_EQ(arena.get_total_used_bytes(), 264);
+    EXPECT_EQ(arena.TEST_get_page_count(), 2);
+    for (int i = 0; i < 256; i++) {
+        ASSERT_EQ(large[i], 'x');
+    }
+    arena.reset();
+    EXPECT_EQ(arena.get_total_used_bytes(), 0);
+}
+
+TEST(PageArenaTest, ConsecutiveOversizedAllocationsTrackUsedBytes) {
+    PageArena arena;
+    arena.init(64, MOD_DEFAULT);
+    ASSERT_NE(arena.alloc(256), nullptr);
+    ASSERT_NE(arena.alloc(512), nullptr);
+    ASSERT_EQ(arena.get_total_used_bytes(), 768);
+    EXPECT_EQ(arena.TEST_get_page_count(), 2);
+    ASSERT_NE(arena.alloc(8), nullptr);
+    EXPECT_EQ(arena.get_total_used_bytes(), 776);
 }
 
 struct MyStruct {

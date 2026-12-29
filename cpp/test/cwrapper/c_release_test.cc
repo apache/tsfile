@@ -5,7 +5,7 @@
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
  * License); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License a
+ * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -25,6 +25,7 @@
 #endif
 #include <utils/db_utils.h>
 
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -40,23 +41,39 @@ class CReleaseTest : public testing::Test {};
 
 TEST_F(CReleaseTest, TestCreateFile) {
     ERRNO error_no = RET_OK;
+    remove("create_file1.tsfile");
     // Create File and Get RET_OK
     WriteFile file = write_file_new("create_file1.tsfile", &error_no);
     ASSERT_EQ(RET_OK, error_no);
     free_write_file(&file);
 
-    // Already exists
+    // Existing files are truncated and reopened.
     file = write_file_new("create_file1.tsfile", &error_no);
-    ASSERT_EQ(RET_ALREADY_EXIST, error_no);
-    ASSERT_EQ(nullptr, file);
+    ASSERT_EQ(RET_OK, error_no);
+    ASSERT_NE(nullptr, file);
+    free_write_file(&file);
 
-    // Folder
+    // A directory cannot be opened as a writable TsFile.
     file = write_file_new("test/", &error_no);
-    ASSERT_TRUE(error_no == RET_FILRET_OPEN_ERR ||
-                error_no == RET_ALREADY_EXIST);
+    ASSERT_NE(RET_OK, error_no);
 
     remove("create_file1.tsfile");
     free_write_file(&file);
+}
+
+TEST_F(CReleaseTest, RejectCorruptedFileWithoutDoubleClosingDescriptor) {
+    const char* file_name = "corrupted_empty_file.tsfile";
+    remove(file_name);
+    FILE* empty_file = fopen(file_name, "wb");
+    ASSERT_NE(nullptr, empty_file);
+    ASSERT_EQ(0, fclose(empty_file));
+
+    ERRNO error_no = RET_OK;
+    TsFileReader reader = tsfile_reader_new(file_name, &error_no);
+    EXPECT_EQ(nullptr, reader);
+    EXPECT_EQ(RET_TSFILE_CORRUPTED, error_no);
+
+    remove(file_name);
 }
 
 TEST_F(CReleaseTest, TsFileWriterNew) {
@@ -112,6 +129,17 @@ TEST_F(CReleaseTest, TsFileWriterNew) {
     free_write_file(&file);
     remove("test_empty_writer.tsfile");
 
+    // Normal schema with memory threshold
+    file = write_file_new("test_memory_threshold_writer.tsfile", &error_code);
+    ASSERT_EQ(RET_OK, error_code);
+    writer = tsfile_writer_new_with_memory_threshold(file, &table_schema, 100,
+                                                     &error_code);
+    ASSERT_NE(nullptr, writer);
+    ASSERT_EQ(RET_OK, error_code);
+    ASSERT_EQ(RET_OK, tsfile_writer_close(writer));
+    free_write_file(&file);
+    remove("test_memory_threshold_writer.tsfile");
+
     free_table_schema(table_schema);
     free_table_schema(test_schema);
 }
@@ -142,6 +170,10 @@ TEST_F(CReleaseTest, TsFileWriterWriteDataAbnormalColumn) {
     TsFileWriter writer =
         tsfile_writer_new(file, &abnormal_schema, &error_code);
     ASSERT_EQ(RET_INVALID_SCHEMA, error_code);
+    writer = tsfile_writer_new_with_memory_threshold(file, &abnormal_schema,
+                                                     100, &error_code);
+    ASSERT_EQ(nullptr, writer);
+    ASSERT_EQ(RET_INVALID_SCHEMA, error_code);
     free(abnormal_schema.column_schemas[2].column_name);
 
     abnormal_schema.column_schemas[2] =
@@ -149,6 +181,10 @@ TEST_F(CReleaseTest, TsFileWriterWriteDataAbnormalColumn) {
 
     // datatype conflict
     writer = tsfile_writer_new(file, &abnormal_schema, &error_code);
+    ASSERT_EQ(RET_INVALID_SCHEMA, error_code);
+    writer = tsfile_writer_new_with_memory_threshold(file, &abnormal_schema,
+                                                     100, &error_code);
+    ASSERT_EQ(nullptr, writer);
     ASSERT_EQ(RET_INVALID_SCHEMA, error_code);
 
     free(abnormal_schema.column_schemas[1].column_name);
@@ -167,7 +203,9 @@ TEST_F(CReleaseTest, TsFileWriterWriteDataAbnormalColumn) {
     type_list[0] = TS_DATATYPE_STRING;
     type_list[1] = TS_DATATYPE_STRING;
     type_list[2] = TS_DATATYPE_DOUBLE;
-    Tablet tablet = tablet_new(column_list, type_list, 3, 100);
+    Tablet tablet = tablet_new(column_list, type_list, 3, 100, &error_code);
+    ASSERT_EQ(RET_OK, error_code);
+    ASSERT_NE(nullptr, tablet);
     for (int i = 0; i < 100; i++) {
         tablet_add_timestamp(tablet, i, static_cast<int64_t>(i));
         tablet_add_value_by_name_string_with_len(
@@ -257,7 +295,9 @@ TEST_F(CReleaseTest, TsFileWriterMultiDataType) {
     type_list[3] = TS_DATATYPE_FLOAT;
     type_list[4] = TS_DATATYPE_DOUBLE;
     type_list[5] = TS_DATATYPE_BOOLEAN;
-    Tablet tablet = tablet_new(column_list, type_list, 6, 1000);
+    Tablet tablet = tablet_new(column_list, type_list, 6, 1000, &error_code);
+    ASSERT_EQ(RET_OK, error_code);
+    ASSERT_NE(nullptr, tablet);
     for (int i = 0; i < 1000; i++) {
         // negative timestamp included
         tablet_add_timestamp(tablet, i, static_cast<int64_t>(i - 10));
@@ -352,7 +392,9 @@ TEST_F(CReleaseTest, TsFileWriterConfTest) {
     type_list[0] = TS_DATATYPE_STRING;
     type_list[1] = TS_DATATYPE_INT64;
 
-    Tablet tablet = tablet_new(column_list, type_list, 2, 10);
+    Tablet tablet = tablet_new(column_list, type_list, 2, 10, &err_no);
+    ASSERT_EQ(RET_OK, err_no);
+    ASSERT_NE(nullptr, tablet);
     for (int i = 0; i < 10; i++) {
         tablet_add_timestamp(tablet, i, static_cast<int64_t>(i));
         tablet_add_value_by_name_string_with_len(tablet, i, "id", "device1",
@@ -365,16 +407,45 @@ TEST_F(CReleaseTest, TsFileWriterConfTest) {
     free_write_file(&file);
     TsFileReader reader = tsfile_reader_new("plain_file.tsfile", &err_no);
     ASSERT_EQ(RET_OK, err_no);
-    TableSchema schema = tsfile_reader_get_table_schema(reader, "plain_table");
+    ERRNO schema_error = RET_OK;
+    TableSchema schema{};
+    schema_error =
+        tsfile_reader_get_table_schema_checked(reader, "plain_table", &schema);
+    ASSERT_EQ(schema_error, RET_OK);
     ASSERT_EQ(schema.column_num, 2);
     uint32_t size = 0;
-    DeviceSchema* device_schema =
-        tsfile_reader_get_all_timeseries_schemas(reader, &size);
+    ERRNO timeseries_schema_error = RET_OK;
+    DeviceSchema* device_schema = nullptr;
+    timeseries_schema_error = tsfile_reader_get_all_timeseries_schemas_checked(
+        reader, &device_schema, &size);
+    ASSERT_EQ(timeseries_schema_error, RET_OK);
     ASSERT_EQ(1, size);
     ASSERT_EQ(1, device_schema->timeseries_num);
     ASSERT_EQ(device_schema->timeseries_schema[0].encoding, TS_ENCODING_PLAIN);
     ASSERT_EQ(device_schema->timeseries_schema[0].compression,
               TS_COMPRESSION_UNCOMPRESSED);
+
+    TableSchema legacy_schema =
+        tsfile_reader_get_table_schema(reader, "plain_table");
+    ASSERT_EQ(legacy_schema.column_num, 2);
+    free_table_schema(legacy_schema);
+
+    uint32_t legacy_table_count = 0;
+    TableSchema* legacy_tables =
+        tsfile_reader_get_all_table_schemas(reader, &legacy_table_count);
+    ASSERT_EQ(legacy_table_count, 1);
+    ASSERT_NE(legacy_tables, nullptr);
+    free_table_schema(legacy_tables[0]);
+    free(legacy_tables);
+
+    uint32_t legacy_device_count = 0;
+    DeviceSchema* legacy_devices =
+        tsfile_reader_get_all_timeseries_schemas(reader, &legacy_device_count);
+    ASSERT_EQ(legacy_device_count, 1);
+    ASSERT_NE(legacy_devices, nullptr);
+    free_device_schema(legacy_devices[0]);
+    free(legacy_devices);
+
     tsfile_reader_close(reader);
     free_table_schema(schema);
     free_device_schema(*device_schema);

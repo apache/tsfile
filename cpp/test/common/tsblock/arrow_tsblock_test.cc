@@ -18,7 +18,16 @@
  */
 #include <gtest/gtest.h>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <cstdio>
 #include <cstring>
+#include <limits>
+#include <string>
 
 #include "common/tablet.h"
 #include "common/tsblock/tsblock.h"
@@ -485,4 +494,264 @@ TEST(ArrowStructToTabletTest, SlicedArray_WithOffset) {
     }
 
     delete tablet;
+}
+
+TEST(ArrowStructToTabletTest, Date32_RejectsOutOfRangeValues) {
+    const int32_t out_of_range_days[] = {
+        -354286,
+        2932897,
+        std::numeric_limits<int32_t>::min(),
+        std::numeric_limits<int32_t>::max(),
+    };
+
+    for (int32_t bad_days : out_of_range_days) {
+        SCOPED_TRACE(bad_days);
+
+        int64_t ts_data[3] = {100, 101, 102};
+        const void* ts_bufs[2] = {nullptr, ts_data};
+        ArrowArray ts_arr = {};
+        ts_arr.length = 2;
+        ts_arr.offset = 1;
+        ts_arr.null_count = 0;
+        ts_arr.n_buffers = 2;
+        ts_arr.buffers = ts_bufs;
+
+        ArrowSchema ts_schema = {};
+        ts_schema.format = "l";
+        ts_schema.name = "time";
+        ts_schema.flags = ARROW_FLAG_NULLABLE;
+
+        int32_t date_data[3] = {-354285, 0, bad_days};
+        const void* date_bufs[2] = {nullptr, date_data};
+        ArrowArray date_arr = {};
+        date_arr.length = 2;
+        date_arr.offset = 1;
+        date_arr.null_count = 0;
+        date_arr.n_buffers = 2;
+        date_arr.buffers = date_bufs;
+
+        ArrowSchema date_schema = {};
+        date_schema.format = "tdD";
+        date_schema.name = "dt";
+        date_schema.flags = ARROW_FLAG_NULLABLE;
+
+        ArrowArray* children[2] = {&ts_arr, &date_arr};
+        const void* parent_buffers[1] = {nullptr};
+        ArrowArray parent = {};
+        parent.length = 2;
+        parent.n_buffers = 1;
+        parent.buffers = parent_buffers;
+        parent.n_children = 2;
+        parent.children = children;
+
+        ArrowSchema* child_schemas[2] = {&ts_schema, &date_schema};
+        ArrowSchema parent_schema = {};
+        parent_schema.format = "+s";
+        parent_schema.n_children = 2;
+        parent_schema.children = child_schemas;
+
+        storage::Tablet* tablet = nullptr;
+        int ret = arrow::ArrowStructToTablet(
+            "test_table", &parent, &parent_schema, nullptr, &tablet, 0);
+        EXPECT_EQ(ret, common::E_INVALID_ARG);
+        EXPECT_EQ(tablet, nullptr);
+        delete tablet;
+    }
+}
+
+TEST(ArrowStructToTabletTest, Date32_WriteArrowBoundsSlicedNullsAndRejection) {
+#ifdef _WIN32
+    const auto pid = static_cast<uint64_t>(_getpid());
+#else
+    const auto pid = static_cast<uint64_t>(getpid());
+#endif
+    const std::string path =
+        "arrow_date32_bounds_" + std::to_string(pid) + ".tsfile";
+    struct FileGuard {
+        explicit FileGuard(std::string p) : file_path(std::move(p)) {}
+        ~FileGuard() { std::remove(file_path.c_str()); }
+        std::string file_path;
+    };
+    FileGuard guard(path);
+    std::remove(path.c_str());
+
+    char table_name[] = "date_table";
+    char device_col[] = "device";
+    char date_col[] = "dt";
+    ColumnSchema cols[2] = {};
+    cols[0].column_name = device_col;
+    cols[0].data_type = TS_DATATYPE_STRING;
+    cols[0].column_category = TAG;
+    cols[1].column_name = date_col;
+    cols[1].data_type = TS_DATATYPE_DATE;
+    cols[1].column_category = FIELD;
+
+    TableSchema table_schema = {};
+    table_schema.table_name = table_name;
+    table_schema.column_schemas = cols;
+    table_schema.column_num = 2;
+
+    ERRNO err = common::E_OK;
+    WriteFile write_file = write_file_new(path.c_str(), &err);
+    ASSERT_EQ(err, common::E_OK);
+    TsFileWriter writer = tsfile_writer_new(write_file, &table_schema, &err);
+    ASSERT_EQ(err, common::E_OK);
+
+    // Slice rows [1..3] from a 5-element backing buffer: elements outside the
+    // slice and the null slot at global index 2 hold out-of-range day counts.
+    int64_t ts_data[5] = {0, 1, 2, 3, 4};
+    const void* ts_bufs[2] = {nullptr, ts_data};
+    ArrowArray ts_arr = {};
+    ts_arr.length = 3;
+    ts_arr.offset = 1;
+    ts_arr.null_count = 0;
+    ts_arr.n_buffers = 2;
+    ts_arr.buffers = ts_bufs;
+
+    ArrowSchema ts_schema = {};
+    ts_schema.format = "tsn:";
+    ts_schema.name = "time";
+    ts_schema.flags = ARROW_FLAG_NULLABLE;
+
+    const char dev_chars[] = "ddddd";
+    int32_t dev_offs[6] = {0, 1, 2, 3, 4, 5};
+    const void* dev_bufs[3] = {nullptr, dev_offs, dev_chars};
+    ArrowArray dev_arr = {};
+    dev_arr.length = 3;
+    dev_arr.offset = 1;
+    dev_arr.null_count = 0;
+    dev_arr.n_buffers = 3;
+    dev_arr.buffers = dev_bufs;
+
+    ArrowSchema dev_schema = {};
+    dev_schema.format = "u";
+    dev_schema.name = "device";
+    dev_schema.flags = ARROW_FLAG_NULLABLE;
+
+    int32_t date_data[5] = {std::numeric_limits<int32_t>::min(), -354285,
+                            2932897, 2932896,
+                            std::numeric_limits<int32_t>::max()};
+    // Valid bits 0,1,3,4 set; bit 2 (local row 1) is null -> 0b00011011.
+    uint8_t date_validity[1] = {0x1b};
+    const void* date_bufs[2] = {date_validity, date_data};
+    ArrowArray date_arr = {};
+    date_arr.length = 3;
+    date_arr.offset = 1;
+    date_arr.null_count = 1;
+    date_arr.n_buffers = 2;
+    date_arr.buffers = date_bufs;
+
+    ArrowSchema date_schema = {};
+    date_schema.format = "tdD";
+    date_schema.name = "dt";
+    date_schema.flags = ARROW_FLAG_NULLABLE;
+
+    ArrowArray* children[3] = {&ts_arr, &dev_arr, &date_arr};
+    const void* parent_buffers[1] = {nullptr};
+    ArrowArray parent = {};
+    parent.length = 3;
+    parent.n_buffers = 1;
+    parent.buffers = parent_buffers;
+    parent.n_children = 3;
+    parent.children = children;
+
+    ArrowSchema* child_schemas[3] = {&ts_schema, &dev_schema, &date_schema};
+    ArrowSchema parent_schema = {};
+    parent_schema.format = "+s";
+    parent_schema.n_children = 3;
+    parent_schema.children = child_schemas;
+
+    storage::TableSchema reg_schema(
+        "date_table", {common::ColumnSchema("device", common::STRING,
+                                            common::ColumnCategory::TAG),
+                       common::ColumnSchema("dt", common::DATE,
+                                            common::ColumnCategory::FIELD)});
+    storage::Tablet* tablet = nullptr;
+    ASSERT_EQ(common::E_OK,
+              arrow::ArrowStructToTablet("date_table", &parent, &parent_schema,
+                                         &reg_schema, &tablet, 0));
+    ASSERT_NE(tablet, nullptr);
+    EXPECT_EQ(tablet->get_cur_row_size(), 3u);
+    ASSERT_EQ(common::E_OK, tsfile_writer_write(writer, tablet));
+    delete tablet;
+
+    const int64_t ts_data_unknown_nulls[5] = {0, 4, 5, 6, 7};
+    const void* ts_bufs_unknown_nulls[2] = {nullptr, ts_data_unknown_nulls};
+    ts_arr.buffers = ts_bufs_unknown_nulls;
+    date_arr.null_count = -1;
+    EXPECT_EQ(common::E_OK,
+              tsfile_writer_write_arrow(writer, &parent, &parent_schema, 0));
+
+    int64_t bad_ts_data[2] = {10, 11};
+    const void* bad_ts_bufs[2] = {nullptr, bad_ts_data};
+    ArrowArray bad_ts_arr = {};
+    bad_ts_arr.length = 2;
+    bad_ts_arr.n_buffers = 2;
+    bad_ts_arr.buffers = bad_ts_bufs;
+
+    const char bad_dev_chars[] = "dd";
+    int32_t bad_dev_offs[3] = {0, 1, 2};
+    const void* bad_dev_bufs[3] = {nullptr, bad_dev_offs, bad_dev_chars};
+    ArrowArray bad_dev_arr = {};
+    bad_dev_arr.length = 2;
+    bad_dev_arr.n_buffers = 3;
+    bad_dev_arr.buffers = bad_dev_bufs;
+
+    int32_t bad_date_data[2] = {0, 2932897};
+    const void* bad_date_bufs[2] = {nullptr, bad_date_data};
+    ArrowArray bad_date_arr = {};
+    bad_date_arr.length = 2;
+    bad_date_arr.n_buffers = 2;
+    bad_date_arr.buffers = bad_date_bufs;
+
+    ArrowArray* bad_children[3] = {&bad_ts_arr, &bad_dev_arr, &bad_date_arr};
+    const void* bad_parent_buffers[1] = {nullptr};
+    ArrowArray bad_parent = {};
+    bad_parent.length = 2;
+    bad_parent.n_buffers = 1;
+    bad_parent.buffers = bad_parent_buffers;
+    bad_parent.n_children = 3;
+    bad_parent.children = bad_children;
+
+    EXPECT_EQ(
+        common::E_INVALID_ARG,
+        tsfile_writer_write_arrow(writer, &bad_parent, &parent_schema, 0));
+
+    ASSERT_EQ(common::E_OK, tsfile_writer_close(writer));
+    free_write_file(&write_file);
+
+    TsFileReader reader = tsfile_reader_new(path.c_str(), &err);
+    ASSERT_EQ(err, common::E_OK);
+    ASSERT_NE(reader, nullptr);
+
+    char* query_cols[1] = {date_col};
+    ResultSet rs = tsfile_reader_query_table(reader, table_name, query_cols, 1,
+                                             0, 100, 0, -1, nullptr, 0, &err);
+    ASSERT_EQ(err, common::E_OK);
+    ASSERT_NE(rs, nullptr);
+
+    for (int batch_idx = 0; batch_idx < 2; ++batch_idx) {
+        SCOPED_TRACE(batch_idx);
+        ASSERT_TRUE(tsfile_result_set_next(rs, &err));
+        ASSERT_EQ(err, common::E_OK);
+        EXPECT_FALSE(tsfile_result_set_is_null_by_name(rs, "dt"));
+        EXPECT_EQ(tsfile_result_set_get_value_by_name_int32_t(rs, "dt"),
+                  10000101);
+
+        ASSERT_TRUE(tsfile_result_set_next(rs, &err));
+        ASSERT_EQ(err, common::E_OK);
+        EXPECT_TRUE(tsfile_result_set_is_null_by_name(rs, "dt"));
+
+        ASSERT_TRUE(tsfile_result_set_next(rs, &err));
+        ASSERT_EQ(err, common::E_OK);
+        EXPECT_FALSE(tsfile_result_set_is_null_by_name(rs, "dt"));
+        EXPECT_EQ(tsfile_result_set_get_value_by_name_int32_t(rs, "dt"),
+                  99991231);
+    }
+
+    EXPECT_FALSE(tsfile_result_set_next(rs, &err));
+    EXPECT_EQ(err, common::E_OK);
+
+    free_tsfile_result_set(&rs);
+    ASSERT_EQ(common::E_OK, tsfile_reader_close(reader));
 }
