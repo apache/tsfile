@@ -56,8 +56,8 @@ public class PackagingIT {
       assertEquals("org.apache.tsfile", headers.getValue("Bundle-SymbolicName"));
       String imports = headers.getValue("Import-Package");
       assertTrue(
-          imports.contains("org.antlr.v4.runtime;version=\"[4.13.2,5)\";resolution:=optional"));
-      assertTrue(imports.contains("net.jpountz.lz4;version=\"[1.11.4,2)\";resolution:=optional"));
+          imports.contains("org.antlr.v4.runtime;version=\"[4.13,5)\";resolution:=optional"));
+      assertTrue(imports.contains("net.jpountz.lz4;version=\"[1.11,2)\";resolution:=optional"));
       String exports = headers.getValue("Export-Package");
       assertTrue(exports.contains("org.apache.tsfile.enums;"));
       assertTrue(exports.contains("org.apache.tsfile.block;"));

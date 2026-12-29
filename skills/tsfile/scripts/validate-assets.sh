@@ -27,6 +27,7 @@ EXPLICIT_ROOT="false"
 CHECKOUT_ROOT=""
 TSFILE_VERSION=""
 JAVA_JAR=""
+COMMON_JAR=""
 CPP_INCLUDE=""
 PYTHON_RUNTIME="false"
 
@@ -36,7 +37,7 @@ Validate TsFile skill output templates.
 
 Usage: validate-assets.sh [--root <checkout>]
                           [--tsfile-version <published-version>]
-                          [--java-jar <tsfile-jar>]
+                          [--java-jar <tsfile-jar> [--common-jar <common-jar>]]
                           [--cpp-include <include-directory>]
                           [--python-runtime]
 
@@ -45,6 +46,10 @@ co-located TsFile checkout when available. Explicit Java artifacts or versions,
 C++ headers, and --python-runtime override the corresponding automatically
 discovered dependency. A Java version may be resolved through Maven; the script
 never guesses one.
+
+For a thin --java-jar built in java/tsfile/target, the matching common JAR is
+discovered in java/common/target. Elsewhere, supply it with --common-jar.
+Self-contained JARs can be used on their own.
 EOF
 }
 
@@ -79,6 +84,11 @@ while (( $# > 0 )); do
         --java-jar)
             (( $# >= 2 )) || fail "--java-jar requires a file"
             JAVA_JAR="$2"
+            shift 2
+            ;;
+        --common-jar)
+            (( $# >= 2 )) || fail "--common-jar requires a file"
+            COMMON_JAR="$2"
             shift 2
             ;;
         --cpp-include)
@@ -163,11 +173,27 @@ run_python_template() {
     python_template="compiled-and-ran"
 }
 
-if [[ -n "${TSFILE_VERSION}" && -n "${JAVA_JAR}" ]]; then
+if [[ -n "${COMMON_JAR}" && -z "${JAVA_JAR}" ]]; then
+    fail "--common-jar requires --java-jar"
+elif [[ -n "${TSFILE_VERSION}" && -n "${JAVA_JAR}" ]]; then
     fail "use only one of --tsfile-version and --java-jar"
 elif [[ -n "${JAVA_JAR}" ]]; then
     [[ -f "${JAVA_JAR}" ]] || fail "Java artifact not found: ${JAVA_JAR}"
-    compile_java_with_classpath "${JAVA_JAR}"
+    if [[ -z "${COMMON_JAR}" ]]; then
+        jar_dir="$(cd "$(dirname "${JAVA_JAR}")" && pwd)"
+        jar_name="${JAVA_JAR##*/}"
+        if [[ "${jar_dir}" == */java/tsfile/target && "${jar_name}" == tsfile-*.jar &&
+              "${jar_name}" != *-jar-with-dependencies.jar ]]; then
+            candidate="${jar_dir%/tsfile/target}/common/target/common-${jar_name#tsfile-}"
+            if [[ -f "${candidate}" ]]; then
+                COMMON_JAR="${candidate}"
+            fi
+        fi
+    fi
+    if [[ -n "${COMMON_JAR}" ]]; then
+        [[ -f "${COMMON_JAR}" ]] || fail "Common artifact not found: ${COMMON_JAR}"
+    fi
+    compile_java_with_classpath "${JAVA_JAR}${COMMON_JAR:+:${COMMON_JAR}}"
 elif [[ -n "${TSFILE_VERSION}" ]]; then
     command_required mvn
     mkdir -p "${temp_dir}/java-template"
