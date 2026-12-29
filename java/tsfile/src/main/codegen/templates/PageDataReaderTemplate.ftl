@@ -88,7 +88,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
     while (timeDecoder.hasNext(timeBuffer)) {
       long timestamp = timeDecoder.readLong(timeBuffer);
       ${primitive} value = decoder.read${suffix}(buffer);
-      if (!isDeleted.test(timestamp)
+      if ((isDeleted == null || !isDeleted.test(timestamp))
           && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
         output.put${suffix}(timestamp, value);
       }
@@ -108,17 +108,22 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
         long[] times = timeScratch(chunk);
         ${primitive}[] values = valueScratch(chunk);
         int remaining = count;
+        boolean bulk = allSatisfy && isDeleted == null;
         while (remaining > 0) {
           int n = Math.min(remaining, chunk);
           int timeCount = timeDecoder.readLongs(timeBuffer, times, 0, n);
           int valueCount = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, n);
           int produced = Math.min(timeCount, valueCount);
-          for (int i = 0; i < produced; i++) {
-            long timestamp = times[i];
-            ${primitive} value = values[i];
-            if (!isDeleted.test(timestamp)
-                && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
-              output.put${suffix}(timestamp, value);
+          if (bulk) {
+            output.put<#if name == "Binary">Binaries<#else>${suffix}s</#if>(times, values, produced);
+          } else {
+            for (int i = 0; i < produced; i++) {
+              long timestamp = times[i];
+              ${primitive} value = values[i];
+              if ((isDeleted == null || !isDeleted.test(timestamp))
+                  && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+                output.put${suffix}(timestamp, value);
+              }
             }
           }
           remaining -= produced;
@@ -138,7 +143,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
           for (int i = 0; i < timeCount; i++) {
             long timestamp = times[i];
             ${primitive} value = decoder.read${suffix}(buffer);
-            if (!isDeleted.test(timestamp)
+            if ((isDeleted == null || !isDeleted.test(timestamp))
                 && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
               output.put${suffix}(timestamp, value);
             }
@@ -160,7 +165,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
           for (int i = 0; i < valueCount; i++) {
             long timestamp = timeDecoder.readLong(timeBuffer);
             ${primitive} value = values[i];
-            if (!isDeleted.test(timestamp)
+            if ((isDeleted == null || !isDeleted.test(timestamp))
                 && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
               output.put${suffix}(timestamp, value);
             }
@@ -186,7 +191,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
       }
       long timestamp = timestamps[i];
       ${primitive} value = decoder.read${suffix}(buffer);
-      if (!isDeleted.test(timestamp)
+      if ((isDeleted == null || !isDeleted.test(timestamp))
           && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
         output.put${suffix}(timestamp, value);
       }

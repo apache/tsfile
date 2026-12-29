@@ -223,6 +223,49 @@ public class BatchDataTest {
     }
   }
 
+  @Test
+  public void testBulkIntAppend() {
+    BatchData batchData = new BatchData(TSDataType.INT32);
+    for (int i = 0; i < 10; i++) {
+      batchData.putInt(i, i);
+    }
+    int n = 500;
+    long[] times = new long[n];
+    int[] values = new int[n];
+    for (int i = 0; i < n; i++) {
+      times[i] = 10L + i;
+      values[i] = 10 + i;
+    }
+    batchData.putInts(times, values, n);
+    for (int i = 0; i < 10 + n; i++) {
+      assertTrue(batchData.hasCurrent());
+      assertEquals(i, batchData.currentTime());
+      assertEquals(i, batchData.getInt());
+      batchData.next();
+    }
+    assertFalse(batchData.hasCurrent());
+  }
+
+  @Test
+  public void testBulkBinaryAppend() {
+    BatchData batchData = new BatchData(TSDataType.TEXT);
+    int n = 300;
+    long[] times = new long[n];
+    Binary[] values = new Binary[n];
+    for (int i = 0; i < n; i++) {
+      times[i] = i;
+      values[i] = new Binary("v" + i, StandardCharsets.UTF_8);
+    }
+    batchData.putBinaries(times, values, n);
+    for (int i = 0; i < n; i++) {
+      assertTrue(batchData.hasCurrent());
+      assertEquals(i, batchData.currentTime());
+      assertEquals(values[i], batchData.getBinary());
+      batchData.next();
+    }
+    assertFalse(batchData.hasCurrent());
+  }
+
   private Object expansionValue(TSDataType dataType, int value) {
     return switch (dataType) {
       case BOOLEAN -> value % 2 == 0;

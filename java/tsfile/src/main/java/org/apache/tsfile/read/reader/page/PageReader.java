@@ -167,6 +167,11 @@ public class PageReader implements IPageReader {
         count = (int) pageCount;
       }
     }
+    // A null predicate lets the bulk path skip per-value deletion checks when no intervals exist.
+    LongPredicate deletionPredicate =
+        count > 0 && (deleteIntervalList == null || deleteIntervalList.isEmpty())
+            ? null
+            : deletePredicate;
     getBatchReader()
         .readBatch(
             timeDecoder,
@@ -176,7 +181,7 @@ public class PageReader implements IPageReader {
             recordFilter,
             pageData,
             allSatisfy,
-            deletePredicate,
+            deletionPredicate,
             count);
     return pageData.flip();
   }
