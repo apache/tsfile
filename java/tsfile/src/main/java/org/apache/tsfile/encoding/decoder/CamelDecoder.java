@@ -126,7 +126,12 @@ public class CamelDecoder extends Decoder {
       int produced = 0;
       while (produced < count) {
         ensureCache(buffer);
-        int n = Math.min(count - produced, cacheSize - cacheIndex);
+        int available = cacheSize - cacheIndex;
+        if (available <= 0) {
+          throw new TsFileDecodingException(
+              Messages.get("error.encoding.camel_unexpected_empty_block"));
+        }
+        int n = Math.min(count - produced, available);
         System.arraycopy(valueCache, cacheIndex, values, offset + produced, n);
         cacheIndex += n;
         produced += n;
@@ -143,7 +148,7 @@ public class CamelDecoder extends Decoder {
   }
 
   private void ensureCache(ByteBuffer buffer) throws IOException {
-    if (cacheIndex >= cacheSize && (in == null || in.availableBits() == 0)) {
+    if (cacheIndex >= cacheSize && (in == null || in.availableBits() <= 0)) {
       if (!buffer.hasRemaining()) {
         throw new TsFileDecodingException(Messages.get("error.encoding.camel_no_more_data"));
       }

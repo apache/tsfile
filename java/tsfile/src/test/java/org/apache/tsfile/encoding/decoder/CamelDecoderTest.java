@@ -22,6 +22,8 @@ package org.apache.tsfile.encoding.decoder;
 import org.apache.tsfile.common.bitStream.BitInputStream;
 import org.apache.tsfile.common.bitStream.BitOutputStream;
 import org.apache.tsfile.encoding.encoder.CamelEncoder;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
+import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -38,6 +40,21 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class CamelDecoderTest {
+
+  @Test(timeout = 1000)
+  public void testMalformedBlockOverreadTerminates() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ReadWriteForEncodingUtils.writeVarInt(1, out);
+    out.write(0);
+    ByteBuffer buffer = ByteBuffer.wrap(out.toByteArray());
+    CamelDecoder decoder = new CamelDecoder();
+    try {
+      decoder.readDoubles(buffer, new double[2], 0, 2);
+      Assert.fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // malformed block must terminate instead of spinning on an empty cache
+    }
+  }
 
   @Test
   public void testRandomizedCompressDecompress() throws Exception {

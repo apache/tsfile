@@ -69,7 +69,7 @@ public class SinglePrecisionDecoderV2 extends IntGorillaDecoder {
         reader.consume(2);
         if (control == 3) {
           storedLeadingZeros = (int) reader.readBits(5);
-          byte significantBits = (byte) (reader.readBits(5) + 1);
+          int significantBits = (int) reader.readBits(5) + 1;
           storedTrailingZeros = 32 - significantBits - storedLeadingZeros;
         }
         int xor = (int) reader.readBits(32 - storedLeadingZeros - storedTrailingZeros);

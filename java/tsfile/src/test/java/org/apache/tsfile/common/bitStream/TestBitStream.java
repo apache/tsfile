@@ -375,6 +375,18 @@ public class TestBitStream {
   }
 
   @Test
+  public void testFastVarLongTruncatedGroupThrowsEOF() throws IOException {
+    BitInputStream in =
+        new BitInputStream(new ByteBufferBackedInputStream(ByteBuffer.wrap(new byte[] {0})), 20);
+    Assert.assertEquals(0, in.readInt(4));
+    try {
+      readVarLong(in);
+      Assert.fail("Expected EOFException");
+    } catch (EOFException ignored) {
+    }
+  }
+
+  @Test
   public void testVarLongTruncatedGroupThrowsEOF() throws IOException {
     BitInputStream in = new BitInputStream(new ByteArrayInputStream(new byte[] {4}), 7);
     try {

@@ -217,7 +217,7 @@ public class BitInputStream extends BitStream {
     long result = 0;
     int shift = 0;
     while (true) {
-      if (totalBits - bitsRead < Byte.SIZE) {
+      if (availableBits() < Byte.SIZE) {
         throw new EOFException();
       }
       int group;

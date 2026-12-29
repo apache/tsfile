@@ -71,7 +71,7 @@ public class DoublePrecisionDecoderV2 extends LongGorillaDecoder {
         reader.consume(2);
         if (control == 3) {
           storedLeadingZeros = (int) reader.readBits(6);
-          byte significantBits = (byte) (reader.readBits(6) + 1);
+          int significantBits = (int) reader.readBits(6) + 1;
           storedTrailingZeros = 64 - significantBits - storedLeadingZeros;
         }
         long xor = reader.readBits(64 - storedLeadingZeros - storedTrailingZeros);

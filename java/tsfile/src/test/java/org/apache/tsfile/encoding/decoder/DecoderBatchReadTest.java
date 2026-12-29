@@ -607,6 +607,38 @@ public class DecoderBatchReadTest {
   }
 
   @Test
+  public void gorillaDoubleBatchHandlesFullWidthXor() throws IOException {
+    double[] expected = {0.0, -1.0000000000000002};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (double value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    ByteBuffer buffer = ByteBuffer.wrap(out.toByteArray());
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    double[] values = new double[expected.length];
+    assertEquals(expected.length, decoder.readDoubles(buffer, values, 0, expected.length));
+    assertArrayEquals(expected, values, 0.0);
+  }
+
+  @Test
+  public void gorillaFloatBatchHandlesFullWidthXor() throws IOException {
+    float[] expected = {0.0f, Float.intBitsToFloat(0x80000001)};
+    SinglePrecisionEncoderV2 encoder = new SinglePrecisionEncoderV2();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (float value : expected) {
+      encoder.encode(value, out);
+    }
+    encoder.flush(out);
+    ByteBuffer buffer = ByteBuffer.wrap(out.toByteArray());
+    SinglePrecisionDecoderV2 decoder = new SinglePrecisionDecoderV2();
+    float[] values = new float[expected.length];
+    assertEquals(expected.length, decoder.readFloats(buffer, values, 0, expected.length));
+    assertArrayEquals(expected, values, 0.0f);
+  }
+
+  @Test
   public void intRleBatchCoversAllBitWidths() throws IOException {
     for (int width = 1; width <= 32; width++) {
       int mask = width == 32 ? -1 : (1 << width) - 1;
