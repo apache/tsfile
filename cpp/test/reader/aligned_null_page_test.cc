@@ -233,13 +233,30 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::Values(1u, 7u, 256u),
                        ::testing::Values(0, 1, 2)));
 
+struct ScopedSprintzTestEnv {
+    uint32_t saved_page_rows;
+    uint32_t saved_block_mem;
+    std::string file;
+
+    explicit ScopedSprintzTestEnv(const std::string& path)
+        : saved_page_rows(g_config_value_.page_writer_max_point_num_),
+          saved_block_mem(g_config_value_.tsblock_max_memory_),
+          file(path) {}
+
+    ~ScopedSprintzTestEnv() {
+        std::remove(file.c_str());
+        g_config_value_.page_writer_max_point_num_ = saved_page_rows;
+        g_config_value_.tsblock_max_memory_ = saved_block_mem;
+        libtsfile_destroy();
+    }
+};
+
 TEST(AlignedSprintzTimeFilterTest, AlternatingNullsTimeFilteredQuery) {
     ASSERT_EQ(libtsfile_init(), E_OK);
-    const uint32_t saved_page_rows = g_config_value_.page_writer_max_point_num_;
-    const uint32_t saved_block_mem = g_config_value_.tsblock_max_memory_;
+    const std::string file = "aligned_sprintz_time_filter_test.tsfile";
+    ScopedSprintzTestEnv test_env(file);
     g_config_value_.page_writer_max_point_num_ = 10000;
     g_config_value_.tsblock_max_memory_ = 4096;
-    const std::string file = "aligned_sprintz_time_filter_test.tsfile";
     const std::string device = "root.sprintz_time_filter";
     std::remove(file.c_str());
 
@@ -319,11 +336,6 @@ TEST(AlignedSprintzTimeFilterTest, AlternatingNullsTimeFilteredQuery) {
         }
         ASSERT_EQ(reader.close(), E_OK);
     }
-
-    std::remove(file.c_str());
-    g_config_value_.page_writer_max_point_num_ = saved_page_rows;
-    g_config_value_.tsblock_max_memory_ = saved_block_mem;
-    libtsfile_destroy();
 }
 
 }  // namespace

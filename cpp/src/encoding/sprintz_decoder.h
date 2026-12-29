@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "common/container/bit_map.h"
 #include "decoder.h"
 
 namespace storage {
@@ -181,11 +182,29 @@ class SprintzDecoder : public Decoder {
 
     static bool scan_bounded_var_uint(const uint8_t* buf, uint64_t len,
                                       uint64_t& varint_len) {
-        const uint64_t max_bytes = len < 5 ? len : 5;
-        for (uint64_t i = 0; i < max_bytes; ++i) {
-            if (i == 4 && buf[i] > 0x0Fu) {
-                return false;
+        if (len >= 4) {
+            // Load 4 bytes in little-endian order; bit 7 of byte i lands at
+            // bit (i * 8 + 7), so `(~word) & 0x80808080u` marks every byte
+            // whose continuation bit is 0.
+            const uint32_t word = static_cast<uint32_t>(buf[0]) |
+                                  (static_cast<uint32_t>(buf[1]) << 8) |
+                                  (static_cast<uint32_t>(buf[2]) << 16) |
+                                  (static_cast<uint32_t>(buf[3]) << 24);
+            const uint32_t term_mask = (~word) & 0x80808080u;
+            if (term_mask != 0) {
+                varint_len =
+                    static_cast<uint64_t>(
+                        common::bitops::ctz_nonzero(term_mask) >> 3) +
+                    1;
+                return true;
             }
+            if (len >= 5 && buf[4] <= 0x0Fu) {
+                varint_len = 5;
+                return true;
+            }
+            return false;
+        }
+        for (uint64_t i = 0; i < len; ++i) {
             if ((buf[i] & 0x80u) == 0) {
                 varint_len = i + 1;
                 return true;
@@ -224,6 +243,11 @@ class SprintzDecoder : public Decoder {
                 return false;
             }
         }
+        // A full Sprintz block packs kBlockSize (8) values at bit_width bits
+        // each, so the bit-packed payload is (8 * bit_width) / 8 = bit_width
+        // bytes.
+        static_assert(kBlockSize == 8,
+                      "Sprintz block payload size assumes 8 packed values");
         const uint64_t block_bytes = 1 + first_bytes + bit_width;
         if (rem < block_bytes) {
             return false;
