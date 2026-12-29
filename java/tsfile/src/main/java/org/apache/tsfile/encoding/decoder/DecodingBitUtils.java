@@ -240,6 +240,32 @@ final class DecodingBitUtils {
       }
       return;
     }
+    if (width <= Integer.SIZE) {
+      long mask = (1L << width) - 1L;
+      int end = srcOff + ((count * width + 7) >>> 3);
+      long acc = 0L;
+      int bits = 0;
+      int pos = srcOff;
+      long prefix = firstValue;
+      for (int i = 0; i < count; i++) {
+        if (bits < width) {
+          if (pos + Integer.BYTES <= end) {
+            acc = (acc << 32) | Integer.toUnsignedLong((int) INT_BE.get(src, pos));
+            pos += Integer.BYTES;
+            bits += 32;
+          } else {
+            while (bits < width) {
+              acc = (acc << 8) | (src[pos++] & 0xFFL);
+              bits += 8;
+            }
+          }
+        }
+        bits -= width;
+        prefix += ((acc >>> bits) & mask) + minDelta;
+        dst[i + 1] = prefix;
+      }
+      return;
+    }
     long mask = (1L << width) - 1L;
     int bitPos = 0;
     int end = srcOff + ((count * width + 7) >>> 3);
