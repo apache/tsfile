@@ -22,6 +22,8 @@ import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.encoding.decoder.PlainDecoder;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.header.PageHeader;
+import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.BatchDataFactory;
 import org.apache.tsfile.read.common.block.TsBlock;
@@ -30,6 +32,7 @@ import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.TimeFilterApi;
+import org.apache.tsfile.read.reader.page.TimePageReader;
 import org.apache.tsfile.read.reader.page.ValuePageReader;
 import org.apache.tsfile.read.reader.series.PaginationController;
 import org.apache.tsfile.utils.TsPrimitiveType;
@@ -61,6 +64,24 @@ public class PageDataBatchReaderTest {
     TSDataType.BLOB,
     TSDataType.OBJECT
   };
+
+  @Test
+  public void zeroTimeStatisticsCountFallsBackToScalar() throws Exception {
+    PageDataTestSupport support = new PageDataTestSupport(TSDataType.INT32, 5, false);
+    TimeStatistics statistics = new TimeStatistics();
+    statistics.setCount(0);
+    statistics.setStartTime(0);
+    statistics.setEndTime(4);
+    PageHeader header =
+        new PageHeader(support.timeBytes.length, support.timeBytes.length, statistics);
+    TimePageReader reader =
+        new TimePageReader(header, ByteBuffer.wrap(support.timeBytes), new PlainDecoder());
+    long[] times = reader.getNextTimeBatch();
+    assertEquals(5, times.length);
+    for (int i = 0; i < times.length; i++) {
+      assertEquals(i, times[i]);
+    }
+  }
 
   @Test
   public void zeroStatisticsCountFallsBackToScalar() throws Exception {
