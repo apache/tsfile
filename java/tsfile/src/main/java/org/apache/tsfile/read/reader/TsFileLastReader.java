@@ -237,7 +237,7 @@ public class TsFileLastReader
         IChunkMetadata valueChunk = valueChunks.get(lastChunkIndex);
         int timeChunkIndex = findAlignedTimeChunkIndex(timeChunks, valueChunk);
         if (timeChunkIndex < 0) {
-          throw new IOException("Aligned time chunk is missing for the corresponding value chunk");
+          throw new IOException(Messages.get("error.read.aligned_time_chunk_missing"));
         }
         valueChunkIndexByColumn.put(column, lastChunkIndex);
         columnsByTimeChunk
@@ -402,7 +402,7 @@ public class TsFileLastReader
         chunk.getData().position(chunk.getData().position() + header.getCompressedSize());
       }
     }
-    throw new IOException("Aligned time page is missing for the corresponding value page");
+    throw new IOException(Messages.get("error.read.aligned_time_page_missing"));
   }
 
   private static boolean isDeleted(List<TimeRange> intervals, long timestamp) {
