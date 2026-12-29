@@ -207,14 +207,16 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
   public void readValues(long[] timestamps, byte[] bitmap, Decoder decoder, ByteBuffer buffer,
       TsPrimitiveType[] output, LongPredicate isDeleted) {
     if (decoder.supportsBatch()) {
-      int present = countPresent(bitmap, output.length);
+      // The time page is authoritative for the aligned row count; a longer value page is ignored.
+      int rows = Math.min(output.length, timestamps.length);
+      int present = countPresent(bitmap, rows);
       if (present == 0) {
         return;
       }
       ${primitive}[] values = new ${primitive}[present];
       int produced = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, present);
       int valueIndex = 0;
-      for (int i = 0; i < output.length; i++) {
+      for (int i = 0; i < rows; i++) {
         if ((bitmap[i / 8] & (0x80 >>> (i % 8))) == 0) {
           continue;
         }
