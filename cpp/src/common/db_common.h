@@ -80,6 +80,24 @@ enum TSEncoding : uint8_t {
     // C++/Python writers and C++/Java readers support ALP. Java currently
     // provides decoding only; Java writers do not encode ALP.
     ALP = 15,
+    DBP = 16,
+    FASTPFOR = 17,
+    LECO = 18,
+    SIMPLE8B = 19,
+    SVB = 20,
+    BUFF = 21,
+    CORAD = 22,
+    ELF = 23,
+    ELF_PLUS = 24,
+    FPC = 25,
+    PFPC = 26,
+    FPCMP_R = 27,
+    FPCMP_S = 28,
+    FPZIP = 29,
+    SPDP = 30,
+    PONGO = 31,
+    BOS = 32,
+    RANS8_NATIVE = 33,
     INVALID_ENCODING = 255
 };
 
@@ -104,7 +122,23 @@ enum CompressionType : uint8_t {
 };
 
 extern TSFILE_API const char* s_data_type_names[12];
-extern TSFILE_API const char* s_encoding_names[16];
+constexpr size_t ENCODING_COUNT = static_cast<size_t>(RANS8_NATIVE) + 1;
+extern TSFILE_API const char* s_encoding_names[ENCODING_COUNT];
+
+inline bool is_numeric_block_encoding(TSEncoding encoding) {
+    return encoding >= DBP && encoding <= RANS8_NATIVE;
+}
+
+inline bool supports_numeric_block(TSEncoding encoding, TSDataType type) {
+    const bool wide_integer = type == INT64 || type == TIMESTAMP;
+    const bool integer = wide_integer || type == INT32 || type == DATE;
+    if (encoding == BOS || encoding == RANS8_NATIVE) {
+        return integer || type == FLOAT || type == DOUBLE;
+    }
+    if (encoding == PONGO) return wide_integer || type == DOUBLE;
+    if (encoding >= DBP && encoding <= SVB) return integer;
+    return encoding >= BUFF && encoding <= SPDP && type == DOUBLE;
+}
 extern TSFILE_API const char* s_compression_names[10];
 }  // namespace common
 
@@ -166,7 +200,7 @@ FORCE_INLINE bool parse_data_type_name(const std::string& s, TSDataType& out) {
 }
 
 FORCE_INLINE const char* get_encoding_name(TSEncoding encoding) {
-    ASSERT(encoding >= PLAIN && encoding <= ALP);
+    ASSERT(encoding >= PLAIN && encoding < ENCODING_COUNT);
     return s_encoding_names[encoding];
 }
 

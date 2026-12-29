@@ -18,9 +18,17 @@ under the License.
 ]]
 
 message("Running in src/encoding directory")
-# currently just a place holder for adding dependency of copying headers
-add_custom_target(
-        encoding_obj ALL
-)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_library(encoding_obj OBJECT
+        numeric/numeric_codec.cc
+        numeric/integer.cc
+        numeric/floating.cc
+        numeric/corad.cc
+        numeric/prediction.cc
+        numeric/fpzip.cc
+        numeric/fpcompress.cc
+        numeric/adaptive.cc
+        numeric/bos.cc
+        numeric/rans.cc)
 file(GLOB_RECURSE HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
 copy_to_dir(${HEADERS} "encoding_obj")

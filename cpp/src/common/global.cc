@@ -154,10 +154,14 @@ const char* s_data_type_names[12] = {"BOOLEAN",   "INT32", "INT64",  "FLOAT",
                                      "DOUBLE",    "TEXT",  "VECTOR", "UNKNOWN",
                                      "TIMESTAMP", "DATE",  "BLOB",   "STRING"};
 
-const char* s_encoding_names[16] = {
-    "PLAIN",      "DICTIONARY", "RLE",     "DIFF",   "TS_2DIFF", "BITMAP",
-    "GORILLA_V1", "REGULAR",    "GORILLA", "ZIGZAG", "FREQ",     "CHIMP",
-    "SPRINTZ",    "RLBE",       "CAMEL",   "ALP"};
+const char* s_encoding_names[ENCODING_COUNT] = {
+    "PLAIN",  "DICTIONARY", "RLE",      "DIFF",        "TS_2DIFF",
+    "BITMAP", "GORILLA_V1", "REGULAR",  "GORILLA",     "ZIGZAG",
+    "FREQ",   "CHIMP",      "SPRINTZ",  "RLBE",        "CAMEL",
+    "ALP",    "DBP",        "FASTPFOR", "LECO",        "SIMPLE8B",
+    "SVB",    "BUFF",       "CORAD",    "ELF",         "ELF_PLUS",
+    "FPC",    "PFPC",       "FPCMP_R",  "FPCMP_S",     "FPZIP",
+    "SPDP",   "PONGO",      "BOS",      "RANS8_NATIVE"};
 
 const char* s_compression_names[10] = {
     "UNCOMPRESSED", "SNAPPY", "GZIP", "LZO",  "SDT",
