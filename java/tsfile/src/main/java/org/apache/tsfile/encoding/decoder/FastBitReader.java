@@ -240,14 +240,15 @@ final class FastBitReader {
     // Every view is tracked by the source coordinate of array index 0, so duplicates and slices
     // (heap, direct or read-only) can be rebased without losing buffered bits.
     int pos = baseOffset + consumedBytes - viewOrigin;
-    // Eager sync is only safe when the byte it skips is already buffered. Otherwise a view
-    // switch would start after a byte that has not been read and cannot be preserved.
-    if (eager
-        && (consumedBits & 7L) == 0L
-        && bitsAvailable >= Byte.SIZE
-        && consumedBits > 0L
-        && pos < in.limit()) {
-      pos++;
+    // Eager sync preserves the legacy position (one prefetched byte ahead). Prefetch the byte
+    // before advancing so a subsequent equivalent view switch cannot lose an unread byte.
+    if (eager && (consumedBits & 7L) == 0L && consumedBits > 0L && pos < in.limit()) {
+      if (bitsAvailable < Byte.SIZE) {
+        refill(Byte.SIZE);
+      }
+      if (bitsAvailable >= Byte.SIZE) {
+        pos++;
+      }
     }
     if (pos > in.limit()) {
       pos = in.limit();
