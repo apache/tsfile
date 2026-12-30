@@ -248,6 +248,42 @@ public class DecoderBatchReadTest {
   }
 
   @Test
+  public void deltaLongBatchCoversWidthsUpTo32() throws IOException {
+    for (int width = 1; width <= Integer.SIZE; width++) {
+      long mask = (1L << width) - 1L;
+      long[] expected = new long[320];
+      long value = 0L;
+      for (int i = 0; i < expected.length; i++) {
+        expected[i] = value;
+        value += (i & 1) == 0 ? 0L : mask;
+      }
+      DeltaBinaryEncoder.LongDeltaEncoder encoder = new DeltaBinaryEncoder.LongDeltaEncoder();
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      for (long v : expected) {
+        encoder.encode(v, out);
+      }
+      encoder.flush(out);
+      byte[] bytes = out.toByteArray();
+
+      ByteBuffer scalarBuffer = ByteBuffer.wrap(bytes);
+      DeltaBinaryDecoder.LongDeltaDecoder scalar = new DeltaBinaryDecoder.LongDeltaDecoder();
+      long[] scalarValues = new long[expected.length];
+      for (int i = 0; i < expected.length; i++) {
+        scalarValues[i] = scalar.readLong(scalarBuffer);
+      }
+      assertArrayEquals("width=" + width, expected, scalarValues);
+
+      ByteBuffer batchBuffer = ByteBuffer.wrap(bytes);
+      DeltaBinaryDecoder.LongDeltaDecoder batch = new DeltaBinaryDecoder.LongDeltaDecoder();
+      long[] batchValues = new long[expected.length];
+      assertEquals(
+          expected.length, batch.readLongs(batchBuffer, batchValues, 0, batchValues.length));
+      assertArrayEquals("width=" + width, expected, batchValues);
+      assertEquals("width=" + width, scalarBuffer.position(), batchBuffer.position());
+    }
+  }
+
+  @Test
   public void intChimpBatchMatchesPerValue() throws IOException {
     int[] expected = new int[COUNT];
     Random random = new Random(SEED + 4);
