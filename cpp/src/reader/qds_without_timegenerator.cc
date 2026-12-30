@@ -74,6 +74,7 @@ int QDSWithoutTimeGenerator::init_prepared(
         return ret;
     }
     remaining_offset_ = ssi->get_row_offset();
+    ssi->consume_row_offset(remaining_offset_);
     if (!table_aligned) {
         remaining_limit_ = ssi->get_row_limit();
     }
@@ -204,6 +205,9 @@ int QDSWithoutTimeGenerator::init_internal(TsFileIOReader* io_reader,
     // during first load_next_tsblock(); sync so QDS does not double-apply.
     if (is_single_path_ && ssi_vec_[0] != nullptr) {
         remaining_offset_ = ssi_vec_[0]->get_row_offset();
+        // QDS now skips the residual rows within the first materialized
+        // block. The series iterator must not skip them again on a later page.
+        ssi_vec_[0]->consume_row_offset(remaining_offset_);
         remaining_limit_ = ssi_vec_[0]->get_row_limit();
     }
     result_set_metadata_ =
