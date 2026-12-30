@@ -55,8 +55,10 @@ TABLE_NAME = "bench_table"
 COLUMNS = ["device", "value1", "value2"]
 
 
-def _ensure_bench_tsfile(file_path: str, row_count: int) -> None:
+def _ensure_bench_tsfile(file_path: str, row_count: int, devices: int = 1) -> None:
     """Create tsfile with table data if not present. Uses DataFrame for fast data generation."""
+    if devices < 1 or row_count % devices:
+        raise ValueError("rows must be divisible by a positive device count")
     if os.path.exists(file_path):
         remove(file_path)
     # Build data with pandas/numpy (vectorized, much faster than row-by-row Tablet)
@@ -65,7 +67,14 @@ def _ensure_bench_tsfile(file_path: str, row_count: int) -> None:
     df = pd.DataFrame(
         {
             "time": np.arange(row_count, dtype=np.int64),
-            "device": pd.Series([f"device" for i in range(row_count)]),
+            "device": (
+                np.repeat(
+                    [f"device{i:08d}" for i in range(devices)],
+                    row_count // devices,
+                )
+                if devices > 1
+                else "device"
+            ),
             "value1": np.arange(0, row_count * 10, 10, dtype=np.int64),
             "value2": np.arange(row_count, dtype=np.float64) * 1.5,
         }
