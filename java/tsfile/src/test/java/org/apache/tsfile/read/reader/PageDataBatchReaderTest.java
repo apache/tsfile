@@ -88,6 +88,25 @@ public class PageDataBatchReaderTest {
   }
 
   @Test
+  public void timeStatisticsCountMismatchThrows() throws Exception {
+    PageDataTestSupport support = new PageDataTestSupport(TSDataType.INT32, 5, false);
+    byte[] truncated = Arrays.copyOf(support.timeBytes, support.timeBytes.length - Long.BYTES);
+    TimeStatistics statistics = new TimeStatistics();
+    statistics.setCount(5);
+    statistics.setStartTime(0);
+    statistics.setEndTime(4);
+    PageHeader header = new PageHeader(truncated.length, truncated.length, statistics);
+    TimePageReader reader =
+        new TimePageReader(header, ByteBuffer.wrap(truncated), new PlainDecoder());
+    try {
+      reader.getNextTimeBatch();
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // statistics count must match the encoded time rows
+    }
+  }
+
+  @Test
   public void zeroStatisticsCountFallsBackToScalar() throws Exception {
     PageDataTestSupport expectedSupport = new PageDataTestSupport(TSDataType.INT32, 8, true);
     BatchData expected = expectedSupport.pageReader(null, true).getAllSatisfiedPageData(true);
@@ -262,6 +281,44 @@ public class PageDataBatchReaderTest {
           }
         }
       }
+    }
+  }
+
+  @Test
+  public void countAwareScalarBatchThrowsWhenShort() throws Exception {
+    var reader = TypeServices.READ_PAGE_BATCH_SERVICE.call(Type.fromTsDataType(TSDataType.INT32));
+    BatchData output = BatchDataFactory.createBatchData(TSDataType.INT32, true, false);
+    try {
+      reader.readBatch(
+          new PlainDecoder(),
+          ByteBuffer.allocate(0),
+          new PlainDecoder(),
+          ByteBuffer.allocate(0),
+          null,
+          output,
+          true,
+          null,
+          3);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // the count-aware scalar fallback must also reject a short page
+    }
+  }
+
+  @Test
+  public void alignedReadValuesThrowsOnShortBatch() throws Exception {
+    var reader = TypeServices.READ_PAGE_BATCH_SERVICE.call(Type.fromTsDataType(TSDataType.INT32));
+    try {
+      reader.readValues(
+          new long[] {0, 1, 2},
+          new byte[] {(byte) 0xE0},
+          new ShortIntBatchDecoder(),
+          ByteBuffer.allocate(0),
+          new TsPrimitiveType[3],
+          t -> false);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // aligned readValues must not silently leave nulls for a short decode
     }
   }
 

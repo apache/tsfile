@@ -20,8 +20,10 @@
 package org.apache.tsfile.read.reader.page;
 
 import org.apache.tsfile.encoding.decoder.Decoder;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.TimeRange;
 
 import java.io.IOException;
@@ -66,11 +68,19 @@ public class TimePageReader {
     int count = (int) pageHeader.getStatistics().getCount();
     long[] timeBatch = new long[count];
     if (timeDecoder.supportsBatch()) {
-      timeDecoder.readLongs(timeBuffer, timeBatch, 0, count);
+      int produced = timeDecoder.readLongs(timeBuffer, timeBatch, 0, count);
+      if (produced < count) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.batch_short_read", count, produced));
+      }
     } else {
       int index = 0;
-      while (timeDecoder.hasNext(timeBuffer)) {
+      while (index < count && timeDecoder.hasNext(timeBuffer)) {
         timeBatch[index++] = timeDecoder.readLong(timeBuffer);
+      }
+      if (index < count) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.batch_short_read", count, index));
       }
     }
     return timeBatch;

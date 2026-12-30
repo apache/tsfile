@@ -105,6 +105,23 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
       return;
     }
     if (count > 0) {
+      if (!timeDecoder.supportsBatch() && !decoder.supportsBatch()) {
+        int remaining = count;
+        while (remaining > 0) {
+          if (!timeDecoder.hasNext(timeBuffer)) {
+            throw new TsFileDecodingException(
+                Messages.format("error.encoding.batch_short_read", count, count - remaining));
+          }
+          long timestamp = timeDecoder.readLong(timeBuffer);
+          ${primitive} value = decoder.read${suffix}(buffer);
+          remaining--;
+          if ((isDeleted == null || !isDeleted.test(timestamp))
+              && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+            output.put${suffix}(timestamp, value);
+          }
+        }
+        return;
+      }
       if (timeDecoder.supportsBatch() && decoder.supportsBatch()) {
         int chunk = Math.min(count, BATCH_SIZE);
         long[] times = timeScratch(chunk);
@@ -257,6 +274,10 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
       }
       ${primitive}[] values = valueScratch(present);
       int produced = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, present);
+      if (produced < present) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.batch_short_read", present, produced));
+      }
       int valueIndex = 0;
       for (int i = 0; i < rows; i++) {
         if ((bitmap[i / 8] & (0x80 >>> (i % 8))) == 0) {
