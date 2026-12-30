@@ -1153,7 +1153,12 @@ class BinaryStatistic : public Statistic
 
 class TimeStatistic : public Statistic {
    public:
-    TimeStatistic() : first_value_(0), last_value_(0) {}
+    static const uint32_t FIRST_LAST_EXTENSION_SIZE = 5 + 2 * sizeof(int64_t);
+
+    TimeStatistic()
+        : first_value_(0), last_value_(0), has_explicit_first_last_(true) {}
+
+    bool has_explicit_first_last() const { return has_explicit_first_last_; }
 
     void clone_from(const TimeStatistic& that) {
         count_ = that.count_;
@@ -1161,6 +1166,7 @@ class TimeStatistic : public Statistic {
         end_time_ = that.end_time_;
         first_value_ = that.first_value_;
         last_value_ = that.last_value_;
+        has_explicit_first_last_ = that.has_explicit_first_last_;
     }
 
     FORCE_INLINE void reset() override {
@@ -1169,9 +1175,11 @@ class TimeStatistic : public Statistic {
         end_time_ = 0;
         first_value_ = 0;
         last_value_ = 0;
+        has_explicit_first_last_ = true;
     }
 
     FORCE_INLINE void update(int64_t time) override {
+        has_explicit_first_last_ = true;
         if (count_ == 0) {
             first_value_ = time;
         }
@@ -1182,6 +1190,7 @@ class TimeStatistic : public Statistic {
 
     void update_time_batch(const int64_t* timestamps, uint32_t count) override {
         if (count == 0) return;
+        has_explicit_first_last_ = true;
         if (count_ == 0) {
             first_value_ = timestamps[0];
             start_time_ = timestamps[0];
@@ -1234,6 +1243,7 @@ class TimeStatistic : public Statistic {
             return ret;
         }
         bool has_first_and_last = count == UINT32_MAX;
+        has_explicit_first_last_ = has_first_and_last;
         if (has_first_and_last &&
             RET_FAIL(common::SerializationUtil::read_var_uint(count, in))) {
             return ret;
@@ -1260,6 +1270,7 @@ class TimeStatistic : public Statistic {
         if (time_stat->count_ == 0) {
             return common::E_OK;
         }
+        has_explicit_first_last_ = true;
         if (count_ == 0) {
             clone_from(*time_stat);
             return common::E_OK;
@@ -1298,6 +1309,7 @@ class TimeStatistic : public Statistic {
 
     int64_t first_value_;
     int64_t last_value_;
+    bool has_explicit_first_last_;
 };
 
 class TimestampStatistics : public Int64Statistic {

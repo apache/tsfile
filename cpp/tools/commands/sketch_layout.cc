@@ -812,7 +812,18 @@ uint32_t SketchLayout::serialized_chunk_metadata_size(
     if (chunk_meta->serialize_to(bs, include_statistics) != common::E_OK) {
         return 0;
     }
-    return bs.total_size();
+    uint32_t size = bs.total_size();
+    storage::TimeStatistic* time_statistic =
+        include_statistics
+            ? dynamic_cast<storage::TimeStatistic*>(chunk_meta->statistic_)
+            : nullptr;
+    if (time_statistic != nullptr &&
+        !time_statistic->has_explicit_first_last()) {
+        // Re-serialization adds the marker and endpoints absent from legacy
+        // metadata.
+        size -= storage::TimeStatistic::FIRST_LAST_EXTENSION_SIZE;
+    }
+    return size;
 }
 
 int SketchLayout::parse_chunk_group_header(int64_t marker_offset,

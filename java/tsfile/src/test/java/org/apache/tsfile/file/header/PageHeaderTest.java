@@ -23,6 +23,7 @@ import org.apache.tsfile.constant.TestConstant;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.utils.TestHelper;
 import org.apache.tsfile.file.metadata.utils.Utils;
+import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -33,6 +34,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 
 public class PageHeaderTest {
   public static final int UNCOMPRESSED_SIZE = 123456;
@@ -61,6 +63,15 @@ public class PageHeaderTest {
     PageHeader readHeader = deSerialized();
     Utils.isPageHeaderEqual(header, readHeader);
     serialized(readHeader);
+  }
+
+  // An empty page serializes only its zero uncompressed-size marker.
+  @Test
+  public void testEmptyPageSerializedSize() {
+    PageHeader header = PageHeader.deserializeFrom(ByteBuffer.wrap(new byte[] {0}), DATA_TYPE);
+
+    Assert.assertEquals(ReadWriteForEncodingUtils.varIntSize(0), header.getSerializedSize());
+    Assert.assertEquals(header.getSerializedSize(), header.getSerializedPageSize());
   }
 
   private PageHeader deSerialized() {

@@ -130,9 +130,16 @@ public class PageHeader implements IMetadata {
   }
 
   public int getSerializedSize() {
+    if (uncompressedSize == 0) {
+      return ReadWriteForEncodingUtils.varIntSize(uncompressedSize);
+    }
+    int statisticsSize =
+        deserializedStatisticsSize >= 0
+            ? deserializedStatisticsSize
+            : statistics != null ? statistics.getSerializedSize() : 0;
     return ReadWriteForEncodingUtils.varIntSize(uncompressedSize)
         + ReadWriteForEncodingUtils.varIntSize(compressedSize)
-        + (statistics != null ? statistics.getSerializedSize() : 0);
+        + statisticsSize;
   }
 
   @Override

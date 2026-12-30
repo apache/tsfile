@@ -74,7 +74,7 @@ public class TimeStatisticsTest {
     assertFalse(buffer.hasRemaining());
   }
 
-  // A legacy page followed by another page must report the exact number of bytes to skip.
+  // Legacy page sizes must exclude explicit time endpoints added by the current TimeStatistics.
   @Test
   public void testLegacyPageSizeExcludesExplicitTimeEndpoints() throws IOException {
     ByteArrayOutputStream page = new ByteArrayOutputStream();
@@ -85,14 +85,34 @@ public class TimeStatisticsTest {
     ReadWriteIOUtils.write(10L, page);
     ReadWriteIOUtils.write(10L, page);
     byte[] bytes = page.toByteArray();
-    assertEquals(
-        bytes.length,
-        PageHeader.deserializeFrom(new ByteArrayInputStream(bytes), TSDataType.VECTOR, true)
-            .getSerializedPageSize());
-    assertEquals(
-        bytes.length,
-        PageHeader.deserializeFrom(ByteBuffer.wrap(bytes), TSDataType.VECTOR)
-            .getSerializedPageSize());
+    PageHeader streamHeader =
+        PageHeader.deserializeFrom(new ByteArrayInputStream(bytes), TSDataType.VECTOR, true);
+    PageHeader bufferHeader = PageHeader.deserializeFrom(ByteBuffer.wrap(bytes), TSDataType.VECTOR);
+    assertEquals(bytes.length - streamHeader.getCompressedSize(), streamHeader.getSerializedSize());
+    assertEquals(bytes.length, streamHeader.getSerializedPageSize());
+    assertEquals(bytes.length - bufferHeader.getCompressedSize(), bufferHeader.getSerializedSize());
+    assertEquals(bytes.length, bufferHeader.getSerializedPageSize());
+  }
+
+  // A single-page header omits the chunk statistic even when it came from a legacy layout.
+  @Test
+  public void testSinglePageHeaderSizeExcludesChunkStatistics() throws IOException {
+    ByteArrayOutputStream legacyStatisticsBytes = new ByteArrayOutputStream();
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(1, legacyStatisticsBytes);
+    ReadWriteIOUtils.write(10L, legacyStatisticsBytes);
+    ReadWriteIOUtils.write(10L, legacyStatisticsBytes);
+    TimeStatistics legacyStatistics =
+        (TimeStatistics)
+            Statistics.deserialize(
+                new ByteArrayInputStream(legacyStatisticsBytes.toByteArray()), TSDataType.VECTOR);
+
+    ByteArrayOutputStream pageHeaderBytes = new ByteArrayOutputStream();
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(8, pageHeaderBytes);
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(8, pageHeaderBytes);
+    byte[] bytes = pageHeaderBytes.toByteArray();
+    PageHeader pageHeader = PageHeader.deserializeFrom(ByteBuffer.wrap(bytes), legacyStatistics);
+
+    assertEquals(bytes.length, pageHeader.getSerializedSize());
   }
 
   // Legacy statistics contain only count and time bounds, which serve as first and last values.

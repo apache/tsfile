@@ -336,6 +336,7 @@ TEST(TimeStatisticTest, BatchUpdateInitializesTimeBounds) {
 // Legacy data uses the time bounds as endpoints.
 TEST(TimeStatisticTest, SerializationPreservesFirstLastAndReadsLegacyLayout) {
     TimeStatistic stat;
+    EXPECT_TRUE(stat.has_explicit_first_last());
     stat.update(20);
     stat.update(10);
     stat.update(30);
@@ -366,6 +367,7 @@ TEST(TimeStatisticTest, SerializationPreservesFirstLastAndReadsLegacyLayout) {
     ASSERT_EQ(common::SerializationUtil::write_i64(20, legacy), common::E_OK);
     TimeStatistic legacy_restored;
     ASSERT_EQ(legacy_restored.deserialize_from(legacy), common::E_OK);
+    EXPECT_FALSE(legacy_restored.has_explicit_first_last());
     EXPECT_EQ(legacy_restored.count_, 2);
     EXPECT_EQ(legacy_restored.first_value_, 10);
     EXPECT_EQ(legacy_restored.last_value_, 20);
