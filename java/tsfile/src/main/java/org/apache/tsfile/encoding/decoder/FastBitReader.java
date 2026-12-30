@@ -78,30 +78,18 @@ final class FastBitReader {
     if (source == null || array == null) {
       return false;
     }
-    int oldPosition = source.position();
-    int expectedIndex = oldPosition + viewOrigin;
-    if (in.hasArray()) {
-      if (in.array() != array
-          || in.arrayOffset() + in.position() != expectedIndex
-          || in.arrayOffset() + in.limit() != byteLimit) {
-        return false;
-      }
+    int expectedIndex = source.position() + viewOrigin;
+    if (in.hasArray()
+        && in.array() == array
+        && in.arrayOffset() + in.position() == expectedIndex
+        && in.arrayOffset() + in.limit() == byteLimit) {
       source = in;
       viewOrigin = in.arrayOffset();
       lastSyncedPosition = in.position();
       return true;
     }
-    // Non-array views are matched against an equivalent duplicate or a slice of the remaining
-    // bytes. Comparing the content once at the view switch lets the reader keep its buffered bits.
-    int oldLimit = source.limit();
-    int newViewOrigin;
-    if (in.position() == oldPosition && in.limit() == oldLimit) {
-      newViewOrigin = viewOrigin;
-    } else if (in.position() == 0 && in.limit() == oldLimit - oldPosition) {
-      newViewOrigin = expectedIndex;
-    } else {
-      return false;
-    }
+    // Other equivalent views (duplicate/slice, heap/direct/read-only, or a view over a copy) must
+    // contain exactly the unread bytes. Compare once at the switch so buffered bits can be kept.
     if (expectedIndex < 0
         || expectedIndex > byteLimit
         || in.remaining() != byteLimit - expectedIndex) {
@@ -113,9 +101,18 @@ final class FastBitReader {
         return false;
       }
     }
+    if (in.hasArray()) {
+      int delta = in.arrayOffset() + inPosition - expectedIndex;
+      array = in.array();
+      baseOffset += delta;
+      bytePos += delta;
+      byteLimit = in.arrayOffset() + in.limit();
+      viewOrigin = in.arrayOffset();
+    } else {
+      viewOrigin = expectedIndex - inPosition;
+    }
     source = in;
-    viewOrigin = newViewOrigin;
-    lastSyncedPosition = in.position();
+    lastSyncedPosition = inPosition;
     return true;
   }
 

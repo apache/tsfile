@@ -613,11 +613,13 @@ public class GorillaDecoderV2Test {
       encoder.encode(value, baos);
     }
     encoder.flush(baos);
-    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    ByteBuffer writable = ByteBuffer.wrap(baos.toByteArray());
+    ByteBuffer buffer = writable.asReadOnlyBuffer();
     DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
-    for (double value : values) {
-      assertEquals(value, decoder.readDouble(buffer), 0.0);
-      buffer = buffer.asReadOnlyBuffer();
+    for (int i = 0; i < values.length; i++) {
+      assertEquals(values[i], decoder.readDouble(buffer), 0.0);
+      writable.position(buffer.position());
+      buffer = (i & 1) == 0 ? writable : writable.asReadOnlyBuffer();
     }
   }
 
