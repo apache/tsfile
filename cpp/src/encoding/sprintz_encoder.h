@@ -75,8 +75,7 @@ class SprintzEncoder : public Encoder {
     // batch callers avoid per-value dispatch and retain only the 0..8 tail.
     template <typename T, typename EmitBlockFn>
     int batch_encode_integer(const T* values, uint32_t count, T* pending,
-                             int& pending_count,
-                             common::ByteStream& out_stream,
+                             int& pending_count, common::ByteStream& out_stream,
                              EmitBlockFn&& emit_block) {
         if (count == 0) {
             return common::E_OK;

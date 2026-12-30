@@ -2367,19 +2367,18 @@ void CheckIntegerBatchParityAndBoundaries() {
         typename SprintzTypes<T>::Encoder encoder;
         encoder.set_predict_method(method);
         ByteStream out(64, MOD_ENCODER_OBJ);
-        EXPECT_EQ(E_OK, encoder.encode_batch(static_cast<const T*>(nullptr), 0,
-                                             out));
+        EXPECT_EQ(E_OK,
+                  encoder.encode_batch(static_cast<const T*>(nullptr), 0, out));
         EXPECT_EQ(E_INVALID_ARG,
                   encoder.encode_batch(static_cast<const T*>(nullptr), 4, out));
 
         const std::vector<T> first = {1, -2, 3, -4, 5};
-        ASSERT_EQ(E_OK, encoder.encode_batch(
-                            first.data(), static_cast<uint32_t>(first.size()),
-                            out));
+        ASSERT_EQ(E_OK,
+                  encoder.encode_batch(
+                      first.data(), static_cast<uint32_t>(first.size()), out));
         encoder.reset();
         out.reset();
-        const std::vector<T> second = {10, 20, 30, 40, 50,
-                                       60, 70, 80, 90, 100};
+        const std::vector<T> second = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
         ASSERT_NO_FATAL_FAILURE(
             CheckEncodeBatchMatchesScalarBytes<T>(second, method));
     }

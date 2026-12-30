@@ -163,7 +163,6 @@ class Int32SprintzEncoder : public SprintzEncoder {
     }
 
     int32_t zigzag(int32_t pred) const {
-
         // ZigZag-encode the residual without signed overflow. The classic
         // SPRINTZ mapping ((pred <= 0) ? -2 * pred : 2 * pred - 1) overflows
         // at INT32_MIN (it would yield 2^32, which needs 33 bits and would
