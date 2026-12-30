@@ -368,7 +368,8 @@ public class TSFileConfig implements Serializable {
   // Compression configuration
 
   public void setTimeEncoder(String timeEncoder) {
-    this.timeEncoding = TSEncoding.valueOf(timeEncoder);
+    // Non-aligned pages have no separate on-disk encoding ID for their timestamps.
+    this.timeEncoding = TSEncoding.requireTimeEncoding(TSEncoding.valueOf(timeEncoder));
   }
 
   // Don't change the following configuration

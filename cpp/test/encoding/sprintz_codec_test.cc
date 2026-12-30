@@ -155,6 +155,38 @@ TEST_F(SprintzCodecTest, Int64EdgeValues) {
     ASSERT_FALSE(decoder.has_remaining(stream));
 }
 
+TEST_F(SprintzCodecTest, FullIntegerBlockKeepsItsNinthValueAtEndOfPage) {
+    Int32SprintzEncoder enc32;
+    Int64SprintzEncoder enc64;
+    ByteStream a(128, MOD_ENCODER_OBJ), b(128, MOD_ENCODER_OBJ);
+    for (int i = 0; i < 9; ++i) {
+        ASSERT_EQ(E_OK, enc32.encode(static_cast<int32_t>(i), a));
+        ASSERT_EQ(E_OK, enc64.encode(static_cast<int64_t>(i), b));
+    }
+    ASSERT_EQ(E_OK, enc32.flush(a));
+    ASSERT_EQ(E_OK, enc64.flush(b));
+    Int32SprintzDecoder dec32;
+    Int64SprintzDecoder dec64;
+    int n = 0;
+    ASSERT_EQ(E_OK, dec32.skip_int32(8, n, a));
+    ASSERT_EQ(8, n);
+    int64_t values[9] = {};
+    ASSERT_EQ(E_OK, dec64.read_batch_int64(values, 8, n, b));
+    ASSERT_EQ(8, n);
+    EXPECT_TRUE(dec32.has_remaining(a));
+    EXPECT_TRUE(dec32.has_next(a));
+    EXPECT_TRUE(dec64.has_remaining(b));
+    EXPECT_TRUE(dec64.has_next(b));
+    int32_t last = 0;
+    ASSERT_EQ(E_OK, dec32.read_batch_int32(&last, 1, n, a));
+    EXPECT_EQ(1, n);
+    EXPECT_EQ(8, last);
+    ASSERT_EQ(E_OK, dec64.skip_int64(1, n, b));
+    EXPECT_EQ(1, n);
+    EXPECT_FALSE(dec32.has_remaining(a));
+    EXPECT_FALSE(dec64.has_remaining(b));
+}
+
 TEST_F(SprintzCodecTest, Int32ZeroNumber) {
     Int32SprintzEncoder encoder;
     ByteStream stream(128, MOD_ENCODER_OBJ);
@@ -525,7 +557,7 @@ std::vector<int> RepeatScript(const std::vector<int>& base, int rounds) {
 
 // Compare batch reads against the per-value loop, round by round on identical
 // streams, including a per-value read between rounds so a batch that stopped
-// at a gated block tail is resumed on both paths.
+// within a block is resumed on both paths.
 template <typename T>
 void CheckBatchParity(const std::vector<T>& values,
                       const std::vector<int>& capacities,
@@ -589,9 +621,7 @@ void CheckBatchParity(const std::vector<T>& values,
     ASSERT_FALSE(bat_dec.has_remaining(bat_in));
     ASSERT_EQ(ref_in.remaining_size(), bat_in.remaining_size());
 
-    // What both paths produced is a prefix of the encoded sequence (a stream
-    // that ends on a full block leaves its last value unreadable per value).
-    ASSERT_LE(emitted.size(), values.size());
+    ASSERT_EQ(emitted.size(), values.size());
     for (size_t i = 0; i < emitted.size(); ++i) {
         ExpectSameBits(values[i], emitted[i], "emitted value");
     }
@@ -1898,9 +1928,7 @@ TEST_F(SprintzCodecTest, Int32DeltaIntMinResidual) {
 
     Int32SprintzDecoder decoder;
     decoder.set_predict_method("delta");
-    // read_exact consumes the whole lone full block; the per-value
-    // has_remaining() loop stops one short of a stream that ends on a full
-    // block (documented in CheckBatchParity).
+    // read_exact must consume the entire block, including its ninth value.
     std::vector<int32_t> out(values.size());
     ASSERT_EQ(
         ReadExact(decoder, out.data(), static_cast<int>(values.size()), stream),

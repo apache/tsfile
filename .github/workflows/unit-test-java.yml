@@ -101,8 +101,10 @@ jobs:
       # Run the actual maven build including all tests.
       - name: Build and test with Maven
         shell: bash
+        env:
+          BUNDLE_PROFILE: ${{ matrix.os == 'ubuntu-latest' && matrix.java == 17 && ',get-jar-with-dependencies' || '' }}
         run: |
-          ./mvnw${{ steps.platform_suffix.outputs.platform_suffix }} -P with-java,with-st clean verify
+          ./mvnw${{ steps.platform_suffix.outputs.platform_suffix }} -P with-java,with-st${BUNDLE_PROFILE} clean verify
 
       - name: Save Maven packages
         if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'

@@ -38,7 +38,9 @@ import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class SprintzDecoderTest {
@@ -114,6 +116,55 @@ public class SprintzDecoderTest {
     ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, 9);
     assertThrows(
         BufferUnderflowException.class, () -> new DoubleSprintzDecoder().readDouble(buffer));
+  }
+
+  @Test
+  public void fullBlockDoesNotLoseItsNinthValue() throws IOException {
+    for (int n : new int[] {9, 18, 90}) {
+      ByteArrayOutputStream a = new ByteArrayOutputStream();
+      ByteArrayOutputStream b = new ByteArrayOutputStream();
+      ByteArrayOutputStream c = new ByteArrayOutputStream();
+      ByteArrayOutputStream d = new ByteArrayOutputStream();
+      Encoder ints = new IntSprintzEncoder();
+      Encoder longs = new LongSprintzEncoder();
+      Encoder floats = new FloatSprintzEncoder();
+      Encoder doubles = new DoubleSprintzEncoder();
+      for (int i = 0; i < n; ++i) {
+        ints.encode(i, a);
+        longs.encode((long) i, b);
+        floats.encode(i * 0.25f, c);
+        doubles.encode(i * 0.25, d);
+      }
+      ints.flush(a);
+      longs.flush(b);
+      floats.flush(c);
+      doubles.flush(d);
+      if (n == 9) {
+        assertTrue(a.size() < 5);
+      }
+      ByteBuffer intData = ByteBuffer.wrap(a.toByteArray());
+      ByteBuffer longData = ByteBuffer.wrap(b.toByteArray());
+      ByteBuffer floatData = ByteBuffer.wrap(c.toByteArray());
+      ByteBuffer doubleData = ByteBuffer.wrap(d.toByteArray());
+      Decoder intDecoder = new IntSprintzDecoder();
+      Decoder longDecoder = new LongSprintzDecoder();
+      Decoder floatDecoder = new FloatSprintzDecoder();
+      Decoder doubleDecoder = new DoubleSprintzDecoder();
+      for (int i = 0; i < n; ++i) {
+        assertTrue(intDecoder.hasNext(intData));
+        assertEquals(i, intDecoder.readInt(intData));
+        assertTrue(longDecoder.hasNext(longData));
+        assertEquals(i, longDecoder.readLong(longData));
+        assertTrue(floatDecoder.hasNext(floatData));
+        assertEquals(i * 0.25f, floatDecoder.readFloat(floatData), DELTA);
+        assertTrue(doubleDecoder.hasNext(doubleData));
+        assertEquals(i * 0.25, doubleDecoder.readDouble(doubleData), DELTA);
+      }
+      assertFalse(intDecoder.hasNext(intData));
+      assertFalse(longDecoder.hasNext(longData));
+      assertFalse(floatDecoder.hasNext(floatData));
+      assertFalse(doubleDecoder.hasNext(doubleData));
+    }
   }
 
   @Test

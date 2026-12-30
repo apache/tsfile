@@ -36,7 +36,12 @@ input-value list. Other encodings keep their normal construction behavior.
 Aligned chunk writers can provide a separate expected page value count for each
 column, while the scalar overload continues to apply one count to every column.
 
-| data type | current writable encodings |
+The following table covers the original encodings. The additional
+[numeric encodings](../../../docs/numeric-encodings.md) have the same type
+matrix in Java, C++, C and Python. Check that every reader understands the
+selected encoding ID before writing.
+
+| data type | writable encodings through ID 15 |
 |---|---|
 | `BOOLEAN` | `PLAIN`, `RLE` |
 | `INT32`, `INT64`, `DATE`, `TIMESTAMP` | `PLAIN`, `RLE`, `TS_2DIFF`, `GORILLA`, `ZIGZAG`, `CHIMP`, `SPRINTZ`, `RLBE` |
@@ -71,7 +76,7 @@ retrying. An unsupported data type returns `E_TYPE_NOT_SUPPORTED`, and an
 unavailable codec returns `E_NOT_SUPPORT`. Treat `E_OOM` as an allocation
 failure.
 
-| value encoding | current accepted data types |
+| value encoding | accepted data types |
 |---|---|
 | `PLAIN` | all types handled by `PlainEncoder`/`PlainDecoder` |
 | `DICTIONARY` | `STRING`, `TEXT` |
@@ -80,6 +85,10 @@ failure.
 | `ZIGZAG` | `INT32`, `DATE`, `INT64`, `TIMESTAMP` |
 | `GORILLA_V1`, `ALP` | `FLOAT`, `DOUBLE` |
 | `CAMEL` | `DOUBLE` |
+| `DBP`, `FASTPFOR`, `LECO`, `SIMPLE8B`, `SVB` | `INT32`, `DATE`, `INT64`, `TIMESTAMP` |
+| `BUFF`, `CORAD`, `ELF`, `ELF_PLUS`, `FPC`, `PFPC`, `FPCMP_R`, `FPCMP_S`, `FPZIP`, `SPDP` | `DOUBLE` |
+| `PONGO` | `INT64`, `TIMESTAMP`, `DOUBLE` |
+| `BOS`, `RANS8_NATIVE` | `INT32`, `DATE`, `INT64`, `TIMESTAMP`, `FLOAT`, `DOUBLE` |
 
 For C++ `FLOAT` and `DOUBLE` measurements using `TS_2DIFF`, set
 `schema.props_["max_point_number"] = "4";` on the `MeasurementSchema` before

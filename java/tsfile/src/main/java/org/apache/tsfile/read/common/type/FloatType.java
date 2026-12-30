@@ -31,6 +31,7 @@ import org.apache.tsfile.encoding.decoder.FloatSprintzDecoder;
 import org.apache.tsfile.encoding.decoder.SinglePrecisionChimpDecoder;
 import org.apache.tsfile.encoding.decoder.SinglePrecisionDecoderV1;
 import org.apache.tsfile.encoding.decoder.SinglePrecisionDecoderV2;
+import org.apache.tsfile.encoding.numeric.NumericBlockDecoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
@@ -147,6 +148,9 @@ public class FloatType extends AbstractType {
 
   @Override
   public Decoder getDecoder(TSEncoding encoding) {
+    if (encoding.isNumericBlock() && encoding.isSupported(TSDataType.FLOAT)) {
+      return new NumericBlockDecoder(encoding, TSDataType.FLOAT);
+    }
     return switch (encoding) {
       case PLAIN, DICTIONARY -> super.getDecoder(encoding);
       case RLE, TS_2DIFF -> new FloatDecoder(encoding, TSDataType.FLOAT);

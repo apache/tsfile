@@ -121,6 +121,7 @@ bool statistics_comparison(const S& stat, const Expression& leaf, bool negated,
 // Min/max describe values before encoding. Only use them for floating-point
 // comparisons when the physical encoding preserves the decoded values.
 bool has_exact_float_bounds(common::TSEncoding encoding) {
+    if (common::is_numeric_block_encoding(encoding)) return true;
     switch (encoding) {
         case common::PLAIN:
         case common::GORILLA:

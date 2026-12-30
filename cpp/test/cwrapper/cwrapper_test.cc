@@ -308,10 +308,15 @@ TEST_F(CWrapperTest, DatatypeEncodingConfigCoversTimestampAndBlob) {
               TS_ENCODING_SPRINTZ);
     EXPECT_EQ(get_datatype_encoding(TS_DATATYPE_INT64), TS_ENCODING_SPRINTZ);
 
-    // BLOB shares the STRING default-encoding slot.
-    EXPECT_EQ(set_datatype_encoding(TS_DATATYPE_BLOB, TS_ENCODING_DICTIONARY),
+    EXPECT_EQ(set_datatype_encoding(TS_DATATYPE_STRING, TS_ENCODING_DICTIONARY),
               common::E_OK);
-    EXPECT_EQ(get_datatype_encoding(TS_DATATYPE_BLOB), TS_ENCODING_DICTIONARY);
+    EXPECT_EQ(get_datatype_encoding(TS_DATATYPE_BLOB), TS_ENCODING_PLAIN);
+    EXPECT_EQ(common::get_value_encoder(common::BLOB), common::PLAIN);
+    EXPECT_EQ(set_datatype_encoding(TS_DATATYPE_BLOB, TS_ENCODING_DICTIONARY),
+              common::E_NOT_SUPPORT);
+    EXPECT_EQ(set_datatype_encoding(TS_DATATYPE_BLOB, TS_ENCODING_PLAIN),
+              common::E_OK);
+    EXPECT_EQ(get_datatype_encoding(TS_DATATYPE_TEXT), TS_ENCODING_DICTIONARY);
     EXPECT_EQ(get_datatype_encoding(TS_DATATYPE_STRING),
               TS_ENCODING_DICTIONARY);
 

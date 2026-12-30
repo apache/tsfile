@@ -43,6 +43,17 @@ The current version is `2.5.0`
 </dependencies>
 ```
 
+### OSGi and Eclipse RCP
+
+For builds from this branch, install `tsfile-<version>-jar-with-dependencies.jar` as the
+`org.apache.tsfile` bundle. If you used the standard JAR as a bundle, replace it in your
+target platform. The bundle includes `common` and the runtime dependencies. Applications
+using Maven on a regular classpath can keep the dependency above.
+
+To build the bundle from the repository root, run
+`./mvnw -P with-java,get-jar-with-dependencies -pl java/tsfile -am package`.
+The bundle is written to `java/tsfile/target/`.
+
 ### TsFile Java API
 
 #### Write Data

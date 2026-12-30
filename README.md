@@ -103,7 +103,9 @@ TsFile adopts a columnar storage design, similar to other file formats, primaril
 
 TsFile employs advanced encoding and compression techniques to optimize storage and access for time series data. Timestamps and value columns are encoded separately, using methods such as TS_2DIFF, run-length encoding (RLE), GORILLA, CHIMP, SPRINTZ, RLBE, and DICTIONARY, and compressed with LZ4 (the default), Zstandard, Snappy, GZIP, or LZMA2. Its unique encoding algorithms are designed specifically for the characteristics of time series data in IoT scenarios, focusing on regular time intervals and the correlation among series.
 
-Its uniqueness lies in the encoding algorithm designed specifically for time series data characteristics, focusing on the correlation between time attributes and data.
+For lossless integer and floating-point value columns, see the
+[numeric encoding matrix](docs/numeric-encodings.md) for supported types,
+reader requirements, and examples in Java, C++, C and Python.
 
 The table below compares 3 file formats in different dimensions.
 

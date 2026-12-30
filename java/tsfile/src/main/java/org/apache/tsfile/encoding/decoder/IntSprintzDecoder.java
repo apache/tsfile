@@ -50,8 +50,8 @@ public class IntSprintzDecoder extends SprintzDecoder {
 
   @Override
   public boolean hasNext(ByteBuffer buffer) throws IOException {
-    int minLenth = Integer.BYTES + 1;
-    return (isBlockReaded && currentCount < Block_size) || buffer.remaining() >= minLenth;
+    // The leading value is a varint. A complete block may be shorter than five bytes.
+    return (isBlockReaded && currentCount < decodeSize) || buffer.hasRemaining();
   }
 
   @Override
