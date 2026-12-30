@@ -605,6 +605,23 @@ public class GorillaDecoderV2Test {
   }
 
   @Test
+  public void testDoubleDecoderSurvivesReadOnlyViewSwitch() throws IOException {
+    double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (double value : values) {
+      assertEquals(value, decoder.readDouble(buffer), 0.0);
+      buffer = buffer.asReadOnlyBuffer();
+    }
+  }
+
+  @Test
   public void testDoubleDecoderOnDirectBufferWithPosition() throws IOException {
     double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
     DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();

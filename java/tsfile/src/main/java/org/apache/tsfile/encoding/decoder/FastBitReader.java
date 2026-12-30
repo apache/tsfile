@@ -37,24 +37,22 @@ final class FastBitReader {
 
   private byte[] array;
   private int baseOffset;
-  private int arrayOffset;
+  private int viewOrigin;
   private int byteLimit;
   private int bytePos;
   private long bitBuf;
   private int bitsAvailable;
   private ByteBuffer source;
-  private int sourceStart;
   private int lastSyncedPosition;
 
   void reset(ByteBuffer in) {
     this.source = in;
-    this.sourceStart = in.position();
     this.lastSyncedPosition = in.position();
     this.bitBuf = 0L;
     this.bitsAvailable = 0;
     if (in.hasArray()) {
       this.array = in.array();
-      this.arrayOffset = in.arrayOffset();
+      this.viewOrigin = in.arrayOffset();
       this.baseOffset = in.arrayOffset() + in.position();
       this.byteLimit = in.arrayOffset() + in.limit();
       this.bytePos = this.baseOffset;
@@ -63,7 +61,8 @@ final class FastBitReader {
       ByteBuffer dup = in.duplicate();
       dup.get(copy);
       this.array = copy;
-      this.arrayOffset = 0;
+      // The copy starts at source position in.position(), so array index 0 maps to that position.
+      this.viewOrigin = -in.position();
       this.baseOffset = 0;
       this.byteLimit = copy.length;
       this.bytePos = 0;
@@ -79,30 +78,27 @@ final class FastBitReader {
     if (source == null || array == null) {
       return false;
     }
+    int oldPosition = source.position();
+    int expectedIndex = oldPosition + viewOrigin;
     if (in.hasArray()) {
       if (in.array() != array
-          || in.arrayOffset() + in.position() != arrayOffset + lastSyncedPosition
+          || in.arrayOffset() + in.position() != expectedIndex
           || in.arrayOffset() + in.limit() != byteLimit) {
         return false;
       }
       source = in;
-      arrayOffset = in.arrayOffset();
+      viewOrigin = in.arrayOffset();
       lastSyncedPosition = in.position();
       return true;
     }
-    if (source.hasArray()) {
-      return false;
-    }
-    // Non-array buffers were copied by reset(). Continue only for an equivalent duplicate or a
-    // slice of the remaining bytes; compare the copied content once at the view switch.
-    int oldPosition = source.position();
+    // Non-array views are matched against an equivalent duplicate or a slice of the remaining
+    // bytes. Comparing the content once at the view switch lets the reader keep its buffered bits.
     int oldLimit = source.limit();
-    int expectedIndex = oldPosition - sourceStart;
-    int newSourceStart;
+    int newViewOrigin;
     if (in.position() == oldPosition && in.limit() == oldLimit) {
-      newSourceStart = sourceStart;
+      newViewOrigin = viewOrigin;
     } else if (in.position() == 0 && in.limit() == oldLimit - oldPosition) {
-      newSourceStart = sourceStart - oldPosition;
+      newViewOrigin = expectedIndex;
     } else {
       return false;
     }
@@ -118,7 +114,7 @@ final class FastBitReader {
       }
     }
     source = in;
-    sourceStart = newSourceStart;
+    viewOrigin = newViewOrigin;
     lastSyncedPosition = in.position();
     return true;
   }
@@ -244,10 +240,9 @@ final class FastBitReader {
     // avoids updating a counter on every readBits/consume for values that perform several reads.
     long consumedBits = ((long) (bytePos - baseOffset) << 3) - bitsAvailable;
     int consumedBytes = (int) ((consumedBits + 7L) >>> 3);
-    // Heap views are tracked by absolute array coordinates so duplicates/slices can be rebased.
-    // Non-heap buffers are copied by reset(), so their source positions use sourceStart.
-    int pos =
-        in.hasArray() ? baseOffset + consumedBytes - in.arrayOffset() : sourceStart + consumedBytes;
+    // Every view is tracked by the source coordinate of array index 0, so duplicates and slices
+    // (heap, direct or read-only) can be rebased without losing buffered bits.
+    int pos = baseOffset + consumedBytes - viewOrigin;
     if (eager && (consumedBits & 7L) == 0L && consumedBits > 0L && pos < in.limit()) {
       pos++;
     }
