@@ -42,9 +42,16 @@ const common::TSDataType kTypes[] = {
     common::DOUBLE,  common::DATE,  common::TIMESTAMP, common::STRING,
     common::TEXT,    common::BLOB};
 const char* const kEncodings[] = {
-    "PLAIN",      "DICTIONARY", "RLE",     "DIFF",   "TS_2DIFF", "BITMAP",
-    "GORILLA_V1", "REGULAR",    "GORILLA", "ZIGZAG", "FREQ",     "CHIMP",
-    "SPRINTZ",    "RLBE",       "CAMEL",   "ALP"};
+    "PLAIN",  "DICTIONARY", "RLE",      "DIFF",        "TS_2DIFF",
+    "BITMAP", "GORILLA_V1", "REGULAR",  "GORILLA",     "ZIGZAG",
+    "FREQ",   "CHIMP",      "SPRINTZ",  "RLBE",        "CAMEL",
+    "ALP",    "DBP",        "FASTPFOR", "LECO",        "SIMPLE8B",
+    "SVB",    "BUFF",       "CORAD",    "ELF",         "ELF_PLUS",
+    "FPC",    "PFPC",       "FPCMP_R",  "FPCMP_S",     "FPZIP",
+    "SPDP",   "PONGO",      "BOS",      "RANS8_NATIVE"};
+static_assert(sizeof(kEncodings) / sizeof(kEncodings[0]) ==
+                  common::ENCODING_COUNT,
+              "Exercise every CLI encoding name");
 
 struct TempPath {
     explicit TempPath(const std::string& ext)
@@ -77,8 +84,8 @@ using CodecCase = std::pair<common::TSDataType, int>;
 std::vector<CodecCase> codec_cases() {
     std::vector<CodecCase> cases;
     for (auto type : kTypes) {
-        for (int encoding = common::PLAIN; encoding <= common::ALP;
-             ++encoding) {
+        for (int encoding = common::PLAIN;
+             encoding < static_cast<int>(common::ENCODING_COUNT); ++encoding) {
             cases.emplace_back(type, encoding);
         }
     }
@@ -118,7 +125,8 @@ TEST_P(CliCodec, WriteMatchesSdkFactoriesAndRoundTrips) {
     storage::EncoderFactory::free(encoder);
     storage::DecoderFactory::free(decoder);
 
-    // Cross ALP blocks and the configured page boundary, retaining null rows.
+    // Cross encoding blocks and the configured page boundary, retaining null
+    // rows.
     const int row_count = 2051;
     TempPath csv(".csv");
     TempPath file(".tsfile");
@@ -193,6 +201,18 @@ TEST_P(CliCodec, WriteMatchesSdkFactoriesAndRoundTrips) {
                                     encoding_name + ",UNCOMPRESSED\n"),
               std::string::npos)
         << schema_out.str();
+    if (common::is_numeric_block_encoding(encoding)) {
+        std::ostringstream sketch;
+        std::ostringstream diagnostics;
+        ASSERT_EQ(
+            0, tsfile_cli::run_cli({"sketch", file.path}, sketch, diagnostics))
+            << diagnostics.str();
+        // The high bit identifies the aligned time chunk on every platform.
+        EXPECT_NE(sketch.str().find("[Chunk Header] marker=-"),
+                  std::string::npos);
+        EXPECT_NE(sketch.str().find("encodingType=" + encoding_name + ","),
+                  std::string::npos);
+    }
     std::ostringstream cat_out;
     std::ostringstream cat_err;
     EXPECT_EQ(

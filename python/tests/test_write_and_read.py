@@ -180,6 +180,31 @@ def test_query_timeseries_default_time_range(tmp_path):
                 assert timestamps == expected
 
 
+@pytest.mark.parametrize(
+    "encoding",
+    [e for e in TSEncoding if TSEncoding.DBP <= e <= TSEncoding.RANS8_NATIVE],
+)
+def test_numeric_block_codec_binding(tmp_path, encoding):
+    path = str(tmp_path / "numeric.tsfile")
+    dtype = TSDataType.INT64 if encoding <= TSEncoding.SVB else TSDataType.DOUBLE
+    values = [i % 41 for i in range(1027)]
+    if dtype == TSDataType.DOUBLE:
+        values = [v / 100 for v in values]
+        values[1] = 0.8999999999999999
+    with TsFileWriter(path) as writer:
+        writer.register_timeseries(
+            "root.d", TimeseriesSchema("s", dtype, encoding, Compressor.UNCOMPRESSED)
+        )
+        for i, v in enumerate(values):
+            writer.write_row_record(RowRecord("root.d", i, [Field("s", v, dtype)]))
+    with TsFileReader(path) as reader:
+        with reader.query_timeseries("root.d", ["s"]) as result:
+            for value in values:
+                assert result.next()
+                assert result.get_value_by_index(2) == value
+            assert not result.next()
+
+
 def test_alp_encoding_round_trip():
     assert TSEncoding.ALP == 15
 

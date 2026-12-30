@@ -178,6 +178,7 @@ public class EncodingCompressionCompatibilityTest {
     RLE_OVERFLOW,
     SPRINTZ,
     SPRINTZ_WIDE,
+    NUMERIC,
     RUNS,
     STRINGS,
     DICT_HIGH,
@@ -1276,6 +1277,15 @@ public class EncodingCompressionCompatibilityTest {
   }
 
   private static int intValue(FixtureCase fixtureCase, int row) {
+    if (fixtureCase.profile == ValueProfile.NUMERIC) {
+      if (row % 509 == 0) {
+        return Integer.MIN_VALUE;
+      }
+      if (row % 509 == 1) {
+        return Integer.MAX_VALUE;
+      }
+      return row % 4096;
+    }
     if (fixtureCase.profile == ValueProfile.RUNS) {
       return (row / 256) % 4 - 1;
     }
@@ -1289,6 +1299,15 @@ public class EncodingCompressionCompatibilityTest {
   }
 
   private static long longValue(FixtureCase fixtureCase, int row) {
+    if (fixtureCase.profile == ValueProfile.NUMERIC) {
+      if (row % 509 == 0) {
+        return Long.MIN_VALUE;
+      }
+      if (row % 509 == 1) {
+        return Long.MAX_VALUE;
+      }
+      return row % 4096;
+    }
     if (fixtureCase.profile == ValueProfile.RUNS) {
       return (long) ((row / 256) % 4 - 1) * 1_000_000_000L;
     }
@@ -1308,8 +1327,30 @@ public class EncodingCompressionCompatibilityTest {
     return DATE_VALUES[row % DATE_VALUES.length];
   }
 
+  private static double numericValue(int row) {
+    return switch (row % 509) {
+      case 0 -> -0.0;
+      case 1 -> Math.nextDown(0.9);
+      case 2 -> Double.POSITIVE_INFINITY;
+      case 3 -> Double.longBitsToDouble(0x7ff8000000000001L);
+      case 4 -> Double.MIN_VALUE;
+      default -> (row % 40 - 20) / 100.0;
+    };
+  }
+
   private static float floatValue(FixtureCase fixtureCase, int row) {
     switch (fixtureCase.profile) {
+      case NUMERIC:
+        if (row % 509 == 1) {
+          return Math.nextDown(0.9f);
+        }
+        if (row % 509 == 3) {
+          return Float.intBitsToFloat(0x7fc00001);
+        }
+        if (row % 509 == 4) {
+          return Float.MIN_VALUE;
+        }
+        return (float) numericValue(row);
       case RLE_OVERFLOW:
         return RLE_OVERFLOW_FLOAT_VALUES[rleOverflowIndex(row)];
       case TS2DIFF:
@@ -1330,6 +1371,8 @@ public class EncodingCompressionCompatibilityTest {
 
   private static double doubleValue(FixtureCase fixtureCase, int row) {
     switch (fixtureCase.profile) {
+      case NUMERIC:
+        return numericValue(row);
       case RLE_OVERFLOW:
         return RLE_OVERFLOW_DOUBLE_VALUES[rleOverflowIndex(row)];
       case TS2DIFF:
@@ -1925,6 +1968,18 @@ public class EncodingCompressionCompatibilityTest {
     }
   }
 
+  private static int floatBits(FixtureCase fixtureCase, float value) {
+    return fixtureCase.profile == ValueProfile.NUMERIC
+        ? Float.floatToRawIntBits(value)
+        : Float.floatToIntBits(value);
+  }
+
+  private static long doubleBits(FixtureCase fixtureCase, double value) {
+    return fixtureCase.profile == ValueProfile.NUMERIC
+        ? Double.doubleToRawLongBits(value)
+        : Double.doubleToLongBits(value);
+  }
+
   private static void assertValue(
       FixtureCase fixtureCase, Object expected, Object actual, long time) {
     String message = fixtureCase.id + " value at t=" + time;
@@ -1944,13 +1999,15 @@ public class EncodingCompressionCompatibilityTest {
         break;
       case FLOAT:
         assertEquals(
-            message, Float.floatToIntBits((Float) expected), Float.floatToIntBits((Float) actual));
+            message,
+            floatBits(fixtureCase, (Float) expected),
+            floatBits(fixtureCase, (Float) actual));
         break;
       case DOUBLE:
         assertEquals(
             message,
-            Double.doubleToLongBits((Double) expected),
-            Double.doubleToLongBits((Double) actual));
+            doubleBits(fixtureCase, (Double) expected),
+            doubleBits(fixtureCase, (Double) actual));
         break;
       case TEXT:
       case STRING:
@@ -1985,14 +2042,14 @@ public class EncodingCompressionCompatibilityTest {
       case FLOAT:
         assertEquals(
             message,
-            Float.floatToIntBits((Float) expected),
-            Float.floatToIntBits(field.getFloatV()));
+            floatBits(fixtureCase, (Float) expected),
+            floatBits(fixtureCase, field.getFloatV()));
         break;
       case DOUBLE:
         assertEquals(
             message,
-            Double.doubleToLongBits((Double) expected),
-            Double.doubleToLongBits(field.getDoubleV()));
+            doubleBits(fixtureCase, (Double) expected),
+            doubleBits(fixtureCase, field.getDoubleV()));
         break;
       case TEXT:
       case STRING:

@@ -32,6 +32,8 @@ import org.apache.tsfile.encoding.decoder.LongRleDecoder;
 import org.apache.tsfile.encoding.decoder.LongSprintzDecoder;
 import org.apache.tsfile.encoding.decoder.LongZigzagDecoder;
 import org.apache.tsfile.encoding.decoder.RegularDataDecoder;
+import org.apache.tsfile.encoding.numeric.NumericBlockDecoder;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.file.metadata.statistics.LongStatistics;
@@ -143,6 +145,9 @@ public abstract class AbstractLongType extends AbstractType {
 
   @Override
   public Decoder getDecoder(TSEncoding encoding) {
+    if (encoding.isNumericBlock() && encoding.isSupported(TSDataType.INT64)) {
+      return new NumericBlockDecoder(encoding, TSDataType.INT64);
+    }
     return switch (encoding) {
       case PLAIN, DICTIONARY -> super.getDecoder(encoding);
       case RLE -> new LongRleDecoder();

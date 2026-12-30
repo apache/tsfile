@@ -617,6 +617,62 @@ TEST_F(RestorableTsFileIOWriterTest,
 // read-back verify
 // -----------------------------------------------------------------------------
 
+TEST_F(RestorableTsFileIOWriterTest, AlignedRecoveryUsesTimeChunkEncoding) {
+    struct Restore {
+        TSEncoding saved = g_config_value_.time_encoding_type_;
+        ~Restore() { g_config_value_.time_encoding_type_ = saved; }
+    } restore;
+    for (auto encoding : {PLAIN, TS_2DIFF}) {
+        SCOPED_TRACE(get_encoding_name(encoding));
+        std::remove(file_name_.c_str());
+        constexpr int64_t base = 1700000000000LL;
+        ASSERT_EQ(E_OK, set_global_time_encoding(encoding));
+        {
+            TsFileWriter writer;
+            ASSERT_EQ(E_OK,
+                      writer.open(file_name_, GetWriteCreateFlags(), 0666));
+            std::vector<MeasurementSchema*> schemas{
+                new MeasurementSchema("s1", INT64, DBP, UNCOMPRESSED)};
+            ASSERT_EQ(E_OK, writer.register_aligned_timeseries("d1", schemas));
+            for (int i = 0; i < 100; ++i) {
+                TsRecord row(base + 17 * i, "d1");
+                ASSERT_EQ(E_OK, row.add_point("s1", static_cast<int64_t>(i)));
+                ASSERT_EQ(E_OK, writer.write_record_aligned(row));
+            }
+            ASSERT_EQ(E_OK, writer.flush());
+        }
+        ASSERT_EQ(E_OK, set_global_time_encoding(encoding == PLAIN ? TS_2DIFF
+                                                                   : PLAIN));
+        {
+            RestorableTsFileIOWriter recovery;
+            ASSERT_EQ(E_OK, recovery.open(file_name_, true));
+            const auto& groups = recovery.get_recovered_chunk_group_metas();
+            ASSERT_EQ(1U, groups.size());
+            auto& chunks = groups.front()->chunk_meta_list_;
+            ASSERT_EQ(2U, chunks.size());
+            for (auto it = chunks.begin(); it != chunks.end(); it++) {
+                auto* stats = it.get()->statistic_;
+                ASSERT_NE(nullptr, stats);
+                EXPECT_EQ(100, stats->count_);
+                EXPECT_EQ(base, stats->start_time_);
+                EXPECT_EQ(base + 17 * 99, stats->end_time_);
+            }
+            TsFileTreeWriter writer(&recovery);
+            TsRecord late(base + 1, "d1");
+            ASSERT_EQ(E_OK, late.add_point("s1", int64_t{0}));
+            EXPECT_EQ(E_OUT_OF_ORDER, writer.write(late));
+            TsRecord next(base + 17 * 100, "d1");
+            ASSERT_EQ(E_OK, next.add_point("s1", int64_t{100}));
+            ASSERT_EQ(E_OK, writer.write(next));
+            ASSERT_EQ(E_OK, writer.close());
+        }
+        TsFileTreeReader reader;
+        ASSERT_EQ(E_OK, reader.open(file_name_));
+        EXPECT_EQ(101, CountTreeReaderRows(reader, {"s1"}));
+        reader.close();
+    }
+}
+
 TEST_F(RestorableTsFileIOWriterTest, AlignedTimeseriesRecoverAndWrite) {
     TsFileWriter tw;
     ASSERT_EQ(tw.open(file_name_, GetWriteCreateFlags(), 0666), E_OK);

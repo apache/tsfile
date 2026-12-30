@@ -48,7 +48,7 @@ FORCE_INLINE int set_global_time_data_type(uint8_t data_type) {
 }
 
 FORCE_INLINE int set_global_time_encoding(uint8_t encoding) {
-    ASSERT(encoding >= PLAIN && encoding <= ALP);
+    if (encoding >= ENCODING_COUNT) return E_NOT_SUPPORT;
     if (encoding != TS_2DIFF && encoding != PLAIN) {
         return E_NOT_SUPPORT;
     }
@@ -74,8 +74,9 @@ FORCE_INLINE int set_datatype_encoding(uint8_t data_type, uint8_t encoding) {
 
     // Validate input parameters
     ASSERT(dtype >= BOOLEAN && dtype <= STRING);
-    ASSERT(encoding >= PLAIN && encoding <= ALP);
+    if (encoding >= ENCODING_COUNT) return E_NOT_SUPPORT;
 
+    const bool numeric = supports_numeric_block(encoding_type, dtype);
     // Check encoding support for each data type
     switch (dtype) {
         case BOOLEAN:
@@ -89,10 +90,11 @@ FORCE_INLINE int set_datatype_encoding(uint8_t data_type, uint8_t encoding) {
         case DATE:
         case INT64:
         case TIMESTAMP:
-            if (encoding_type != PLAIN && encoding_type != TS_2DIFF &&
-                encoding_type != GORILLA && encoding_type != ZIGZAG &&
-                encoding_type != RLE && encoding_type != SPRINTZ &&
-                encoding_type != CHIMP && encoding_type != RLBE) {
+            if (!numeric && encoding_type != PLAIN &&
+                encoding_type != TS_2DIFF && encoding_type != GORILLA &&
+                encoding_type != ZIGZAG && encoding_type != RLE &&
+                encoding_type != SPRINTZ && encoding_type != CHIMP &&
+                encoding_type != RLBE) {
                 return E_NOT_SUPPORT;
             }
             (dtype == INT32 || dtype == DATE)
@@ -101,22 +103,23 @@ FORCE_INLINE int set_datatype_encoding(uint8_t data_type, uint8_t encoding) {
             break;
 
         case FLOAT:
-            if (encoding_type != PLAIN && encoding_type != TS_2DIFF &&
-                encoding_type != GORILLA && encoding_type != SPRINTZ &&
-                encoding_type != CHIMP && encoding_type != RLBE &&
-                encoding_type != RLE && encoding_type != GORILLA_V1 &&
-                encoding_type != ALP) {
+            if (!numeric && encoding_type != PLAIN &&
+                encoding_type != TS_2DIFF && encoding_type != GORILLA &&
+                encoding_type != SPRINTZ && encoding_type != CHIMP &&
+                encoding_type != RLBE && encoding_type != RLE &&
+                encoding_type != GORILLA_V1 && encoding_type != ALP) {
                 return E_NOT_SUPPORT;
             }
             g_config_value_.float_encoding_type_ = encoding_type;
             break;
 
         case DOUBLE:
-            if (encoding_type != PLAIN && encoding_type != TS_2DIFF &&
-                encoding_type != GORILLA && encoding_type != SPRINTZ &&
-                encoding_type != CHIMP && encoding_type != RLBE &&
-                encoding_type != CAMEL && encoding_type != RLE &&
-                encoding_type != GORILLA_V1 && encoding_type != ALP) {
+            if (!numeric && encoding_type != PLAIN &&
+                encoding_type != TS_2DIFF && encoding_type != GORILLA &&
+                encoding_type != SPRINTZ && encoding_type != CHIMP &&
+                encoding_type != RLBE && encoding_type != CAMEL &&
+                encoding_type != RLE && encoding_type != GORILLA_V1 &&
+                encoding_type != ALP) {
                 return E_NOT_SUPPORT;
             }
             g_config_value_.double_encoding_type_ = encoding_type;
@@ -124,12 +127,15 @@ FORCE_INLINE int set_datatype_encoding(uint8_t data_type, uint8_t encoding) {
 
         case STRING:
         case TEXT:
-        case BLOB:
             if (encoding_type != PLAIN && encoding_type != DICTIONARY) {
                 return E_NOT_SUPPORT;
             }
             g_config_value_.string_encoding_type_ = encoding_type;
             break;
+
+        case BLOB:
+            // BLOB has no dictionary encoder. Its only default is PLAIN.
+            return encoding_type == PLAIN ? E_OK : E_NOT_SUPPORT;
 
         default:
             // VECTOR and UNKNOWN have no writable default encoding; reject them
@@ -178,8 +184,9 @@ FORCE_INLINE uint8_t get_datatype_encoding(uint8_t data_type) {
             return static_cast<uint8_t>(g_config_value_.double_encoding_type_);
         case STRING:
         case TEXT:
-        case BLOB:
             return static_cast<uint8_t>(g_config_value_.string_encoding_type_);
+        case BLOB:
+            return static_cast<uint8_t>(PLAIN);
         case DATE:
             return static_cast<uint8_t>(g_config_value_.int32_encoding_type_);
         case TIMESTAMP:
