@@ -192,10 +192,9 @@ class SprintzDecoder : public Decoder {
                                   (static_cast<uint32_t>(buf[3]) << 24);
             const uint32_t term_mask = (~word) & 0x80808080u;
             if (term_mask != 0) {
-                varint_len =
-                    static_cast<uint64_t>(
-                        common::bitops::ctz_nonzero(term_mask) >> 3) +
-                    1;
+                varint_len = static_cast<uint64_t>(
+                                 common::bitops::ctz_nonzero(term_mask) >> 3) +
+                             1;
                 return true;
             }
             if (len >= 5 && buf[4] <= 0x0Fu) {

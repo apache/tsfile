@@ -2548,8 +2548,7 @@ TEST_F(SprintzCodecTest, WrappedSkipValidatesHeaderVarIntAndPredictMethod) {
             int fast_skipped = -1;
             ASSERT_EQ(E_OK,
                       ref_decoder.Decoder::skip_int32(9, ref_skipped, ref_in));
-            ASSERT_EQ(E_OK,
-                      fast_decoder.skip_int32(9, fast_skipped, fast_in));
+            ASSERT_EQ(E_OK, fast_decoder.skip_int32(9, fast_skipped, fast_in));
             EXPECT_EQ(ref_skipped, fast_skipped);
             EXPECT_EQ(1, fast_decoder.try_skip_block_successes);
             EXPECT_EQ(0, fast_decoder.decode_block_calls);
@@ -2587,8 +2586,7 @@ TEST_F(SprintzCodecTest, WrappedSkipValidatesHeaderVarIntAndPredictMethod) {
             int fast_skipped = -1;
             EXPECT_EQ(E_OK,
                       ref_decoder.Decoder::skip_int32(9, ref_skipped, ref_in));
-            EXPECT_EQ(E_OK,
-                      fast_decoder.skip_int32(9, fast_skipped, fast_in));
+            EXPECT_EQ(E_OK, fast_decoder.skip_int32(9, fast_skipped, fast_in));
             EXPECT_EQ(0, ref_skipped);
             EXPECT_EQ(ref_skipped, fast_skipped);
             EXPECT_EQ(0, fast_decoder.try_skip_block_calls);
@@ -2600,21 +2598,25 @@ TEST_F(SprintzCodecTest, WrappedSkipValidatesHeaderVarIntAndPredictMethod) {
             std::vector<uint8_t> ok_buf(static_cast<size_t>(len), 0x80);
             ok_buf[static_cast<size_t>(len - 1)] = 0x02;
             uint64_t varint_len = 0;
-            EXPECT_TRUE(CountingBlockSprintzDecoder<Int32SprintzDecoder>::
-                            scan_bounded_var_uint(ok_buf.data(), len,
-                                                  varint_len));
+            EXPECT_TRUE(
+                CountingBlockSprintzDecoder<
+                    Int32SprintzDecoder>::scan_bounded_var_uint(ok_buf.data(),
+                                                                len,
+                                                                varint_len));
             EXPECT_EQ(len, varint_len);
 
             std::vector<uint8_t> bad_buf(static_cast<size_t>(len), 0x80);
             varint_len = 0;
-            EXPECT_FALSE(CountingBlockSprintzDecoder<Int32SprintzDecoder>::
-                             scan_bounded_var_uint(bad_buf.data(), len,
-                                                   varint_len));
+            EXPECT_FALSE(
+                CountingBlockSprintzDecoder<
+                    Int32SprintzDecoder>::scan_bounded_var_uint(bad_buf.data(),
+                                                                len,
+                                                                varint_len));
         }
         uint64_t empty_len = 0;
-        EXPECT_FALSE(
-            CountingBlockSprintzDecoder<Int32SprintzDecoder>::
-                scan_bounded_var_uint(nullptr, 0, empty_len));
+        EXPECT_FALSE(CountingBlockSprintzDecoder<
+                     Int32SprintzDecoder>::scan_bounded_var_uint(nullptr, 0,
+                                                                 empty_len));
     }
 
     // 3. Unsupported prediction method falls back to decode_block() ->
