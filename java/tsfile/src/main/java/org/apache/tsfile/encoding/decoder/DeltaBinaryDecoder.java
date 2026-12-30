@@ -59,6 +59,16 @@ public abstract class DeltaBinaryDecoder extends Decoder {
     super(TSEncoding.TS_2DIFF);
   }
 
+  @Override
+  public void reset() {
+    nextReadIndex = 0;
+    readIntTotalCount = 0;
+    count = 0;
+    packNum = 0;
+    packWidth = 0;
+    encodingLength = 0;
+  }
+
   protected abstract void readHeader(ByteBuffer buffer) throws IOException;
 
   protected abstract void allocateDataArray();
@@ -182,7 +192,7 @@ public abstract class DeltaBinaryDecoder extends Decoder {
 
     @Override
     public void reset() {
-      // do nothing
+      super.reset();
     }
 
     @Override
@@ -277,7 +287,7 @@ public abstract class DeltaBinaryDecoder extends Decoder {
 
     @Override
     public void reset() {
-      // do nothing
+      super.reset();
     }
 
     @Override

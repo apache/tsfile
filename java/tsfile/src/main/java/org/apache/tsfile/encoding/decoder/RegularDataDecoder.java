@@ -48,6 +48,13 @@ public abstract class RegularDataDecoder extends Decoder {
     super(TSEncoding.REGULAR);
   }
 
+  @Override
+  public void reset() {
+    nextReadIndex = 0;
+    readIntTotalCount = 0;
+    packNum = 0;
+  }
+
   protected abstract void readHeader(ByteBuffer buffer) throws IOException;
 
   protected abstract void allocateDataArray();
@@ -167,7 +174,10 @@ public abstract class RegularDataDecoder extends Decoder {
 
     @Override
     public void reset() {
-      // do nothing
+      super.reset();
+      isMissingPoint = false;
+      bitmap = null;
+      bitmapIndex = 0;
     }
   }
 
@@ -279,7 +289,10 @@ public abstract class RegularDataDecoder extends Decoder {
 
     @Override
     public void reset() {
-      // do nothing
+      super.reset();
+      isMissingPoint = false;
+      bitmap = null;
+      bitmapIndex = 0;
     }
   }
 }

@@ -284,6 +284,35 @@ public class DecoderBatchReadTest {
   }
 
   @Test
+  public void deltaLongBatchRespectsReset() throws IOException {
+    long[] first = {1L, 2L, 3L};
+    long[] second = {7L, 8L, 9L};
+    DeltaBinaryEncoder.LongDeltaEncoder firstEncoder = new DeltaBinaryEncoder.LongDeltaEncoder();
+    ByteArrayOutputStream firstOut = new ByteArrayOutputStream();
+    for (long value : first) {
+      firstEncoder.encode(value, firstOut);
+    }
+    firstEncoder.flush(firstOut);
+    DeltaBinaryEncoder.LongDeltaEncoder secondEncoder = new DeltaBinaryEncoder.LongDeltaEncoder();
+    ByteArrayOutputStream secondOut = new ByteArrayOutputStream();
+    for (long value : second) {
+      secondEncoder.encode(value, secondOut);
+    }
+    secondEncoder.flush(secondOut);
+
+    DeltaBinaryDecoder.LongDeltaDecoder decoder = new DeltaBinaryDecoder.LongDeltaDecoder();
+    ByteBuffer firstBuffer = ByteBuffer.wrap(firstOut.toByteArray());
+    long[] one = new long[1];
+    assertEquals(1, decoder.readLongs(firstBuffer, one, 0, 1));
+    assertEquals(1L, one[0]);
+    decoder.reset();
+    ByteBuffer secondBuffer = ByteBuffer.wrap(secondOut.toByteArray());
+    long[] actual = new long[second.length];
+    assertEquals(second.length, decoder.readLongs(secondBuffer, actual, 0, second.length));
+    assertArrayEquals(second, actual);
+  }
+
+  @Test
   public void intChimpBatchMatchesPerValue() throws IOException {
     int[] expected = new int[COUNT];
     Random random = new Random(SEED + 4);

@@ -97,6 +97,8 @@ public class CamelDecoder extends Decoder {
     this.storedVal = 0L;
     this.gorillaDecoder.leadingZeros = Integer.MAX_VALUE;
     this.gorillaDecoder.trailingZeros = 0;
+    this.cacheIndex = 0;
+    this.cacheSize = 0;
   }
 
   // Cache for batch decoding

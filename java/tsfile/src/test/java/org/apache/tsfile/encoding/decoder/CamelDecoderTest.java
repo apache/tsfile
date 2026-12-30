@@ -41,6 +41,33 @@ import static org.junit.Assert.assertTrue;
 
 public class CamelDecoderTest {
 
+  @Test
+  public void testResetClearsCachedBlock() throws Exception {
+    double[] first = {1.0, 2.0, 3.0};
+    double[] second = {4.0, 5.0, 6.0};
+    ByteArrayOutputStream firstOut = new ByteArrayOutputStream();
+    CamelEncoder firstEncoder = new CamelEncoder();
+    for (double value : first) {
+      firstEncoder.encode(value, firstOut);
+    }
+    firstEncoder.flush(firstOut);
+    ByteArrayOutputStream secondOut = new ByteArrayOutputStream();
+    CamelEncoder secondEncoder = new CamelEncoder();
+    for (double value : second) {
+      secondEncoder.encode(value, secondOut);
+    }
+    secondEncoder.flush(secondOut);
+
+    CamelDecoder decoder = new CamelDecoder();
+    ByteBuffer firstBuffer = ByteBuffer.wrap(firstOut.toByteArray());
+    assertEquals(first[0], decoder.readDouble(firstBuffer), 0.0);
+    decoder.reset();
+    ByteBuffer secondBuffer = ByteBuffer.wrap(secondOut.toByteArray());
+    for (double value : second) {
+      assertEquals(value, decoder.readDouble(secondBuffer), 0.0);
+    }
+  }
+
   @Test(timeout = 1000)
   public void testMalformedBlockOverreadTerminates() throws Exception {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
