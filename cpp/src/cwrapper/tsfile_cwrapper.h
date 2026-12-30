@@ -61,10 +61,26 @@ typedef enum {
     TS_ENCODING_SPRINTZ = 12,
     TS_ENCODING_RLBE = 13,
     TS_ENCODING_CAMEL = 14,
-    /* C++/Python-only for now: the Java implementation has no ALP decoder.
-     * A file containing an ALP chunk opens in Java, but reading that series
-     * fails. Do not write ALP into files consumed by Java. */
+    /* Java supports read-only ALP decoding for FLOAT and DOUBLE. */
     TS_ENCODING_ALP = 15,
+    TS_ENCODING_DBP = 16,
+    TS_ENCODING_FASTPFOR = 17,
+    TS_ENCODING_LECO = 18,
+    TS_ENCODING_SIMPLE8B = 19,
+    TS_ENCODING_SVB = 20,
+    TS_ENCODING_BUFF = 21,
+    TS_ENCODING_CORAD = 22,
+    TS_ENCODING_ELF = 23,
+    TS_ENCODING_ELF_PLUS = 24,
+    TS_ENCODING_FPC = 25,
+    TS_ENCODING_PFPC = 26,
+    TS_ENCODING_FPCMP_R = 27,
+    TS_ENCODING_FPCMP_S = 28,
+    TS_ENCODING_FPZIP = 29,
+    TS_ENCODING_SPDP = 30,
+    TS_ENCODING_PONGO = 31,
+    TS_ENCODING_BOS = 32,
+    TS_ENCODING_RANS8_NATIVE = 33,
     TS_ENCODING_INVALID = 255
 } TSEncoding;
 
@@ -469,14 +485,21 @@ int set_global_time_compression(uint8_t compression);
  * @return E_OK if success, E_NOT_SUPPORT if encoding is not supported for the
  * data type
  * @note Supported encodings per data type:
- *        - BOOLEAN: PLAIN only
+ *        - BOOLEAN: PLAIN, RLE
  *        - INT32/DATE/INT64/TIMESTAMP: PLAIN, TS_2DIFF, GORILLA, ZIGZAG, RLE,
  *          SPRINTZ, CHIMP, RLBE
- *        - FLOAT: PLAIN, TS_2DIFF, GORILLA, SPRINTZ, CHIMP, RLBE, ALP
- *        - DOUBLE: PLAIN, TS_2DIFF, GORILLA, SPRINTZ, CHIMP, RLBE, CAMEL, ALP
- *        - STRING: PLAIN, DICTIONARY
- * @warning ALP is C++/Python-only for now. A file written with ALP cannot be
- *          read by the Java implementation.
+ *        - FLOAT: PLAIN, RLE, TS_2DIFF, GORILLA_V1, GORILLA, SPRINTZ, CHIMP,
+ * RLBE, ALP
+ *        - DOUBLE: the FLOAT encodings plus CAMEL
+ *        - STRING/TEXT: PLAIN, DICTIONARY
+ * @note Additional lossless value encodings:
+ *        - INT32/DATE/INT64/TIMESTAMP: DBP, FASTPFOR, LECO, SIMPLE8B, SVB
+ *        - DOUBLE: BUFF, CORAD, ELF, ELF_PLUS, FPC, PFPC, FPCMP_R,
+ *          FPCMP_S, FPZIP, SPDP
+ *        - INT64/TIMESTAMP/DOUBLE: PONGO
+ *        - INT32/DATE/INT64/TIMESTAMP/FLOAT/DOUBLE: BOS, RANS8_NATIVE
+ * @note Java can read ALP-encoded FLOAT and DOUBLE data but does not encode
+ * ALP.
  */
 int set_datatype_encoding(uint8_t data_type, uint8_t encoding);
 

@@ -59,7 +59,8 @@ int TsFileIOWriter::init(RandomAccessWriteFile* write_file) {
     const uint32_t page_size = 1024;
     meta_allocator_.init(page_size, MOD_TSFILE_WRITER_META);
     chunk_meta_count_ = 0;
-    // Clients built with the older inline constructor leave this byte unset.
+    // Clients built with older inline constructors may leave these flags unset.
+    is_aligned_ = false;
     footer_rollback_failed_ = false;
     file_ = write_file;
     // Record the writer's timestamp policy so downstream readers (e.g. an

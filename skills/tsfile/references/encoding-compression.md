@@ -25,16 +25,23 @@ that a factory can construct the requested codec.
 
 ## Java
 
-Validate with `TSEncoding.isSupported(dataType, encoding)`, create encoders with
-`TSEncodingBuilder.getEncodingBuilder(encoding).getEncoder(dataType)`, and
-create decoders with `Decoder.getDecoderByType(encoding, dataType)`.
+For writes, check `TSEncoding.isSupported(dataType, encoding)` before creating
+an encoder with `TSEncodingBuilder.getEncodingBuilder(encoding).getEncoder(dataType)`.
+For reads, call `Decoder.getDecoderByType(encoding, dataType)` directly.
+The write check returns `false` for ALP even when a decoder is available.
+
 Page writers that know the expected value count can call
 `getEncoder(dataType, initialValueCount)`. RLE uses the count to reserve its
 input-value list. Other encodings keep their normal construction behavior.
 Aligned chunk writers can provide a separate expected page value count for each
 column, while the scalar overload continues to apply one count to every column.
 
-| data type | current supported encodings |
+The following table covers the original encodings. The additional
+[numeric encodings](../../../docs/numeric-encodings.md) have the same type
+matrix in Java, C++, C and Python. Check that every reader understands the
+selected encoding ID before writing.
+
+| data type | writable encodings through ID 15 |
 |---|---|
 | `BOOLEAN` | `PLAIN`, `RLE` |
 | `INT32`, `INT64`, `DATE`, `TIMESTAMP` | `PLAIN`, `RLE`, `TS_2DIFF`, `GORILLA`, `ZIGZAG`, `CHIMP`, `SPRINTZ`, `RLBE` |
@@ -42,6 +49,9 @@ column, while the scalar overload continues to apply one count to every column.
 | `DOUBLE` | the FLOAT set plus `CAMEL` |
 | `TEXT`, `STRING` | `PLAIN`, `DICTIONARY` |
 | `BLOB`, `OBJECT` | `PLAIN` |
+
+Java can also read ALP v1 (encoding ID 15) for `FLOAT` and `DOUBLE`.
+Use a C++ or Python writer for this encoding.
 
 Create compressors with `ICompressor.getCompressor(CompressionType)` and
 decompressors with `IUnCompressor.getUnCompressor(CompressionType)`. The
@@ -66,7 +76,7 @@ retrying. An unsupported data type returns `E_TYPE_NOT_SUPPORTED`, and an
 unavailable codec returns `E_NOT_SUPPORT`. Treat `E_OOM` as an allocation
 failure.
 
-| value encoding | current accepted data types |
+| value encoding | accepted data types |
 |---|---|
 | `PLAIN` | all types handled by `PlainEncoder`/`PlainDecoder` |
 | `DICTIONARY` | `STRING`, `TEXT` |
@@ -75,6 +85,10 @@ failure.
 | `ZIGZAG` | `INT32`, `DATE`, `INT64`, `TIMESTAMP` |
 | `GORILLA_V1`, `ALP` | `FLOAT`, `DOUBLE` |
 | `CAMEL` | `DOUBLE` |
+| `DBP`, `FASTPFOR`, `LECO`, `SIMPLE8B`, `SVB` | `INT32`, `DATE`, `INT64`, `TIMESTAMP` |
+| `BUFF`, `CORAD`, `ELF`, `ELF_PLUS`, `FPC`, `PFPC`, `FPCMP_R`, `FPCMP_S`, `FPZIP`, `SPDP` | `DOUBLE` |
+| `PONGO` | `INT64`, `TIMESTAMP`, `DOUBLE` |
+| `BOS`, `RANS8_NATIVE` | `INT32`, `DATE`, `INT64`, `TIMESTAMP`, `FLOAT`, `DOUBLE` |
 
 For C++ `FLOAT` and `DOUBLE` measurements using `TS_2DIFF`, set
 `schema.props_["max_point_number"] = "4";` on the `MeasurementSchema` before
@@ -107,8 +121,7 @@ successful allocations with `CompressorFactory::free`.
 Python exposes schema encoding/compression enums through the native binding but
 does not expose these Java/C++ low-level factories as an equivalent Python API.
 
-ALP is C++/Python-only; Java cannot query ALP series. CLI encoding overrides
-follow the C++ encoder/decoder factory support matrix.
+CLI encoding overrides follow the C++ encoder/decoder factory support matrix.
 GORILLA_V1 reserves NaN as its end marker; the CLI rejects NaN input for this codec.
 FLOAT/DOUBLE RLE uses two-decimal scaling by default and may be lossy.
 

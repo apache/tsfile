@@ -82,9 +82,6 @@ class ChunkReader : public IChunkReader {
                 ONLY_ONE_PAGE_CHUNK_HEADER_MARKER) ==
                ONLY_ONE_PAGE_CHUNK_HEADER_MARKER;
     }
-    int alloc_compressor_and_value_decoder(
-        common::TSEncoding encoding, common::TSDataType data_type,
-        common::CompressionType compression_type);
     int get_cur_page_header();
     int read_from_file_and_rewrap(int want_size = 0);
     bool cur_page_may_satisfy_filter(Filter* filter);

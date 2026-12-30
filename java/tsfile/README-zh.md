@@ -44,6 +44,15 @@
 ```
 
 
+### OSGi 和 Eclipse RCP
+
+使用本分支构建的版本时，请将 `tsfile-<version>-jar-with-dependencies.jar` 作为
+`org.apache.tsfile` Bundle 安装。如果之前使用普通 JAR 作为 Bundle，请在目标平台中替换它。
+该 Bundle 已包含 `common` 和运行时依赖。使用普通 Java 类路径的 Maven 应用可以继续使用上面的依赖配置。
+
+在仓库根目录运行 `./mvnw -P with-java,get-jar-with-dependencies -pl java/tsfile -am package`，
+即可在 `java/tsfile/target/` 下生成 Bundle。
+
 ### TsFile Java API
 
 #### 数据写入
@@ -93,6 +102,22 @@
 
 [构造 Tablet 来写入数据](../examples/src/main/java/org/apache/tsfile/TsFileWriteAlignedWithTablet.java)。
 
+
+#### ZSTD 压缩级别
+
+本分支的 Java 版本默认使用 ZSTD 级别 `22`。如需在启动时使用级别 `3`，可在
+`iotdb-system.properties` 中设置 `zstd_compression_level=3`，并用 JVM 参数
+`-DTSFILE_CONF` 指定该文件所在的目录。压缩算法需在测点定义中选择 `ZSTD`，
+也可以通过 `compressor=ZSTD` 设置默认压缩算法。
+
+运行时可调用以下方法，修改共享该配置的所有 Java 写入器使用的 ZSTD 级别。
+
+```java
+TSFileDescriptor.getInstance().getConfig().setZstdCompressionLevel(3);
+```
+
+已打开的写入器从下一次压缩开始使用新级别，已写入的 Page 仍可正常读取。
+取值范围由 zstd-jni 决定。负值优先考虑压缩速度，`0` 表示使用库的默认级别（当前为 `3`）。
 
 #### 数据查询
 

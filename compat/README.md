@@ -60,6 +60,10 @@ cartesian product of every data type and encoding the local writer supports and
 fails when the spec does not cover it. That is what keeps the matrix complete
 as new encodings are added.
 
+ALP is currently readable by Java for FLOAT and DOUBLE files written by C++.
+Java does not encode ALP, so its matrix rows declare `javaWrite=no` while
+retaining `javaRead=yes`.
+
 ## Data scale and page-size tiers
 
 Every (type, encoding, compression) combination is generated at four data
@@ -100,6 +104,7 @@ wrote it.
 | `ts2diff_mpn0`, `ts2diff_mpn2`, `ts2diff_mpn5` | The same values with explicit `max_point_number` settings of 0, 2 and 5 in both Java and C++. |
 | `rle_overflow` | FLOAT/DOUBLE RLE with 8-value runs in 64-row pages: ordinary scaled values, scaled overflow only, mixed scaled/unscaled/raw IEEE values (NaN, infinities and finite extremes), then ordinary values again and a single-row final page. |
 | `sprintz` | Predictor-friendly values well inside the SPRINTZ FIRE predictor's ordinary range. |
+| `numeric` | Numeric block codecs. Integer ramps include both signed limits every 509 rows. Floating-point columns repeat 40 decimal values and include negative zero, the preceding value below 0.9 at each precision, infinity, a NaN with a nonzero payload and the smallest positive subnormal. DATE uses the default valid dates. |
 | `sprintz_wide` | Full-range INT32/INT64 values, including `0 -> INT_MIN`, whose residual is the single value the ZigZag mapping represents with its `0xFF..FF` sentinel, and residuals that need the full 32/64-bit width. FLOAT/DOUBLE fixtures put mixed signs, finite extremes, subnormals and signed zeros in complete nine-value blocks. Two more blocks start with a negative NaN and a positive NaN with a nonzero payload, followed by finite values. |
 | `runs` | Long runs for RLE encodings. |
 | `strings` | Empty string, embedded NUL, multi-byte UTF-8, repeated values, long values. |

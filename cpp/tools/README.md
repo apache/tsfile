@@ -292,14 +292,21 @@ TAG/FIELD of that type; they do not target individual columns and do not affect 
 
 Encoding overrides are validated against the SDK encoder/decoder factories,
 including ALP and GORILLA_V1 for FLOAT/DOUBLE, and RLE for BOOLEAN/FLOAT/DOUBLE.
+The [lossless numeric encodings](../../docs/numeric-encodings.md) are opt-in.
+For example, use `--encoding INT64 FASTPFOR --encoding DOUBLE ELF_PLUS`.
+The CLI uses the same names as the SDK, including `FPCMP_R`, `FPCMP_S` and
+`RANS8_NATIVE`. Both Java and C++ can read files written with these encodings
+once they support their encoding IDs. Older readers cannot decode them.
+
 GORILLA_V1 reserves NaN as its end marker: CSV NaN values are rejected with the
 column and line number, without committing output; NULL and infinities remain valid.
 For FLOAT and DOUBLE, `RLE` and `TS_2DIFF` use two-decimal scaling and may
 lose precision. For example, a DOUBLE value of `1.23456` reads back as `1.23`
 with either encoding.
-`schema` and verbose write summaries report ALP by name. ALP is C++/Python-only;
-Java cannot query ALP series. Native build options control compression
-availability; LZMA2 is opt-in.
+`schema` and verbose write summaries report ALP by name. Java readers with
+ALP v1 support can query these FLOAT and DOUBLE series. Java writers do not
+encode ALP. Native build options control compression availability. LZMA2 is
+opt-in.
 
 | Option | Meaning |
 |---|---|

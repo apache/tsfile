@@ -151,7 +151,32 @@ class ChunkMetaAllocationTest : public ::testing::Test {
     static PageArena& metadata(TsFileIOWriter& writer) {
         return writer.meta_allocator_;
     }
+
+    static bool& alignment(TsFileIOWriter& writer) {
+        return writer.is_aligned_;
+    }
+
+    static ByteStream& output(TsFileIOWriter& writer) {
+        return writer.write_stream_;
+    }
 };
+
+TEST_F(ChunkMetaAllocationTest, InitClearsAlignmentBeforeFirstChunkGroup) {
+    TsFileIOWriter writer;
+    EXPECT_FALSE(alignment(writer));
+    // A caller built with the old inline constructor may leave this flag set.
+    alignment(writer) = true;
+    ASSERT_EQ(writer.init(nullptr), E_OK);
+
+    ByteStream data(MOD_DEFAULT);
+    std::string name = "s";
+    ASSERT_EQ(
+        writer.start_flush_chunk(data, name, INT32, PLAIN, UNCOMPRESSED, 1),
+        E_OK);
+    ChunkHeader header;
+    ASSERT_EQ(header.deserialize_from(output(writer)), E_OK);
+    EXPECT_EQ(header.chunk_type_, ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
+}
 
 TEST_F(ChunkMetaAllocationTest, FailureAfterStringStatisticAllowsRetry) {
     TsFileIOWriter writer;
@@ -174,6 +199,9 @@ TEST_F(ChunkMetaAllocationTest, FailureAfterStringStatisticAllowsRetry) {
     EXPECT_EQ(
         writer.start_flush_chunk(data, name, STRING, PLAIN, UNCOMPRESSED, 1),
         E_OK);
+    ChunkHeader header;
+    ASSERT_EQ(header.deserialize_from(output(writer)), E_OK);
+    EXPECT_EQ(header.chunk_type_, ONLY_ONE_PAGE_CHUNK_HEADER_MARKER);
 }
 }  // namespace storage
 

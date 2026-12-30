@@ -86,7 +86,7 @@ class DoubleSprintzDecoder : public SprintzDecoder {
         // has_remaining() compares current_count_ against decode_size_, so a
         // pending block is readable to its end and needs no data gate.
         return batch_read(out, capacity, actual, current_buffer_.data(), in,
-                          false, sizeof(uint32_t) + 1);
+                          sizeof(uint32_t) + 1);
     }
     int read_float(float& ret_value, common::ByteStream& in) override {
         return common::E_TYPE_NOT_MATCH;
@@ -97,7 +97,7 @@ class DoubleSprintzDecoder : public SprintzDecoder {
     }
 
     int skip_double(int count, int& skipped, common::ByteStream& in) override {
-        return batch_skip(count, skipped, in, false, sizeof(uint32_t) + 1);
+        return batch_skip(count, skipped, in, sizeof(uint32_t) + 1);
     }
 
     void reset() override {
@@ -119,10 +119,9 @@ class DoubleSprintzDecoder : public SprintzDecoder {
     }
 
    protected:
-    bool try_skip_block(common::ByteStream& in, bool gate_tail,
-                        uint64_t min_block_bytes) override {
-        return try_skip_regular_block(in, gate_tail, min_block_bytes, 64,
-                                      sizeof(double), false, predict_scheme_);
+    bool try_skip_block(common::ByteStream& in) override {
+        return try_skip_regular_block(in, 64, sizeof(double), false,
+                                      predict_scheme_);
     }
 
     int decode_block(common::ByteStream& input) override {

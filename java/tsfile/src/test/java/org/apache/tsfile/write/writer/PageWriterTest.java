@@ -19,11 +19,17 @@
 package org.apache.tsfile.write.writer;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.constant.TestConstant;
 import org.apache.tsfile.encoding.decoder.PlainDecoder;
 import org.apache.tsfile.encoding.encoder.PlainEncoder;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.header.ChunkHeader;
+import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.read.common.BatchData;
+import org.apache.tsfile.read.common.Chunk;
+import org.apache.tsfile.read.reader.chunk.ChunkReader;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
@@ -41,6 +47,50 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
 public class PageWriterTest {
+
+  @Test
+  public void testZstdLevelChangeBetweenPages() throws IOException {
+    TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+    int originalLevel = config.getZstdCompressionLevel();
+    try {
+      config.setZstdCompressionLevel(22);
+      MeasurementSchema schema =
+          new MeasurementSchema("s", TSDataType.INT32, TSEncoding.PLAIN, CompressionType.ZSTD);
+      PageWriter writer = new PageWriter(schema);
+      PublicBAOS pages = new PublicBAOS();
+      int rowsPerPage = 1024;
+      for (int page = 0; page < 2; page++) {
+        if (page == 1) {
+          config.setZstdCompressionLevel(3);
+        }
+        for (int i = 0; i < rowsPerPage; i++) {
+          writer.write((long) page * rowsPerPage + i, i);
+        }
+        writer.writePageHeaderAndDataIntoBuff(pages, false, page);
+        writer.reset(schema);
+      }
+
+      ChunkHeader header =
+          new ChunkHeader(
+              "s", pages.size(), TSDataType.INT32, CompressionType.ZSTD, TSEncoding.PLAIN, 2);
+      try (ChunkReader reader =
+          new ChunkReader(new Chunk(header, ByteBuffer.wrap(pages.toByteArray())))) {
+        int count = 0;
+        while (reader.hasNextSatisfiedPage()) {
+          BatchData batch = reader.nextPageData();
+          while (batch.hasCurrent()) {
+            assertEquals(count, batch.currentTime());
+            assertEquals(count % rowsPerPage, batch.getInt());
+            count++;
+            batch.next();
+          }
+        }
+        assertEquals(2 * rowsPerPage, count);
+      }
+    } finally {
+      config.setZstdCompressionLevel(originalLevel);
+    }
+  }
 
   // A non-aligned chunk writer passes its configured value-buffer capacity to the page writer.
   @Test

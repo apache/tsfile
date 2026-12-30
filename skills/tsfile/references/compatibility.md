@@ -26,8 +26,9 @@ available to the target project before depending on them. For source builds,
 see “Required Checks Before Pushing” in the checkout's `AGENTS.md`.
 
 For cross-language files, validate with the consumers that need to read them,
-using representative null, time, text, date, and binary values. Avoid ALP
-when Java must read the series. Check the file's
+using representative null, time, text, date, and binary values. Use C++ or
+Python to write ALP v1 FLOAT and DOUBLE series. Check that any Java readers
+support ALP v1 decoding. Check the file's
 [timestamp policy](properties-filters.md) if timestamps can repeat.
 
 ## Troubleshooting Order

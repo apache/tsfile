@@ -36,6 +36,7 @@
 #include "gorilla_v1_decoder.h"
 #include "int32_sprintz_decoder.h"
 #include "int64_sprintz_decoder.h"
+#include "numeric/numeric_codec.h"
 #include "plain_decoder.h"
 #include "rlbe_decoder.h"
 #include "ts2diff_decoder.h"
@@ -74,6 +75,12 @@ class DecoderFactory {
         decoder = nullptr;
         if (data_type == UNKNOWN || data_type == VECTOR || data_type > STRING) {
             return E_TYPE_NOT_SUPPORTED;
+        }
+
+        if (is_numeric_block_encoding(encoding)) {
+            if (!supports_numeric_block(encoding, data_type))
+                return E_INVALID_ARG;
+            return numeric::new_decoder(encoding, data_type, decoder);
         }
 
         switch (encoding) {

@@ -111,7 +111,12 @@ uint32_t entry_serialized_size(
     return bs.total_size();
 }
 
-int signed_marker(char marker) { return static_cast<int>(marker); }
+int signed_marker(char marker) {
+    // Java prints chunk markers as signed bytes. Plain char is unsigned on
+    // some targets, including AArch64 Linux.
+    const int byte = static_cast<unsigned char>(marker);
+    return byte < 128 ? byte : byte - 256;
+}
 
 bool is_one_page_chunk(char chunk_type) {
     return (static_cast<unsigned char>(chunk_type) & 0x3F) ==

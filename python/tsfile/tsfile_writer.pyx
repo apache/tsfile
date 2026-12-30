@@ -107,7 +107,9 @@ cdef class TsFileWriterPy:
     def write_tablet(self, tablet : TabletPy):
         """
         Write a tablet into tsfile with tsfile writer.
-        tablet: data collection to be inserted
+        tablet: data collection to be inserted. Populated rows must occupy a
+            contiguous prefix starting at row 0 with non-None timestamps;
+            trailing rows with neither timestamp nor values are ignored.
         Currently used for writing data into a device.
         """
         cdef Tablet ctablet = to_c_tablet(tablet)
@@ -144,6 +146,9 @@ cdef class TsFileWriterPy:
     def write_table(self, tablet : TabletPy):
         """
         Write a tablet data into a table in tsfile writer.
+        Populated rows must occupy a contiguous prefix starting at row 0 with
+        non-None timestamps; trailing rows with neither timestamp nor values
+        are ignored.
         Currently used for writing data into table.
         """
         cdef Tablet ctablet = to_c_tablet(tablet)

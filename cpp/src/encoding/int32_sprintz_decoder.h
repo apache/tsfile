@@ -60,9 +60,10 @@ class Int32SprintzDecoder : public SprintzDecoder {
     }
 
     bool has_remaining(const common::ByteStream& in) override {
-        uint32_t min_len = sizeof(int32_t) + 1;
-        return (is_block_read_ && current_count_ < block_size_) ||
-               in.remaining_size() >= min_len;
+        // The first value is a varint. A complete narrow block can have
+        // fewer than five bytes including its header.
+        return (is_block_read_ && current_count_ < decode_size_) ||
+               in.has_remaining();
     }
 
     int read_boolean(bool& ret_value, common::ByteStream& in) override {
@@ -100,12 +101,11 @@ class Int32SprintzDecoder : public SprintzDecoder {
 
     int read_batch_int32(int32_t* out, int capacity, int& actual,
                          common::ByteStream& in) override {
-        return batch_read(out, capacity, actual, current_buffer_.data(), in,
-                          true, sizeof(int32_t) + 1);
+        return batch_read(out, capacity, actual, current_buffer_.data(), in, 1);
     }
 
     int skip_int32(int count, int& skipped, common::ByteStream& in) override {
-        return batch_skip(count, skipped, in, true, sizeof(int32_t) + 1);
+        return batch_skip(count, skipped, in, 1);
     }
 
     void reset() override {
@@ -116,17 +116,11 @@ class Int32SprintzDecoder : public SprintzDecoder {
         std::fill(current_buffer_.begin(), current_buffer_.end(), 0);
     }
 
-    bool has_next(common::ByteStream& input) {
-        uint32_t min_length = sizeof(int32_t) + 1;
-        return (is_block_read_ && current_count_ < block_size_) ||
-               input.remaining_size() >= min_length;
-    }
+    bool has_next(common::ByteStream& input) { return has_remaining(input); }
 
    protected:
-    bool try_skip_block(common::ByteStream& in, bool gate_tail,
-                        uint64_t min_block_bytes) override {
-        return try_skip_regular_block(in, gate_tail, min_block_bytes, 32, 0,
-                                      true, predict_scheme_);
+    bool try_skip_block(common::ByteStream& in) override {
+        return try_skip_regular_block(in, 32, 0, true, predict_scheme_);
     }
 
     int decode_block(common::ByteStream& input) override {
@@ -173,12 +167,15 @@ class Int32SprintzDecoder : public SprintzDecoder {
             current_buffer_[0] = pre_value_;
 
             uint32_t read_len = 0;
-            input.read_buf(reinterpret_cast<char*>(pack_buf_.data()),
-                           bit_width_, read_len);
+            if (bit_width_ > 0 &&
+                (input.read_buf(reinterpret_cast<char*>(pack_buf_.data()),
+                                bit_width_, read_len) != common::E_OK ||
+                 read_len != static_cast<uint32_t>(bit_width_))) {
+                return common::E_DECODE_ERR;
+            }
             // The SIMD unpack gathers 8 bytes per value and may read up to 7
             // bytes past the packed group. Zero everything the read did not
-            // fill so a reused buffer never carries a previous block's bytes
-            // into the padding or into a short read's tail.
+            // fill so a reused buffer never carries old bytes into the padding.
             if (read_len < pack_buf_.size()) {
                 std::memset(pack_buf_.data() + read_len, 0,
                             pack_buf_.size() - read_len);
