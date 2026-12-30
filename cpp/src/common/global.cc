@@ -115,8 +115,9 @@ extern TSEncoding get_value_encoder(TSDataType data_type) {
             return g_config_value_.double_encoding_type_;
         case TEXT:
         case STRING:
-        case BLOB:
             return g_config_value_.string_encoding_type_;
+        case BLOB:
+            return PLAIN;
         case VECTOR:
             break;
         case NULL_TYPE:
