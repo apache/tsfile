@@ -604,6 +604,30 @@ public class GorillaDecoderV2Test {
     }
   }
 
+  @Test
+  public void testDoubleDecoderOnDirectBufferWithPosition() throws IOException {
+    double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    byte[] bytes = baos.toByteArray();
+    int prefix = 5;
+    ByteBuffer direct = ByteBuffer.allocateDirect(prefix + bytes.length);
+    direct.position(prefix);
+    direct.put(bytes);
+    direct.flip();
+    direct.position(prefix);
+
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (int i = 0; i < values.length; i++) {
+      assertEquals(values[i], decoder.readDouble(direct), 0.0);
+      direct = (i & 1) == 0 ? direct.slice() : direct.duplicate();
+    }
+  }
+
   private void testDouble(int repeatCount) throws Exception {
     Encoder encoder = new DoublePrecisionEncoderV2();
     ByteArrayOutputStream baos = new ByteArrayOutputStream();
