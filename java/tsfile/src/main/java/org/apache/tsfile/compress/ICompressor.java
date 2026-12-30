@@ -343,16 +343,13 @@ public interface ICompressor extends Serializable {
 
   class ZstdCompressor implements ICompressor {
 
-    private int compressionLevel;
-
-    public ZstdCompressor() {
-      super();
-      compressionLevel = Zstd.maxCompressionLevel();
+    private static int getCompressionLevel() {
+      return TSFileDescriptor.getInstance().getConfig().getZstdCompressionLevel();
     }
 
     @Override
     public byte[] compress(byte[] data) throws IOException {
-      return Zstd.compress(data, compressionLevel);
+      return Zstd.compress(data, getCompressionLevel());
     }
 
     @Override
@@ -371,7 +368,7 @@ public interface ICompressor extends Serializable {
     public int compress(byte[] data, int offset, int length, byte[] compressed) throws IOException {
       return (int)
           Zstd.compressByteArray(
-              compressed, 0, compressed.length, data, offset, length, compressionLevel);
+              compressed, 0, compressed.length, data, offset, length, getCompressionLevel());
     }
 
     /**
@@ -381,7 +378,7 @@ public interface ICompressor extends Serializable {
      */
     @Override
     public int compress(ByteBuffer data, ByteBuffer compressed) throws IOException {
-      return Zstd.compress(compressed, data, compressionLevel);
+      return Zstd.compress(compressed, data, getCompressionLevel());
     }
 
     @Override

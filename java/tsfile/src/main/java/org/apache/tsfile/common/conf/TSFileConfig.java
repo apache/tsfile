@@ -24,8 +24,11 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.fileSystem.FSType;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.FSUtils;
+
+import com.github.luben.zstd.Zstd;
 
 import java.io.Serializable;
 import java.nio.charset.Charset;
@@ -79,6 +82,8 @@ public class TSFileConfig implements Serializable {
 
   /** The primitive array capacity threshold. */
   public static final int ARRAY_CAPACITY_THRESHOLD = 1000;
+
+  private static final int DEFAULT_ZSTD_COMPRESSION_LEVEL = 22;
 
   // TODO: configurable but unchangeable
   public static int DEFAULT_SEGMENT_NUM_FOR_TABLE_NAME = 3;
@@ -174,6 +179,9 @@ public class TSFileConfig implements Serializable {
 
   /** Data compression method, TsFile supports UNCOMPRESSED, SNAPPY, ZSTD or LZ4. */
   private CompressionType compressor = CompressionType.LZ4;
+
+  /** Read on each ZSTD compression so existing writers pick up runtime changes. */
+  private volatile int zstdCompressionLevel = DEFAULT_ZSTD_COMPRESSION_LEVEL;
 
   /** encryptKey, this should be 16 bytes String. */
   private byte[] encryptKey;
@@ -521,6 +529,23 @@ public class TSFileConfig implements Serializable {
 
   public void setCompressor(String compressor) {
     this.compressor = CompressionType.valueOf(compressor);
+  }
+
+  public int getZstdCompressionLevel() {
+    return zstdCompressionLevel;
+  }
+
+  public void setZstdCompressionLevel(int level) {
+    // Loading the default configuration must not require the native library on non-ZSTD systems.
+    if (level != DEFAULT_ZSTD_COMPRESSION_LEVEL) {
+      int min = Zstd.minCompressionLevel();
+      int max = Zstd.maxCompressionLevel();
+      if (level < min || level > max) {
+        throw new IllegalArgumentException(
+            Messages.format("error.compress.invalid_zstd_compression_level", min, max, level));
+      }
+    }
+    this.zstdCompressionLevel = level;
   }
 
   public int getPageCheckSizeThreshold() {
