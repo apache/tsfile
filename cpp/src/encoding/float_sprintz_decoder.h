@@ -75,7 +75,7 @@ class FloatSprintzDecoder : public SprintzDecoder {
     }
 
     int skip_float(int count, int& skipped, common::ByteStream& in) override {
-        return batch_skip(count, skipped, in, false, sizeof(uint32_t) + 1);
+        return batch_skip(count, skipped, in, sizeof(uint32_t) + 1);
     }
 
     void reset() override {
@@ -116,7 +116,7 @@ class FloatSprintzDecoder : public SprintzDecoder {
         // has_remaining() compares current_count_ against decode_size_, so a
         // pending block is readable to its end and needs no data gate.
         return batch_read(out, capacity, actual, current_buffer_.data(), in,
-                          false, sizeof(uint32_t) + 1);
+                          sizeof(uint32_t) + 1);
     }
 
    protected:
