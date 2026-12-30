@@ -98,8 +98,9 @@ int64_t SeriesScanStream::read_timestamp() {
 }
 
 // get value object pointer at time @target_timestamp
-// if no such TV exists, return nullptr
-void* ValueAt::at(int64_t target_timestamp) {
+// if no such TV exists or the value is NULL, return nullptr
+void* ValueAt::at(int64_t target_timestamp, uint32_t& value_len) {
+    value_len = 0;
     ASSERT(ssi_ != nullptr);
     if (cur_time_ > target_timestamp) {
         return nullptr;
@@ -123,10 +124,11 @@ void* ValueAt::at(int64_t target_timestamp) {
             char* iter_time_ptr = time_col_iter_->read(&ret_len);
             cur_time_ = *(int64_t*)iter_time_ptr;
             if (cur_time_ == target_timestamp) {
-                char* val_obj_ptr = value_col_iter_->read(&ret_len);
+                bool is_null = false;
+                char* val_obj_ptr = value_col_iter_->read(&value_len, &is_null);
                 time_col_iter_->next();
                 value_col_iter_->next();
-                return val_obj_ptr;
+                return is_null ? nullptr : val_obj_ptr;
             } else if (cur_time_ < target_timestamp) {
                 time_col_iter_->next();
                 value_col_iter_->next();
@@ -366,6 +368,7 @@ int QDSWithTimeGenerator::next(bool& has_next) {
         has_next = false;
         return E_OK;
     }
+    row_record_->reset();
     row_record_->set_timestamp(timestamp);
     row_record_->get_field(0)->set_value(TSDataType::INT64, &timestamp,
                                          sizeof(timestamp), pa_);
@@ -376,9 +379,10 @@ int QDSWithTimeGenerator::next(bool& has_next) {
 
     for (size_t i = 0; i < value_at_vec_.size(); i++) {
         ValueAt& va = value_at_vec_[i];
-        void* val_obj_ptr = va.at(timestamp);
+        uint32_t value_len = 0;
+        void* val_obj_ptr = va.at(timestamp, value_len);
         row_record_->get_field(i + 1)->set_value(va.data_type_, val_obj_ptr,
-                                                 get_len(va.data_type_), pa_);
+                                                 value_len, pa_);
     }
 
     tree_->next_timestamp(timestamp);

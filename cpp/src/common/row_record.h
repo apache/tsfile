@@ -28,8 +28,8 @@
 
 namespace storage {
 struct Field {
-    Field() : type_(common::INVALID_DATATYPE) {}
-    Field(common::TSDataType type) : type_(type) {}
+    Field() : type_(common::INVALID_DATATYPE), value_{} {}
+    Field(common::TSDataType type) : type_(type), value_{} {}
 
     ~Field() { free_memory(); }
 
@@ -55,6 +55,7 @@ struct Field {
 
     void set_value(common::TSDataType type, void* val, size_t len,
                    common::PageArena& pa) {
+        free_memory();
         if (val == nullptr) {
             type_ = common::NULL_TYPE;
             return;
@@ -87,8 +88,8 @@ struct Field {
             case common::BLOB:
             case common::STRING: {
                 value_.strval_ = new common::String();
-                value_.strval_->dup_from(
-                    std::string(static_cast<char*>(val), len), pa);
+                value_.strval_->dup_from(static_cast<const char*>(val),
+                                         static_cast<uint32_t>(len), pa);
                 break;
             }
             default: {

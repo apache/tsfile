@@ -104,6 +104,12 @@ void AlignedChunkReader::reset() {
     }
     time_in_.reset();
     value_in_.reset();
+    if (time_decoder_ != nullptr) {
+        time_decoder_->reset();
+    }
+    if (value_decoder_ != nullptr) {
+        value_decoder_->reset();
+    }
 
     // Multi-value reset
     for (auto* col : value_columns_) {
@@ -117,6 +123,9 @@ void AlignedChunkReader::reset() {
         col->in_stream.clear_wrapped_buf();
         col->in_stream.reset();
         col->in.reset();
+        if (col->decoder != nullptr) {
+            col->decoder->reset();
+        }
         col->chunk_header.reset();
         col->cur_page_header.reset();
         col->file_data_buf_size = 0;
@@ -2904,15 +2913,20 @@ int AlignedChunkReader::decode_time_value_buf_into_tsblock_multi(
                 col->uncompressed_buf = nullptr;
             }
             // The time stream and bitmap define the page's row/value count.
-            // Once the page is fully processed, bytes left in an all-null
-            // value stream are only encoder terminators or padding and must
-            // not make has_more_data_multi() treat the page as unfinished.
+            // Once the page is fully processed, trailing bytes in the value
+            // stream or buffered values left in the decoder (e.g. from encoder
+            // terminators, padding, or a damaged bitmap) must not make
+            // has_more_data_multi() treat the page as unfinished.
             col->in.reset();
+            if (col->decoder != nullptr) {
+                col->decoder->reset();
+            }
             col->notnull_bitmap.clear();
             col->notnull_bitmap.shrink_to_fit();
         }
-        if (!prev_time_page_not_finish()) {
-            time_in_.reset();
+        time_in_.reset();
+        if (time_decoder_ != nullptr) {
+            time_decoder_->reset();
         }
     } else if (ret_tsblock != nullptr && ret_tsblock->get_row_count() > 0) {
         ret = E_OK;
