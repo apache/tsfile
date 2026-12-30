@@ -34,6 +34,7 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
@@ -601,6 +602,30 @@ public class GorillaDecoderV2Test {
       assertEquals(value, decoder.readDouble(buffer), 0.0);
       // A slice of the remaining stream must preserve unread bits just like a duplicate.
       buffer = buffer.slice();
+    }
+  }
+
+  @Test
+  public void testDoubleDecoderSurvivesNewHeapArrayViewSwitch() throws IOException {
+    Random random = new Random(123456789L);
+    double[] values = new double[512];
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (int i = 0; i < values.length; i++) {
+      values[i] = random.nextDouble();
+      encoder.encode(values[i], baos);
+    }
+    encoder.flush(baos);
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (double value : values) {
+      assertEquals(value, decoder.readDouble(buffer), 0.0);
+      int prefix = random.nextInt(5);
+      byte[] remaining = new byte[buffer.remaining()];
+      buffer.duplicate().get(remaining);
+      byte[] target = new byte[prefix + remaining.length];
+      System.arraycopy(remaining, 0, target, prefix, remaining.length);
+      buffer = ByteBuffer.wrap(target).position(prefix);
     }
   }
 
