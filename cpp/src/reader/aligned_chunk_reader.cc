@@ -244,13 +244,17 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
 #endif
     /* ================ deserialize time_chunk_header ================*/
     // TODO configurable
-    if (RET_FAIL(load_time_header())) return ret;
+    if (RET_FAIL(load_time_header())) {
+        reset();
+        return ret;
+    }
     file_data_value_buf_size_ = 1024;
     int32_t ret_read_len = 0;
     /* ================ deserialize value_chunk_header ================*/
     ChunkReadAheadBuffer value_file_data_buf(static_cast<char*>(
         mem_alloc(file_data_value_buf_size_, MOD_CHUNK_READER)));
     if (!value_file_data_buf) {
+        reset();
         return E_OOM;
     }
     ret = read_chunk_with_codecs(
@@ -264,6 +268,9 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
                  << ", offset=" << value_chunk_meta_->offset_of_chunk_header_
                  << "read_len=" << ret_read_len);
         }
+        // A time page is not readable without its matching value decoder.
+        // A retry must not continue with a partially loaded pair of chunks.
+        reset();
         return ret;
     }
     value_in_stream_.wrap_from(value_file_data_buf.release(), ret_read_len);
@@ -1200,7 +1207,10 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
 
     chunk_field_all_match_ = field_all_match;
 
-    if (RET_FAIL(load_time_header())) return ret;
+    if (RET_FAIL(load_time_header())) {
+        reset();
+        return ret;
+    }
     int32_t ret_read_len = 0;
 
     // ── Load each value column ──
@@ -1221,13 +1231,17 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
         ret_read_len = 0;
         ChunkReadAheadBuffer vbuf(static_cast<char*>(
             mem_alloc(col->file_data_buf_size, MOD_CHUNK_READER)));
-        if (!vbuf) return E_OOM;
+        if (!vbuf) {
+            reset();
+            return E_OOM;
+        }
 
         ret = read_chunk_with_codecs(
             read_file_, col->chunk_meta->offset_of_chunk_header_,
             col->chunk_header, vbuf, col->file_data_buf_size, ret_read_len,
             col->decoder, col->compressor);
         if (!IS_SUCC(ret)) {
+            reset();
             return ret;
         }
         col->in_stream.wrap_from(vbuf.release(), ret_read_len);

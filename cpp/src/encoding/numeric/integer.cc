@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -33,11 +33,7 @@ constexpr int WIDTHS[] = {0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 30, 60};
 // Signed overflow must not participate in the prediction or reconstruction.
 uint64_t difference(uint64_t x, uint64_t y, int w) {
     uint64_t d = x - y;
-    if (w == 4) {
-        d = static_cast<uint32_t>(d);
-        if (d >> 31) d |= UINT64_MAX << 32;
-    }
-    return d;
+    return w == 4 ? sign_extend32(d) : d;
 }
 
 int64_t nearest(int64_t v, int divisor) {
@@ -226,6 +222,31 @@ void unstream(Reader& in, Words& x, int shift) {
         x[i] |= v << shift;
     }
 }
+
+void encode_limbs(common::TSEncoding codec, const Words& x, int w, bool mapped,
+                  Writer& out) {
+    Words limb(x.size());
+    for (int shift = 0; shift < w * 8; shift += 32) {
+        for (size_t i = 0; i < x.size(); i++) {
+            // Map the signed value before splitting it into 32-bit limbs.
+            uint64_t word = mapped ? zigzag(difference(x[i], 0, w)) : x[i];
+            limb[i] = (word >> shift) & UINT32_MAX;
+        }
+        switch (codec) {
+            case common::FASTPFOR:
+                patch(limb, out);
+                break;
+            case common::SIMPLE8B:
+                simple(limb, out);
+                break;
+            case common::SVB:
+                stream(limb, out);
+                break;
+            default:
+                throw InvalidBlock();
+        }
+    }
+}
 }  // namespace
 
 void encode_integer(common::TSEncoding codec, const Words& x, int w,
@@ -241,25 +262,22 @@ void encode_integer(common::TSEncoding codec, const Words& x, int w,
                 std::min(MODEL_GROUP, static_cast<int>(x.size() - start)), w,
                 out);
         }
+    } else if (codec == common::SVB) {
+        encode_limbs(codec, x, w, false, out);
     } else {
-        Words limb(x.size());
-        for (int shift = 0; shift < w * 8; shift += 32) {
-            for (size_t i = 0; i < x.size(); i++)
-                limb[i] = (x[i] >> shift) & UINT32_MAX;
-            switch (codec) {
-                case common::FASTPFOR:
-                    patch(limb, out);
-                    break;
-                case common::SIMPLE8B:
-                    simple(limb, out);
-                    break;
-                case common::SVB:
-                    stream(limb, out);
-                    break;
-                default:
-                    throw InvalidBlock();
-            }
+        uint64_t sign = UINT64_C(1) << (8 * w - 1);
+        if (std::none_of(x.begin(), x.end(),
+                         [sign](uint64_t v) { return (v & sign) != 0; })) {
+            out.octet(0);
+            encode_limbs(codec, x, w, false, out);
+            return;
         }
+        Writer direct, mapped;
+        encode_limbs(codec, x, w, false, direct);
+        encode_limbs(codec, x, w, true, mapped);
+        const bool use_mapping = mapped.size() < direct.size();
+        out.octet(use_mapping ? 1 : 0);
+        out.append(use_mapping ? mapped.bytes() : direct.bytes());
     }
 }
 
@@ -278,6 +296,8 @@ void decode_integer(common::TSEncoding codec, Reader& in, Words& x, int w) {
                 std::min(MODEL_GROUP, static_cast<int>(x.size() - start)), w);
         }
     } else {
+        int mapping = codec == common::SVB ? 0 : in.octet();
+        require(mapping <= 1);
         std::fill(x.begin(), x.end(), 0);
         for (int shift = 0; shift < w * 8; shift += 32) {
             switch (codec) {
@@ -292,6 +312,11 @@ void decode_integer(common::TSEncoding codec, Reader& in, Words& x, int w) {
                     break;
                 default:
                     throw InvalidBlock();
+            }
+        }
+        if (mapping) {
+            for (uint64_t& word : x) {
+                word = unzigzag(word) & mask(w * 8);
             }
         }
     }

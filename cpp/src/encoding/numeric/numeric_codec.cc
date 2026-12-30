@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -96,11 +96,14 @@ class BlockEncoder final : public Encoder {
         type_ = type;
     }
 
-    void reset() override { values_.clear(); }
-    void destroy() override { Words().swap(values_); }
+    // A page reset can leave thousands of idle columns in the writer.
+    // Release their storage, but keep it across block flushes within a page.
+    void reset() override { Words().swap(values_); }
+    void destroy() override { reset(); }
 
     int get_max_byte_size() override {
-        // clear() keeps the scratch space, including for 32-bit columns.
+        // A block flush retains the scratch space, including for 32-bit
+        // columns.
         const size_t pending =
             values_.empty() ? 0 : HEADER + values_.size() * width(type_);
         return static_cast<int>(
@@ -145,13 +148,13 @@ class BlockEncoder final : public Encoder {
             block.put(n, 16);
             block.put(length, 16);
             if (raw) {
-                for (uint64_t v : values_) block.put(v, width(type_) * 8);
+                block.raw(values_, width(type_));
             } else {
                 block.append(payload.bytes());
             }
             const int ret = out.write_buf(block.bytes().data(),
                                           static_cast<uint32_t>(block.size()));
-            if (ret == common::E_OK) reset();
+            if (ret == common::E_OK) values_.clear();
             return ret;
         } catch (const std::bad_alloc&) {
             return common::E_OOM;
@@ -234,10 +237,15 @@ class BlockDecoder final : public Decoder {
         const size_t raw = n * width(type_);
         require(h[0] == VERSION && n > 0 && n <= CAPACITY && len > 0);
         require(h[1] == 0 ? len < raw : h[1] == 1 && len == raw);
+        values_.resize(n);
+        if (h[1] && width(type_) == 8 && little_endian()) {
+            read_bytes(in, reinterpret_cast<uint8_t*>(values_.data()), len);
+            pos_ = 0;
+            return;
+        }
         Bytes bytes(len);
         read_bytes(in, bytes.data(), len);
         Reader fields(bytes);
-        values_.resize(n);
         if (h[1]) {
             for (uint64_t& v : values_) v = fields.get(8 * width(type_));
         } else {

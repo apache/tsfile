@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -108,12 +108,18 @@ int decimal_order(double value) {
 }
 
 uint64_t reverse(uint64_t value, int width) {
-    uint64_t result = 0;
-    for (int i = 0; i < width; i++) {
-        result = (result << 1) | (value & 1);
-        value >>= 1;
-    }
-    return result;
+    constexpr uint64_t odd = UINT64_C(0x5555555555555555);
+    constexpr uint64_t pairs = UINT64_C(0x3333333333333333);
+    constexpr uint64_t nibbles = UINT64_C(0x0f0f0f0f0f0f0f0f);
+    constexpr uint64_t bytes = UINT64_C(0x00ff00ff00ff00ff);
+    constexpr uint64_t halves = UINT64_C(0x0000ffff0000ffff);
+    value = ((value & odd) << 1) | ((value >> 1) & odd);
+    value = ((value & pairs) << 2) | ((value >> 2) & pairs);
+    value = ((value & nibbles) << 4) | ((value >> 4) & nibbles);
+    value = ((value & bytes) << 8) | ((value >> 8) & bytes);
+    value = ((value & halves) << 16) | ((value >> 16) & halves);
+    value = (value << 32) | (value >> 32);
+    return value >> (64 - width);
 }
 
 uint64_t restore_pongo(uint64_t prime, int zeros) {

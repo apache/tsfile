@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -49,7 +49,7 @@ constexpr TSDataType kTypes[] = {BOOLEAN, INT32,  DATE,   INT64, TIMESTAMP,
                                  FLOAT,   DOUBLE, STRING, TEXT,  BLOB};
 // Same block as NumericBlockCodecTest.java. Check the full byte layout
 // separately from our round trips (which could otherwise drift together).
-constexpr uint32_t kCrc[] = {0x0a14dbabU, 0x1eb96e80U, 0x8126ea4fU, 0xadd785e2U,
+constexpr uint32_t kCrc[] = {0x0a14dbabU, 0xd23c17ccU, 0x8126ea4fU, 0xabeb9366U,
                              0x4efc50e4U, 0xd26c60eaU, 0xa18a0375U, 0xc0d36bbbU,
                              0xc2688c06U, 0x94562fb7U, 0x30b4bb0eU, 0xd302a218U,
                              0x74e009afU, 0xe6565a25U, 0x95f51a20U, 0x30cf73c3U,
@@ -331,6 +331,102 @@ TEST(NumericBlockCodecTest, WireFingerprintsAndRawFallback) {
     }
 }
 
+TEST(NumericBlockCodecTest, SignedLimbMappingAndIllegalFlag) {
+    for (auto code : {FASTPFOR, SIMPLE8B}) {
+        for (auto type : {INT32, DATE, INT64, TIMESTAMP}) {
+            SCOPED_TRACE(get_encoding_name(code));
+            SCOPED_TRACE(get_data_type_name(type));
+            Codec codec(code, type);
+            Values values(1024);
+            for (int i = 0; i < 1024; ++i) {
+                values[i] = i % 97 == 0 ? 1000000 : i % 11 - 5;
+            }
+            Payload data;
+            ASSERT_NO_FATAL_FAILURE(codec.encode(values, data));
+            ASSERT_EQ(0, data[1]);
+            EXPECT_EQ(1, data[6]);
+            EXPECT_LT(data.size(), 1024U);
+            ASSERT_NO_FATAL_FAILURE(codec.check(values, data));
+            data[6] = 2;
+            codec.reject(data);
+            for (size_t i = 0; i < values.size(); ++i) values[i] = i % 11;
+            ASSERT_NO_FATAL_FAILURE(codec.encode(values, data));
+            ASSERT_EQ(0, data[1]);
+            EXPECT_EQ(0, data[6]);
+            ASSERT_NO_FATAL_FAILURE(codec.check(values, data));
+            if (type == INT32 || type == DATE) {
+                // INT32_MIN has width 32 in both representations. Ties
+                // retain the original words even when the block has a sign.
+                std::fill(values.begin(), values.end(), 0);
+                values[121] = UINT32_C(1) << 31;
+                ASSERT_NO_FATAL_FAILURE(codec.encode(values, data));
+                ASSERT_EQ(0, data[1]);
+                EXPECT_EQ(0, data[6]);
+                ASSERT_NO_FATAL_FAILURE(codec.check(values, data));
+            }
+        }
+    }
+}
+
+TEST(NumericBlockCodecTest, SignedInt32AdaptiveWordsCrossZero) {
+    for (auto code : {BOS, RANS8_NATIVE}) {
+        for (auto type : {INT32, DATE}) {
+            Codec codec(code, type);
+            Values values(1024);
+            for (int i = 0; i < 1024; ++i) values[i] = i % 2 ? i : -i - 1;
+            Payload data;
+            ASSERT_NO_FATAL_FAILURE(codec.encode(values, data));
+            ASSERT_EQ(0, data[1]);
+            EXPECT_EQ(0, data[6]);
+            EXPECT_LT(data.size(), 2048U);
+            EXPECT_EQ(code == BOS ? 0xaae44d40U : 0x5dbaa296U, crc32(data));
+            ASSERT_NO_FATAL_FAILURE(codec.check(values, data));
+            // This word is outside the canonical signed 32-bit range.
+            std::fill(values.begin(), values.end(), UINT32_MAX);
+            Codec wide(code, INT64);
+            ASSERT_NO_FATAL_FAILURE(wide.encode(values, data));
+            ASSERT_EQ(0, data[1]);
+            codec.reject(data);
+        }
+    }
+}
+
+TEST(NumericBlockCodecTest, BlockFlushReusesMemoryAndPageResetReleasesIt) {
+    for (auto code : kCodecs) {
+        Codec codec(code, code <= SVB ? INT64 : DOUBLE);
+        ByteStream out(128, MOD_DEFAULT);
+        for (int i = 0; i < 1024; ++i) ASSERT_EQ(E_OK, codec.add(i, out));
+        EXPECT_GE(codec.enc->get_max_byte_size(), 8192);
+        ASSERT_EQ(E_OK, codec.enc->flush(out));
+        EXPECT_GE(codec.enc->get_max_byte_size(), 8192);
+        codec.enc->reset();
+        EXPECT_EQ(0, codec.enc->get_max_byte_size());
+    }
+}
+
+TEST(NumericBlockCodecTest, BitReaderAllWidthsOffsetsAndExactTails) {
+    std::mt19937_64 rng(12459);
+    for (int bit = 0; bit < 8; ++bit) {
+        for (int width = 0; width <= 64; ++width) {
+            uint64_t value = rng() & numeric::mask(width);
+            numeric::Writer data;
+            data.put(0, bit);
+            data.put(value, width);
+            numeric::Reader tail(data.bytes());
+            ASSERT_EQ(0U, tail.get(bit));
+            ASSERT_EQ(value, tail.get(width));
+            tail.finish();
+            EXPECT_THROW(tail.get(1), numeric::InvalidBlock);
+            data.put(UINT64_MAX, 64);
+            numeric::Reader full(data.bytes());
+            ASSERT_EQ(0U, full.get(bit));
+            ASSERT_EQ(value, full.get(width));
+            ASSERT_EQ(UINT64_MAX, full.get(64));
+            full.finish();
+        }
+    }
+}
+
 TEST(NumericBlockCodecTest, CorruptAndTruncatedBlocks) {
     for (auto code : kCodecs) {
         SCOPED_TRACE(get_encoding_name(code));
@@ -359,6 +455,8 @@ TEST(NumericBlockCodecTest, CorruptAndTruncatedBlocks) {
 
 TEST(NumericBlockCodecTest, ExactDecimalLimitsAndByteBoundaries) {
     using numeric::decimal::places;
+    EXPECT_EQ(UINT64_C(0x4052cad19157abb9),
+              numeric::decimal::restore(75169041, 1000000, false));
     EXPECT_EQ(-1, places(UINT64_C(1700000000000)));
     EXPECT_EQ(-1, places(cast_bits<uint64_t>(std::nextafter(1e-16, 0.0))));
     EXPECT_EQ(16, places(cast_bits<uint64_t>(1e-16)));
@@ -376,6 +474,15 @@ TEST(NumericBlockCodecTest, ExactDecimalLimitsAndByteBoundaries) {
     }
 }
 
+#if defined(__arm__) && defined(__SOFTFP__) && !defined(__ARM_FP)
+TEST(NumericBlockCodecTest, SoftwareFloatRequiresNoMutableEnvironment) {
+    numeric::decimal::ScopedEnvironment environment;
+    EXPECT_EQ(UINT64_C(0x4052cad19157abb9),
+              numeric::decimal::restore(75169041, 1000000, false));
+    EXPECT_EQ(3,
+              numeric::decimal::exact(UINT64_C(0x3fd3333333333333), 10, false));
+}
+#else
 struct SavedEnvironment {
 #if defined(__SSE__) || defined(_M_X64)
     const unsigned mxcsr = _mm_getcsr();
@@ -464,6 +571,7 @@ TEST(NumericBlockCodecTest, IsolatesSimdControlsIndependentOfX87) {
     }
 }
 #endif
+#endif  // ARM software floating point
 
 TEST(NumericBlockCodecTest, BatchReadAndSkipAcrossBlocks) {
     for (auto code : kCodecs) {

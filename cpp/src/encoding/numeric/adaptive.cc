@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -153,7 +153,12 @@ void encode_adaptive(common::TSEncoding codec, const Words& x,
     uint64_t all = 0;
     for (uint64_t word : x) all |= word;
     int shift = floating && all != 0 ? bits(all & (0 - all)) - 1 : 0;
-    for (size_t i = 0; i < x.size(); i++) words[i] = x[i] >> shift;
+    // Keep differences small across zero. The dictionary still stores
+    // unsigned source words and the float paths retain their exact bits.
+    bool signed32 = !floating && width(type) == 4;
+    for (size_t i = 0; i < x.size(); i++) {
+        words[i] = signed32 ? sign_extend32(x[i]) : x[i] >> shift;
+    }
     Writer raw(x.size());
     raw.octet(WORDS);
     raw.octet(static_cast<uint8_t>(shift));
@@ -215,6 +220,10 @@ void decode_adaptive(common::TSEncoding codec, Reader& in, Words& x,
         decode_bos(in, x);
     if (mode == WORDS) {
         for (uint64_t& word : x) {
+            if (!floating && w == 32) {
+                require(word == sign_extend32(word));
+                word &= UINT32_MAX;
+            }
             require(bits(word) <= w - shift);
             word <<= shift;
         }

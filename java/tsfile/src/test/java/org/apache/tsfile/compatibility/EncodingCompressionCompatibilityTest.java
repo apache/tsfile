@@ -1278,8 +1278,12 @@ public class EncodingCompressionCompatibilityTest {
 
   private static int intValue(FixtureCase fixtureCase, int row) {
     if (fixtureCase.profile == ValueProfile.NUMERIC) {
-      if (row % 509 == 0) return Integer.MIN_VALUE;
-      if (row % 509 == 1) return Integer.MAX_VALUE;
+      if (row % 509 == 0) {
+        return Integer.MIN_VALUE;
+      }
+      if (row % 509 == 1) {
+        return Integer.MAX_VALUE;
+      }
       return row % 4096;
     }
     if (fixtureCase.profile == ValueProfile.RUNS) {
@@ -1296,8 +1300,12 @@ public class EncodingCompressionCompatibilityTest {
 
   private static long longValue(FixtureCase fixtureCase, int row) {
     if (fixtureCase.profile == ValueProfile.NUMERIC) {
-      if (row % 509 == 0) return Long.MIN_VALUE;
-      if (row % 509 == 1) return Long.MAX_VALUE;
+      if (row % 509 == 0) {
+        return Long.MIN_VALUE;
+      }
+      if (row % 509 == 1) {
+        return Long.MAX_VALUE;
+      }
       return row % 4096;
     }
     if (fixtureCase.profile == ValueProfile.RUNS) {

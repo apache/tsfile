@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -104,9 +104,9 @@ public class NumericBlockCodecTest {
   // The CRC is a test oracle only, it is not a field in the encoding.
   private static final long[] CRC = {
     0x0a14dbabL,
-    0x1eb96e80L,
+    0xd23c17ccL,
     0x8126ea4fL,
-    0xadd785e2L,
+    0xabeb9366L,
     0x4efc50e4L,
     0xd26c60eaL,
     0xa18a0375L,
@@ -182,6 +182,72 @@ public class NumericBlockCodecTest {
     new TimeChunkWriter("", CompressionType.UNCOMPRESSED, TSEncoding.PLAIN, null);
     config.setTimeEncoder("TS_2DIFF");
     assertEquals("TS_2DIFF", config.getTimeEncoder());
+  }
+
+  @Test
+  public void signedLimbMappingAndIllegalFlag() throws IOException {
+    for (TSEncoding codec : new TSEncoding[] {FASTPFOR, SIMPLE8B}) {
+      for (TSDataType type : new TSDataType[] {INT32, DATE, INT64, TIMESTAMP}) {
+        long[] values = new long[1024];
+        for (int i = 0; i < values.length; i++) {
+          values[i] = i % 97 == 0 ? 1_000_000 : i % 11 - 5;
+        }
+        Encoder enc = encoder(codec, type);
+        Decoder dec = Decoder.getDecoderByType(codec, type);
+        byte[] mapped = encode(enc, type, values);
+        assertEquals(0, mapped[1]);
+        assertEquals(1, mapped[6]);
+        assertTrue(mapped.length < 1024);
+        check(dec, type, values, mapped);
+        mapped[6] = 2;
+        dec.reset();
+        assertThrows(TsFileDecodingException.class, () -> read(dec, ByteBuffer.wrap(mapped), type));
+        for (int i = 0; i < values.length; i++) {
+          values[i] = i % 11;
+        }
+        byte[] direct = encode(enc, type, values);
+        assertEquals(0, direct[1]);
+        assertEquals(0, direct[6]);
+        check(dec, type, values, direct);
+        if (type == INT32 || type == DATE) {
+          // INT32_MIN needs 32 bits with or without ZigZag. The two candidates tie.
+          Arrays.fill(values, 0);
+          values[121] = Integer.MIN_VALUE;
+          byte[] tie = encode(enc, type, values);
+          assertEquals(0, tie[1]);
+          assertEquals(0, tie[6]);
+          check(dec, type, values, tie);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void signedInt32AdaptiveWordsCrossZero() throws IOException {
+    for (TSEncoding codec : new TSEncoding[] {BOS, RANS8_NATIVE}) {
+      for (TSDataType type : new TSDataType[] {INT32, DATE}) {
+        long[] values = new long[1024];
+        for (int i = 0; i < values.length; ++i) {
+          values[i] = (i & 1) == 0 ? -i - 1 : i;
+        }
+        byte[] block = encode(encoder(codec, type), type, values);
+        assertEquals(0, block[1]);
+        assertEquals(0, block[6]);
+        assertTrue(block.length < 2048);
+        CRC32 crc = new CRC32();
+        crc.update(block);
+        assertEquals(codec == BOS ? 0xaae44d40L : 0x5dbaa296L, crc.getValue());
+        Decoder dec = Decoder.getDecoderByType(codec, type);
+        check(dec, type, values, block);
+        // A non-canonical 64-bit representation of -1 must not be silently narrowed.
+        Arrays.fill(values, 0xffff_ffffL);
+        byte[] invalid = encode(encoder(codec, INT64), INT64, values);
+        assertEquals(0, invalid[1]);
+        dec.reset();
+        assertThrows(
+            TsFileDecodingException.class, () -> read(dec, ByteBuffer.wrap(invalid), type));
+      }
+    }
   }
 
   @Test
@@ -370,7 +436,7 @@ public class NumericBlockCodecTest {
     // A combined reduction in FPCMP_S used to crash SuperWord during a large write.
     for (TSEncoding codec : CODECS) {
       for (TSDataType type : types(codec)) {
-        int blocks = codec == FPCMP_S ? 320 : 32;
+        int blocks = codec == FPCMP_S ? 5000 : 32;
         long[] words = new long[blocks * NumericBlock.CAPACITY + 1];
         for (int i = 0; i < words.length; i++) {
           words[i] = i % 509 == 0 ? SPECIAL[i % SPECIAL.length] : sample(type, i);

@@ -289,7 +289,8 @@ static int recover_chunk_statistic(
     if (is_time_column) {
         /* Time chunk: uncompressed = raw time stream only (no var_uint). */
         Decoder* time_decoder = nullptr;
-        ret = DecoderFactory::alloc_time_decoder(time_decoder);
+        ret = DecoderFactory::alloc_time_decoder(chdr.encoding_type_,
+                                                 time_decoder);
         if (ret != common::E_OK) {
             compressor->after_uncompress(uncompressed_buf);
             CompressorFactory::free(compressor);

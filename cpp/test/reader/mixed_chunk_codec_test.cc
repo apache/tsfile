@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -81,7 +81,7 @@ class MixedChunkCodecTest : public ::testing::Test {
         ASSERT_EQ(E_OK, io.end_flush_chunk(chunk.get_chunk_statistic()));
     }
 
-    void write_file(bool aligned) {
+    void write_file(bool aligned, int invalid_chunk = -1) {
         WriteFile file;
         int flags = O_WRONLY | O_CREAT | O_TRUNC;
 #ifdef _WIN32
@@ -117,8 +117,11 @@ class MixedChunkCodecTest : public ::testing::Test {
                                                     base + i + (col + 1) * 100,
                                                     false));
                     }
+                    // Simulate an invalid physical header on a later chunk.
+                    const auto label =
+                        k == invalid_chunk && col == 0 ? ELF : code;
                     ASSERT_NO_FATAL_FAILURE(
-                        finish(io, value, name, INT64, code, compression));
+                        finish(io, value, name, INT64, label, compression));
                 }
             } else {
                 ChunkWriter value;
@@ -133,7 +136,7 @@ class MixedChunkCodecTest : public ::testing::Test {
         ASSERT_EQ(E_OK, io.end_file());
     }
 
-    void check_file(bool multi) {
+    void check_file(bool multi, int invalid_chunk = -1) {
         TsFileIOReader io;
         ASSERT_EQ(E_OK, io.init(path_));
         PageArena arena;
@@ -150,10 +153,18 @@ class MixedChunkCodecTest : public ::testing::Test {
         std::unique_ptr<TsFileSeriesScanIterator, decltype(release)> guard(
             scan, release);
         int rows = 0;
+        bool saw_error = false;
         while (true) {
             TsBlock* block = nullptr;
             int result = scan->get_next(block, true);
             if (result == E_NO_MORE_DATA) break;
+            if (invalid_chunk >= 0 && rows == invalid_chunk * kRows &&
+                !saw_error) {
+                ASSERT_EQ(E_INVALID_ARG, result);
+                saw_error = true;
+                rows += kRows;
+                continue;
+            }
             ASSERT_EQ(E_OK, result) << "at row " << rows;
             ASSERT_NE(nullptr, block);
             ASSERT_GT(block->get_row_count(), 0U);
@@ -175,6 +186,7 @@ class MixedChunkCodecTest : public ::testing::Test {
             scan->revert_tsblock();
         }
         EXPECT_EQ(kRows * kChunks, rows);
+        EXPECT_EQ(invalid_chunk >= 0, saw_error);
     }
 
     std::string path_;
@@ -196,6 +208,17 @@ TEST_F(MixedChunkCodecTest, AlignedTimeAndValues) {
 #ifdef ENABLE_THREADS
     set_parallel_read_enabled(true);
     ASSERT_NO_FATAL_FAILURE(check_file(true));
+#endif
+}
+
+TEST_F(MixedChunkCodecTest, RetryAfterInvalidValueHeaderSkipsOnlyBrokenPair) {
+    ASSERT_NO_FATAL_FAILURE(write_file(true, 1));
+    set_parallel_read_enabled(false);
+    ASSERT_NO_FATAL_FAILURE(check_file(false, 1));
+    ASSERT_NO_FATAL_FAILURE(check_file(true, 1));
+#ifdef ENABLE_THREADS
+    set_parallel_read_enabled(true);
+    ASSERT_NO_FATAL_FAILURE(check_file(true, 1));
 #endif
 }
 

@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -49,18 +49,46 @@ final class IntegerCodecs {
       for (int start = 0; start < n; start += MODEL_GROUP) {
         fit(x, start, Math.min(n - start, MODEL_GROUP), width, out);
       }
+    } else if (codec == TSEncoding.SVB) {
+      encodeLimbs(codec, x, n, width, false, out);
     } else {
-      long[] limb = new long[n];
-      for (int shift = 0; shift < width * 8; shift += 32) {
-        for (int i = 0; i < n; i++) {
-          limb[i] = (x[i] >>> shift) & UINT;
+      long sign = 1L << (width * 8 - 1);
+      boolean negative = false;
+      for (int i = 0; i < n; i++) {
+        if ((x[i] & sign) != 0) {
+          negative = true;
+          break;
         }
-        switch (codec) {
-          case FASTPFOR -> patch(limb, out);
-          case SIMPLE8B -> simple(limb, out);
-          case SVB -> stream(limb, out);
-          default -> throw new AssertionError(codec);
-        }
+      }
+      if (!negative) {
+        out.octet(0);
+        encodeLimbs(codec, x, n, width, false, out);
+        return;
+      }
+      BitOutput direct = new BitOutput(n);
+      BitOutput mapped = new BitOutput(n);
+      encodeLimbs(codec, x, n, width, false, direct);
+      encodeLimbs(codec, x, n, width, true, mapped);
+      boolean useMapping = mapped.size() < direct.size();
+      out.octet(useMapping ? 1 : 0);
+      out.append((useMapping ? mapped : direct).bytes());
+    }
+  }
+
+  private static void encodeLimbs(
+      TSEncoding codec, long[] x, int n, int width, boolean mapped, BitOutput out) {
+    long[] limb = new long[n];
+    for (int shift = 0; shift < width * 8; shift += 32) {
+      for (int i = 0; i < n; i++) {
+        // Apply ZigZag to the signed value before splitting it into 32-bit limbs.
+        long word = mapped ? zigzag(width == 4 ? (int) x[i] : x[i]) : x[i];
+        limb[i] = (word >>> shift) & UINT;
+      }
+      switch (codec) {
+        case FASTPFOR -> patch(limb, out);
+        case SIMPLE8B -> simple(limb, out);
+        case SVB -> stream(limb, out);
+        default -> throw new AssertionError(codec);
       }
     }
   }
@@ -79,6 +107,8 @@ final class IntegerCodecs {
         reconstruct(in, x, start, Math.min(n - start, MODEL_GROUP), width);
       }
     } else {
+      int mapping = codec == TSEncoding.SVB ? 0 : in.octet();
+      require(mapping <= 1);
       Arrays.fill(x, 0, n, 0L);
       for (int shift = 0; shift < width * 8; shift += 32) {
         switch (codec) {
@@ -86,6 +116,12 @@ final class IntegerCodecs {
           case SIMPLE8B -> unsimple(in, x, n, shift);
           case SVB -> unstream(in, x, n, shift);
           default -> throw new AssertionError(codec);
+        }
+      }
+      if (mapping != 0) {
+        for (int i = 0; i < n; i++) {
+          long word = signed(x[i]);
+          x[i] = width == 4 ? word & UINT : word;
         }
       }
     }

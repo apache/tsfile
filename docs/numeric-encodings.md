@@ -30,6 +30,10 @@ A reader predating an ID cannot interpret chunks that use it.
 
 The following matrix uses `I` for `INT32`, `DATE`, `INT64` and `TIMESTAMP`.
 A `TIMESTAMP` value column differs from the dedicated time axis.
+Both carry 64-bit integers. An aligned time chunk has its own encoding ID.
+A non-aligned page embeds the timestamps alongside the values, and the chunk
+header identifies only the value encoding. Readers use the configured time
+encoder for that embedded stream. The new IDs are available for values only.
 
 | ID | Encoding | Supported values | Lossless | What the encoder exploits |
 |---:|---|---|---|---|
@@ -74,10 +78,12 @@ and final page size with the intended page compressor.
 
 * For counters and timestamps stored as values, try **DBP** when deltas are
   small, **FASTPFOR** for narrow values with occasional spikes, and **BOS**
-  for a steady trend with outliers.
+  for a steady trend with outliers. **SVB** works best when each 32-bit limb
+  rarely decreases. A small decrease produces a four-byte unsigned delta.
 * For sensors with a fixed decimal scale, **BUFF** has a simple write path.
   Compare **BOS** when changes are small. For repeating floating-point
-  patterns, try **FPC** or **FPCMP_S** before spending more CPU on **FPZIP**.
+  patterns, try **FPC**, **FPCMP_R** or **SPDP**. For smooth floating-point
+  data, try **FPCMP_S** before spending more CPU on **FPZIP**.
 * **RANS8_NATIVE** spends more time on writes comparing representations and
   predictors. The reader only decodes the chosen representation. This trade-off
   can suit archival data or frequently read columns with repeated values.
@@ -118,8 +124,8 @@ codec. A page never borrows predictor state from an earlier page.
 Multibyte integers are little-endian. Bit fields start at the least-significant
 bit, and each field emits its low bit first. Unused high bits in a final byte
 must be zero. Unsigned variable-length integers use minimal ULEB128 encodings.
-Signed mappings use ZigZag. Integer differences and predictions wrap modulo the
-word size. Raw blocks store consecutive 4- or 8-byte words. The writer selects
+Signed mappings use ZigZag. Differences and predictions wrap at the working
+width of each codec. Raw blocks store consecutive 4- or 8-byte words. The writer selects
 raw mode when the encoded payload would be at least as large. Readers reject
 unknown versions, impossible lengths, truncated streams, out-of-range indices
 and nonzero final padding. There is no additional per-block checksum.
@@ -130,6 +136,12 @@ and nonzero final padding. There is no additional per-block checksum.
   This is the benchmark DBP profile, distinct from Parquet delta binary packing.
 * **FASTPFOR**, **SIMPLE8B** and **SVB** process the low 32-bit limb of every
   value before the high limbs, if present.
+  Encoded FASTPFOR and SIMPLE8B payloads start with a one-byte flag.
+  Flag 0 packs the original words. Flag 1 applies ZigZag to each signed
+  value at its original width before splitting it into limbs. A block with
+  negative values uses flag 1 only when it gives a smaller payload. Other
+  blocks and ties use flag 0. Both readers reject any other flag. SVB and
+  raw blocks have no such flag.
   FastPFOR selects the cheapest width for each 128-value group. It stores a
   width byte, exception count byte, packed lows and, for nonempty exception
   sets, one extra-width byte, sorted one-byte positions and packed highs.
@@ -185,6 +197,11 @@ and a gap-coded list of exceptions with literal words. The encoder checks
 every coordinate by decoding it to the declared precision and comparing all
 bits. RANS8_NATIVE can also use rational denominators and tag 2, an unsigned
 sorted dictionary with delta-coded entries and an integer stream of indices.
+
+For tag 0 the integer predictors work at 64 bits. They sign-extend `INT32`
+and `DATE` before differencing so a step from -1 to 0 has magnitude one.
+Readers check the sign extension before narrowing. Floating-point words and
+dictionary entries keep their original unsigned bit patterns.
 
 BOS stores the first integer and splits ZigZag differences into two ranges.
 Each range has its own minimum and width. A bitmap or gap stream identifies

@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -69,8 +69,10 @@ final class AdaptiveCodecs {
       all |= x[i];
     }
     int shift = floating && all != 0 ? Long.numberOfTrailingZeros(all) : 0;
+    // INT32 and DATE deltas must stay small when the values cross zero.
+    boolean signed32 = !floating && NumericBlock.width(type) == 4;
     for (int i = 0; i < n; i++) {
-      words[i] = x[i] >>> shift;
+      words[i] = signed32 ? (int) x[i] : x[i] >>> shift;
     }
     BitOutput raw = new BitOutput(n);
     raw.octet(WORDS);
@@ -248,6 +250,10 @@ final class AdaptiveCodecs {
     }
     if (mode == WORDS) {
       for (int i = 0; i < n; i++) {
+        if (!floating && width == 32) {
+          require(x[i] == (int) x[i]);
+          x[i] = Integer.toUnsignedLong((int) x[i]);
+        }
         require(bits(x[i]) <= width - shift);
         x[i] <<= shift;
       }

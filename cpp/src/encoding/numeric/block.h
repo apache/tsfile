@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -49,6 +49,16 @@ inline int width(common::TSDataType type) {
 
 inline uint64_t zigzag(uint64_t x) { return (x << 1) ^ (0 - (x >> 63)); }
 inline uint64_t unzigzag(uint64_t x) { return (x >> 1) ^ (0 - (x & 1)); }
+
+inline uint64_t sign_extend32(uint64_t word) {
+    const uint64_t sign = UINT64_C(1) << 31;
+    return ((word & UINT32_MAX) ^ sign) - sign;
+}
+
+inline bool little_endian() {
+    const uint16_t one = 1;
+    return *reinterpret_cast<const unsigned char*>(&one) == 1;
+}
 
 inline int bits(uint64_t x) {
     if (!x) return 0;
@@ -125,6 +135,24 @@ class Writer {
         }
     }
 
+    // The raw body begins on a byte boundary immediately after the header.
+    void raw(const Words& values, int width) {
+        require(!offset_);
+        if (!little_endian()) {
+            for (uint64_t value : values) put(value, width * 8);
+            return;
+        }
+        size_t start = data_.size();
+        data_.resize(start + values.size() * width);
+        if (width == 8) {
+            std::memcpy(data_.data() + start, values.data(), values.size() * 8);
+        } else {
+            for (size_t i = 0; i < values.size(); ++i) {
+                std::memcpy(data_.data() + start + 4 * i, &values[i], 4);
+            }
+        }
+    }
+
    private:
     int offset_;
     Bytes data_;
@@ -136,6 +164,19 @@ class Reader {
     uint64_t get(int width) {
         require(width >= 0 && width <= 64 &&
                 static_cast<size_t>(width) <= data_.size() * 8 - offset_);
+        size_t at = offset_ >> 3;
+        if (little_endian() && data_.size() - at >= 8) {
+            int bit = static_cast<int>(offset_ & 7);
+            uint64_t word;
+            std::memcpy(&word, data_.data() + at, sizeof(word));
+            word >>= bit;
+            // The bounds check above also covers the optional ninth byte.
+            if (bit + width > 64) {
+                word |= static_cast<uint64_t>(data_[at + 8]) << (64 - bit);
+            }
+            offset_ += width;
+            return word & mask(width);
+        }
         uint64_t v = 0;
         for (int shift = 0; shift < width;) {
             int offset = static_cast<int>(offset_ & 7);

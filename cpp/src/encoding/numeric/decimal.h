@@ -4,7 +4,7 @@
  * distributed with this work for additional information
  * regarding copyright ownership.  The ASF licenses this file
  * to you under the Apache License, Version 2.0 (the
- * License); you may not use this file except in compliance
+ * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
@@ -21,6 +21,7 @@
 #define TSFILE_ENCODING_NUMERIC_DECIMAL_H
 
 #include <cfenv>
+#include <cfloat>
 #include <cmath>
 #if defined(__SSE__) || defined(_M_X64)
 #include <xmmintrin.h>
@@ -32,12 +33,27 @@ namespace storage {
 namespace numeric {
 namespace decimal {
 
+// A double rounding via the x87 extended format can change the decoded
+// coordinate by one ULP, e.g. 75169041 / 1000000. Use binary64 arithmetic.
+#if FLT_EVAL_METHOD == 2
+#error \
+    "TsFile numeric codecs require binary64 evaluation. Use SSE2 instead of x87."
+#endif
+
 // Decimal coordinates and CORAD repairs use Java's round-to-nearest IEEE
 // arithmetic. A host may change rounding, trap masks or denormal handling on
 // its calling thread. Confine the default environment to this block, including
 // when input validation or a temporary allocation fails.
 class ScopedEnvironment {
    public:
+    ScopedEnvironment(const ScopedEnvironment&) = delete;
+    ScopedEnvironment& operator=(const ScopedEnvironment&) = delete;
+
+#if defined(__arm__) && defined(__SOFTFP__) && !defined(__ARM_FP)
+    // Software-only ARM arithmetic has no mutable VFP environment. glibc
+    // can legitimately report that fegetenv is unavailable on these CPUs.
+    ScopedEnvironment() {}
+#else
     ScopedEnvironment() {
         require(std::fegetenv(&saved_) == 0);
         if (std::fesetenv(FE_DFL_ENV) != 0 ||
@@ -52,8 +68,6 @@ class ScopedEnvironment {
 #endif
     }
     ~ScopedEnvironment() { restore(); }
-    ScopedEnvironment(const ScopedEnvironment&) = delete;
-    ScopedEnvironment& operator=(const ScopedEnvironment&) = delete;
 
    private:
     void restore() {
@@ -66,6 +80,7 @@ class ScopedEnvironment {
     std::fenv_t saved_;
 #if defined(__SSE__) || defined(_M_X64)
     const unsigned mxcsr_ = _mm_getcsr();
+#endif
 #endif
 };
 
