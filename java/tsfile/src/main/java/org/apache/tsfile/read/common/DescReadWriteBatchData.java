@@ -402,4 +402,46 @@ public class DescReadWriteBatchData extends DescReadBatchData {
     super.readCurListIndex = writeCurListIndex;
     return this;
   }
+
+  @Override
+  public void putBooleans(long[] times, boolean[] values, int count) {
+    for (int i = 0; i < count; i++) {
+      putBoolean(times[i], values[i]);
+    }
+  }
+
+  @Override
+  public void putInts(long[] times, int[] values, int count) {
+    for (int i = 0; i < count; i++) {
+      putInt(times[i], values[i]);
+    }
+  }
+
+  @Override
+  public void putLongs(long[] times, long[] values, int count) {
+    for (int i = 0; i < count; i++) {
+      putLong(times[i], values[i]);
+    }
+  }
+
+  @Override
+  public void putFloats(long[] times, float[] values, int count) {
+    for (int i = 0; i < count; i++) {
+      putFloat(times[i], values[i]);
+    }
+  }
+
+  @Override
+  public void putDoubles(long[] times, double[] values, int count) {
+    for (int i = 0; i < count; i++) {
+      putDouble(times[i], values[i]);
+    }
+  }
+
+  @Override
+  public void putBinaries(long[] times, Binary[] values, int count) {
+    for (int i = 0; i < count; i++) {
+      putBinary(times[i], values[i]);
+    }
+  }
 }

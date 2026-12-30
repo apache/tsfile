@@ -266,6 +266,34 @@ public class BatchDataTest {
     assertFalse(batchData.hasCurrent());
   }
 
+  @Test
+  public void testDescReadWriteBulkAppend() {
+    int n = 100;
+    long[] times = new long[n];
+    int[] values = new int[n];
+    for (int i = 0; i < n; i++) {
+      times[i] = n - i;
+      values[i] = i;
+    }
+    BatchData expected = new DescReadWriteBatchData(TSDataType.INT32);
+    BatchData actual = new DescReadWriteBatchData(TSDataType.INT32);
+    for (int i = 0; i < n; i++) {
+      expected.putInt(times[i], values[i]);
+    }
+    actual.putInts(times, values, n);
+    assertEquals(expected.length(), actual.length());
+    expected.flip();
+    actual.flip();
+    while (expected.hasCurrent()) {
+      assertTrue(actual.hasCurrent());
+      assertEquals(expected.currentTime(), actual.currentTime());
+      assertEquals(expected.getInt(), actual.getInt());
+      expected.next();
+      actual.next();
+    }
+    assertFalse(actual.hasCurrent());
+  }
+
   private Object expansionValue(TSDataType dataType, int value) {
     return switch (dataType) {
       case BOOLEAN -> value % 2 == 0;
