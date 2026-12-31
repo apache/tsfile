@@ -2394,7 +2394,8 @@ TEST_F(SprintzCodecTest, Int64SkipLoneFullBlock) {
     ByteStream stream(256, MOD_ENCODER_OBJ);
     Int64SprintzEncoder encoder;
     for (int i = 0; i < 9; ++i) {
-        ASSERT_EQ(E_OK, encoder.encode(1000LL + i * 7, stream));
+        ASSERT_EQ(E_OK,
+                  encoder.encode(static_cast<int64_t>(1000 + i * 7), stream));
     }
     ASSERT_EQ(E_OK, encoder.flush(stream));
     std::vector<uint8_t> bytes = CopyStreamBytes(stream);
