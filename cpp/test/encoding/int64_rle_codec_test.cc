@@ -18,7 +18,10 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <limits>
 #include <random>
+#include <vector>
 
 #include "encoding/int64_rle_decoder.h"
 #include "encoding/int64_rle_encoder.h"
@@ -447,6 +450,140 @@ TEST_F(Int64RleCodecTest, RejectsOversizedLengthBeforeAllocation) {
     // Zero-length pattern is rejected as corrupted.
     std::vector<char> zero_len(1, '\0');
     EXPECT_EQ(decode_int64_expect_error(zero_len), common::E_TSFILE_CORRUPTED);
+}
+
+namespace {
+
+std::vector<uint8_t> reference_pack_int64_rle(
+    const std::vector<int64_t>& values) {
+    if (values.empty()) {
+        return {};
+    }
+    int bit_width = 0;
+    for (int64_t v : values) {
+        int w = std::max(1, 64 - number_of_leading_zeros(v));
+        bit_width = std::max(bit_width, w);
+    }
+    Int64Packer packer(bit_width);
+    common::ByteStream byte_cache(1024, common::MOD_ENCODER_OBJ);
+    common::SerializationUtil::write_i8(static_cast<int8_t>(bit_width),
+                                        byte_cache);
+    std::vector<unsigned char> run_bytes;
+    int group_count = 0;
+    int64_t buf[8] = {};
+    int buffered = 0;
+    auto flush_run = [&](int last_num) {
+        uint8_t hdr = static_cast<uint8_t>((group_count << 1) | 1);
+        common::SerializationUtil::write_ui8(hdr, byte_cache);
+        common::SerializationUtil::write_ui8(static_cast<uint8_t>(last_num),
+                                             byte_cache);
+        for (unsigned char b : run_bytes) {
+            common::SerializationUtil::write_ui8(b, byte_cache);
+        }
+        run_bytes.clear();
+        group_count = 0;
+    };
+    for (int64_t v : values) {
+        buf[buffered++] = v;
+        if (buffered == 8) {
+            if (group_count >= 63) {
+                flush_run(8);
+            }
+            std::vector<unsigned char> tmp(static_cast<size_t>(bit_width));
+            packer.pack_8values(buf, 0, tmp.data());
+            run_bytes.insert(run_bytes.end(), tmp.begin(), tmp.end());
+            buffered = 0;
+            ++group_count;
+        }
+    }
+    if (buffered > 0) {
+        int last_num = buffered;
+        for (int i = buffered; i < 8; ++i) buf[i] = 0;
+        if (group_count >= 63) {
+            flush_run(8);
+        }
+        std::vector<unsigned char> tmp(static_cast<size_t>(bit_width));
+        packer.pack_8values(buf, 0, tmp.data());
+        run_bytes.insert(run_bytes.end(), tmp.begin(), tmp.end());
+        ++group_count;
+        flush_run(last_num);
+    } else {
+        flush_run(8);
+    }
+    common::ByteStream out(1024, common::MOD_ENCODER_OBJ);
+    common::SerializationUtil::write_var_uint(
+        static_cast<uint32_t>(byte_cache.total_size()), out);
+    common::merge_byte_stream(out, byte_cache);
+    std::vector<uint8_t> bytes(out.total_size());
+    uint32_t got = 0;
+    out.read_buf(bytes.data(), static_cast<uint32_t>(bytes.size()), got);
+    bytes.resize(got);
+    return bytes;
+}
+
+}  // namespace
+
+TEST_F(Int64RleCodecTest, ExactPayloadParityAndErrorPropagation) {
+    const std::vector<size_t> counts = {0, 1, 7, 8, 9, 503, 504, 505, 1009};
+    Int64RleEncoder encoder;
+    for (size_t n : counts) {
+        for (int mode = 0; mode < 3; ++mode) {
+            std::vector<int64_t> input(n);
+            for (size_t i = 0; i < n; ++i) {
+                if (mode == 0) {
+                    input[i] = (static_cast<int64_t>(i) << 24) + i;
+                } else if (mode == 1) {
+                    input[i] = (i % 2 == 0) ? static_cast<int64_t>(i)
+                                            : -static_cast<int64_t>(i + 1);
+                } else {
+                    input[i] = (i % 2 == 0)
+                                   ? std::numeric_limits<int64_t>::min()
+                                   : std::numeric_limits<int64_t>::max();
+                }
+            }
+            const std::vector<uint8_t> expected =
+                reference_pack_int64_rle(input);
+            for (bool use_batch : {false, true}) {
+                common::ByteStream stream(1024, common::MOD_ENCODER_OBJ);
+                if (use_batch) {
+                    ASSERT_EQ(encoder.encode_batch(
+                                  input.data(),
+                                  static_cast<uint32_t>(input.size()), stream),
+                              common::E_OK);
+                } else {
+                    for (int64_t v : input) {
+                        ASSERT_EQ(encoder.encode(v, stream), common::E_OK);
+                    }
+                }
+                ASSERT_EQ(encoder.flush(stream), common::E_OK);
+                std::vector<uint8_t> actual(stream.total_size());
+                if (!actual.empty()) {
+                    uint32_t got = 0;
+                    stream.read_buf(actual.data(),
+                                    static_cast<uint32_t>(actual.size()), got);
+                    actual.resize(got);
+                }
+                EXPECT_EQ(actual, expected)
+                    << "n=" << n << " mode=" << mode << " batch=" << use_batch;
+            }
+        }
+    }
+
+    // Error propagation on flush OOM and clean recovery on subsequent use.
+    common::ByteStream err_out(1024, common::MOD_DEFAULT);
+    for (int i = 0; i < 64; ++i) {
+        ASSERT_EQ(encoder.encode(static_cast<int64_t>(i * 100), err_out),
+                  common::E_OK);
+    }
+    common::TEST_fail_next_mem_alloc(common::MOD_ENCODER_OBJ);
+    EXPECT_EQ(encoder.flush(err_out), common::E_OOM);
+    err_out.reset();
+    ASSERT_EQ(encoder.encode(INT64_C(42), err_out), common::E_OK);
+    ASSERT_EQ(encoder.flush(err_out), common::E_OK);
+    Int64RleDecoder decoder;
+    int64_t decoded = 0;
+    ASSERT_EQ(decoder.read_int64(decoded, err_out), common::E_OK);
+    EXPECT_EQ(decoded, 42);
 }
 
 }  // namespace storage

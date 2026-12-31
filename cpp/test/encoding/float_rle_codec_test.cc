@@ -215,4 +215,39 @@ TEST(FloatRleCodecTest, BatchDecodeSmallPageResetBetweenPages) {
     ASSERT_EQ(got, second);
 }
 
+TEST(FloatRleCodecTest, LargeFloatAndDoubleRleRoundTripAndOomPropagation) {
+    // Exercise 63-group boundaries and partial tails for FloatRLE and
+    // DoubleRLE.
+    {
+        std::vector<float> vals;
+        for (int i = 0; i < 1010; ++i) {
+            vals.push_back(static_cast<float>(i % 97) * 0.25f - 4.5f);
+        }
+        const std::vector<char> bytes =
+            encode_rle_stream<FloatRLEEncoder, float>(vals);
+        EXPECT_EQ((decode_rle_stream<FloatRLEDecoder, float>(bytes, true, 64)),
+                  vals);
+    }
+    {
+        std::vector<double> vals;
+        for (int i = 0; i < 1010; ++i) {
+            vals.push_back(static_cast<double>(i % 97) * 0.25 - 12.25);
+        }
+        const std::vector<char> bytes =
+            encode_rle_stream<DoubleRLEEncoder, double>(vals);
+        EXPECT_EQ(
+            (decode_rle_stream<DoubleRLEDecoder, double>(bytes, true, 64)),
+            vals);
+    }
+    {
+        FloatRLEEncoder enc;
+        common::ByteStream out(1024, common::MOD_DEFAULT);
+        for (int i = 0; i < 32; ++i) {
+            ASSERT_EQ(enc.encode(static_cast<float>(i), out), common::E_OK);
+        }
+        common::TEST_fail_next_mem_alloc(common::MOD_ENCODER_OBJ);
+        EXPECT_EQ(enc.flush(out), common::E_OOM);
+    }
+}
+
 }  // namespace storage

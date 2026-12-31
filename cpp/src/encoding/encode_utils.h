@@ -26,6 +26,7 @@
 #include <limits>
 #include <vector>
 
+#include "common/allocator/byte_stream.h"
 #include "utils/util_define.h"
 
 namespace storage {
@@ -252,6 +253,83 @@ FORCE_INLINE int get_int64_max_bit_width(const std::vector<int64_t>& nums) {
     }
     return ret;
 }
+
+namespace rle_detail {
+
+// Packs `values` into runs of at most 63 eight-value bit-packed groups using
+// reusable run storage (2-byte header + contiguous payload) and writes each run
+// in bulk to `byte_cache` before prefixing total cache size into `out`.
+template <typename IntT, typename PackerT>
+inline int flush_bitpacked_runs(const std::vector<IntT>& values, int bit_width,
+                                PackerT& packer, IntT buffered_values[8],
+                                std::vector<unsigned char>& bytes_buffer,
+                                common::ByteStream& byte_cache,
+                                common::ByteStream& out) {
+    if (bit_width == 0 || values.empty()) {
+        return common::E_OK;
+    }
+    packer.set_width(bit_width);
+    int ret = common::SerializationUtil::write_i8(
+        static_cast<int8_t>(bit_width), byte_cache);
+    if (UNLIKELY(ret != common::E_OK)) {
+        return ret;
+    }
+
+    const size_t total_values = values.size();
+    const size_t full_groups = total_values / 8;
+    const size_t rem = total_values % 8;
+    const size_t total_groups = full_groups + (rem > 0 ? 1 : 0);
+    const size_t max_run_groups = std::min<size_t>(63, total_groups);
+    bytes_buffer.resize(2 + max_run_groups * static_cast<size_t>(bit_width));
+
+    size_t value_idx = 0;
+    size_t groups_left = total_groups;
+    while (groups_left > 0) {
+        const size_t run_groups = std::min<size_t>(63, groups_left);
+        const bool is_last_run = (groups_left == run_groups);
+        const uint8_t last_num =
+            (is_last_run && rem > 0) ? static_cast<uint8_t>(rem) : 8;
+        bytes_buffer[0] = static_cast<unsigned char>((run_groups << 1) | 1);
+        bytes_buffer[1] = last_num;
+
+        size_t byte_pos = 2;
+        for (size_t g = 0; g < run_groups; ++g) {
+            if (value_idx + 8 <= total_values) {
+                packer.pack_8values(values.data(), static_cast<int>(value_idx),
+                                    bytes_buffer.data() + byte_pos);
+                value_idx += 8;
+            } else {
+                for (size_t j = 0; j < rem; ++j) {
+                    buffered_values[j] = values[value_idx + j];
+                }
+                for (size_t j = rem; j < 8; ++j) {
+                    buffered_values[j] = 0;
+                }
+                packer.pack_8values(buffered_values, 0,
+                                    bytes_buffer.data() + byte_pos);
+                value_idx += rem;
+            }
+            byte_pos += static_cast<size_t>(bit_width);
+        }
+        if (RET_FAIL(byte_cache.write_buf(bytes_buffer.data(),
+                                          static_cast<uint32_t>(byte_pos)))) {
+            return ret;
+        }
+        groups_left -= run_groups;
+    }
+
+    const uint64_t b_length = byte_cache.total_size();
+    if (UNLIKELY(b_length > UINT32_MAX)) {
+        return common::E_OVERFLOW;
+    }
+    if (RET_FAIL(common::SerializationUtil::write_var_uint(
+            static_cast<uint32_t>(b_length), out))) {
+        return ret;
+    }
+    return common::merge_byte_stream(out, byte_cache);
+}
+
+}  // namespace rle_detail
 
 }  // end namespace storage
 #endif  // ENCODING_ENCODE_UTILS_H

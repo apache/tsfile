@@ -95,14 +95,11 @@ class DictionaryEncoder : public Encoder {
     }
 
     int flush(common::ByteStream& out) override {
-        int ret = common::E_OK;
-        ret = write_map(out);
+        int ret = write_map(out);
         if (ret != common::E_OK) {
             return ret;
-        } else {
-            write_encoded_data(out);
         }
-        return ret;
+        return write_encoded_data(out);
     }
 
     int write_map(common::ByteStream& out) {
@@ -121,8 +118,8 @@ class DictionaryEncoder : public Encoder {
         return common::E_OK;
     }
 
-    void write_encoded_data(common::ByteStream& out) {
-        values_encoder_.flush(out);
+    int write_encoded_data(common::ByteStream& out) {
+        return values_encoder_.flush(out);
     }
 
     int get_max_byte_size() override {
