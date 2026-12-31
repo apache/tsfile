@@ -34,6 +34,27 @@ This directory contains the C++ implementation of TsFile. The C++ version curren
 
 The source code can be found in the `./src` directory. C/C++ examples are located in the `./examples` directory, and a benchmark for TsFile_cpp can be found in the `./bench_mark` directory. Additionally, a C function wrapper is available in the `./src/cwrapper` directory, which the Python tool relies on.
 
+## Standalone common module
+
+`tsfile-common` provides `common::VariantArray` and its type and error
+definitions. Build it independently from this directory with CMake 3.11+
+and a C++11 compiler:
+
+```bash
+cmake -S tsfile-common -B build-common
+cmake --build build-common --config Release
+```
+
+In a consumer project, use the same sources with the consumer's toolchain:
+
+```cmake
+add_subdirectory("${TSFILE_ROOT}/cpp/tsfile-common" tsfile-common EXCLUDE_FROM_ALL)
+target_link_libraries(my_target PRIVATE TsFile::common)
+```
+
+The full TsFile SDK embeds these objects directly. The standalone target
+has no dependency on file I/O, compression libraries or the C wrapper.
+
 ## How to make contributions
 
 We use `clang-format` to ensure that our C++ code adheres to a consistent set of rules defined in `.clang-format`. This is similar to the Google style.

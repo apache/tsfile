@@ -31,7 +31,14 @@ using namespace common;
 
 namespace storage {
 
-int Tablet::init() {
+bool Tablet::has_variant() const {
+    for (const auto& schema : *schema_vec_) {
+        if (schema.data_type_ == VARIANT) return true;
+    }
+    return false;
+}
+
+int Tablet::init(bool table_model) {
     ASSERT(timestamps_ == nullptr);
     timestamps_ = static_cast<int64_t*>(
         common::mem_alloc(sizeof(int64_t) * max_row_num_, common::MOD_TABLET));
@@ -41,6 +48,9 @@ int Tablet::init() {
     size_t schema_count = schema_vec_->size();
     std::pair<std::map<std::string, int>::iterator, bool> ins_res;
     for (size_t c = 0; c < schema_count; c++) {
+        if (!table_model && schema_vec_->at(c).data_type_ == VARIANT) {
+            return E_INVALID_ARG;
+        }
         ins_res = schema_map_.insert(
             std::make_pair(to_lower(schema_vec_->at(c).measurement_name_), c));
         if (!ins_res.second) {
@@ -51,10 +61,16 @@ int Tablet::init() {
     value_matrix_ = static_cast<ValueMatrixEntry*>(common::mem_alloc(
         sizeof(ValueMatrixEntry) * schema_count, common::MOD_TABLET));
     if (value_matrix_ == nullptr) return E_OOM;
+    memset(value_matrix_, 0, sizeof(ValueMatrixEntry) * schema_count);
     for (size_t c = 0; c < schema_count; ++c) {
         const MeasurementSchema& schema = schema_vec_->at(c);
 
         switch (schema.data_type_) {
+            case VARIANT:
+                value_matrix_[c].variant_data =
+                    new (std::nothrow) VariantColumn(max_row_num_);
+                if (!value_matrix_[c].variant_data) return E_OOM;
+                break;
             case BOOLEAN: {
                 size_t sz = sizeof(bool) * max_row_num_;
                 value_matrix_[c].bool_data = static_cast<bool*>(
@@ -137,26 +153,35 @@ void Tablet::destroy() {
         for (size_t c = 0; c < schema_vec_->size(); c++) {
             const MeasurementSchema& schema = (*schema_vec_)[c];
             switch (schema.data_type_) {
+                case VARIANT:
+                    delete value_matrix_[c].variant_data;
+                    break;
                 case DATE:
                 case INT32:
-                    common::mem_free(value_matrix_[c].int32_data);
+                    if (value_matrix_[c].int32_data)
+                        common::mem_free(value_matrix_[c].int32_data);
                     break;
                 case TIMESTAMP:
                 case INT64:
-                    common::mem_free(value_matrix_[c].int64_data);
+                    if (value_matrix_[c].int64_data)
+                        common::mem_free(value_matrix_[c].int64_data);
                     break;
                 case FLOAT:
-                    common::mem_free(value_matrix_[c].float_data);
+                    if (value_matrix_[c].float_data)
+                        common::mem_free(value_matrix_[c].float_data);
                     break;
                 case DOUBLE:
-                    common::mem_free(value_matrix_[c].double_data);
+                    if (value_matrix_[c].double_data)
+                        common::mem_free(value_matrix_[c].double_data);
                     break;
                 case BOOLEAN:
-                    common::mem_free(value_matrix_[c].bool_data);
+                    if (value_matrix_[c].bool_data)
+                        common::mem_free(value_matrix_[c].bool_data);
                     break;
                 case BLOB:
                 case TEXT:
                 case STRING:
+                    if (!value_matrix_[c].string_col) break;
                     value_matrix_[c].string_col->destroy();
                     common::mem_free(value_matrix_[c].string_col);
                     break;
@@ -364,6 +389,7 @@ int Tablet::set_column_string_repeated(uint32_t schema_index, const char* str,
 }
 
 void Tablet::reset(uint32_t row_count) {
+    if (err_code_ != E_OK) return;
     ASSERT(row_count <= max_row_num_);
     cur_row_size_ = row_count;
     reset_string_columns();
@@ -374,6 +400,9 @@ void Tablet::reset(uint32_t row_count) {
     if (bitmaps_ != nullptr) {
         const size_t schema_count = schema_vec_->size();
         for (size_t c = 0; c < schema_count; c++) {
+            if (schema_vec_->at(c).data_type_ == VARIANT) {
+                value_matrix_[c].variant_data->values.reset();
+            }
             bitmaps_[c].reset();
         }
     }
@@ -381,13 +410,27 @@ void Tablet::reset(uint32_t row_count) {
 
 void* Tablet::get_value(int row_index, uint32_t schema_index,
                         common::TSDataType& data_type) const {
-    if (UNLIKELY(schema_index >= schema_vec_->size())) {
+    if (err_code_ != E_OK || row_index < 0 ||
+        static_cast<uint32_t>(row_index) >= max_row_num_ ||
+        schema_index >= schema_vec_->size()) {
         return nullptr;
     }
     const MeasurementSchema& schema = schema_vec_->at(schema_index);
 
     ValueMatrixEntry column_values = value_matrix_[schema_index];
     data_type = schema.data_type_;
+    if (schema.data_type_ == VARIANT) {
+        auto& col = *column_values.variant_data;
+        data_type = col.values.type_at(row_index);
+        if (bitmaps_[schema_index].test(row_index)) return nullptr;
+        uint32_t len;
+        auto bytes = col.values.data(row_index, len);
+        if (is_string_type(data_type) || data_type == OBJECT) {
+            col.view = String(bytes, len);
+            return &col.view;
+        }
+        return const_cast<char*>(bytes);
+    }
     if (bitmaps_[schema_index].test(row_index)) {
         return nullptr;
     }
@@ -420,6 +463,111 @@ void* Tablet::get_value(int row_index, uint32_t schema_index,
         default:
             return nullptr;
     }
+}
+
+const VariantArray* Tablet::get_variant_array(uint32_t column) const {
+    if (err_code_ != E_OK || column >= schema_vec_->size() ||
+        schema_vec_->at(column).data_type_ != VARIANT)
+        return nullptr;
+    return &value_matrix_[column].variant_data->values;
+}
+
+int Tablet::copy_variant(uint32_t column, uint32_t dest,
+                         const VariantArray& source, uint32_t start,
+                         uint32_t count) {
+    if (err_code_ != E_OK) return err_code_;
+    if (column >= schema_vec_->size() || dest > max_row_num_ ||
+        count > max_row_num_ - dest)
+        return E_OUT_OF_RANGE;
+    if (schema_vec_->at(column).data_type_ != VARIANT) return E_TYPE_NOT_MATCH;
+    auto& array = value_matrix_[column].variant_data->values;
+    int ret = array.copy_from(source, start, dest, count);
+    if (ret != E_OK) return ret;
+    for (uint32_t i = dest; i < dest + count; ++i) {
+        if (array.type_at(i) == NULL_TYPE)
+            bitmaps_[column].set(i);
+        else
+            bitmaps_[column].clear(i);
+    }
+    return E_OK;
+}
+
+int Tablet::set_null(uint32_t row, uint32_t column) {
+    if (err_code_ != E_OK) return err_code_;
+    if (column >= schema_vec_->size() || row >= max_row_num_)
+        return E_OUT_OF_RANGE;
+    if (schema_vec_->at(column).data_type_ == VARIANT) {
+        value_matrix_[column].variant_data->values.clear(row);
+    }
+    bitmaps_[column].set(row);
+    return E_OK;
+}
+
+int Tablet::add_object_chunk(uint32_t row, uint32_t column, bool last,
+                             int64_t offset, const String& payload) {
+    if ((!payload.buf_ && payload.len_) || payload.len_ > INT32_MAX - 9)
+        return E_INVALID_ARG;
+    std::string bytes(9, '\0');
+    bytes[0] = last ? 1 : 0;
+    for (unsigned i = 0; i < 8; ++i)
+        bytes[8 - i] =
+            static_cast<char>(static_cast<uint64_t>(offset) >> (8 * i));
+    if (payload.len_) bytes.append(payload.buf_, payload.len_);
+    return add_object_path(row, column, String(bytes));
+}
+
+int Tablet::put_variant(uint32_t row, uint32_t column, TSDataType type,
+                        TSDataType carrier, const void* value) {
+    // Allow the same widening writes as the Java Tablet overloads. In
+    // particular INT32 cannot implicitly become a TIMESTAMP.
+    if (carrier == INT32 && type == INT64)
+        return add_value(
+            row, column, type,
+            static_cast<int64_t>(*static_cast<const int32_t*>(value)));
+    if (carrier == INT32 && type == FLOAT)
+        return add_value(
+            row, column, type,
+            static_cast<float>(*static_cast<const int32_t*>(value)));
+    if (type == DOUBLE) {
+        if (carrier == INT32)
+            return add_value(
+                row, column, type,
+                static_cast<double>(*static_cast<const int32_t*>(value)));
+        if (carrier == INT64)
+            return add_value(
+                row, column, type,
+                static_cast<double>(*static_cast<const int64_t*>(value)));
+        if (carrier == FLOAT)
+            return add_value(
+                row, column, type,
+                static_cast<double>(*static_cast<const float*>(value)));
+    }
+    TSDataType expected = type;
+    if (type == DATE) expected = INT32;
+    if (type == TIMESTAMP) expected = INT64;
+    if (type == TEXT || type == BLOB || type == OBJECT) expected = STRING;
+    if (carrier != expected) return E_TYPE_NOT_MATCH;
+
+    if (carrier == STRING) {
+        const auto& src = *static_cast<const String*>(value);
+        return set_variant_cell(row, column, type, src.buf_, src.len_);
+    }
+    if (carrier > DOUBLE) return E_TYPE_NOT_MATCH;
+    return set_variant_cell(row, column, type, value,
+                            static_cast<uint32_t>(get_data_type_size(carrier)));
+}
+
+int Tablet::set_variant_cell(uint32_t row, uint32_t column, TSDataType type,
+                             const void* bytes, uint32_t length) {
+    if (err_code_ != E_OK) return err_code_;
+    if (column >= schema_vec_->size() || row >= max_row_num_)
+        return E_OUT_OF_RANGE;
+    if (schema_vec_->at(column).data_type_ != VARIANT) return E_TYPE_NOT_MATCH;
+    auto& array = value_matrix_[column].variant_data->values;
+    int ret = array.set(row, type, bytes, length);
+    if (ret != E_OK) return ret;
+    bitmaps_[column].clear(row);
+    return E_OK;
 }
 
 template <>
@@ -472,11 +620,15 @@ int Tablet::add_value(uint32_t row_index, uint32_t schema_index, T val) {
         return err_code_;
     }
     int ret = common::E_OK;
-    if (UNLIKELY(schema_index >= schema_vec_->size())) {
-        ASSERT(false);
+    if (UNLIKELY(schema_index >= schema_vec_->size() ||
+                 row_index >= max_row_num_)) {
         ret = common::E_OUT_OF_RANGE;
     } else {
         const MeasurementSchema& schema = schema_vec_->at(schema_index);
+        if (schema.data_type_ == VARIANT) {
+            return add_value(row_index, schema_index,
+                             GetDataTypeFromTemplateType<T>(), val);
+        }
         if (UNLIKELY(!TypeMatch<T>(schema.data_type_))) {
             return E_TYPE_NOT_MATCH;
         }
@@ -498,12 +650,16 @@ int Tablet::add_value(uint32_t row_index, uint32_t schema_index, std::tm val) {
     if (ret != common::E_OK) {
         return ret;
     }
+    if (schema_vec_->at(schema_index).data_type_ == VARIANT) {
+        return add_value(row_index, schema_index, DATE, date_int);
+    }
     return process_val(row_index, schema_index, date_int);
 }
 
 template <>
 int Tablet::add_value(uint32_t row_index, uint32_t schema_index,
                       const char* val) {
+    if (!val) return set_null(row_index, schema_index);
     return add_value(row_index, schema_index, String(val));
 }
 
@@ -524,8 +680,20 @@ int Tablet::add_value(uint32_t row_index, const std::string& measurement_name,
 }
 
 template <>
+int Tablet::add_value(
+    uint32_t row_index, uint32_t schema_index,
+    std::string val) {  // NOLINT(performance-unnecessary-value-param)
+    return add_value(row_index, schema_index, String(val));
+}
+
+template <>
 int Tablet::add_value(uint32_t row_index, const std::string& measurement_name,
                       const char* val) {
+    if (!val) {
+        auto it = schema_map_.find(to_lower(measurement_name));
+        if (it == schema_map_.end()) return E_INVALID_ARG;
+        return set_null(row_index, it->second);
+    }
     return add_value(row_index, measurement_name, String(val));
 }
 
@@ -570,6 +738,15 @@ template int Tablet::add_value(uint32_t row_index,
 
 void Tablet::set_column_categories(
     const std::vector<ColumnCategory>& column_categories) {
+    for (size_t i = 0; i < schema_vec_->size(); ++i) {
+        if (schema_vec_->at(i).data_type_ == VARIANT &&
+            !column_categories.empty() &&
+            (i >= column_categories.size() ||
+             column_categories[i] != ColumnCategory::FIELD)) {
+            err_code_ = E_INVALID_ARG;
+            return;
+        }
+    }
     column_categories_ = column_categories;
     id_column_indexes_.clear();
     for (size_t i = 0; i < column_categories_.size(); i++) {

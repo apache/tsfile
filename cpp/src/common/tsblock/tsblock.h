@@ -29,6 +29,7 @@
 #include "tuple_desc.h"
 #include "vector/fixed_length_vector.h"
 #include "vector/variable_length_vector.h"
+#include "vector/variant_vector.h"
 #include "vector/vector.h"
 
 namespace common {
@@ -142,12 +143,23 @@ class RowAppender {
         tsblock_->row_count_ += count;
     }
 
-    FORCE_INLINE void append(uint32_t slot_index, const char* value,
-                             uint32_t len) {
+    int append(uint32_t slot_index, TSDataType type, const void* value,
+               uint32_t len) {
+        if (slot_index >= tsblock_->vectors_.size() || !tsblock_->row_count_)
+            return E_OUT_OF_RANGE;
+        Vector* vec = tsblock_->vectors_[slot_index];
+        if (vec->get_vector_type() != VARIANT) return E_TYPE_NOT_MATCH;
+        return static_cast<VariantVector*>(vec)->set(tsblock_->row_count_ - 1,
+                                                     type, value, len);
+    }
+
+    FORCE_INLINE int append(uint32_t slot_index, const char* value,
+                            uint32_t len) {
         ASSERT(slot_index < tsblock_->tuple_desc_->get_column_count());
         Vector* vec = tsblock_->vectors_[slot_index];
         // TODO(Colin): Refine this.
         TSDataType datatype = vec->get_vector_type();
+        if (datatype == VARIANT) return E_TYPE_NOT_MATCH;
         if (len == 4 && datatype == INT64) {
             int32_t int32_val;
             std::memcpy(&int32_val, value, sizeof(int32_val));
@@ -161,6 +173,7 @@ class RowAppender {
         } else {
             vec->append(value, len);
         }
+        return E_OK;
     }
 
     FORCE_INLINE bool can_bulk_append_fixed(uint32_t slot_index,
@@ -168,7 +181,8 @@ class RowAppender {
         ASSERT(slot_index < tsblock_->tuple_desc_->get_column_count());
         Vector* vec = tsblock_->vectors_[slot_index];
         TSDataType datatype = vec->get_vector_type();
-        if (datatype == STRING || datatype == TEXT || datatype == BLOB) {
+        if (datatype == VARIANT || datatype == STRING || datatype == TEXT ||
+            datatype == BLOB) {
             return false;
         }
         return static_cast<FixedLengthVector*>(vec)->get_type_len() ==
@@ -179,6 +193,7 @@ class RowAppender {
                                         uint32_t count) {
         ASSERT(slot_index < tsblock_->tuple_desc_->get_column_count());
         Vector* vec = tsblock_->vectors_[slot_index];
+        if (vec->get_vector_type() == VARIANT) return;
         ASSERT(vec->get_vector_type() != STRING &&
                vec->get_vector_type() != TEXT &&
                vec->get_vector_type() != BLOB);
@@ -208,15 +223,29 @@ class ColAppender {
     FORCE_INLINE bool add_row() {
         if (LIKELY(column_row_count_ < tsblock_->max_row_count_)) {
             ++column_row_count_;
-            vec_->add_row_num();
+            if (vec_->get_vector_type() == VARIANT) {
+                // An unwritten or rejected value must stay null.
+                vec_->set_null(column_row_count_ - 1);
+            } else {
+                vec_->add_row_num();
+            }
             return true;
         } else {
             return false;
         }
     }
 
-    FORCE_INLINE void append(const char* value, uint32_t len) {
+    int append(TSDataType type, const void* value, uint32_t len) {
+        if (!column_row_count_) return E_OUT_OF_RANGE;
+        if (vec_->get_vector_type() != VARIANT) return E_TYPE_NOT_MATCH;
+        return static_cast<VariantVector*>(vec_)->set(column_row_count_ - 1,
+                                                      type, value, len);
+    }
+
+    FORCE_INLINE int append(const char* value, uint32_t len) {
+        if (vec_->get_vector_type() == VARIANT) return E_TYPE_NOT_MATCH;
         vec_->append(value, len);
+        return E_OK;
     }
 
     FORCE_INLINE void append_null() { vec_->set_null(column_row_count_ - 1); }
@@ -252,6 +281,7 @@ class ColAppender {
 
     FORCE_INLINE void bulk_append_fixed(const char* data, uint32_t count,
                                         uint32_t elem_size) {
+        if (vec_->get_vector_type() == VARIANT) return;
         vec_->get_value_data().append_fixed_value(data, count * elem_size);
         vec_->add_row_nums(count);
         column_row_count_ += count;
@@ -289,7 +319,10 @@ class RowIterator {
 
     FORCE_INLINE TSDataType get_data_type(uint32_t column_index) {
         ASSERT(column_index < column_count_);
-        return tsblock_->vectors_[column_index]->get_vector_type();
+        Vector* v = tsblock_->vectors_[column_index];
+        return v->get_vector_type() == VARIANT
+                   ? static_cast<VariantVector*>(v)->type_at(row_id_)
+                   : v->get_vector_type();
     }
 
     FORCE_INLINE void next() {
@@ -357,13 +390,23 @@ class ColIterator {
 
     FORCE_INLINE bool has_null() { return vec_->has_null(); }
 
-    FORCE_INLINE TSDataType get_data_type() { return vec_->get_vector_type(); }
+    FORCE_INLINE TSDataType get_data_type() {
+        return vec_->get_vector_type() == VARIANT
+                   ? static_cast<VariantVector*>(vec_)->type_at(row_id_)
+                   : vec_->get_vector_type();
+    }
 
     FORCE_INLINE char* read(uint32_t* __restrict len, bool* __restrict null) {
         return vec_->read(len, null, row_id_);
     }
 
-    FORCE_INLINE char* read(uint32_t* len) { return vec_->read(len); }
+    FORCE_INLINE char* read(uint32_t* len) {
+        if (vec_->get_vector_type() == VARIANT) {
+            bool null;
+            return vec_->read(len, &null, row_id_);
+        }
+        return vec_->read(len);
+    }
 
     FORCE_INLINE uint32_t get_column_index() { return column_index_; }
 
@@ -371,11 +414,16 @@ class ColIterator {
         return tsblock_->row_count_ - row_id_;
     }
     FORCE_INLINE char* data_ptr() {
+        if (vec_->get_vector_type() == VARIANT) {
+            uint32_t len;
+            return read(&len);
+        }
         return vec_->get_value_data().get_data() + vec_->get_offset();
     }
     FORCE_INLINE void advance(uint32_t n, uint32_t elem_size) {
         row_id_ += n;
-        vec_->advance_offset(n * elem_size);
+        if (vec_->get_vector_type() != VARIANT)
+            vec_->advance_offset(n * elem_size);
     }
 
     FORCE_INLINE void advance_row_only(uint32_t n) { row_id_ += n; }

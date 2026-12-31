@@ -32,6 +32,7 @@ on:
       - 'cpp/CMakeLists.txt'
       - 'cpp/cmake/**'
       - 'cpp/src/**'
+      - 'cpp/tsfile-common/**'
       - 'cpp/tools/**'
       - 'cpp/examples/**'
       - 'cpp/third_party/**'
@@ -54,6 +55,7 @@ on:
       - 'cpp/CMakeLists.txt'
       - 'cpp/cmake/**'
       - 'cpp/src/**'
+      - 'cpp/tsfile-common/**'
       - 'cpp/tools/**'
       - 'cpp/examples/**'
       - 'cpp/third_party/**'
@@ -166,6 +168,7 @@ jobs:
           cppcheck \
             --project=cpp/target/build/compile_commands.json \
             --file-filter='*cpp/src/*' \
+            --file-filter='*cpp/tsfile-common/*' \
             --file-filter='*cpp/tools/*' \
             --file-filter='*cpp/examples/*' \
             --enable=warning,performance,portability \

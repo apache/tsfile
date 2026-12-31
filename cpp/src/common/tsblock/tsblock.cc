@@ -49,8 +49,10 @@ int TsBlock::init() {
 int TsBlock::build_vector(common::TSDataType type, uint32_t row_count) {
     Vector* vec;
     int ret = 0;
-    if (LIKELY(type != common::TEXT && type != common::STRING &&
-               type != common::BLOB)) {
+    if (type == common::VARIANT) {
+        vec = new VariantVector(row_count, this);
+    } else if (LIKELY(type != common::TEXT && type != common::STRING &&
+                      type != common::BLOB)) {
         vec = new FixedLengthVector(type, row_count, get_len(type), this);
     } else if (type == common::TEXT || type == common::STRING ||
                type == common::BLOB) {
@@ -98,17 +100,17 @@ std::string RowIterator::debug_string() {
         if (is_null) {
             out << "NULL";
         } else {
-            ColumnSchema& col_schema =
-                tsblock_->tuple_desc_->get_column_schema(i);
-            switch (col_schema.data_type_) {
+            switch (get_data_type(i)) {
                 case common::BOOLEAN: {
                     out << *static_cast<bool*>(value);
                     break;
                 }
+                case common::DATE:
                 case common::INT32: {
                     out << *static_cast<int32_t*>(value);
                     break;
                 }
+                case common::TIMESTAMP:
                 case common::INT64: {
                     out << *static_cast<int64_t*>(value);
                     break;
@@ -121,12 +123,14 @@ std::string RowIterator::debug_string() {
                     out << *static_cast<double*>(value);
                     break;
                 }
+                case common::BLOB:
+                case common::OBJECT:
                 case common::TEXT: {
                     out << std::string(static_cast<char*>(value), len);
                     break;
                 }
                 case common::STRING: {
-                    out << *static_cast<String*>(value);
+                    out << std::string(static_cast<char*>(value), len);
                     break;
                 }
                 default: {

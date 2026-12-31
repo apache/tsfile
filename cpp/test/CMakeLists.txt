@@ -223,6 +223,8 @@ add_test(
         COMMAND ${CMAKE_COMMAND}
                 ${_TSFILE_DEPENDENCY_TEST_CMAKE_ARGUMENTS}
                 "-DTEST_CMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                "-DTEST_CMAKE_RC_COMPILER=${CMAKE_RC_COMPILER}"
+                "-DTEST_CMAKE_MT=${CMAKE_MT}"
                 -DTEST_BINARY_ROOT=${CMAKE_CURRENT_BINARY_DIR}/cmake-tests
                 -DTEST_ANTLR4_ARCHIVE=${TSFILE_ANTLR4_ARCHIVE_RESOLVED}
                 -P ${CMAKE_SOURCE_DIR}/cmake/tests/ANTLR4DependencyTest.cmake)

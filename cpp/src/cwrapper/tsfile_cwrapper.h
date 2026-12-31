@@ -29,6 +29,8 @@ extern "C" {
 #include <stdint.h>
 #include <sys/stat.h>
 
+#include "tsfile_c_codecs.h"
+
 typedef enum {
     TS_DATATYPE_BOOLEAN = 0,
     TS_DATATYPE_INT32 = 1,
@@ -41,44 +43,13 @@ typedef enum {
     TS_DATATYPE_DATE = 9,
     TS_DATATYPE_BLOB = 10,
     TS_DATATYPE_STRING = 11,
+    TS_DATATYPE_VARIANT = 13,
     TS_DATATYPE_NULL_TYPE = 254,
     TS_DATATYPE_INVALID = 255
 } TSDataType;
 
-typedef enum {
-    TS_ENCODING_PLAIN = 0,
-    TS_ENCODING_DICTIONARY = 1,
-    TS_ENCODING_RLE = 2,
-    TS_ENCODING_DIFF = 3,
-    TS_ENCODING_TS_2DIFF = 4,
-    TS_ENCODING_BITMAP = 5,
-    TS_ENCODING_GORILLA_V1 = 6,
-    TS_ENCODING_REGULAR = 7,
-    TS_ENCODING_GORILLA = 8,
-    TS_ENCODING_ZIGZAG = 9,
-    TS_ENCODING_FREQ = 10,
-    TS_ENCODING_CHIMP = 11,
-    TS_ENCODING_SPRINTZ = 12,
-    TS_ENCODING_RLBE = 13,
-    TS_ENCODING_CAMEL = 14,
-    /* Java supports read-only ALP decoding for FLOAT and DOUBLE. */
-    TS_ENCODING_ALP = 15,
-    TS_ENCODING_INVALID = 255
-} TSEncoding;
-
-typedef enum {
-    TS_COMPRESSION_UNCOMPRESSED = 0,
-    TS_COMPRESSION_SNAPPY = 1,
-    TS_COMPRESSION_GZIP = 2,
-    TS_COMPRESSION_LZO = 3,
-    TS_COMPRESSION_SDT = 4,
-    TS_COMPRESSION_PAA = 5,
-    TS_COMPRESSION_PLA = 6,
-    TS_COMPRESSION_LZ4 = 7,
-    TS_COMPRESSION_ZSTD = 8,
-    TS_COMPRESSION_LZMA2 = 9,
-    TS_COMPRESSION_INVALID = 255
-} CompressionType;
+typedef TsFileCEncoding TSEncoding;
+typedef TsFileCCompression CompressionType;
 
 /** Local-file read backend selected for subsequently opened readers. */
 typedef enum {
@@ -693,6 +664,41 @@ Tablet tablet_new(char** column_name_list, TSDataType* data_types,
  * @return uint32_t Row count (0 to max_rows-1).
  */
 uint32_t tablet_get_cur_row_size(Tablet tablet);
+
+/** Set a VARIANT cell from native scalar bytes or a length-delimited
+ * binary payload. DATE uses YYYYMMDD and TIMESTAMP uses int64_t.
+ * The input is copied. Use tablet_set_null for a null value. */
+ERRNO tablet_add_variant_value(Tablet tablet, uint32_t row_index,
+                               uint32_t column_index, TSDataType type,
+                               const void* value, uint32_t length);
+
+/** Inspect an in-memory VARIANT FIELD. An unset cell is TS_DATATYPE_NULL_TYPE.
+ * Invalid coordinates or a non-VARIANT column return TS_DATATYPE_INVALID.
+ * File writers still require a concrete column type. */
+TSDataType tablet_get_variant_type(Tablet tablet, uint32_t row_index,
+                                   uint32_t column_index);
+
+/** Borrow a cell in the same native format as tablet_add_variant_value.
+ * The pointer expires on mutation or release. Use the type to distinguish
+ * TS_DATATYPE_NULL_TYPE from an empty binary value. */
+TSDataType tablet_get_variant_value(Tablet tablet, uint32_t row_index,
+                                    uint32_t column_index, const void** value,
+                                    uint32_t* length);
+
+/** Encode count cells starting at start in the Java VARIANT column format.
+ * Release the returned buffer with tsfile_free_buffer. */
+ERRNO tablet_serialize_variant_column(Tablet tablet, uint32_t column,
+                                      uint32_t start, uint32_t count,
+                                      uint8_t** buffer, size_t* length);
+
+/** Decode exactly one VARIANT column into the indicated range. Timestamps
+ * and other columns are unchanged. The buffer is not retained. */
+ERRNO tablet_deserialize_variant_column(Tablet tablet, uint32_t column,
+                                        uint32_t start, uint32_t count,
+                                        const uint8_t* buffer, size_t length);
+
+/** Mark the cell as null, releasing a VARIANT value if present. */
+ERRNO tablet_set_null(Tablet tablet, uint32_t row_index, uint32_t column_index);
 
 /**
  * @brief Assigns timestamp to a row in the Tablet.

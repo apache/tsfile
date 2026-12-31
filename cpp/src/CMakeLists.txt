@@ -53,7 +53,9 @@ set(PROJECT_INCLUDE_DIR
         ${CMAKE_SOURCE_DIR}/src
 )
 
-include_directories(${PROJECT_INCLUDE_DIR})
+include_directories(${PROJECT_INCLUDE_DIR}
+        "${CMAKE_SOURCE_DIR}/tsfile-common/include"
+        "${CMAKE_SOURCE_DIR}/tsfile-common/include/cwrapper")
 
 # Configure TSFILE_API (see utils/util_define.h) for every translation unit
 # compiled into the tsfile library. Shared builds export data symbols, while
@@ -92,6 +94,7 @@ else ()
 endif ()
 
 set(_TSFILE_OBJECT_TARGETS
+        tsfile_common_objects
         common_obj
         compress_obj
         cwrapper_obj

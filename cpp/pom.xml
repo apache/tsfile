@@ -476,6 +476,8 @@
                                     <include>src/**/*.h</include>
                                     <include>src/**/*.c</include>
                                     <include>src/**/*.cc</include>
+                                    <include>tsfile-common/include/**/*.h</include>
+                                    <include>tsfile-common/src/**/*.cc</include>
                                     <include>test/**/*.h</include>
                                     <include>test/**/*.c</include>
                                     <include>test/**/*.cc</include>
