@@ -119,6 +119,11 @@ class DoubleSprintzDecoder : public SprintzDecoder {
     }
 
    protected:
+    bool try_skip_block(common::ByteStream& in) override {
+        return try_skip_regular_block(in, 64, sizeof(double), false,
+                                      predict_scheme_);
+    }
+
     int decode_block(common::ByteStream& input) override {
         // read header bitWidth
         int ret = common::E_OK;

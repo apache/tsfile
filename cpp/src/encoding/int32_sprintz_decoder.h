@@ -119,6 +119,10 @@ class Int32SprintzDecoder : public SprintzDecoder {
     bool has_next(common::ByteStream& input) { return has_remaining(input); }
 
    protected:
+    bool try_skip_block(common::ByteStream& in) override {
+        return try_skip_regular_block(in, 32, 0, true, predict_scheme_);
+    }
+
     int decode_block(common::ByteStream& input) override {
         // read header bitWidth
         int ret = common::E_OK;
@@ -154,9 +158,10 @@ class Int32SprintzDecoder : public SprintzDecoder {
             }
             decode_size_ = block_size_ + 1;
             uint32_t tmp_prev_value;
-            if (common::SerializationUtil::read_var_uint(
-                    tmp_prev_value, input) != common::E_OK) {
-                return common::E_DECODE_ERR;
+            ret =
+                common::SerializationUtil::read_var_uint(tmp_prev_value, input);
+            if (ret != common::E_OK) {
+                return ret;
             }
             pre_value_ = tmp_prev_value;
             current_buffer_[0] = pre_value_;

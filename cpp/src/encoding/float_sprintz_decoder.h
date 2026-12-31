@@ -120,6 +120,11 @@ class FloatSprintzDecoder : public SprintzDecoder {
     }
 
    protected:
+    bool try_skip_block(common::ByteStream& in) override {
+        return try_skip_regular_block(in, 32, sizeof(float), false,
+                                      predict_scheme_);
+    }
+
     int decode_block(common::ByteStream& input) override {
         // read header bitWidth
         int ret = common::E_OK;
