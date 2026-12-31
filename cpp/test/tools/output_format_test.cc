@@ -232,7 +232,7 @@ TEST(EncodingNameTest, KnownEncodings) {
     EXPECT_STREQ(tsfile_cli::tsencoding_name(common::INVALID_ENCODING),
                  "UNKNOWN");
     EXPECT_STREQ(tsfile_cli::tsencoding_name(
-                     static_cast<common::TSEncoding>(common::ALP + 1)),
+                     static_cast<common::TSEncoding>(common::ENCODING_COUNT)),
                  "UNKNOWN");
 }
 

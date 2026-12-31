@@ -18,9 +18,24 @@ under the License.
 ]]
 
 message("Running in src/encoding directory")
-# currently just a place holder for adding dependency of copying headers
-add_custom_target(
-        encoding_obj ALL
-)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_library(encoding_obj OBJECT
+        numeric/numeric_codec.cc
+        numeric/integer.cc
+        numeric/floating.cc
+        numeric/corad.cc
+        numeric/prediction.cc
+        numeric/fpzip.cc
+        numeric/fpcompress.cc
+        numeric/adaptive.cc
+        numeric/bos.cc
+        numeric/rans.cc)
+# Preserve dynamic rounding across the numeric codecs' scoped FP environment,
+# including when the optimizer inlines the guard during link-time optimization.
+if (MSVC)
+    target_compile_options(encoding_obj PRIVATE /fp:strict)
+elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(encoding_obj PRIVATE -frounding-math)
+endif ()
 file(GLOB_RECURSE HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
 copy_to_dir(${HEADERS} "encoding_obj")

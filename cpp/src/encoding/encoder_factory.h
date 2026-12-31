@@ -40,6 +40,7 @@
 #include "gorilla_v1_encoder.h"
 #include "int32_sprintz_encoder.h"
 #include "int64_sprintz_encoder.h"
+#include "numeric/numeric_codec.h"
 #include "plain_encoder.h"
 #include "rlbe_encoder.h"
 #include "ts2diff_encoder.h"
@@ -80,6 +81,12 @@ class EncoderFactory {
         encoder = nullptr;
         if (data_type == UNKNOWN || data_type == VECTOR || data_type > STRING) {
             return E_TYPE_NOT_SUPPORTED;
+        }
+
+        if (is_numeric_block_encoding(encoding)) {
+            if (!supports_numeric_block(encoding, data_type))
+                return E_INVALID_ARG;
+            return numeric::new_encoder(encoding, data_type, encoder);
         }
 
         switch (encoding) {

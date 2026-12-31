@@ -78,7 +78,7 @@ public class PageWriter {
   private PageWriter(Encoder timeEncoder, Encoder valueEncoder) {
     this.timeOut = new PublicBAOS();
     this.valueOut = new PublicBAOS();
-    this.timeEncoder = timeEncoder;
+    this.timeEncoder = TimePageWriter.checkedTimeEncoder(timeEncoder);
     this.valueEncoder = valueEncoder;
     this.encryptParam = EncryptUtils.getEncryptParameter();
   }
@@ -139,7 +139,7 @@ public class PageWriter {
     this.timeOut = new PublicBAOS();
     this.valueOut =
         valueOutInitialCapacity > 0 ? new PublicBAOS(valueOutInitialCapacity) : new PublicBAOS();
-    this.timeEncoder = timeEncoder;
+    this.timeEncoder = TimePageWriter.checkedTimeEncoder(timeEncoder);
     this.valueEncoder = valueEncoder;
     this.encryptParam = encryptParam;
   }
@@ -340,7 +340,7 @@ public class PageWriter {
   }
 
   public void setTimeEncoder(Encoder encoder) {
-    this.timeEncoder = encoder;
+    this.timeEncoder = TimePageWriter.checkedTimeEncoder(encoder);
   }
 
   public void setValueEncoder(Encoder encoder) {

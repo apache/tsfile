@@ -297,6 +297,49 @@ TEST_F(TreeQueryByRowTest, SparseAlignedChunkOffsetCrossesChunks) {
     reader.close();
 }
 
+TEST_F(TreeQueryByRowTest, AlignedResidualOffsetIsConsumedOnceAcrossPages) {
+    write_file_.close();
+    remove(file_name_.c_str());
+    struct Restore {
+        uint32_t rows = g_config_value_.page_writer_max_point_num_;
+        ~Restore() { g_config_value_.page_writer_max_point_num_ = rows; }
+    } restore;
+    g_config_value_.page_writer_max_point_num_ = 32;
+    {
+        TsFileWriter writer;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(E_OK, writer.open(file_name_, flags, 0666));
+        std::vector<MeasurementSchema*> columns{
+            new MeasurementSchema("v", INT64, DBP, UNCOMPRESSED)};
+        ASSERT_EQ(E_OK, writer.register_aligned_timeseries("d", columns));
+        for (int i = 0; i < 300; ++i) {
+            TsRecord record(i, "d");
+            ASSERT_EQ(E_OK, record.add_point("v", static_cast<int64_t>(i)));
+            ASSERT_EQ(E_OK, writer.write_record_aligned(record));
+            if (i % 100 == 99) ASSERT_EQ(E_OK, writer.flush());
+        }
+        ASSERT_EQ(E_OK, writer.close());
+    }
+    TsFileTreeReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    for (int offset : {1, 17, 31, 32, 33, 75, 97, 100, 101, 137, 203, 299}) {
+        SCOPED_TRACE(offset);
+        ResultSet* result = nullptr;
+        ASSERT_EQ(E_OK, reader.queryByRow({"d"}, {"v"}, offset, -1, result));
+        ASSERT_NE(nullptr, result);
+        auto times = collect_timestamps(result);
+        reader.destroy_query_data_set(result);
+        ASSERT_EQ(static_cast<size_t>(300 - offset), times.size());
+        for (size_t i = 0; i < times.size(); ++i) {
+            EXPECT_EQ(static_cast<int64_t>(i) + offset, times[i]);
+        }
+    }
+    reader.close();
+}
+
 // Basic test: queryByRow returns correct total count with no offset/limit.
 TEST_F(TreeQueryByRowTest, NoOffsetNoLimit) {
     std::vector<std::string> devices = {"d1"};

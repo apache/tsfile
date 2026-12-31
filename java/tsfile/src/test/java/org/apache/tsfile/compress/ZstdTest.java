@@ -19,8 +19,11 @@
 
 package org.apache.tsfile.compress;
 
+import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
+import com.github.luben.zstd.Zstd;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -29,6 +32,7 @@ import org.junit.Test;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class ZstdTest {
@@ -46,6 +50,36 @@ public class ZstdTest {
 
   @After
   public void tearDown() {}
+
+  @Test
+  public void testExistingCompressorUsesCurrentLevel() throws IOException {
+    TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+    int originalLevel = config.getZstdCompressionLevel();
+    byte[] input = new byte[16384];
+    for (int i = 0; i < input.length; i++) {
+      input[i] = (byte) ((i % 101) * (i % 43));
+    }
+    Assert.assertFalse(Arrays.equals(Zstd.compress(input, 22), Zstd.compress(input, 3)));
+
+    try {
+      config.setZstdCompressionLevel(22);
+      ICompressor compressor = new ICompressor.ZstdCompressor();
+      for (int level : new int[] {22, 3, 22}) {
+        config.setZstdCompressionLevel(level);
+        byte[] expected = Zstd.compress(input, level);
+        Assert.assertArrayEquals(expected, compressor.compress(input));
+        Assert.assertArrayEquals(expected, compressor.compress(input, 0, input.length));
+
+        ByteBuffer source = ByteBuffer.allocateDirect(input.length).put(input).flip();
+        ByteBuffer target =
+            ByteBuffer.allocateDirect(compressor.getMaxBytesForCompression(input.length));
+        compressor.compress(source, target);
+        Assert.assertEquals(ByteBuffer.wrap(expected), target.flip());
+      }
+    } finally {
+      config.setZstdCompressionLevel(originalLevel);
+    }
+  }
 
   @Test
   public void testBytebuffer() throws IOException {

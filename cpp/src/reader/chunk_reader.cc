@@ -23,7 +23,7 @@
 
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
-#include "reader/read_chunk_header.h"
+#include "reader/chunk_codec.h"
 
 using namespace common;
 namespace storage {
@@ -106,9 +106,10 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
     if (!file_data_buf) {
         return E_OOM;
     }
-    ret = read_chunk_header(read_file_, chunk_meta_->offset_of_chunk_header_,
-                            chunk_header_, file_data_buf, file_data_buf_size_,
-                            ret_read_len);
+    ret = read_chunk_with_codecs(
+        read_file_, chunk_meta_->offset_of_chunk_header_, chunk_header_,
+        file_data_buf, file_data_buf_size_, ret_read_len, value_decoder_,
+        compressor_);
     if (!IS_SUCC(ret)) {
         if (ret == E_TSFILE_CORRUPTED || ret == E_PARTIAL_READ) {
             LOGE("file corrupted, ret=" << ret << ", offset="
@@ -119,37 +120,12 @@ int ChunkReader::load_by_meta(ChunkMeta* meta) {
     }
     in_stream_.wrap_from(file_data_buf.release(), ret_read_len);
     in_stream_.wrapped_buf_advance_read_pos(chunk_header_.serialized_size_);
-    ret = alloc_compressor_and_value_decoder(chunk_header_.encoding_type_,
-                                             chunk_header_.data_type_,
-                                             chunk_header_.compression_type_);
-    if (IS_SUCC(ret)) {
-        chunk_visit_offset_ = in_stream_.read_pos();
+    chunk_visit_offset_ = in_stream_.read_pos();
 #if DEBUG_SE
-        std::cout << "ChunkReader::load_by_meta, chunk_header=" << chunk_header_
-                  << std::endl;
+    std::cout << "ChunkReader::load_by_meta, chunk_header=" << chunk_header_
+              << std::endl;
 #endif
-    }
     return ret;
-}
-
-int ChunkReader::alloc_compressor_and_value_decoder(
-    TSEncoding encoding, TSDataType data_type, CompressionType compression) {
-    // Invalid on-disk enum bytes indicate corrupted chunk metadata.
-    if (encoding > common::ALP || compression > common::LZMA2) {
-        return E_TSFILE_CORRUPTED;
-    }
-    if (value_decoder_ != nullptr) {
-        value_decoder_->reset();
-    } else {
-        int ret = DecoderFactory::alloc_value_decoder(encoding, data_type,
-                                                      value_decoder_);
-        if (ret != E_OK) return ret;
-    }
-
-    if (compressor_ != nullptr) {
-        return compressor_->reset(/*for_compress*/ false);
-    }
-    return CompressorFactory::alloc_compressor(compression, compressor_);
 }
 
 int ChunkReader::get_next_page(TsBlock* ret_tsblock, Filter* oneshoot_filter,

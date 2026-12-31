@@ -202,6 +202,24 @@ class TSEncoding(IntEnum):
     CAMEL = 14
     # ALP v1 is writable by C++/Python and readable by Java builds with ALP decoding.
     ALP = 15
+    DBP = 16
+    FASTPFOR = 17
+    LECO = 18
+    SIMPLE8B = 19
+    SVB = 20
+    BUFF = 21
+    CORAD = 22
+    ELF = 23
+    ELF_PLUS = 24
+    FPC = 25
+    PFPC = 26
+    FPCMP_R = 27
+    FPCMP_S = 28
+    FPZIP = 29
+    SPDP = 30
+    PONGO = 31
+    BOS = 32
+    RANS8_NATIVE = 33
 
 
 @unique

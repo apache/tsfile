@@ -135,6 +135,24 @@ cdef dict TS_ENCODING_MAP = {
     TSEncodingPy.RLBE: TSEncoding.TS_ENCODING_RLBE,
     TSEncodingPy.CAMEL: TSEncoding.TS_ENCODING_CAMEL,
     TSEncodingPy.ALP: TSEncoding.TS_ENCODING_ALP,
+    TSEncodingPy.DBP: TSEncoding.TS_ENCODING_DBP,
+    TSEncodingPy.FASTPFOR: TSEncoding.TS_ENCODING_FASTPFOR,
+    TSEncodingPy.LECO: TSEncoding.TS_ENCODING_LECO,
+    TSEncodingPy.SIMPLE8B: TSEncoding.TS_ENCODING_SIMPLE8B,
+    TSEncodingPy.SVB: TSEncoding.TS_ENCODING_SVB,
+    TSEncodingPy.BUFF: TSEncoding.TS_ENCODING_BUFF,
+    TSEncodingPy.CORAD: TSEncoding.TS_ENCODING_CORAD,
+    TSEncodingPy.ELF: TSEncoding.TS_ENCODING_ELF,
+    TSEncodingPy.ELF_PLUS: TSEncoding.TS_ENCODING_ELF_PLUS,
+    TSEncodingPy.FPC: TSEncoding.TS_ENCODING_FPC,
+    TSEncodingPy.PFPC: TSEncoding.TS_ENCODING_PFPC,
+    TSEncodingPy.FPCMP_R: TSEncoding.TS_ENCODING_FPCMP_R,
+    TSEncodingPy.FPCMP_S: TSEncoding.TS_ENCODING_FPCMP_S,
+    TSEncodingPy.FPZIP: TSEncoding.TS_ENCODING_FPZIP,
+    TSEncodingPy.SPDP: TSEncoding.TS_ENCODING_SPDP,
+    TSEncodingPy.PONGO: TSEncoding.TS_ENCODING_PONGO,
+    TSEncodingPy.BOS: TSEncoding.TS_ENCODING_BOS,
+    TSEncodingPy.RANS8_NATIVE: TSEncoding.TS_ENCODING_RANS8_NATIVE,
 }
 
 cdef dict COMPRESSION_TYPE_MAP = {
@@ -257,6 +275,10 @@ cdef TableSchema * to_c_table_schema(object py_schema):
 cdef Tablet to_c_tablet(object tablet):
     cdef Tablet ctablet = NULL
     cdef int max_row_num
+    cdef int row_count
+    cdef int first_later_ts_row
+    cdef int scan_limit
+    cdef int first_val_without_ts_row
     cdef int column_num
     cdef int i, row, col
     cdef TSDataType data_type
@@ -271,6 +293,7 @@ cdef Tablet to_c_tablet(object tablet):
     cdef object column_name_list = tablet.get_column_name_list()
     cdef object data_type_list = tablet.get_data_type_list()
     cdef object value_list = tablet.get_value_list()
+    cdef object timestamp_list = tablet.get_timestamp_list()
 
     column_num = len(column_name_list)
     max_row_num = tablet.get_max_row_num()
@@ -284,6 +307,51 @@ cdef Tablet to_c_tablet(object tablet):
         )
     if max_row_num <= 0:
         raise InvalidArgumentError(context="Tablet max_row_num must be positive")
+    if len(timestamp_list) != max_row_num:
+        raise InvalidArgumentError(
+            context="Tablet timestamp list length must equal max_row_num"
+        )
+    for col in range(column_num):
+        if len(value_list[col]) != max_row_num:
+            raise InvalidArgumentError(
+                context="Tablet column value list lengths must equal max_row_num"
+            )
+
+    row_count = max_row_num
+    for row in range(max_row_num):
+        if timestamp_list[row] is None:
+            row_count = row
+            break
+
+    if row_count < max_row_num:
+        first_later_ts_row = -1
+        for row in range(row_count + 1, max_row_num):
+            if timestamp_list[row] is not None:
+                first_later_ts_row = row
+                break
+
+        scan_limit = first_later_ts_row if first_later_ts_row != -1 else max_row_num
+        first_val_without_ts_row = scan_limit
+        for col in range(column_num):
+            value = value_list[col]
+            for row in range(row_count, first_val_without_ts_row):
+                if value[row] is not None:
+                    first_val_without_ts_row = row
+                    break
+            if first_val_without_ts_row == row_count:
+                break
+
+        if first_val_without_ts_row < scan_limit:
+            raise InvalidArgumentError(
+                context=f"Tablet row {first_val_without_ts_row} has values but no timestamp"
+            )
+        if first_later_ts_row != -1:
+            raise InvalidArgumentError(
+                context=(
+                    f"Tablet row {row_count} has no timestamp "
+                    f"before timestamped row {first_later_ts_row}"
+                )
+            )
 
     if tablet.get_target_name() is not None:
         device_id_bytes = PyUnicode_AsUTF8String(tablet.get_target_name())
@@ -317,11 +385,8 @@ cdef Tablet to_c_tablet(object tablet):
         raise MemoryError("Failed to allocate native tablet")
 
     try:
-        for row in range(max_row_num):
-            timestamp_py = tablet.get_timestamp_list()[row]
-            if timestamp_py is None:
-                continue
-            timestamp = timestamp_py
+        for row in range(row_count):
+            timestamp = timestamp_list[row]
             check_error(
                 tablet_add_timestamp(ctablet, row, timestamp),
                 b"Failed to add tablet timestamp",
@@ -332,7 +397,7 @@ cdef Tablet to_c_tablet(object tablet):
             value = value_list[col]
             # BOOLEAN
             if data_type == TS_DATATYPE_BOOLEAN:
-                for row in range(max_row_num):
+                for row in range(row_count):
                     if value[row] is not None:
                         check_error(
                             tablet_add_value_by_index_bool(
@@ -342,7 +407,7 @@ cdef Tablet to_c_tablet(object tablet):
                         )
             # INT32
             elif data_type == TS_DATATYPE_INT32:
-                for row in range(max_row_num):
+                for row in range(row_count):
                     if value[row] is not None:
                         check_error(
                             tablet_add_value_by_index_int32_t(
@@ -352,7 +417,7 @@ cdef Tablet to_c_tablet(object tablet):
                         )
             # INT64
             elif data_type == TS_DATATYPE_INT64 or data_type == TS_DATATYPE_TIMESTAMP:
-                for row in range(max_row_num):
+                for row in range(row_count):
                     if value[row] is not None:
                         check_error(
                             tablet_add_value_by_index_int64_t(
@@ -362,7 +427,7 @@ cdef Tablet to_c_tablet(object tablet):
                         )
             # FLOAT
             elif data_type == TS_DATATYPE_FLOAT:
-                for row in range(max_row_num):
+                for row in range(row_count):
                     if value[row] is not None:
                         check_error(
                             tablet_add_value_by_index_float(
@@ -372,7 +437,7 @@ cdef Tablet to_c_tablet(object tablet):
                         )
             # DOUBLE
             elif data_type == TS_DATATYPE_DOUBLE:
-                for row in range(max_row_num):
+                for row in range(row_count):
                     if value[row] is not None:
                         check_error(
                             tablet_add_value_by_index_double(
@@ -381,7 +446,7 @@ cdef Tablet to_c_tablet(object tablet):
                             b"Failed to add DOUBLE tablet value",
                         )
             elif data_type == TS_DATATYPE_DATE:
-                for row in range(max_row_num):
+                for row in range(row_count):
                     if value[row] is not None:
                         check_error(
                             tablet_add_value_by_index_int32_t(
@@ -391,7 +456,7 @@ cdef Tablet to_c_tablet(object tablet):
                         )
             # STRING or TEXT
             elif data_type == TS_DATATYPE_STRING or data_type == TS_DATATYPE_TEXT:
-                for row in range(max_row_num):
+                for row in range(row_count):
                     if value[row] is not None:
                         py_value = value[row]
                         str_ptr = PyUnicode_AsUTF8AndSize(py_value, &raw_len)
@@ -402,7 +467,7 @@ cdef Tablet to_c_tablet(object tablet):
                             b"Failed to add STRING tablet value",
                         )
             elif data_type == TS_DATATYPE_BLOB:
-                for row in range(max_row_num):
+                for row in range(row_count):
                     if value[row] is not None:
                         if PyBytes_AsStringAndSize(
                             value[row], &raw_str, &raw_len
