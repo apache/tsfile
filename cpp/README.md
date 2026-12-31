@@ -467,5 +467,14 @@ writer.add_tsfile_property("empty-property", std::vector<uint8_t>());
 storage::TsFileProperties properties = reader.get_tsfile_properties();
 ```
 
+New files omit the reserved legacy properties `encryptLevel`, `encryptType`,
+and `encryptKey`, including when copied from an older file. Native writers
+only support plaintext. Setting the retired `encrypt_flag_` to true causes
+writer initialization to return `E_NOT_SUPPORT`, including when binding an
+already opened recovery writer. `TsFileTreeWriter` reports initialization
+errors on registration, write, flush and close. After a failed `open()` or
+`init()`, an uninitialized `TsFileWriter` returns `E_FILE_WRITE_ERR` from
+`flush()` and `close()`. Callers can retry initialization.
+
 Property values do not store a data type. Applications should define their own
 portable byte encoding for integers, floating-point values, or structures.

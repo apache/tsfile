@@ -24,7 +24,6 @@ import org.apache.tsfile.encrypt.IEncryptor;
 import org.apache.tsfile.encrypt.PageCryptoContext;
 import org.apache.tsfile.exception.encrypt.EncryptException;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
-import org.apache.tsfile.file.metadata.enums.EncryptionType;
 import org.apache.tsfile.i18n.Messages;
 
 import java.io.IOException;
@@ -61,7 +60,7 @@ public final class PageBodyEncoder {
           compressor.compress(pageData.array(), inputOffset, uncompressedSize, plaintext);
     }
 
-    if (isUnencrypted(encryptParameter)) {
+    if (EncryptParameter.isUnencrypted(encryptParameter)) {
       return ByteBuffer.wrap(plaintext, plaintextOffset, compressedSize);
     }
     return encryptPageBody(
@@ -70,7 +69,6 @@ public final class PageBodyEncoder {
         compressedSize,
         uncompressedSize,
         encryptParameter,
-        IEncryptor.getEncryptor(encryptParameter),
         pageIndex,
         chunkOrdinal);
   }
@@ -78,8 +76,7 @@ public final class PageBodyEncoder {
   /**
    * Encrypts a compressed plaintext page body for the target encryption context. Returns a
    * duplicate of the input, leaving the input position unchanged, when the target is unencrypted.
-   * Page-AEAD targets authenticate the page using the supplied page index and chunk ordinal; legacy
-   * encrypted targets use the target encryptor directly without recompressing the body.
+   * Page AEAD authenticates the page using the supplied page index and chunk ordinal.
    */
   public static ByteBuffer encryptPageBody(
       ByteBuffer compressedPlaintextPageBody,
@@ -87,15 +84,9 @@ public final class PageBodyEncoder {
       EncryptParameter targetEncryptParameter,
       int targetPageIndex,
       long targetChunkOrdinal) {
-    if (isUnencrypted(targetEncryptParameter)) {
+    if (EncryptParameter.isUnencrypted(targetEncryptParameter)) {
       return compressedPlaintextPageBody.duplicate();
     }
-    IEncryptor encryptor = IEncryptor.getEncryptor(targetEncryptParameter);
-    if (!targetEncryptParameter.isTdePageAead()
-        && encryptor.getEncryptionType() == EncryptionType.UNENCRYPTED) {
-      return compressedPlaintextPageBody.duplicate();
-    }
-
     int compressedPlaintextSize = compressedPlaintextPageBody.remaining();
     byte[] plaintext;
     int offset = 0;
@@ -113,21 +104,8 @@ public final class PageBodyEncoder {
         compressedPlaintextSize,
         uncompressedSize,
         targetEncryptParameter,
-        encryptor,
         targetPageIndex,
         targetChunkOrdinal);
-  }
-
-  private static boolean isUnencrypted(EncryptParameter parameter) {
-    if (parameter == null) {
-      return true;
-    }
-    if (parameter.isTdePageAead()) {
-      return false;
-    }
-    String type = parameter.getType();
-    return type != null
-        && ("UNENCRYPTED".equals(type) || "org.apache.tsfile.encrypt.UNENCRYPTED".equals(type));
   }
 
   private static ByteBuffer encryptPageBody(
@@ -136,27 +114,21 @@ public final class PageBodyEncoder {
       int compressedSize,
       int uncompressedSize,
       EncryptParameter encryptParameter,
-      IEncryptor encryptor,
       int pageIndex,
       long chunkOrdinal) {
-    byte[] encryptedPageBody;
-    if (encryptParameter != null && encryptParameter.isTdePageAead()) {
-      PageCryptoContext pageCryptoContext =
-          PageCryptoContext.forEncryption(
-              encryptParameter, uncompressedSize, compressedSize, pageIndex, chunkOrdinal);
-      encryptedPageBody =
-          encryptor.encryptPage(plaintext, offset, compressedSize, pageCryptoContext);
-      if (encryptedPageBody.length != pageCryptoContext.getEncryptedPageBodySize()) {
-        throw new EncryptException(
-            Messages.format(
-                "error.encrypt.page_output_size_mismatch",
-                pageCryptoContext.getEncryptedPageBodySize(),
-                encryptedPageBody.length));
-      }
-    } else if (encryptor.getEncryptionType() == EncryptionType.UNENCRYPTED) {
-      return ByteBuffer.wrap(plaintext, offset, compressedSize);
-    } else {
-      encryptedPageBody = encryptor.encrypt(plaintext, offset, compressedSize);
+    EncryptParameter.requireWritable(encryptParameter);
+    PageCryptoContext pageCryptoContext =
+        PageCryptoContext.forEncryption(
+            encryptParameter, uncompressedSize, compressedSize, pageIndex, chunkOrdinal);
+    byte[] encryptedPageBody =
+        IEncryptor.getEncryptor(encryptParameter)
+            .encryptPage(plaintext, offset, compressedSize, pageCryptoContext);
+    if (encryptedPageBody.length != pageCryptoContext.getEncryptedPageBodySize()) {
+      throw new EncryptException(
+          Messages.format(
+              "error.encrypt.page_output_size_mismatch",
+              pageCryptoContext.getEncryptedPageBodySize(),
+              encryptedPageBody.length));
     }
     return ByteBuffer.wrap(encryptedPageBody);
   }

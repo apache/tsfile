@@ -36,6 +36,17 @@ an explicit portable encoding for numbers or structures.
 - C: use the declarations and matching free function in
   `cpp/src/cwrapper/tsfile_cwrapper.h`; do not guess buffer ownership.
 
+New files omit the reserved legacy keys `encryptLevel`, `encryptType`, and
+`encryptKey` even if supplied as custom properties. Allow these keys to be
+absent when inspecting a file. For page AEAD use the Java reader's
+`hasFileEncryptionHeader()`. Older AEAD files can contain `encryptLevel=0`.
+See [Java file encryption](../../../java/tsfile/README.md#file-encryption)
+for legacy reads and per-file encryption. Java ignores the retired `encrypt_type`
+property and `user_encrypt_token` environment variable. Files default to plaintext
+unless page AEAD is configured explicitly. Call `Chunk.decryptToPlaintext()`
+before merging encrypted chunks. Native writers reject `encrypt_flag_=true`
+with `E_NOT_SUPPORT`, including when attaching a recovered writer.
+
 The Java table point-count metadata is a reserved use of file properties. Use
 `references/java-tools.md` for inspection or backfill instead of editing those
 keys directly.

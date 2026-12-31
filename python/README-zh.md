@@ -144,6 +144,11 @@ with TsFileReader("example.tsfile") as reader:
     properties = reader.get_tsfile_properties()
 ```
 
+新文件省略 `encryptLevel`、`encryptType` 和 `encryptKey` 三个保留属性，
+读取旧文件时仍可能返回它们。Python 仅写入明文，`get_tsfile_config()` 不再列出
+`encrypt_flag_`。通过 `set_tsfile_config()` 将其设为 `True` 会抛出 `ValueError`。
+旧配置中的 `False` 仍可正常加载。
+
 Property value 不携带数据类型；保存数字或结构体时应使用明确、可跨语言的字节编码。
 
 ## 本地文件读取后端

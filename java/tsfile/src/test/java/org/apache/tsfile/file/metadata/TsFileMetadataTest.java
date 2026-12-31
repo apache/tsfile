@@ -67,6 +67,19 @@ public class TsFileMetadataTest {
   }
 
   @Test
+  public void testReadLegacyLevelOneMetadata() {
+    TsFileMetadata metadata = TestHelper.createSimpleFileMetaData();
+    metadata.addProperty("encryptLevel", "1".getBytes(TSFileConfig.STRING_CHARSET));
+    metadata.addProperty("encryptType", "example.Legacy".getBytes(TSFileConfig.STRING_CHARSET));
+    metadata.addProperty("encryptKey", "1,0,-1".getBytes(TSFileConfig.STRING_CHARSET));
+    serialized(metadata);
+    TsFileMetadata restored = deSerialized();
+    Assert.assertEquals(1, restored.getEncryptLevel());
+    Assert.assertEquals("example.Legacy", restored.getEncryptType());
+    Assert.assertArrayEquals(new byte[] {1, 0, -1}, restored.getSecondKey());
+  }
+
+  @Test
   public void testRejectOversizedEncryptKeyDuringDeserialization() {
     TsFileMetadata tsfMetaData = TestHelper.createSimpleFileMetaData();
     tsfMetaData.addProperty("encryptLevel", "1".getBytes(TSFileConfig.STRING_CHARSET));

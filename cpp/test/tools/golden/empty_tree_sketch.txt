@@ -1,6 +1,6 @@
 -------------------------------- TsFile Sketch --------------------------------
 file path: tsfile_cli_empty_tree_golden.tsfile
-file length: 124
+file length: 47
 
             POSITION|	CONTENT
             -------- 	-------
@@ -12,8 +12,8 @@ file length: 124
                   29|	TableSchemaCnt=0
                   33|	[Meta Offset] 24
 ||||||||||||||||||||| [TsFileMetadata] ends
-                 114|	[TsFileMetadataSize] 89
-                 118|	[magic tail] TsFile
-                 124|	END of TsFile
+                  37|	[TsFileMetadataSize] 12
+                  41|	[magic tail] TsFile
+                  47|	END of TsFile
 ---------------------------- IndexOfTimerseriesIndex Tree -----------------------------
 ---------------------------------- TsFile Sketch End ----------------------------------

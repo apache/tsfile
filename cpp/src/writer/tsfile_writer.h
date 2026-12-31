@@ -139,6 +139,8 @@ class TsFileWriter {
     int close();
 
    private:
+    // Called with write_mutex_ held, including from close() via flush().
+    int check_write_state() const;
     int write_point(storage::ChunkWriter* chunk_writer, int64_t timestamp,
                     common::TSDataType data_type, const DataPoint& point);
     bool check_chunk_group_empty(MeasurementSchemaGroup* chunk_group,

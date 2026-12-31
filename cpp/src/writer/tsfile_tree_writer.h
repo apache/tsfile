@@ -40,6 +40,7 @@ class RestorableTsFileIOWriter;
  * This writer is particularly suitable when data is naturally organized by
  * device paths, and measurements are associated with those devices. The class
  * also allows controlling memory usage via a configurable threshold.
+ * If initialization fails, all operations return the original error code.
  */
 class TsFileTreeWriter {
    public:
@@ -142,9 +143,10 @@ class TsFileTreeWriter {
     int close();
 
    private:
-    // Underlying TsFile writer responsible for the actual file I/O and
-    // serialization logic.
-    std::shared_ptr<TsFileWriter> tsfile_writer_;
+    // Keep the writer and its initialization result together without
+    // changing the size of the public wrapper.
+    struct State;
+    std::shared_ptr<State> state_;
 };
 
 }  // namespace storage

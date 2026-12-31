@@ -18,8 +18,8 @@
  */
 package org.apache.tsfile.write.writer;
 
-import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.exception.write.TsFileNotCompleteException;
 import org.apache.tsfile.file.metadata.ChunkGroupMetadata;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
@@ -48,11 +48,7 @@ public class ForceAppendTsFileWriter extends TsFileIOWriter {
   private EncryptParameter ownedEncryptParameter;
 
   public ForceAppendTsFileWriter(File file) throws IOException {
-    this(
-        file,
-        new EncryptParameter(
-            TSFileDescriptor.getInstance().getConfig().getEncryptType(),
-            TSFileDescriptor.getInstance().getConfig().getEncryptKey()));
+    this(file, EncryptUtils.getEncryptParameter());
   }
 
   public ForceAppendTsFileWriter(File file, EncryptParameter param) throws IOException {
@@ -66,8 +62,8 @@ public class ForceAppendTsFileWriter extends TsFileIOWriter {
       throw new TsFileNotCompleteException(
           Messages.format("error.write.force_append_not_complete", file.getPath()));
     }
-    this.out = FSFactoryProducer.getFileOutputFactory().getTsFileOutput(file.getPath(), true);
     setEncryptParam(param);
+    this.out = FSFactoryProducer.getFileOutputFactory().getTsFileOutput(file.getPath(), true);
 
     try (TsFileSequenceReader reader =
         new TsFileSequenceReader(file.getAbsolutePath(), param, true)) {
@@ -75,6 +71,7 @@ public class ForceAppendTsFileWriter extends TsFileIOWriter {
         throw new IOException(Messages.get("error.write.aead_append_requires_file_header"));
       }
       EncryptParameter recoveredParameter = reader.getEncryptParam();
+      EncryptParameter.requireWritable(recoveredParameter);
       if (recoveredParameter != null && recoveredParameter.isTdePageAead()) {
         ownedEncryptParameter = recoveredParameter.copy();
         setEncryptParam(ownedEncryptParameter);

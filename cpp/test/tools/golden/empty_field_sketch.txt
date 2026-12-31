@@ -1,6 +1,6 @@
 -------------------------------- TsFile Sketch --------------------------------
 file path: tsfile_cli_empty_field_golden.tsfile
-file length: 451
+file length: 374
 
             POSITION|	CONTENT
             -------- 	-------
@@ -43,9 +43,9 @@ file length: 451
                  339|	[Bloom Filter Size] bit vector byte array length=325
                  343|	[Bloom Filter] , filterCapacity=256, hashFunctionSize=5
 ||||||||||||||||||||| [TsFileMetadata] ends
-                 441|	[TsFileMetadataSize] 236
-                 445|	[magic tail] TsFile
-                 451|	END of TsFile
+                 364|	[TsFileMetadataSize] 159
+                 368|	[magic tail] TsFile
+                 374|	END of TsFile
 ---------------------------- IndexOfTimerseriesIndex Tree -----------------------------
 sensors
 	[MetadataIndex:LEAF_DEVICE]

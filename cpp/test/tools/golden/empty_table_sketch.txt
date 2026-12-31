@@ -1,6 +1,6 @@
 -------------------------------- TsFile Sketch --------------------------------
 file path: tsfile_cli_empty_table_golden.tsfile
-file length: 190
+file length: 113
 
             POSITION|	CONTENT
             -------- 	-------
@@ -13,8 +13,8 @@ file length: 190
                   33|	[TableSchema] TableSchema{tableName='sensors', columnSchemas=[[site,STRING,PLAIN,,UNCOMPRESSED], [room,STRING,PLAIN,,UNCOMPRESSED], [temp,DOUBLE,PLAIN,,UNCOMPRESSED]], columnTypes=[TAG, TAG, FIELD]}, size=58
                  102|	[Meta Offset] 24
 ||||||||||||||||||||| [TsFileMetadata] ends
-                 180|	[TsFileMetadataSize] 155
-                 184|	[magic tail] TsFile
-                 190|	END of TsFile
+                 103|	[TsFileMetadataSize] 78
+                 107|	[magic tail] TsFile
+                 113|	END of TsFile
 ---------------------------- IndexOfTimerseriesIndex Tree -----------------------------
 ---------------------------------- TsFile Sketch End ----------------------------------

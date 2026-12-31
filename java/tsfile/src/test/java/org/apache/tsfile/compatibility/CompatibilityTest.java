@@ -20,19 +20,24 @@
 package org.apache.tsfile.compatibility;
 
 import org.apache.tsfile.file.metadata.ChunkGroupMetadata;
+import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.IDeviceID.Factory;
 import org.apache.tsfile.read.TsFileReader;
 import org.apache.tsfile.read.TsFileSequenceReader;
+import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.common.Path;
 import org.apache.tsfile.read.common.RowRecord;
 import org.apache.tsfile.read.expression.QueryExpression;
 import org.apache.tsfile.read.query.dataset.QueryDataSet;
+import org.apache.tsfile.read.reader.LocalTsFileInput;
+import org.apache.tsfile.read.reader.chunk.ChunkReader;
 import org.apache.tsfile.write.schema.Schema;
 
 import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -50,6 +55,23 @@ public class CompatibilityTest {
   @Test
   public void testReadV3() {
     readOneRow();
+  }
+
+  @Test
+  public void testLazyInputReadsV3WithCachedChunkMetadata() throws IOException {
+    ChunkMetadata metadata;
+    try (TsFileSequenceReader reader = new TsFileSequenceReader(fileName)) {
+      metadata = reader.getChunkMetadataList(new Path("d1", "s2", true)).get(0);
+    }
+
+    try (TsFileSequenceReader reader =
+        new TsFileSequenceReader(new LocalTsFileInput(Paths.get(fileName)), false)) {
+      assertEquals(0, reader.getTsFileMetadataSize());
+      try (Chunk chunk = reader.readMemChunk(metadata);
+          ChunkReader pages = new ChunkReader(chunk)) {
+        assertEquals(5, pages.nextPageData().getInt());
+      }
+    }
   }
 
   @Test
