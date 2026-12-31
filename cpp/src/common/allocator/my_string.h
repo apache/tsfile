@@ -34,6 +34,12 @@ struct String {
     char* buf_;
     uint32_t len_;
 
+    // Keep empty values distinguishable from null values without an allocation.
+    static char* empty_value_buffer() {
+        static char empty_value = 0;
+        return &empty_value;
+    }
+
     String() : buf_(nullptr), len_(0) {}
     String(char* buf, uint32_t len) : buf_(buf), len_(len) {}
 
@@ -59,6 +65,7 @@ struct String {
     FORCE_INLINE int dup_from(const std::string& str, common::PageArena& pa) {
         len_ = str.size();
         if (UNLIKELY(len_ == 0)) {
+            buf_ = empty_value_buffer();
             return common::E_OK;
         }
         buf_ = pa.alloc(len_);
@@ -76,7 +83,7 @@ struct String {
     FORCE_INLINE int dup_from(const String& str, common::PageArena& pa) {
         len_ = str.len_;
         if (UNLIKELY(len_ == 0)) {
-            buf_ = nullptr;
+            buf_ = str.is_null() ? nullptr : empty_value_buffer();
             return common::E_OK;
         }
         buf_ = pa.alloc(len_);
@@ -91,6 +98,7 @@ struct String {
                               common::PageArena& pa) {
         len_ = len;
         if (UNLIKELY(len_ == 0)) {
+            buf_ = str == nullptr ? nullptr : empty_value_buffer();
             return common::E_OK;
         }
         buf_ = pa.alloc(len_);
@@ -104,6 +112,10 @@ struct String {
     FORCE_INLINE int build_from(const String& s1, const String& s2,
                                 common::PageArena& pa) {
         len_ = s1.len_ + s2.len_;
+        if (UNLIKELY(len_ == 0)) {
+            buf_ = empty_value_buffer();
+            return common::E_OK;
+        }
         buf_ = pa.alloc(len_);
         if (IS_NULL(buf_)) {
             return common::E_OOM;
@@ -117,8 +129,9 @@ struct String {
         len_ = src.len_;
     }
     FORCE_INLINE bool equal_to(const String& that) const {
-        return (len_ == 0 && that.len_ == 0) ||
-               ((len_ == that.len_) && (0 == memcmp(buf_, that.buf_, len_)));
+        return (is_null() == that.is_null() && len_ == 0 && that.len_ == 0) ||
+               (is_null() == that.is_null() && (len_ == that.len_) &&
+                (0 == memcmp(buf_, that.buf_, len_)));
     }
 
     // FORCE_INLINE bool equal_to(const std::string &that)
@@ -130,31 +143,20 @@ struct String {
 
     // strict less than. If @this equals to @that, return false.
     FORCE_INLINE bool less_than(const String& that) const {
-        if (len_ == 0 || that.len_ == 0) {
-            return false;
-        }
-        uint32_t min_len = std::min(len_, that.len_);
-        int cmp_res = memcmp(buf_, that.buf_, min_len);
-        if (cmp_res < 0) {
-            return true;
-        } else if (cmp_res > 0) {
-            return false;
-        } else {
-            return len_ < that.len_;
-        }
+        return compare(that) < 0;
     }
 
     // return = 0, if this = that
     // return < 0, if this < that
     // return > 0, if this > that
     FORCE_INLINE int compare(const String& that) const {
-        if (len_ == 0 && that.len_ == 0) {
+        if (is_null() && that.is_null()) {
             return 0;
         }
-        if (len_ == 0) {
+        if (is_null()) {
             return -1;
         }
-        if (that.len_ == 0) {
+        if (that.is_null()) {
             return 1;
         }
         uint32_t min_len = std::min(len_, that.len_);
@@ -197,7 +199,9 @@ struct String {
 
         return this->len_ < other.len_;
     }
-    std::string to_std_string() const { return std::string(buf_, len_); }
+    std::string to_std_string() const {
+        return is_null() ? std::string() : std::string(buf_, len_);
+    }
 
 #ifndef NDEBUG
     friend std::ostream& operator<<(std::ostream& os, const String& s) {

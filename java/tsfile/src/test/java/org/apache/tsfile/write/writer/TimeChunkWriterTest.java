@@ -72,6 +72,7 @@ public class TimeChunkWriterTest {
     }
   }
 
+  // Two pages serialize the extended time statistics, increasing the chunk and header sizes.
   @Test
   public void testWrite2() {
     Encoder timeEncoder = new PlainEncoder(TSDataType.INT64, 0);
@@ -86,8 +87,8 @@ public class TimeChunkWriterTest {
     }
     chunkWriter.sealCurrentPage();
     assertEquals(2, chunkWriter.getNumOfPages());
-    // two pages with statistics size: (82 + 17) * 2 + chunk header size: 9
-    assertEquals(207L, chunkWriter.getCurrentChunkSize());
+    // two pages with extended time statistics size: (82 + 38) * 2 + chunk header size: 9
+    assertEquals(249L, chunkWriter.getCurrentChunkSize());
 
     try {
       TestTsFileOutput testTsFileOutput = new TestTsFileOutput();
@@ -97,17 +98,18 @@ public class TimeChunkWriterTest {
       ByteBuffer buffer = ByteBuffer.wrap(publicBAOS.getBuf(), 0, publicBAOS.size());
       assertEquals(MetaMarker.TIME_CHUNK_HEADER, ReadWriteIOUtils.readByte(buffer));
       assertEquals("c1", ReadWriteIOUtils.readVarIntString(buffer));
-      assertEquals(198, ReadWriteForEncodingUtils.readUnsignedVarInt(buffer));
+      assertEquals(240, ReadWriteForEncodingUtils.readUnsignedVarInt(buffer));
       assertEquals(TSDataType.VECTOR.serialize(), ReadWriteIOUtils.readByte(buffer));
       assertEquals(CompressionType.UNCOMPRESSED.serialize(), ReadWriteIOUtils.readByte(buffer));
       assertEquals(TSEncoding.PLAIN.serialize(), ReadWriteIOUtils.readByte(buffer));
-      assertEquals(198, buffer.remaining());
+      assertEquals(240, buffer.remaining());
     } catch (IOException e) {
       e.printStackTrace();
       fail();
     }
   }
 
+  // Batch-written pages serialize the same extended time layout as row-written pages.
   @Test
   public void testWrite3() {
     Encoder timeEncoder = new PlainEncoder(TSDataType.INT64, 0);
@@ -125,8 +127,8 @@ public class TimeChunkWriterTest {
     chunkWriter.write(times, 10, 0);
     chunkWriter.sealCurrentPage();
     assertEquals(2, chunkWriter.getNumOfPages());
-    // two pages with statistics size: (82 + 17) * 2 + chunk header size: 9
-    assertEquals(207L, chunkWriter.getCurrentChunkSize());
+    // two pages with extended time statistics size: (82 + 38) * 2 + chunk header size: 9
+    assertEquals(249L, chunkWriter.getCurrentChunkSize());
 
     try {
       TestTsFileOutput testTsFileOutput = new TestTsFileOutput();
@@ -136,11 +138,11 @@ public class TimeChunkWriterTest {
       ByteBuffer buffer = ByteBuffer.wrap(publicBAOS.getBuf(), 0, publicBAOS.size());
       assertEquals(MetaMarker.TIME_CHUNK_HEADER, ReadWriteIOUtils.readByte(buffer));
       assertEquals("c1", ReadWriteIOUtils.readVarIntString(buffer));
-      assertEquals(198, ReadWriteForEncodingUtils.readUnsignedVarInt(buffer));
+      assertEquals(240, ReadWriteForEncodingUtils.readUnsignedVarInt(buffer));
       assertEquals(TSDataType.VECTOR.serialize(), ReadWriteIOUtils.readByte(buffer));
       assertEquals(CompressionType.UNCOMPRESSED.serialize(), ReadWriteIOUtils.readByte(buffer));
       assertEquals(TSEncoding.PLAIN.serialize(), ReadWriteIOUtils.readByte(buffer));
-      assertEquals(198, buffer.remaining());
+      assertEquals(240, buffer.remaining());
     } catch (IOException e) {
       e.printStackTrace();
       fail();

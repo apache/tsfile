@@ -66,6 +66,9 @@ public abstract class Statistics<T extends Serializable> {
   private long startTime = Long.MAX_VALUE;
   private long endTime = Long.MIN_VALUE;
 
+  // Scoped to mergeStatisticsValue so value ordering can change without altering timestamp bounds.
+  private boolean ignoreTimeForFirstLastValue;
+
   static final String STATS_UNSUPPORTED_MSG = "%s statistics does not support: %s";
 
   private static final Set<Pair<TSDataType, TSDataType>> CAN_NOT_MERGE_PAIRS;
@@ -149,10 +152,21 @@ public abstract class Statistics<T extends Serializable> {
   public static Statistics<? extends Serializable> deserialize(
       InputStream inputStream, TSDataType dataType) throws IOException {
     Statistics<? extends Serializable> statistics = getStatsByType(dataType);
-    statistics.setCount(ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream));
+    int count = ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream);
+    // Time statistics reserve the negative count marker for the extended first/last layout.
+    boolean hasTimeFirstAndLast =
+        dataType == TSDataType.VECTOR && count == TimeStatistics.FIRST_LAST_MARKER;
+    if (hasTimeFirstAndLast) {
+      count = ReadWriteForEncodingUtils.readUnsignedVarInt(inputStream);
+    }
+    statistics.setCount(count);
     statistics.setStartTime(ReadWriteIOUtils.readLong(inputStream));
     statistics.setEndTime(ReadWriteIOUtils.readLong(inputStream));
-    statistics.deserialize(inputStream);
+    if (statistics instanceof TimeStatistics timeStatistics) {
+      timeStatistics.deserialize(inputStream, hasTimeFirstAndLast);
+    } else {
+      statistics.deserialize(inputStream);
+    }
     statistics.isEmpty = false;
     return statistics;
   }
@@ -160,10 +174,20 @@ public abstract class Statistics<T extends Serializable> {
   public static Statistics<? extends Serializable> deserialize(
       ByteBuffer buffer, TSDataType dataType) {
     Statistics<? extends Serializable> statistics = getStatsByType(dataType);
-    statistics.setCount(ReadWriteForEncodingUtils.readUnsignedVarInt(buffer));
+    int count = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
+    boolean hasTimeFirstAndLast =
+        dataType == TSDataType.VECTOR && count == TimeStatistics.FIRST_LAST_MARKER;
+    if (hasTimeFirstAndLast) {
+      count = ReadWriteForEncodingUtils.readUnsignedVarInt(buffer);
+    }
+    statistics.setCount(count);
     statistics.setStartTime(ReadWriteIOUtils.readLong(buffer));
     statistics.setEndTime(ReadWriteIOUtils.readLong(buffer));
-    statistics.deserialize(buffer);
+    if (statistics instanceof TimeStatistics timeStatistics) {
+      timeStatistics.deserialize(buffer, hasTimeFirstAndLast);
+    } else {
+      statistics.deserialize(buffer);
+    }
     statistics.isEmpty = false;
     return statistics;
   }
@@ -187,6 +211,13 @@ public abstract class Statistics<T extends Serializable> {
    */
   @SuppressWarnings("unchecked")
   public void mergeStatistics(Statistics<? extends Serializable> stats) {
+    mergeStatistics(stats, false);
+  }
+
+  /** Merges statistics while optionally selecting first and last values in write order. */
+  @SuppressWarnings("unchecked")
+  public void mergeStatistics(
+      Statistics<? extends Serializable> stats, boolean ignoreTimeForFirstLastValue) {
     if (this.getClass() == stats.getClass() || canMerge(stats.getType(), this.getType())) {
       if (!stats.isEmpty) {
         if (stats.startTime < this.startTime) {
@@ -197,7 +228,13 @@ public abstract class Statistics<T extends Serializable> {
         }
         // must be sure no overlap between two statistics
         this.count += stats.count;
-        mergeStatisticsValue(stats);
+        boolean previousIgnoreTimeForFirstLastValue = this.ignoreTimeForFirstLastValue;
+        this.ignoreTimeForFirstLastValue = ignoreTimeForFirstLastValue;
+        try {
+          mergeStatisticsValue(stats);
+        } finally {
+          this.ignoreTimeForFirstLastValue = previousIgnoreTimeForFirstLastValue;
+        }
         isEmpty = false;
       }
     } else {
@@ -207,6 +244,68 @@ public abstract class Statistics<T extends Serializable> {
 
       throw new StatisticsClassException(thisClass, statsClass);
     }
+  }
+
+  protected final boolean shouldUpdateFirstValue(long startTime) {
+    return !ignoreTimeForFirstLastValue && startTime <= this.startTime;
+  }
+
+  protected final boolean shouldUpdateLastValue(long endTime) {
+    return ignoreTimeForFirstLastValue || endTime >= this.endTime;
+  }
+
+  /**
+   * Compares statistics fields that are independent of the first and last value ordering.
+   *
+   * <p>Readers use this to validate legacy time statistics, which did not retain the physical first
+   * and last timestamps.
+   */
+  public boolean equalsIgnoringFirstLastValue(Statistics<?> other) {
+    if (other == null
+        || getClass() != other.getClass()
+        || getCount() != other.getCount()
+        || getStartTime() != other.getStartTime()
+        || getEndTime() != other.getEndTime()) {
+      return false;
+    }
+
+    return switch (getType()) {
+      case BOOLEAN -> getSumLongValue() == other.getSumLongValue();
+      case INT32, DATE ->
+          equalStatisticValue(getMinValue(), other.getMinValue())
+              && equalStatisticValue(getMaxValue(), other.getMaxValue())
+              && getSumLongValue() == other.getSumLongValue();
+      case INT64, TIMESTAMP ->
+          equalStatisticValue(getMinValue(), other.getMinValue())
+              && equalStatisticValue(getMaxValue(), other.getMaxValue())
+              && Double.compare(getSumDoubleValue(), other.getSumDoubleValue()) == 0;
+      case FLOAT, DOUBLE ->
+          Math.abs(
+                      ((Number) getMinValue()).doubleValue()
+                          - ((Number) other.getMinValue()).doubleValue())
+                  < 0.00001
+              && Math.abs(
+                      ((Number) getMaxValue()).doubleValue()
+                          - ((Number) other.getMaxValue()).doubleValue())
+                  < 0.00001
+              && Math.abs(getSumDoubleValue() - other.getSumDoubleValue()) < 0.00001;
+      case STRING ->
+          equalStatisticValue(getMinValue(), other.getMinValue())
+              && equalStatisticValue(getMaxValue(), other.getMaxValue());
+      case TEXT, VECTOR, BLOB, OBJECT -> true;
+      case UNKNOWN ->
+          throw new IllegalStateException(
+              Messages.format("error.file.stats_unsupported", getType(), "comparison"));
+    };
+  }
+
+  private static boolean equalStatisticValue(Object left, Object right) {
+    if (left instanceof Binary || right instanceof Binary) {
+      boolean leftIsNull = left == null || ((Binary) left).getValues() == null;
+      boolean rightIsNull = right == null || ((Binary) right).getValues() == null;
+      return leftIsNull ? rightIsNull : !rightIsNull && left.equals(right);
+    }
+    return Objects.equals(left, right);
   }
 
   public static boolean canMerge(TSDataType from, TSDataType to) {

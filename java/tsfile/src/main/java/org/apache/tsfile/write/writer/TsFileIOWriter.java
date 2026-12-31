@@ -511,7 +511,6 @@ public class TsFileIOWriter implements AutoCloseable {
       long chunkOrdinal,
       EncryptParameter chunkEncryptParameter)
       throws IOException {
-
     boolean pageAead = encryptParameter != null && encryptParameter.isTdePageAead();
     if (pageAead != (chunkOrdinal >= 0)) {
       throw new IOException(Messages.get("error.write.invalid_chunk_ordinal"));
