@@ -212,13 +212,14 @@ public abstract class TsPrimitiveType implements Serializable {
 
   @Override
   public boolean equals(Object object) {
-    return (object instanceof TsPrimitiveType)
-        && (((TsPrimitiveType) object).getValue().equals(getValue()));
+    return (object instanceof TsPrimitiveType that)
+        && getDataType() == that.getDataType()
+        && that.getValue().equals(getValue());
   }
 
   @Override
   public int hashCode() {
-    return getValue().hashCode();
+    return 31 * getDataType().hashCode() + getValue().hashCode();
   }
 
   public static class TsBoolean extends TsPrimitiveType {
@@ -418,7 +419,7 @@ public abstract class TsPrimitiveType implements Serializable {
 
     @Override
     public int hashCode() {
-      return Integer.hashCode(value);
+      return 31 * dataType.hashCode() + Integer.hashCode(value);
     }
 
     @Override
@@ -428,7 +429,7 @@ public abstract class TsPrimitiveType implements Serializable {
       }
       if (anObject instanceof TsInt) {
         TsInt anotherTs = (TsInt) anObject;
-        return value == anotherTs.value;
+        return dataType == anotherTs.dataType && value == anotherTs.value;
       }
       return false;
     }
@@ -529,7 +530,7 @@ public abstract class TsPrimitiveType implements Serializable {
 
     @Override
     public int hashCode() {
-      return Long.hashCode(value);
+      return 31 * dataType.hashCode() + Long.hashCode(value);
     }
 
     @Override
@@ -539,7 +540,7 @@ public abstract class TsPrimitiveType implements Serializable {
       }
       if (anObject instanceof TsLong) {
         TsLong anotherTs = (TsLong) anObject;
-        return value == anotherTs.value;
+        return dataType == anotherTs.dataType && value == anotherTs.value;
       }
       return false;
     }
@@ -825,7 +826,7 @@ public abstract class TsPrimitiveType implements Serializable {
 
     @Override
     public int hashCode() {
-      return value.hashCode();
+      return 31 * dataType.hashCode() + value.hashCode();
     }
 
     @Override
@@ -835,7 +836,7 @@ public abstract class TsPrimitiveType implements Serializable {
       }
       if (anObject instanceof TsBinary) {
         TsBinary anotherTs = (TsBinary) anObject;
-        return value.equals(anotherTs.value);
+        return dataType == anotherTs.dataType && value.equals(anotherTs.value);
       }
       return false;
     }
