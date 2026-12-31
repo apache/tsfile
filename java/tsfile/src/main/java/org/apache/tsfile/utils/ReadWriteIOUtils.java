@@ -305,12 +305,11 @@ public class ReadWriteIOUtils {
     return SHORT_LEN;
   }
 
-  /**
-   * write a short n to byteBuffer.
-   *
-   * @return The number of bytes used to represent n.
-   */
+  /** Writes a length-prefixed binary value, using a length of -1 for null. */
   public static int write(Binary n, ByteBuffer buffer) {
+    if (n == null || n.getValues() == null) {
+      return write(NO_BYTE_TO_READ, buffer);
+    }
     buffer.putInt(n.getLength());
     buffer.put(n.getValues());
     return INT_LEN + n.getLength();
@@ -336,8 +335,11 @@ public class ReadWriteIOUtils {
     return INT_LEN;
   }
 
-  /** write the size (int) of the binary and then the bytes in binary */
+  /** Writes the binary length and bytes, using a length of -1 when the value is null. */
   public static int write(Binary binary, OutputStream outputStream) throws IOException {
+    if (binary == null || binary.getValues() == null) {
+      return write(NO_BYTE_TO_READ, outputStream);
+    }
     if (outputStream instanceof DataOutputStream
         && outputStream.getClass() == DataOutputStream.class) {
       return write(binary, (DataOutputStream) outputStream);
@@ -348,7 +350,11 @@ public class ReadWriteIOUtils {
     return size.length + binary.getValues().length;
   }
 
+  /** Writes the binary length and bytes, using a length of -1 when the value is null. */
   public static int write(Binary binary, DataOutputStream outputStream) throws IOException {
+    if (binary == null || binary.getValues() == null) {
+      return write(NO_BYTE_TO_READ, outputStream);
+    }
     byte[] values = binary.getValues();
     outputStream.writeInt(values.length);
     outputStream.write(values);
@@ -571,7 +577,11 @@ public class ReadWriteIOUtils {
     return write(n, buffer);
   }
 
+  /** Returns the serialized size of a length-prefixed binary value, including null values. */
   public static int sizeToWrite(Binary n) {
+    if (n == null || n.getValues() == null) {
+      return INT_LEN;
+    }
     return INT_LEN + n.getLength();
   }
 
@@ -912,21 +922,29 @@ public class ReadWriteIOUtils {
     return readBytes(inputStream, length);
   }
 
+  /** Reads a length-prefixed binary value, returning null when its length is -1. */
   public static Binary readBinary(ByteBuffer buffer) {
     int length = readInt(buffer);
+    if (length == NO_BYTE_TO_READ) {
+      return null;
+    }
     byte[] bytes = readBytes(buffer, length);
     return new Binary(bytes);
   }
 
   /**
-   * Read a length-prefixed {@link Binary} from {@code inputStream}.
+   * Reads a length-prefixed {@link Binary} from {@code inputStream}, returning {@code null} when
+   * its length is {@code -1}.
    *
    * @param inputStream input stream
-   * @return binary value
+   * @return binary value, or {@code null} if the encoded length is {@code -1}
    * @throws IOException if the length prefix or payload is truncated or an I/O error occurs
    */
   public static Binary readBinary(InputStream inputStream) throws IOException {
     int length = readInt(inputStream);
+    if (length == NO_BYTE_TO_READ) {
+      return null;
+    }
     byte[] bytes = readBytes(inputStream, length);
     return new Binary(bytes);
   }

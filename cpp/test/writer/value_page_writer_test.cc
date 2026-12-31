@@ -28,6 +28,21 @@ using namespace common;
 
 class ValuePageWriterTest : public ::testing::Test {};
 
+TEST_F(ValuePageWriterTest, ResetReleasesNumericBufferForIdleColumns) {
+    ValuePageWriter writer;
+    ASSERT_EQ(E_OK, writer.init(INT64, DBP, UNCOMPRESSED));
+    for (int64_t i = 0; i < 1024; ++i) {
+        ASSERT_EQ(E_OK, writer.write(i, i, false));
+    }
+    EXPECT_GE(writer.estimate_max_mem_size(), 1024U * sizeof(uint64_t));
+    writer.reset();
+    EXPECT_LT(writer.estimate_max_mem_size(), 1024U * sizeof(uint64_t));
+    ASSERT_EQ(E_OK, writer.write(1024, int64_t(42), false));
+    EXPECT_EQ(1U, writer.get_point_numer());
+    EXPECT_LT(writer.get_page_memory_size(), 4096U);
+    EXPECT_LT(writer.estimate_max_mem_size(), 1024U * sizeof(uint64_t));
+}
+
 TEST_F(ValuePageWriterTest, WriteBooleanSuccess) {
     ValuePageWriter value_page_writer;
     value_page_writer.init(TSDataType::BOOLEAN, TSEncoding::PLAIN,

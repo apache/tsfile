@@ -115,6 +115,7 @@ public class TimePageWriterTest {
     }
   }
 
+  // A statistics-bearing time page includes the extended first/last fields in its serialized size.
   @Test
   public void testWritePageHeaderAndDataIntoBuffWithoutCompress2() {
     Encoder timeEncoder = new PlainEncoder(TSDataType.INT64, 0);
@@ -128,7 +129,7 @@ public class TimePageWriterTest {
       // with page statistics
       assertEquals(0, pageWriter.writePageHeaderAndDataIntoBuff(publicBAOS, false));
       // total size
-      assertEquals(43, publicBAOS.size());
+      assertEquals(64, publicBAOS.size());
       TimeStatistics statistics = pageWriter.getStatistics();
       assertEquals(1L, statistics.getStartTime());
       assertEquals(3L, statistics.getEndTime());

@@ -162,14 +162,17 @@ StatisticCells statistic_value_cells(storage::Statistic* st) {
                             string_to_std(s->max_value_),
                             string_to_std(s->first_value_),
                             string_to_std(s->last_value_), ""};
-            cells.is_null = {false, false, false, false, true};
+            cells.is_null = {s->min_value_.is_null(), s->max_value_.is_null(),
+                             s->first_value_.is_null(), s->last_value_.is_null(),
+                             true};
             break;
         }
         case common::TEXT: {
             auto* s = static_cast<storage::TextStatistic*>(st);
             cells.values = {"", "", string_to_std(s->first_value_),
                             string_to_std(s->last_value_), ""};
-            cells.is_null = {true, true, false, false, true};
+            cells.is_null = {true, true, s->first_value_.is_null(),
+                             s->last_value_.is_null(), true};
             break;
         }
         default:

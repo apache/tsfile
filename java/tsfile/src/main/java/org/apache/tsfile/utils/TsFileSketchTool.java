@@ -33,6 +33,8 @@ import org.apache.tsfile.file.metadata.TableSchema;
 import org.apache.tsfile.file.metadata.TimeseriesMetadata;
 import org.apache.tsfile.file.metadata.TsFileMetadata;
 import org.apache.tsfile.file.metadata.enums.MetadataIndexNodeType;
+import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.fileSystem.FSFactoryProducer;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.TsFileCheckStatus;
@@ -374,14 +376,12 @@ public class TsFileSketchTool {
                 String.format("%20s", offset)
                     + "|\t\t\t[Page Header] "
                     + " HeaderSize:"
-                    + (pageHeader.getSerializedSize()
-                        - pageHeader.getStatistics().getSerializedSize())
+                    + pageHeader.getSerializedSize()
                     + ", UncompressedSize:"
                     + pageHeader.getUncompressedSize()
                     + ", CompressedSize:"
                     + pageHeader.getCompressedSize());
-            offset +=
-                pageHeader.getSerializedSize() - pageHeader.getStatistics().getSerializedSize();
+            offset += pageHeader.getSerializedSize();
             printlnBoth(
                 pw,
                 String.format("%20s", offset)
@@ -458,14 +458,19 @@ public class TsFileSketchTool {
               + ", tsDataType:"
               + timeseriesMetadata.right.getTsDataType()
               + ", sizeWithoutChunkMetadata:"
-              + timeseriesMetadata.right.serializedSizeWithoutMetadata()
+              + getSerializedSizeWithoutChunkMetadata(timeseriesMetadata.right)
               + ", "
               + timeseriesMetadata.right.getStatistics());
-      pos += timeseriesMetadata.getRight().serializedSizeWithoutMetadata();
+      pos += getSerializedSizeWithoutChunkMetadata(timeseriesMetadata.getRight());
       List<ChunkMetadata> chunkMetadataList = reader.getChunkMetadataList(timeseriesMetadata.left);
       for (int i = 0; i < chunkMetadataList.size(); i++) {
         ChunkMetadata chunkMetadata = chunkMetadataList.get(i);
-        final int serializedSize = chunkMetadata.serializedSize(i != 0);
+        int serializedSize = chunkMetadata.serializedSize(i != 0);
+        if (i != 0) {
+          serializedSize +=
+              getSerializedStatisticsSizeOnDisk(chunkMetadata.getStatistics())
+                  - chunkMetadata.getStatistics().getSerializedSize();
+        }
         printlnBoth(
             pw,
             String.format("%20s", pos)
@@ -479,6 +484,22 @@ public class TsFileSketchTool {
     } catch (IOException e) {
       e.printStackTrace();
     }
+  }
+
+  private static int getSerializedSizeWithoutChunkMetadata(TimeseriesMetadata timeseriesMetadata) {
+    Statistics<?> statistics = timeseriesMetadata.getStatistics();
+    return timeseriesMetadata.serializedSizeWithoutMetadata()
+        + getSerializedStatisticsSizeOnDisk(statistics)
+        - statistics.getSerializedSize();
+  }
+
+  static int getSerializedStatisticsSizeOnDisk(Statistics<?> statistics) {
+    int serializedSize = statistics.getSerializedSize();
+    if (statistics instanceof TimeStatistics timeStatistics
+        && !timeStatistics.hasExplicitFirstLast()) {
+      return serializedSize - ReadWriteForEncodingUtils.uVarIntSize(-1) - 2 * Long.BYTES;
+    }
+    return serializedSize;
   }
 
   /**

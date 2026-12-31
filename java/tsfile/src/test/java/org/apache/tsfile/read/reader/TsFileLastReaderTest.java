@@ -19,15 +19,27 @@
 
 package org.apache.tsfile.read.reader;
 
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.WriteProcessException;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.IDeviceID.Factory;
+import org.apache.tsfile.file.metadata.enums.CompressionType;
+import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.read.TimeValuePair;
+import org.apache.tsfile.read.TsFileSequenceReader;
+import org.apache.tsfile.read.common.block.column.LongColumn;
+import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.common.type.service.TypeService;
+import org.apache.tsfile.read.filter.factory.TimeFilterApi;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.Pair;
+import org.apache.tsfile.utils.PublicBAOS;
+import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
+import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.utils.TsPrimitiveType;
 import org.apache.tsfile.utils.WriteUtils.TabletAddValueFunction;
 import org.apache.tsfile.write.TsFileWriter;
@@ -35,6 +47,7 @@ import org.apache.tsfile.write.chunk.AlignedChunkWriterImpl;
 import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
+import org.apache.tsfile.write.writer.RestorableTsFileIOWriter;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 
 import org.junit.Ignore;
@@ -49,6 +62,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
@@ -385,6 +399,225 @@ public class TsFileLastReaderTest {
       assertEquals(1, next.getRight().get(1).right.getValue().getLong());
       assertEquals(0, next.getRight().get(2).right.getTimestamp());
       assertEquals("0", next.getRight().get(2).right.getValue().getStringValue());
+    }
+  }
+
+  // A dense descending page retains its physical last timestamp and matching value.
+  @Test
+  public void testWriteOrderStatisticsUseLastTimeForAlignedLastPoint() throws Exception {
+    try (TsFileIOWriter ioWriter = new TsFileIOWriter(file)) {
+      ioWriter.startChunkGroup(Factory.DEFAULT_FACTORY.create("root.db1.d1"));
+      List<IMeasurementSchema> measurementSchemaList =
+          Arrays.asList(new MeasurementSchema("s1", TSDataType.INT64));
+      AlignedChunkWriterImpl alignedChunkWriter =
+          new AlignedChunkWriterImpl(measurementSchemaList, true);
+      for (long time : new long[] {30, 20, 10}) {
+        alignedChunkWriter.write(
+            time,
+            new TsPrimitiveType[] {Type.fromTsDataType(TSDataType.INT64).getTsPrimitiveType(time)});
+      }
+      alignedChunkWriter.writeToFileWriter(ioWriter);
+      ioWriter.endChunkGroup();
+      ioWriter.endFile();
+    }
+
+    try (TsFileLastReader lastReader = new TsFileLastReader(filePath, false, false)) {
+      Pair<IDeviceID, List<Pair<String, TimeValuePair>>> next = lastReader.next();
+      assertEquals(10, next.getRight().get(0).right.getTimestamp());
+      assertEquals(10, next.getRight().get(0).right.getValue().getLong());
+      assertEquals(10, next.getRight().get(1).right.getTimestamp());
+      assertEquals(10, next.getRight().get(1).right.getValue().getLong());
+    }
+    file.delete();
+  }
+
+  // A value column first written in a later chunk group must use that group's time chunk.
+  @Test
+  public void testAlignedLastPointMatchesTimeChunkByChunkGroup() throws Exception {
+    IDeviceID device = Factory.DEFAULT_FACTORY.create("root.db1.d1");
+    Type type = Type.fromTsDataType(TSDataType.INT64);
+    try (TsFileIOWriter ioWriter = new TsFileIOWriter(file)) {
+      ioWriter.startChunkGroup(device);
+      AlignedChunkWriterImpl firstGroup =
+          new AlignedChunkWriterImpl(List.of(new MeasurementSchema("s1", TSDataType.INT64)), true);
+      firstGroup.write(10, new TsPrimitiveType[] {type.getTsPrimitiveType(10L)});
+      firstGroup.writeToFileWriter(ioWriter);
+      ioWriter.endChunkGroup();
+
+      ioWriter.startChunkGroup(device);
+      AlignedChunkWriterImpl secondGroup =
+          new AlignedChunkWriterImpl(List.of(new MeasurementSchema("s2", TSDataType.INT64)), true);
+      secondGroup.write(20, new TsPrimitiveType[] {type.getTsPrimitiveType(20L)});
+      secondGroup.writeToFileWriter(ioWriter);
+      ioWriter.endChunkGroup();
+      ioWriter.endFile();
+    }
+
+    try (TsFileLastReader lastReader = new TsFileLastReader(filePath, false, false)) {
+      Pair<IDeviceID, List<Pair<String, TimeValuePair>>> next = lastReader.next();
+      assertEquals(20, next.getRight().get(0).right.getTimestamp());
+      assertEquals(20, next.getRight().get(2).right.getTimestamp());
+      assertEquals(20, next.getRight().get(2).right.getValue().getLong());
+    } finally {
+      file.delete();
+    }
+  }
+
+  // Different columns fall back to different rows and pages of the same time chunk.
+  @Test
+  public void testWriteOrderStatisticsReadAlignedLastPointWhenLastValueIsNull() throws Exception {
+    try (TsFileIOWriter ioWriter = new TsFileIOWriter(file)) {
+      ioWriter.startChunkGroup(Factory.DEFAULT_FACTORY.create("root.db1.d1"));
+      List<IMeasurementSchema> measurementSchemaList =
+          Arrays.asList(
+              new MeasurementSchema("s1", TSDataType.INT64),
+              new MeasurementSchema("s2", TSDataType.INT64),
+              new MeasurementSchema("s3", TSDataType.INT64));
+      AlignedChunkWriterImpl alignedChunkWriter =
+          new AlignedChunkWriterImpl(measurementSchemaList, true);
+      Type type = Type.fromTsDataType(TSDataType.INT64);
+      TsPrimitiveType thirty = type.getTsPrimitiveType(30L);
+      TsPrimitiveType twenty = type.getTsPrimitiveType(20L);
+      TsPrimitiveType fifteen = type.getTsPrimitiveType(15L);
+      alignedChunkWriter.write(30, new TsPrimitiveType[] {thirty, null, null});
+      alignedChunkWriter.sealCurrentPage();
+      alignedChunkWriter.write(20, new TsPrimitiveType[] {null, twenty, null});
+      alignedChunkWriter.write(15, new TsPrimitiveType[] {null, null, fifteen});
+      alignedChunkWriter.write(10, new TsPrimitiveType[] {null, null, null});
+      alignedChunkWriter.writeToFileWriter(ioWriter);
+      ioWriter.endChunkGroup();
+      ioWriter.endFile();
+    }
+
+    try (TsFileLastReader lastReader = new TsFileLastReader(filePath, false, false)) {
+      Pair<IDeviceID, List<Pair<String, TimeValuePair>>> next = lastReader.next();
+      assertEquals(10, next.getRight().get(0).right.getTimestamp());
+      long[] expected = {10, 30, 20, 15};
+      assertEquals(expected.length, next.right.size());
+      for (int i = 1; i < expected.length; i++) {
+        assertEquals(expected[i], next.right.get(i).right.getTimestamp());
+        assertEquals(expected[i], next.right.get(i).right.getValue().getLong());
+      }
+    }
+    file.delete();
+  }
+
+  // Default timestamp-based statistics and recovered write-order statistics both yield real rows.
+  @Test
+  public void testLastPointAndWriteOrderStatisticsAfterRecovery() throws Exception {
+    IDeviceID device = Factory.DEFAULT_FACTORY.create("root.db1.d1");
+    List<IMeasurementSchema> schemas = List.of(new MeasurementSchema("s1", TSDataType.INT64));
+    Type type = Type.fromTsDataType(TSDataType.INT64);
+    try {
+      for (boolean writeOrder : new boolean[] {false, true}) {
+        try (TsFileIOWriter writer = new TsFileIOWriter(file)) {
+          writer.startChunkGroup(device);
+          AlignedChunkWriterImpl chunk = new AlignedChunkWriterImpl(schemas, writeOrder);
+          chunk.write(30, new TsPrimitiveType[] {type.getTsPrimitiveType(30L)});
+          chunk.sealCurrentPage();
+          chunk.write(20, new TsPrimitiveType[] {type.getTsPrimitiveType(20L)});
+          chunk.writeToFileWriter(writer);
+          chunk.write(10, new TsPrimitiveType[] {type.getTsPrimitiveType(10L)});
+          chunk.writeToFileWriter(writer);
+          writer.endChunkGroup();
+          if (writeOrder) {
+            writer.writePlanIndices();
+          } else {
+            writer.endFile();
+          }
+        }
+        if (writeOrder) {
+          try (RestorableTsFileIOWriter writer = new RestorableTsFileIOWriter(file)) {
+            writer.endFile();
+          }
+          try (TsFileSequenceReader reader = new TsFileSequenceReader(filePath)) {
+            assertEquals(
+                Long.valueOf(10),
+                reader.readTimeseriesMetadata(device, "s1", false).getStatistics().getLastValue());
+          }
+        }
+        try (TsFileLastReader reader = new TsFileLastReader(filePath, false, false)) {
+          TimeValuePair point = reader.next().right.get(1).right;
+          assertEquals(10, point.getTimestamp());
+          assertEquals(10, point.getValue().getLong());
+        }
+        file.delete();
+      }
+    } finally {
+      file.delete();
+    }
+  }
+
+  // The recovery scan must reach the plan-index marker after several small legacy time pages.
+  @Test
+  public void testRecoversCompleteChunkGroupWithLegacyTimeStatistics() throws Exception {
+    IDeviceID device = Factory.DEFAULT_FACTORY.create("root.db1.d1");
+    PublicBAOS pages = new PublicBAOS();
+    TimeStatistics statistics = new TimeStatistics();
+    int pageCount = 5;
+    for (long time = 1; time <= pageCount; time++) {
+      ReadWriteForEncodingUtils.writeUnsignedVarInt(Long.BYTES, pages);
+      ReadWriteForEncodingUtils.writeUnsignedVarInt(Long.BYTES, pages);
+      ReadWriteForEncodingUtils.writeUnsignedVarInt(1, pages);
+      ReadWriteIOUtils.write(time, pages);
+      ReadWriteIOUtils.write(time, pages);
+      ReadWriteIOUtils.write(time, pages);
+      statistics.update(time);
+    }
+    try {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file)) {
+        writer.startChunkGroup(device);
+        writer.startFlushChunk(
+            "",
+            CompressionType.UNCOMPRESSED,
+            TSDataType.VECTOR,
+            TSEncoding.PLAIN,
+            statistics,
+            pages.size(),
+            pageCount,
+            TsFileConstant.TIME_COLUMN_MASK);
+        writer.writeBytesToStream(pages);
+        writer.endCurrentChunk();
+        writer.endChunkGroup();
+        writer.writePlanIndices();
+      }
+      long sizeBeforeRecovery = file.length();
+      try (RestorableTsFileIOWriter writer = new RestorableTsFileIOWriter(file)) {
+        assertEquals(sizeBeforeRecovery, file.length());
+        writer.endFile();
+      }
+      try (TsFileLastReader reader = new TsFileLastReader(filePath, false, false)) {
+        assertEquals(pageCount, reader.next().right.get(0).right.getTimestamp());
+      }
+    } finally {
+      file.delete();
+    }
+  }
+
+  // A descending batch has chronological bounds even though its last timestamp is the minimum.
+  @Test
+  public void testDescendingBatchKeepsTimeFilterBounds() throws Exception {
+    IDeviceID device = Factory.DEFAULT_FACTORY.create("root.db1.d1");
+    List<IMeasurementSchema> schemas = List.of(new MeasurementSchema("s1", TSDataType.INT64));
+    long[] timestamps = {30, 20, 10};
+    try {
+      try (TsFileIOWriter writer = new TsFileIOWriter(file)) {
+        writer.startChunkGroup(device);
+        AlignedChunkWriterImpl chunk = new AlignedChunkWriterImpl(schemas, true);
+        chunk.write(
+            new TimeColumn(3, timestamps),
+            new Column[] {new LongColumn(3, Optional.empty(), timestamps)},
+            3);
+        chunk.writeToFileWriter(writer);
+        writer.endChunkGroup();
+        writer.endFile();
+      }
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(filePath)) {
+        assertFalse(
+            TimeFilterApi.eq(20).canSkip(reader.getDeviceTimeseriesMetadata(device).get(0)));
+      }
+    } finally {
+      file.delete();
     }
   }
 

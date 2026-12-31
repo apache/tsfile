@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "common/container/bit_map.h"
 #include "decoder.h"
 
 namespace storage {
@@ -75,15 +76,11 @@ class SprintzDecoder : public Decoder {
     // short block holds decode_size_ values.
     //
     // `min_block_bytes` is how much unread data the subclass's has_remaining()
-    // needs before a new block may be started. `gate_tail` mirrors the other
-    // half of that check: INT32/INT64 has_remaining() reports a pending block
-    // as readable only while current_count_ < block_size_, so a full block's
-    // last value is returned only when the stream still has data; FLOAT/DOUBLE
-    // compare against decode_size_ and return it unconditionally.
+    // needs before a new block may be started. Values already decoded,
+    // including the ninth value of a full block, need no further input.
     template <typename T>
     int batch_read(T* out, int capacity, int& actual, T* buffer,
-                   common::ByteStream& in, bool gate_tail,
-                   uint64_t min_block_bytes) {
+                   common::ByteStream& in, uint64_t min_block_bytes) {
         actual = 0;
         if (capacity <= 0) {
             return common::E_OK;
@@ -101,15 +98,7 @@ class SprintzDecoder : public Decoder {
                     return ret;
                 }
             }
-            int usable = decode_size_ - current_count_;
-            if (usable > 0 && current_count_ + usable > block_size_) {
-                // The full block's last value (index block_size_) is the one
-                // the per-value gate only returns while more data follows.
-                usable = block_size_ - current_count_;
-                if (!gate_tail || in.remaining_size() >= min_block_bytes) {
-                    ++usable;
-                }
-            }
+            const int usable = decode_size_ - current_count_;
             if (usable <= 0) {
                 break;
             }
@@ -127,11 +116,13 @@ class SprintzDecoder : public Decoder {
         return common::E_OK;
     }
 
-    // Advance through reconstructed blocks without issuing per-value reads.
+    // Advance through encoded blocks without unpacking or reconstructing
+    // skipped complete blocks on wrapped streams, falling back to decode_block
+    // when short, paged, special, or truncated.
     // The thresholds mirror each subclass's has_remaining() so mixed reads
     // and skips leave the same residual state as the scalar path.
     int batch_skip(int count, int& skipped, common::ByteStream& in,
-                   bool gate_tail, uint64_t min_block_bytes) {
+                   uint64_t min_block_bytes) {
         skipped = 0;
         int ret = common::E_OK;
         while (skipped < count) {
@@ -139,17 +130,16 @@ class SprintzDecoder : public Decoder {
                 if (in.remaining_size() < min_block_bytes) {
                     break;
                 }
+                if (count - skipped >= block_size_ + 1 && in.is_wrapped() &&
+                    try_skip_block(in)) {
+                    skipped += block_size_ + 1;
+                    continue;
+                }
                 if (RET_FAIL(decode_block(in))) {
                     return ret;
                 }
             }
-            int usable = decode_size_ - current_count_;
-            if (usable > 0 && current_count_ + usable > block_size_) {
-                usable = block_size_ - current_count_;
-                if (!gate_tail || in.remaining_size() >= min_block_bytes) {
-                    ++usable;
-                }
-            }
+            const int usable = decode_size_ - current_count_;
             if (usable <= 0) {
                 break;
             }
@@ -162,6 +152,84 @@ class SprintzDecoder : public Decoder {
             }
         }
         return common::E_OK;
+    }
+
+    // Attempt to advance `in` over one complete regular block (block_size_ + 1
+    // values) without unpacking or reconstructing values. Subclasses must leave
+    // `in` and decoder state untouched when returning false.
+    virtual bool try_skip_block(common::ByteStream& in) { return false; }
+
+    static bool scan_bounded_var_uint(const uint8_t* buf, uint64_t len,
+                                      uint64_t& varint_len) {
+        if (len >= 4) {
+            // Load 4 bytes in little-endian order; bit 7 of byte i lands at
+            // bit (i * 8 + 7), so `(~word) & 0x80808080u` marks every byte
+            // whose continuation bit is 0.
+            const uint32_t word = static_cast<uint32_t>(buf[0]) |
+                                  (static_cast<uint32_t>(buf[1]) << 8) |
+                                  (static_cast<uint32_t>(buf[2]) << 16) |
+                                  (static_cast<uint32_t>(buf[3]) << 24);
+            const uint32_t term_mask = (~word) & 0x80808080u;
+            if (term_mask != 0) {
+                varint_len = static_cast<uint64_t>(
+                                 common::bitops::ctz_nonzero(term_mask) >> 3) +
+                             1;
+                return true;
+            }
+            if (len >= 5 && buf[4] <= 0x0Fu) {
+                varint_len = 5;
+                return true;
+            }
+            return false;
+        }
+        for (uint64_t i = 0; i < len; ++i) {
+            if ((buf[i] & 0x80u) == 0) {
+                varint_len = i + 1;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool try_skip_regular_block(common::ByteStream& in, uint32_t max_bit_width,
+                                uint64_t fixed_first_bytes, bool varint_first,
+                                const std::string& predict_scheme) const {
+        if (predict_scheme != "fire" && predict_scheme != "delta") {
+            return false;
+        }
+        const char* wrapped = in.get_wrapped_buf();
+        const uint64_t rem = in.remaining_size();
+        if (wrapped == nullptr || rem == 0) {
+            return false;
+        }
+        const uint8_t* ptr =
+            reinterpret_cast<const uint8_t*>(wrapped) + in.read_pos();
+        const uint8_t header = ptr[0];
+        if ((header & 0x80u) != 0) {
+            return false;
+        }
+        const uint32_t bit_width = static_cast<uint32_t>(header);
+        if (bit_width > max_bit_width) {
+            return false;
+        }
+        uint64_t first_bytes = fixed_first_bytes;
+        if (varint_first) {
+            if (rem <= 1 ||
+                !scan_bounded_var_uint(ptr + 1, rem - 1, first_bytes)) {
+                return false;
+            }
+        }
+        // A full Sprintz block packs kBlockSize (8) values at bit_width bits
+        // each, so the bit-packed payload is (8 * bit_width) / 8 = bit_width
+        // bytes.
+        static_assert(kBlockSize == 8,
+                      "Sprintz block payload size assumes 8 packed values");
+        const uint64_t block_bytes = 1 + first_bytes + bit_width;
+        if (rem < block_bytes) {
+            return false;
+        }
+        in.wrapped_buf_advance_read_pos(block_bytes);
+        return true;
     }
 
    protected:

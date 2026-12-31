@@ -43,6 +43,17 @@ The current version is `2.5.0`
 </dependencies>
 ```
 
+### OSGi and Eclipse RCP
+
+For builds from this branch, install `tsfile-<version>-jar-with-dependencies.jar` as the
+`org.apache.tsfile` bundle. If you used the standard JAR as a bundle, replace it in your
+target platform. The bundle includes `common` and the runtime dependencies. Applications
+using Maven on a regular classpath can keep the dependency above.
+
+To build the bundle from the repository root, run
+`./mvnw -P with-java,get-jar-with-dependencies -pl java/tsfile -am package`.
+The bundle is written to `java/tsfile/target/`.
+
 ### TsFile Java API
 
 #### Write Data
@@ -93,6 +104,23 @@ Write TsFile Example
 
 [Write Data By Tablet](../examples/src/main/java/org/apache/tsfile/TsFileWriteAlignedWithTablet.java)。
 
+
+#### ZSTD compression level
+
+In builds from this branch, ZSTD uses level `22` by default. To start at level `3`,
+set `zstd_compression_level=3` in `iotdb-system.properties` and point the JVM
+property `-DTSFILE_CONF` to the directory containing the file. Select `ZSTD`
+separately in the measurement schema or with `compressor=ZSTD`.
+
+To change the level at runtime for all Java writers that share the configuration, call
+
+```java
+TSFileDescriptor.getInstance().getConfig().setZstdCompressionLevel(3);
+```
+
+The next compression operation uses the new level, including in an open writer.
+Existing pages remain readable. The supported range comes from zstd-jni.
+Negative levels favor speed and `0` selects the library default (currently `3`).
 
 #### Read TsFile
 

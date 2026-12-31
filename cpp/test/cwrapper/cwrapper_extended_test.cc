@@ -297,6 +297,81 @@ TEST(CWrapperExtendedTest, GlobalTimeConfigRoundTripsAndValidates) {
     EXPECT_EQ(RET_OK, set_global_time_compression(original_compression));
 }
 
+TEST(CWrapperExtendedTest, NumericValueEncodings) {
+    const TSEncoding encodings[] = {
+        TS_ENCODING_DBP,      TS_ENCODING_FASTPFOR, TS_ENCODING_LECO,
+        TS_ENCODING_SIMPLE8B, TS_ENCODING_SVB,      TS_ENCODING_BUFF,
+        TS_ENCODING_CORAD,    TS_ENCODING_ELF,      TS_ENCODING_ELF_PLUS,
+        TS_ENCODING_FPC,      TS_ENCODING_PFPC,     TS_ENCODING_FPCMP_R,
+        TS_ENCODING_FPCMP_S,  TS_ENCODING_FPZIP,    TS_ENCODING_SPDP,
+        TS_ENCODING_PONGO,    TS_ENCODING_BOS,      TS_ENCODING_RANS8_NATIVE};
+    for (const auto encoding : encodings) {
+        SCOPED_TRACE(static_cast<int>(encoding));
+        const bool integer = encoding <= TS_ENCODING_SVB;
+        const TSDataType type =
+            integer ? TS_DATATYPE_INT64 : TS_DATATYPE_DOUBLE;
+        const uint8_t previous = get_datatype_encoding(type);
+        EXPECT_NE(RET_OK, set_global_time_encoding(encoding));
+        EXPECT_NE(RET_OK, set_datatype_encoding(TS_DATATYPE_BOOLEAN, encoding));
+        EXPECT_EQ(RET_OK, set_datatype_encoding(type, encoding));
+        EXPECT_EQ(encoding, get_datatype_encoding(type));
+        EXPECT_EQ(RET_OK, set_datatype_encoding(type, previous));
+
+        const std::string path = unique_path("numeric_codec");
+        ERRNO err = RET_OK;
+        TsFileWriter writer =
+            _tsfile_writer_new(path.c_str(), 8 * 1024 * 1024, &err);
+        ASSERT_EQ(RET_OK, err);
+        ASSERT_NE(nullptr, writer);
+        char name[] = "v";
+        TimeseriesSchema schema{name, type, encoding,
+                                TS_COMPRESSION_UNCOMPRESSED};
+        ASSERT_EQ(RET_OK,
+                  _tsfile_writer_register_timeseries(writer, kDevice, &schema));
+        for (int64_t row = 0; row < 1027; row++) {
+            TsRecord record = _ts_record_new(kDevice, row, 1);
+            ASSERT_NE(nullptr, record);
+            if (integer) {
+                ASSERT_EQ(RET_OK, _insert_data_into_ts_record_by_name_int64_t(
+                                      record, name, row));
+            } else {
+                ASSERT_EQ(RET_OK, _insert_data_into_ts_record_by_name_double(
+                                      record, name, (row % 40) / 100.0));
+            }
+            ASSERT_EQ(RET_OK, _tsfile_writer_write_ts_record(writer, record));
+            _free_tsfile_ts_record(&record);
+        }
+        ASSERT_EQ(RET_OK, _tsfile_writer_close(writer));
+
+        TsFileReader reader = tsfile_reader_new(path.c_str(), &err);
+        ASSERT_EQ(RET_OK, err);
+        ASSERT_NE(nullptr, reader);
+        CStrArray sensors({"v"});
+        ResultSet result = _tsfile_reader_query_device(
+            reader, kDevice, sensors.data(), 1, 0, 1027, &err);
+        ASSERT_EQ(RET_OK, err);
+        ASSERT_NE(nullptr, result);
+        int row = 0;
+        while (tsfile_result_set_next(result, &err)) {
+            ASSERT_EQ(RET_OK, err);
+            if (integer) {
+                EXPECT_EQ(row, tsfile_result_set_get_value_by_name_int64_t(
+                                   result, name));
+            } else {
+                EXPECT_EQ(
+                    (row % 40) / 100.0,
+                    tsfile_result_set_get_value_by_name_double(result, name));
+            }
+            ++row;
+        }
+        EXPECT_EQ(RET_OK, err);
+        EXPECT_EQ(1027, row);
+        free_tsfile_result_set(&result);
+        tsfile_reader_close(reader);
+        std::remove(path.c_str());
+    }
+}
+
 TEST(CWrapperExtendedTest, TabletHelpersWriteAndReadBack) {
     const std::string path = unique_path("cwrapper_ext_table");
     write_table_file(path);

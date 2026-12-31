@@ -77,6 +77,20 @@ public final class ${className} {
 
   private static final String OPERATOR_TO_STRING_FORMAT = "measurements[%s] %s %s";
 
+  <#if filter.javaBoxName == "String">
+  private static final Binary NULL_STATISTIC_BOUND = new Binary((byte[]) null);
+
+  private static Binary binaryStatisticBound(Object value) {
+    if (value instanceof Binary binary) {
+      return binary;
+    }
+    // A null boundary sorts below even the empty string. Its diagnostic string has no such order.
+    return value == null
+        ? NULL_STATISTIC_BOUND
+        : new Binary(String.valueOf(value), StandardCharsets.UTF_8);
+  }
+  </#if>
+
   // base class for ValueEq, ValueNotEq, ValueLt, ValueGt, ValueLtEq, ValueGtEq
   abstract static class ValueColumnCompareFilter extends ${filterName} {
 
@@ -184,14 +198,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) < 0
-            || constant.compareTo((${filter.dataType}) statistics.getMaxValue()) > 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) < 0
-            || constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) > 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) < 0
+          || constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) > 0;
         <#elseif filter.javaBoxName == "Tag">
       if(statistics.isEmpty()){
         return false;
@@ -209,14 +217,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) < 0
-            || constant.compareTo((${filter.dataType}) statistics.getMaxValue()) > 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) < 0
-            || constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) > 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) < 0
+          || constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) > 0;
         <#else>
       return false;
         </#if>
@@ -241,14 +243,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) == 0
-            && constant.compareTo((${filter.dataType}) statistics.getMaxValue()) == 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) == 0
-            && constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) == 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) == 0
+          && constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) == 0;
         <#else>
       return false;
         </#if>
@@ -260,14 +256,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) == 0
-            && constant.compareTo((${filter.dataType}) statistics.getMaxValue()) == 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) == 0
-            && constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) == 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) == 0
+          && constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) == 0;
         <#else>
       return false;
         </#if>
@@ -337,14 +327,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) == 0
-            && constant.compareTo((${filter.dataType}) statistics.getMaxValue()) == 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) == 0
-            && constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) == 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) == 0
+          && constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) == 0;
         <#else>
       return false;
         </#if>
@@ -356,14 +340,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) == 0
-            && constant.compareTo((${filter.dataType}) statistics.getMaxValue()) == 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) == 0
-            && constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) == 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) == 0
+          && constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) == 0;
         <#else>
       return false;
         </#if>
@@ -389,14 +367,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) < 0
-            || constant.compareTo((${filter.dataType}) statistics.getMaxValue()) > 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) < 0
-            || constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) > 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) < 0
+          || constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) > 0;
         <#else>
       return false;
         </#if>
@@ -408,14 +380,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) < 0
-            || constant.compareTo((${filter.dataType}) statistics.getMaxValue()) > 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) < 0
-            || constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) > 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) < 0
+          || constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) > 0;
         <#else>
       return false;
         </#if>
@@ -487,12 +453,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMinValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) <= 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) <= 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) <= 0;
         <#else>
       return false;
         </#if>
@@ -504,12 +465,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMinValue() instanceof Binary) {
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) <= 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) <= 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) <= 0;
         <#else>
       return false;
         </#if>
@@ -534,12 +490,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMaxValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMaxValue()) > 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) > 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) > 0;
         <#else>
       return false;
         </#if>
@@ -551,12 +502,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMaxValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMaxValue()) > 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) > 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) > 0;
         <#else>
       return false;
         </#if>
@@ -627,12 +573,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMinValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) < 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) < 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) < 0;
         <#else>
       return false;
         </#if>
@@ -644,12 +585,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMinValue() instanceof Binary) {
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) < 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) < 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) < 0;
         <#else>
       return false;
         </#if>
@@ -674,12 +610,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMaxValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMaxValue()) >= 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) >= 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) >= 0;
         <#else>
       return false;
         </#if>
@@ -691,12 +622,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMaxValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMaxValue()) >= 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) >= 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) >= 0;
         <#else>
       return false;
         </#if>
@@ -767,12 +693,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMaxValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMaxValue()) >= 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) >= 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) >= 0;
         <#else>
       return false;
         </#if>
@@ -784,12 +705,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMaxValue() instanceof Binary) {
-        return constant.compareTo((${filter.dataType}) statistics.getMaxValue()) >= 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) >= 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) >= 0;
         <#else>
       return false;
         </#if>
@@ -814,12 +730,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMinValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) < 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) < 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) < 0;
         <#else>
       return false;
         </#if>
@@ -831,12 +742,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMinValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) < 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) < 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) < 0;
         <#else>
       return false;
         </#if>
@@ -907,12 +813,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMaxValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMaxValue()) > 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) > 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) > 0;
         <#else>
       return false;
         </#if>
@@ -924,12 +825,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMaxValue() instanceof Binary) {
-        return constant.compareTo((${filter.dataType}) statistics.getMaxValue()) > 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)) > 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMaxValue())) > 0;
         <#else>
       return false;
         </#if>
@@ -954,12 +850,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMinValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) <= 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) <= 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) <= 0;
         <#else>
       return false;
         </#if>
@@ -971,12 +862,7 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if(statistics.getMinValue() instanceof Binary){
-        return constant.compareTo((${filter.dataType}) statistics.getMinValue()) <= 0;
-      }
-      else{
-        return constant.compareTo(new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)) <= 0;
-      }
+      return constant.compareTo(binaryStatisticBound(statistics.getMinValue())) <= 0;
         <#else>
       return false;
         </#if>
@@ -1117,14 +1003,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return ((${filter.dataType}) statistics.getMaxValue()).compareTo(min) < 0
-            || ((${filter.dataType}) statistics.getMinValue()).compareTo(max) > 0;
-      }
-      else{
-        return (new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)).compareTo(min) < 0
-            || (new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)).compareTo(max) > 0;
-      }
+      return (binaryStatisticBound(statistics.getMaxValue())).compareTo(min) < 0
+          || (binaryStatisticBound(statistics.getMinValue())).compareTo(max) > 0;
         <#else>
       return false;
         </#if>
@@ -1136,14 +1016,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMaxValue() instanceof Binary) && (statistics.getMinValue() instanceof Binary)) {
-        return ((${filter.dataType}) statistics.getMaxValue()).compareTo(min) < 0
-            || ((${filter.dataType}) statistics.getMinValue()).compareTo(max) > 0;
-      }
-      else{
-        return (new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)).compareTo(min) < 0
-            || (new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)).compareTo(max) > 0;
-      }
+      return (binaryStatisticBound(statistics.getMaxValue())).compareTo(min) < 0
+          || (binaryStatisticBound(statistics.getMinValue())).compareTo(max) > 0;
         <#else>
       return false;
         </#if>
@@ -1168,14 +1042,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return ((${filter.dataType}) statistics.getMinValue()).compareTo(min) >= 0
-            && ((${filter.dataType}) statistics.getMaxValue()).compareTo(max) <= 0;
-      }
-      else{
-        return (new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)).compareTo(min) >= 0
-            && (new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)).compareTo(max) <= 0;
-      }
+      return (binaryStatisticBound(statistics.getMinValue())).compareTo(min) >= 0
+          && (binaryStatisticBound(statistics.getMaxValue())).compareTo(max) <= 0;
         <#else>
       return false;
         </#if>
@@ -1187,14 +1055,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return ((${filter.dataType}) statistics.getMinValue()).compareTo(min) >= 0
-            && ((${filter.dataType}) statistics.getMaxValue()).compareTo(max) <= 0;
-      }
-      else{
-        return (new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)).compareTo(min) >= 0
-            && (new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)).compareTo(max) <= 0;
-      }
+      return (binaryStatisticBound(statistics.getMinValue())).compareTo(min) >= 0
+          && (binaryStatisticBound(statistics.getMaxValue())).compareTo(max) <= 0;
         <#else>
       return false;
         </#if>
@@ -1267,14 +1129,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return ((${filter.dataType}) statistics.getMinValue()).compareTo(min) >= 0
-            && ((${filter.dataType}) statistics.getMaxValue()).compareTo(max) <= 0;
-      }
-      else{
-        return (new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)).compareTo(min) >= 0
-            && (new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)).compareTo(max) <= 0;
-      }
+      return (binaryStatisticBound(statistics.getMinValue())).compareTo(min) >= 0
+          && (binaryStatisticBound(statistics.getMaxValue())).compareTo(max) <= 0;
         <#else>
       return false;
         </#if>
@@ -1286,14 +1142,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)) {
-        return ((${filter.dataType}) statistics.getMinValue()).compareTo(min) >= 0
-            && ((${filter.dataType}) statistics.getMaxValue()).compareTo(max) <= 0;
-      }
-      else{
-        return (new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)).compareTo(min) >= 0
-            && (new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)).compareTo(max) <= 0;
-      }
+      return (binaryStatisticBound(statistics.getMinValue())).compareTo(min) >= 0
+          && (binaryStatisticBound(statistics.getMaxValue())).compareTo(max) <= 0;
         <#else>
       return false;
         </#if>
@@ -1318,14 +1168,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return ((${filter.dataType}) statistics.getMinValue()).compareTo(max) > 0
-            || ((${filter.dataType}) statistics.getMaxValue()).compareTo(min) < 0;
-      }
-      else{
-        return (new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)).compareTo(max) > 0
-            || (new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)).compareTo(min) < 0;
-      }
+      return (binaryStatisticBound(statistics.getMinValue())).compareTo(max) > 0
+          || (binaryStatisticBound(statistics.getMaxValue())).compareTo(min) < 0;
         <#else>
       return false;
         </#if>
@@ -1337,14 +1181,8 @@ public final class ${className} {
       if(statistics instanceof BlobStatistics || statistics instanceof BinaryStatistics){
         return false;
       }
-      if((statistics.getMinValue() instanceof Binary) && (statistics.getMaxValue() instanceof Binary)){
-        return ((${filter.dataType}) statistics.getMinValue()).compareTo(max) > 0
-            || ((${filter.dataType}) statistics.getMaxValue()).compareTo(min) < 0;
-      }
-      else{
-        return (new ${filter.dataType}(String.valueOf(statistics.getMinValue()), StandardCharsets.UTF_8)).compareTo(max) > 0
-            || (new ${filter.dataType}(String.valueOf(statistics.getMaxValue()), StandardCharsets.UTF_8)).compareTo(min) < 0;
-      }
+      return (binaryStatisticBound(statistics.getMinValue())).compareTo(max) > 0
+          || (binaryStatisticBound(statistics.getMaxValue())).compareTo(min) < 0;
         <#else>
       return false;
         </#if>
@@ -1530,18 +1368,8 @@ public final class ${className} {
         if(stat instanceof BlobStatistics || stat instanceof BinaryStatistics){
           return false;
         }
-        if(stat.getMinValue() instanceof Binary){
-          valuesMin = (${filter.dataType}) stat.getMinValue();
-        }
-        else{
-          valuesMin = new ${filter.dataType}(String.valueOf(stat.getMinValue()), StandardCharsets.UTF_8);
-        }
-        if(stat.getMaxValue() instanceof Binary){
-          valuesMax = (${filter.dataType}) stat.getMaxValue();
-        }
-        else{
-          valuesMax = new ${filter.dataType}(String.valueOf(stat.getMaxValue()), StandardCharsets.UTF_8);
-        }
+        valuesMin = binaryStatisticBound(stat.getMinValue());
+        valuesMax = binaryStatisticBound(stat.getMaxValue());
         <#elseif filter.dataType == "String" && filter.javaBoxName == "Tag">
         ${filter.dataType} valuesMin = (${filter.dataType}) stat.getMinValue();
         ${filter.dataType} valuesMax = (${filter.dataType}) stat.getMaxValue();
@@ -1602,18 +1430,8 @@ public final class ${className} {
         if(stat instanceof BlobStatistics || stat instanceof BinaryStatistics){
           return false;
         }
-        if(stat.getMinValue() instanceof Binary){
-          valuesMin = (${filter.dataType}) stat.getMinValue();
-        }
-        else{
-          valuesMin = new ${filter.dataType}(String.valueOf(stat.getMinValue()), StandardCharsets.UTF_8);
-        }
-        if(stat.getMaxValue() instanceof Binary){
-          valuesMax = (${filter.dataType}) stat.getMaxValue();
-        }
-        else{
-          valuesMax = new ${filter.dataType}(String.valueOf(stat.getMaxValue()), StandardCharsets.UTF_8);
-        }
+        valuesMin = binaryStatisticBound(stat.getMinValue());
+        valuesMax = binaryStatisticBound(stat.getMaxValue());
         <#elseif filter.dataType == "String" && filter.javaBoxName == "Tag">
         ${filter.dataType} valuesMin = (${filter.dataType}) stat.getMinValue();
         ${filter.dataType} valuesMax = (${filter.dataType}) stat.getMaxValue();

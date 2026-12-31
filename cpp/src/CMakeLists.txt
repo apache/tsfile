@@ -96,6 +96,7 @@ set(_TSFILE_OBJECT_TARGETS
         compress_obj
         cwrapper_obj
         dataset_obj
+        encoding_obj
         file_obj
         read_obj
         utils_obj

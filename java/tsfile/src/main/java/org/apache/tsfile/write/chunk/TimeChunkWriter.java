@@ -96,26 +96,12 @@ public class TimeChunkWriter {
       CompressionType compressionType,
       TSEncoding encodingType,
       Encoder timeEncoder) {
-    this.measurementId = measurementId;
-    this.encodingType = encodingType;
-    this.compressionType = compressionType;
-    this.encryptParam = EncryptUtils.getEncryptParameter();
-    this.chunkOrdinal = nextChunkOrdinal();
-    this.pageBuffer = new PublicBAOS();
-
-    this.pageSizeThreshold = TSFileDescriptor.getInstance().getConfig().getPageSizeInByte();
-    this.maxNumberOfPointsInPage =
-        TSFileDescriptor.getInstance().getConfig().getMaxNumberOfPointsInPage();
-    // initial check of memory usage. So that we have enough data to make an initial prediction
-    this.valueCountInOnePageForNextCheck = MINIMUM_RECORD_COUNT_FOR_CHECK;
-
-    // init statistics for this chunk and page
-    this.statistics = new TimeStatistics();
-
-    this.pageWriter =
-        new TimePageWriter(
-            timeEncoder, ICompressor.getCompressor(compressionType), this.encryptParam);
-    this.pageWriter.setChunkOrdinal(chunkOrdinal);
+    this(
+        measurementId,
+        compressionType,
+        encodingType,
+        timeEncoder,
+        EncryptUtils.getEncryptParameter());
   }
 
   public TimeChunkWriter(
@@ -125,7 +111,7 @@ public class TimeChunkWriter {
       Encoder timeEncoder,
       EncryptParameter encryptParam) {
     this.measurementId = measurementId;
-    this.encodingType = encodingType;
+    this.encodingType = TSEncoding.requireTimeEncoding(encodingType);
     this.compressionType = compressionType;
     this.encryptParam = encryptParam;
     this.chunkOrdinal = nextChunkOrdinal();
@@ -200,7 +186,7 @@ public class TimeChunkWriter {
         this.firstPageStatistics = pageWriter.getStatistics();
         this.sizeWithoutStatistic =
             pageWriter.writePageHeaderAndDataIntoBuff(pageBuffer, true, numOfPages);
-      } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
+      } else if (firstPageStatistics != null) {
         byte[] b = pageBuffer.toByteArray();
         pageBuffer.reset();
         pageBuffer.write(b, 0, this.sizeWithoutStatistic);
@@ -265,13 +251,14 @@ public class TimeChunkWriter {
     try {
       logger.debug(Messages.get("log.write.page_header_flush_start"), pageBuffer.size());
       // serialize pageHeader  see writePageToPageBuffer method
+      Statistics<?> pageStatistics = header.getStatistics();
       if (numOfPages == 0) { // record the firstPageStatistics
         this.firstPageStatistics = header.getStatistics();
         this.sizeWithoutStatistic +=
             ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         this.sizeWithoutStatistic +=
             ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
-      } else if (numOfPages == 1) { // put the firstPageStatistics into pageBuffer
+      } else if (firstPageStatistics != null) {
         byte[] b = pageBuffer.toByteArray();
         pageBuffer.reset();
         pageBuffer.write(b, 0, this.sizeWithoutStatistic);
@@ -279,17 +266,17 @@ public class TimeChunkWriter {
         pageBuffer.write(b, this.sizeWithoutStatistic, b.length - this.sizeWithoutStatistic);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
-        header.getStatistics().serialize(pageBuffer);
+        pageStatistics.serialize(pageBuffer);
         firstPageStatistics = null;
       } else {
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getUncompressedSize(), pageBuffer);
         ReadWriteForEncodingUtils.writeUnsignedVarInt(header.getCompressedSize(), pageBuffer);
-        header.getStatistics().serialize(pageBuffer);
+        pageStatistics.serialize(pageBuffer);
       }
       logger.debug(
           Messages.get("log.write.page_header_flush_done_time"), header, pageBuffer.size());
 
-      statistics.mergeStatistics(header.getStatistics());
+      statistics.mergeStatistics(pageStatistics);
 
     } catch (IOException e) {
       throw new PageException(Messages.get("error.write.page_write_header_io_exception"), e);

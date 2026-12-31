@@ -104,10 +104,10 @@ public class DoubleStatistics extends Statistics<Double> {
     // only if endTime greater or equals to the current endTime need we update the last value
     // only if startTime less or equals to the current startTime need we update the first value
     // otherwise, just ignore
-    if (startTime <= this.getStartTime()) {
+    if (shouldUpdateFirstValue(startTime)) {
       this.firstValue = firstValue;
     }
-    if (endTime >= this.getEndTime()) {
+    if (shouldUpdateLastValue(endTime)) {
       this.lastValue = lastValue;
     }
   }

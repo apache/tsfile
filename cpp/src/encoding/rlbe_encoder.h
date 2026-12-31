@@ -77,8 +77,12 @@ class RLBEEncoder : public Encoder {
     int flush(common::ByteStream& out) override { return flush_block(out); }
 
     int get_max_byte_size() override {
-        return 5 * 4 * RLBE_BLOCK_DEFAULT_SIZE *
-               (Traits::VALUE_BITS == 64 ? 2 : 1);
+        // A flush can reclaim only the pending block. Counting a full block
+        // for every empty encoder forces wide files to flush on every row.
+        // In the worst case each value needs its own width and a run of one.
+        if (write_index_ < 0) return 0;
+        constexpr int bits = Traits::VALUE_BITS + Traits::LENGTH_CODE_BITS + 2;
+        return 4 + ((write_index_ + 1) * bits + 7) / 8;
     }
 
     int encode(bool, common::ByteStream&) override {

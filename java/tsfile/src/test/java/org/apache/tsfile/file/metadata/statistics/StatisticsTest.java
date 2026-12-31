@@ -31,10 +31,24 @@ import java.util.HashSet;
 import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 @SuppressWarnings({"unchecked", "rawtypes"})
 public class StatisticsTest {
+
+  // TEXT statistics equality depends on the endpoints even when timestamp bounds differ.
+  @Test
+  public void testEqualBinaryStatisticsHaveEqualHashCodes() {
+    Binary value = new Binary("a", TSFileConfig.STRING_CHARSET);
+    BinaryStatistics first = new BinaryStatistics();
+    BinaryStatistics second = new BinaryStatistics();
+    first.update(1, value);
+    second.update(2, value);
+    assertEquals(first, second);
+    assertEquals(first.hashCode(), second.hashCode());
+  }
 
   private static final TypeService<StatisticsChecker> CHECK_STATISTICS_SERVICE =
       type ->
@@ -159,6 +173,30 @@ public class StatisticsTest {
   static {
     CHECK_STATISTICS_SERVICE.check();
     GENERATE_STATISTICS_SERVICE.check();
+  }
+
+  // INT64 and TIMESTAMP store a double sum. With matching time bounds and extrema, the
+  // comparison accepts different first and last values and rejects a different sum.
+  @Test
+  public void testEqualsIgnoringFirstLastValueWith64BitStatistics() {
+    for (TSDataType type : new TSDataType[] {TSDataType.INT64, TSDataType.TIMESTAMP}) {
+      Statistics<?> original = Statistics.getStatsByType(type);
+      original.update(1, 1L);
+      original.update(2, 2L);
+      original.update(3, 4L);
+
+      Statistics<?> reversed = Statistics.getStatsByType(type);
+      reversed.update(1, 4L);
+      reversed.update(2, 2L);
+      reversed.update(3, 1L);
+      assertTrue(original.equalsIgnoringFirstLastValue(reversed));
+
+      Statistics<?> differentSum = Statistics.getStatsByType(type);
+      differentSum.update(1, 1L);
+      differentSum.update(2, 3L);
+      differentSum.update(3, 4L);
+      assertFalse(original.equalsIgnoringFirstLastValue(differentSum));
+    }
   }
 
   @Test

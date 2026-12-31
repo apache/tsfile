@@ -23,6 +23,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
 
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -45,7 +46,26 @@ public enum TSEncoding {
   RLBE((byte) 13),
   CAMEL((byte) 14),
   // Readable for FLOAT and DOUBLE; deliberately absent from the Java writer support map.
-  ALP((byte) 15);
+  ALP((byte) 15),
+  DBP((byte) 16),
+  FASTPFOR((byte) 17),
+  LECO((byte) 18),
+  SIMPLE8B((byte) 19),
+  SVB((byte) 20),
+  BUFF((byte) 21),
+  CORAD((byte) 22),
+  ELF((byte) 23),
+  ELF_PLUS((byte) 24),
+  FPC((byte) 25),
+  PFPC((byte) 26),
+  FPCMP_R((byte) 27),
+  FPCMP_S((byte) 28),
+  FPZIP((byte) 29),
+  SPDP((byte) 30),
+  PONGO((byte) 31),
+  BOS((byte) 32),
+  RANS8_NATIVE((byte) 33);
+
   private final byte type;
 
   @SuppressWarnings("java:S2386") // used by other projects
@@ -68,9 +88,14 @@ public enum TSEncoding {
     intSet.add(TSEncoding.SPRINTZ);
     intSet.add(TSEncoding.RLBE);
 
+    intSet.addAll(EnumSet.range(DBP, SVB));
+    intSet.add(BOS);
+    intSet.add(RANS8_NATIVE);
+    Set<TSEncoding> longSet = new HashSet<>(intSet);
+    longSet.add(PONGO);
     TYPE_SUPPORTED_ENCODINGS.put(TSDataType.INT32, intSet);
-    TYPE_SUPPORTED_ENCODINGS.put(TSDataType.INT64, intSet);
-    TYPE_SUPPORTED_ENCODINGS.put(TSDataType.TIMESTAMP, intSet);
+    TYPE_SUPPORTED_ENCODINGS.put(TSDataType.INT64, longSet);
+    TYPE_SUPPORTED_ENCODINGS.put(TSDataType.TIMESTAMP, longSet);
     TYPE_SUPPORTED_ENCODINGS.put(TSDataType.DATE, intSet);
 
     Set<TSEncoding> floatSet = new HashSet<>();
@@ -83,10 +108,13 @@ public enum TSEncoding {
     floatSet.add(TSEncoding.SPRINTZ);
     floatSet.add(TSEncoding.RLBE);
 
+    floatSet.add(BOS);
+    floatSet.add(RANS8_NATIVE);
     TYPE_SUPPORTED_ENCODINGS.put(TSDataType.FLOAT, floatSet);
 
     Set<TSEncoding> doubleSet = new HashSet<>(floatSet);
     doubleSet.add(TSEncoding.CAMEL);
+    doubleSet.addAll(EnumSet.range(BUFF, PONGO));
 
     TYPE_SUPPORTED_ENCODINGS.put(TSDataType.DOUBLE, doubleSet);
 
@@ -149,6 +177,42 @@ public enum TSEncoding {
         return TSEncoding.CAMEL;
       case 15:
         return TSEncoding.ALP;
+      case 16:
+        return DBP;
+      case 17:
+        return FASTPFOR;
+      case 18:
+        return LECO;
+      case 19:
+        return SIMPLE8B;
+      case 20:
+        return SVB;
+      case 21:
+        return BUFF;
+      case 22:
+        return CORAD;
+      case 23:
+        return ELF;
+      case 24:
+        return ELF_PLUS;
+      case 25:
+        return FPC;
+      case 26:
+        return PFPC;
+      case 27:
+        return FPCMP_R;
+      case 28:
+        return FPCMP_S;
+      case 29:
+        return FPZIP;
+      case 30:
+        return SPDP;
+      case 31:
+        return PONGO;
+      case 32:
+        return BOS;
+      case 33:
+        return RANS8_NATIVE;
       default:
         throw new IllegalArgumentException(Messages.format("error.common.invalid_input", encoding));
     }
@@ -165,6 +229,22 @@ public enum TSEncoding {
   /** Returns whether Java can write the given type with this encoding. */
   public boolean isSupported(TSDataType type) {
     return TYPE_SUPPORTED_ENCODINGS.get(type).contains(this);
+  }
+
+  /** Numeric value encodings using the versioned block format. */
+  public boolean isNumericBlock() {
+    return type >= DBP.type && type <= RANS8_NATIVE.type;
+  }
+
+  /**
+   * Reject value-only encodings on the time axis. Legacy encoder selection is unchanged, including
+   * null in page-copy paths that do not encode timestamps.
+   */
+  public static TSEncoding requireTimeEncoding(TSEncoding encoding) {
+    if (encoding != null && encoding.isNumericBlock()) {
+      throw new IllegalArgumentException(Messages.format("error.encoding.value_only", encoding));
+    }
+    return encoding;
   }
 
   public static int getSerializedSize() {

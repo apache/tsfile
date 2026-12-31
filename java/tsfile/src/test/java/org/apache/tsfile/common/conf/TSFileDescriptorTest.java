@@ -23,6 +23,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 
+import com.github.luben.zstd.Zstd;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -33,6 +34,7 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.util.Properties;
 
 public class TSFileDescriptorTest {
 
@@ -56,6 +58,7 @@ public class TSFileDescriptorTest {
       writer.write("page_size_in_byte=1234\n");
       writer.write("max_string_length=bad\n");
       writer.write("float_precision=4\n");
+      writer.write("zstd_compression_level=5\n");
       writer.write("batch_size=100\n");
     }
     String configDirectory = tempFolder.getRoot().getAbsolutePath();
@@ -80,10 +83,34 @@ public class TSFileDescriptorTest {
     Assert.assertEquals(2, tsFileConfig1.getFloatPrecision());
     Assert.assertEquals(4, tsFileConfig2.getFloatPrecision());
 
+    Assert.assertEquals(22, tsFileConfig1.getZstdCompressionLevel());
+    Assert.assertEquals(5, tsFileConfig2.getZstdCompressionLevel());
+
     Assert.assertEquals(1000, tsFileConfig1.getBatchSize());
     Assert.assertEquals(100, tsFileConfig2.getBatchSize());
 
     Assert.assertEquals(tsFileConfig1.getMaxStringLength(), tsFileConfig2.getMaxStringLength());
+  }
+
+  @Test
+  public void testZstdCompressionLevelValidation() {
+    TSFileDescriptor descriptor = new TSFileDescriptor();
+    TSFileConfig config = descriptor.getConfig();
+    Properties properties = new Properties();
+    for (int level : new int[] {Zstd.minCompressionLevel(), 0, Zstd.maxCompressionLevel()}) {
+      properties.setProperty("zstd_compression_level", Integer.toString(level));
+      descriptor.overwriteConfigByCustomSettings(properties);
+      Assert.assertEquals(level, config.getZstdCompressionLevel());
+    }
+
+    config.setZstdCompressionLevel(3);
+    for (int level : new int[] {Zstd.minCompressionLevel() - 1, Zstd.maxCompressionLevel() + 1}) {
+      Assert.assertThrows(
+          IllegalArgumentException.class, () -> config.setZstdCompressionLevel(level));
+      properties.setProperty("zstd_compression_level", Integer.toString(level));
+      descriptor.overwriteConfigByCustomSettings(properties);
+      Assert.assertEquals(3, config.getZstdCompressionLevel());
+    }
   }
 
   @Test
