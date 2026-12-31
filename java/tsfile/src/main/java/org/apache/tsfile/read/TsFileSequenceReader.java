@@ -393,17 +393,7 @@ public class TsFileSequenceReader implements AutoCloseable {
    * @param loadMetadataSize -load meta data size
    */
   public TsFileSequenceReader(TsFileInput input, boolean loadMetadataSize) throws IOException {
-    this.tsFileInput = input;
-    this.file = input.getFilePath();
-    try {
-      ensureFileEncryptionHeaderLoaded(null);
-      if (loadMetadataSize) { // NOTE no autoRepair here
-        loadMetadataSize();
-      }
-    } catch (Throwable e) {
-      tsFileInput.close();
-      throw e;
-    }
+    this(input, loadMetadataSize, false, null);
   }
 
   public TsFileSequenceReader(
