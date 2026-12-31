@@ -1054,6 +1054,10 @@ public final class VariantArray implements Accountable {
    * share a physical group, as for the typed getters. For example, INT32 and DATE can both be
    * copied into an {@code int[]}. Binary payloads are shared.
    *
+   * <p>Ordered, contiguous ranges use a bulk copy. When slot order is uncertain, each row is
+   * checked as it is copied. If a vacant row or incompatible physical group is encountered, a
+   * prefix of the destination range may already have been overwritten.
+   *
    * @param srcPos first source row
    * @param dest destination array matching the physical group
    * @param destPos first destination index
@@ -1083,12 +1087,14 @@ public final class VariantArray implements Accountable {
       throw new ArrayStoreException();
     }
     int first = offsets[srcPos];
-    if (isContiguousRange(srcPos, length, g, first)) {
+    // In row order, each row advances this group's slot by at most one. Matching endpoints
+    // prove that no row in between is vacant or belongs to another group.
+    if (!needsOrderCheck && offset(srcPos + length - 1, g) - first == length - 1) {
       System.arraycopy(source, first, dest, destPos, length);
       return;
     }
     for (int i = 0; i < length; i++) {
-      int slot = offsets[srcPos + i];
+      int slot = offset(srcPos + i, g);
       int index = destPos + i;
       switch (g) {
         case BOOLEAN_GROUP -> ((boolean[]) dest)[index] = booleanValues[slot];
@@ -1100,20 +1106,6 @@ public final class VariantArray implements Accountable {
         default -> throw invalid("group", g);
       }
     }
-  }
-
-  private boolean isContiguousRange(int start, int length, int g, int first) {
-    // In row order, each row advances this group's slot by at most one. Matching endpoints
-    // prove that no row in between is vacant or belongs to another group.
-    if (!needsOrderCheck && offset(start + length - 1, g) - first == length - 1) {
-      return true;
-    }
-    // Validate every row before writing, even after finding a noncontiguous slot.
-    boolean contiguous = true;
-    for (int i = 1; i < length; i++) {
-      contiguous &= offset(start + i, g) == first + i;
-    }
-    return contiguous;
   }
 
   /**

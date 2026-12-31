@@ -124,7 +124,7 @@ public class VariantArrayTest {
   }
 
   @Test
-  public void testCopyToRejectsInvalidRangesBeforeWriting() {
+  public void testCopyToChecksBoundsAndDestinationBeforeWriting() {
     VariantArray a = new VariantArray(3);
     a.setInt(0, 1);
     a.setInt(2, 3);
@@ -133,10 +133,22 @@ public class VariantArrayTest {
     assertThrows(IndexOutOfBoundsException.class, () -> a.copyTo(1, dest, 0, 3));
     assertThrows(IndexOutOfBoundsException.class, () -> a.copyTo(0, dest, 2, 2));
     assertThrows(ArrayStoreException.class, () -> a.copyTo(0, new long[1], 0, 1));
-    assertThrows(IllegalArgumentException.class, () -> a.copyTo(0, dest, 0, 3));
-    a.setBoolean(1, true);
-    assertThrows(IllegalArgumentException.class, () -> a.copyTo(0, dest, 0, 3));
     assertArrayEquals(new int[] {9, 8, 7}, dest);
+  }
+
+  @Test
+  public void testCopyToStopsAtInvalidRow() {
+    VariantArray a = new VariantArray(3);
+    a.setInt(0, 1);
+    a.setInt(2, 3);
+    int[] dest = {9, 8, 7, 6};
+    assertThrows(IllegalArgumentException.class, () -> a.copyTo(0, dest, 1, 3));
+    assertArrayEquals(new int[] {9, 1, 7, 6}, dest);
+
+    a.setBoolean(1, true);
+    a.swap(0, 2);
+    assertThrows(IllegalArgumentException.class, () -> a.copyTo(0, dest, 1, 3));
+    assertArrayEquals(new int[] {9, 3, 7, 6}, dest);
   }
 
   @Test
