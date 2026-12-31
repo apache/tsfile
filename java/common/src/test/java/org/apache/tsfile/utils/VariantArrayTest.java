@@ -59,6 +59,87 @@ public class VariantArrayTest {
   private static final byte END = -2;
 
   @Test
+  public void testCopyToTypedRange() {
+    VariantArray a = new VariantArray(7);
+    a.setInt(0, 1);
+    a.setDouble(1, 1.5);
+    a.setInt(2, 2, DATE);
+    a.setInt(3, 3);
+    a.setInt(4, 4);
+    a.setInt(5, 5);
+    int[] dest = {-1, 0, 0, 0, 0, -1};
+    a.copyTo(2, dest, 1, 4);
+    assertArrayEquals(new int[] {-1, 2, 3, 4, 5, -1}, dest);
+
+    a.swap(3, 4);
+    a.copyTo(2, dest, 1, 4);
+    assertArrayEquals(new int[] {-1, 2, 4, 3, 5, -1}, dest);
+    a.clear(3);
+    a.setInt(3, 8);
+    a.copyTo(2, dest, 1, 4);
+    assertArrayEquals(new int[] {-1, 2, 8, 3, 5, -1}, dest);
+  }
+
+  @Test
+  public void testCopyToPhysicalGroups() {
+    VariantArray a = new VariantArray(12);
+    Binary x = new Binary("x", StandardCharsets.UTF_8);
+    Binary y = new Binary("y", StandardCharsets.UTF_8);
+    a.setBoolean(0, true);
+    a.setBoolean(1, false);
+    a.setInt(2, 2);
+    a.setInt(3, 3, DATE);
+    a.setLong(4, 4L);
+    a.setLong(5, 5L, TIMESTAMP);
+    a.setFloat(6, 6.5f);
+    a.setFloat(7, 7.5f);
+    a.setDouble(8, 8.5);
+    a.setDouble(9, 9.5);
+    a.setBinary(10, x, STRING);
+    a.setBinary(11, y, TEXT);
+    Object[] targets = {
+      new boolean[2], new int[2], new long[2], new float[2], new double[2], new Binary[2]
+    };
+    for (int i = 0; i < targets.length; i++) {
+      a.copyTo(2 * i, targets[i], 0, 2);
+    }
+    assertArrayEquals(new boolean[] {true, false}, (boolean[]) targets[0]);
+    assertArrayEquals(new int[] {2, 3}, (int[]) targets[1]);
+    assertArrayEquals(new long[] {4L, 5L}, (long[]) targets[2]);
+    assertArrayEquals(new float[] {6.5f, 7.5f}, (float[]) targets[3], 0);
+    assertArrayEquals(new double[] {8.5, 9.5}, (double[]) targets[4], 0);
+    assertSame(x, ((Binary[]) targets[5])[0]);
+    assertThrows(ArrayStoreException.class, () -> a.copyTo(10, new Object[2], 0, 2));
+    for (int i = 0; i < targets.length; i++) {
+      a.swap(2 * i, 2 * i + 1);
+      a.copyTo(2 * i, targets[i], 0, 2);
+    }
+    assertArrayEquals(new boolean[] {false, true}, (boolean[]) targets[0]);
+    assertArrayEquals(new int[] {3, 2}, (int[]) targets[1]);
+    assertArrayEquals(new long[] {5L, 4L}, (long[]) targets[2]);
+    assertArrayEquals(new float[] {7.5f, 6.5f}, (float[]) targets[3], 0);
+    assertArrayEquals(new double[] {9.5, 8.5}, (double[]) targets[4], 0);
+    assertSame(y, ((Binary[]) targets[5])[0]);
+    assertSame(x, ((Binary[]) targets[5])[1]);
+  }
+
+  @Test
+  public void testCopyToRejectsInvalidRangesBeforeWriting() {
+    VariantArray a = new VariantArray(3);
+    a.setInt(0, 1);
+    a.setInt(2, 3);
+    int[] dest = {9, 8, 7};
+    a.copyTo(3, dest, 3, 0);
+    assertThrows(IndexOutOfBoundsException.class, () -> a.copyTo(1, dest, 0, 3));
+    assertThrows(IndexOutOfBoundsException.class, () -> a.copyTo(0, dest, 2, 2));
+    assertThrows(ArrayStoreException.class, () -> a.copyTo(0, new long[1], 0, 1));
+    assertThrows(IllegalArgumentException.class, () -> a.copyTo(0, dest, 0, 3));
+    a.setBoolean(1, true);
+    assertThrows(IllegalArgumentException.class, () -> a.copyTo(0, dest, 0, 3));
+    assertArrayEquals(new int[] {9, 8, 7}, dest);
+  }
+
+  @Test
   public void testLenientGetters() {
     VariantArray a = new VariantArray(8);
     a.setBoolean(0, true);
