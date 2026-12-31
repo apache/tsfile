@@ -24,17 +24,19 @@ import org.apache.tsfile.exception.compress.CompressionTypeNotSupportedException
 import org.apache.tsfile.exception.compress.GZIPCompressOverflowException;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.utils.PublicBAOS;
 
 import com.github.luben.zstd.Zstd;
 import net.jpountz.lz4.LZ4Factory;
+import org.tukaani.xz.BasicArrayCache;
 import org.tukaani.xz.LZMA2Options;
 import org.tukaani.xz.XZInputStream;
 import org.tukaani.xz.XZOutputStream;
 import org.xerial.snappy.Snappy;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Serializable;
 import java.nio.ByteBuffer;
 import java.util.zip.GZIPInputStream;
@@ -257,27 +259,36 @@ public interface ICompressor extends Serializable {
   }
 
   class GZIPCompress {
+    private static int bufferSize(int length) {
+      return Math.max(512, Math.min(length, 8192));
+    }
+
     public static byte[] compress(byte[] data) throws IOException {
-      ByteArrayOutputStream out = new ByteArrayOutputStream();
-      GZIPOutputStream gzip = new GZIPOutputStream(out);
-      gzip.write(data);
-      gzip.close();
+      return compress(data, 0, data.length);
+    }
+
+    private static byte[] compress(byte[] data, int offset, int length) throws IOException {
+      PublicBAOS out = new PublicBAOS();
+      write(data, offset, length, out);
       return out.toByteArray();
     }
 
-    public static byte[] uncompress(byte[] data) throws IOException {
-      ByteArrayOutputStream out = new ByteArrayOutputStream();
-      ByteArrayInputStream in = new ByteArrayInputStream(data);
-
-      GZIPInputStream ungzip = new GZIPInputStream(in);
-      byte[] buffer = new byte[256];
-      int n;
-      while ((n = ungzip.read(buffer)) > 0) {
-        out.write(buffer, 0, n);
+    private static void write(byte[] data, int offset, int length, PublicBAOS out)
+        throws IOException {
+      try (GZIPOutputStream encoder = new GZIPOutputStream(out, bufferSize(length))) {
+        encoder.write(data, offset, length);
       }
-      in.close();
+    }
 
-      return out.toByteArray();
+    static InputStream open(byte[] data, int offset, int length) throws IOException {
+      return new GZIPInputStream(
+          new ByteArrayInputStream(data, offset, length), bufferSize(length));
+    }
+
+    public static byte[] uncompress(byte[] data) throws IOException {
+      try (InputStream in = open(data, 0, data.length)) {
+        return in.readAllBytes();
+      }
     }
   }
 
@@ -293,9 +304,7 @@ public interface ICompressor extends Serializable {
 
     @Override
     public byte[] compress(byte[] data, int offset, int length) throws IOException {
-      byte[] dataBefore = new byte[length];
-      System.arraycopy(data, offset, dataBefore, 0, length);
-      return GZIPCompress.compress(dataBefore);
+      return GZIPCompress.compress(data, offset, length);
     }
 
     /**
@@ -303,14 +312,15 @@ public interface ICompressor extends Serializable {
      */
     @Override
     public int compress(byte[] data, int offset, int length, byte[] compressed) throws IOException {
-      byte[] dataBefore = new byte[length];
-      System.arraycopy(data, offset, dataBefore, 0, length);
-      byte[] res = GZIPCompress.compress(dataBefore);
-      if (res.length > compressed.length) {
+      PublicBAOS out = data == compressed ? new PublicBAOS() : new PublicBAOS(compressed);
+      GZIPCompress.write(data, offset, length, out);
+      if (out.size() > compressed.length) {
         throw new GZIPCompressOverflowException();
       }
-      System.arraycopy(res, 0, compressed, 0, res.length);
-      return res.length;
+      if (data == compressed) {
+        System.arraycopy(out.getBuf(), 0, compressed, 0, out.size());
+      }
+      return out.size();
     }
 
     /**
@@ -393,31 +403,41 @@ public interface ICompressor extends Serializable {
   }
 
   class LZMA2Compress {
-
     public static byte[] compress(byte[] data) throws IOException {
+      return compress(data, 0, data.length);
+    }
+
+    private static byte[] compress(byte[] data, int offset, int length) throws IOException {
+      PublicBAOS out = new PublicBAOS();
+      write(data, offset, length, out);
+      return out.toByteArray();
+    }
+
+    private static void write(byte[] data, int offset, int length, PublicBAOS out)
+        throws IOException {
       LZMA2Options options = new LZMA2Options();
-      ByteArrayOutputStream out = new ByteArrayOutputStream();
-      XZOutputStream lzma2 = new XZOutputStream(out, options);
-      lzma2.write(data);
-      lzma2.close();
-      byte[] r = out.toByteArray();
-      return r;
+      // Each page starts a fresh stream. Larger dictionaries cannot add matches.
+      // Round up to powers of two so similar pages reuse cached arrays.
+      if (length < options.getDictSize()) {
+        options.setDictSize(
+            Integer.highestOneBit(Math.max(LZMA2Options.DICT_SIZE_MIN, length) - 1) << 1);
+      }
+
+      try (XZOutputStream encoder =
+          new XZOutputStream(out, options, BasicArrayCache.getInstance())) {
+        encoder.write(data, offset, length);
+      }
+    }
+
+    static InputStream open(byte[] data, int offset, int length) throws IOException {
+      return new XZInputStream(
+          new ByteArrayInputStream(data, offset, length), BasicArrayCache.getInstance());
     }
 
     public static byte[] uncompress(byte[] data) throws IOException {
-      ByteArrayOutputStream out = new ByteArrayOutputStream();
-      ByteArrayInputStream in = new ByteArrayInputStream(data);
-
-      XZInputStream unlzma2 = new XZInputStream(in);
-
-      byte[] buffer = new byte[256];
-      int n;
-      while ((n = unlzma2.read(buffer)) > 0) {
-        out.write(buffer, 0, n);
+      try (InputStream in = open(data, 0, data.length)) {
+        return in.readAllBytes();
       }
-      in.close();
-      byte[] r = out.toByteArray();
-      return r;
     }
   }
 
@@ -428,25 +448,25 @@ public interface ICompressor extends Serializable {
       if (null == data) {
         return new byte[0];
       }
-      byte[] r = LZMA2Compress.compress(data);
-      return r;
+      return LZMA2Compress.compress(data);
     }
 
     @Override
     public byte[] compress(byte[] data, int offset, int length) throws IOException {
-      byte[] dataBefore = new byte[length];
-      System.arraycopy(data, offset, dataBefore, 0, length);
-      byte[] r = LZMA2Compress.compress(dataBefore);
-      return r;
+      return LZMA2Compress.compress(data, offset, length);
     }
 
     @Override
     public int compress(byte[] data, int offset, int length, byte[] compressed) throws IOException {
-      byte[] dataBefore = new byte[length];
-      System.arraycopy(data, offset, dataBefore, 0, length);
-      byte[] res = LZMA2Compress.compress(dataBefore);
-      System.arraycopy(res, 0, compressed, 0, res.length);
-      return res.length;
+      PublicBAOS out = data == compressed ? new PublicBAOS() : new PublicBAOS(compressed);
+      LZMA2Compress.write(data, offset, length, out);
+      if (out.size() > compressed.length) {
+        throw new ArrayIndexOutOfBoundsException();
+      }
+      if (data == compressed) {
+        System.arraycopy(out.getBuf(), 0, compressed, 0, out.size());
+      }
+      return out.size();
     }
 
     @Override

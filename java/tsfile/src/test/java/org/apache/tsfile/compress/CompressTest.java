@@ -18,20 +18,26 @@
  */
 package org.apache.tsfile.compress;
 
+import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.tukaani.xz.XZInputStream;
 import org.xerial.snappy.Snappy;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Random;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 public class CompressTest {
 
@@ -44,6 +50,63 @@ public class CompressTest {
 
   @After
   public void tearDown() {}
+
+  @Test
+  public void testSmallPageUsesSmallDictionary() throws IOException {
+    byte[] page = new byte[65536];
+    byte[] compressed = ICompressor.LZMA2Compress.compress(page);
+    // A 64 KiB page should decode within 1 MiB, well below the default 8 MiB dictionary.
+    try (XZInputStream in = new XZInputStream(new ByteArrayInputStream(compressed), 1024)) {
+      assertArrayEquals(page, in.readAllBytes());
+    }
+  }
+
+  @Test
+  public void testStreamCodecSharedArray() throws IOException {
+    for (CompressionType type :
+        new CompressionType[] {CompressionType.GZIP, CompressionType.LZMA2}) {
+      byte[] data = new byte[65536];
+      Arrays.fill(data, (byte) 42);
+      byte[] expected = data.clone();
+      int size = ICompressor.getCompressor(type).compress(data, 0, data.length, data);
+      assertEquals(
+          data.length, IUnCompressor.getUnCompressor(type).uncompress(data, 0, size, data, 0));
+      assertArrayEquals(expected, data);
+    }
+  }
+
+  @Test
+  public void testStreamCodecPageSlices() throws IOException {
+    for (CompressionType type :
+        new CompressionType[] {CompressionType.GZIP, CompressionType.LZMA2}) {
+      ICompressor encoder = ICompressor.getCompressor(type);
+      IUnCompressor decoder = IUnCompressor.getUnCompressor(type);
+      for (int length : new int[] {0, 1, 4095, 4096, 4097, 8192, 65537}) {
+        byte[] input = new byte[length + 7];
+        new Random(42).nextBytes(input);
+        byte[] page = encoder.compress(input, 3, length);
+        byte[] target = new byte[page.length];
+        assertEquals(page.length, encoder.compress(input, 3, length, target));
+        assertArrayEquals(page, target);
+
+        byte[] framed = new byte[page.length + 5];
+        System.arraycopy(page, 0, framed, 2, page.length);
+        byte[] output = new byte[length + 1];
+        output[0] = 42;
+        assertEquals(length, decoder.uncompress(framed, 2, page.length, output, 1));
+        assertEquals(42, output[0]);
+        assertArrayEquals(
+            Arrays.copyOfRange(input, 3, length + 3), Arrays.copyOfRange(output, 1, output.length));
+        assertThrows(
+            IOException.class, () -> decoder.uncompress(framed, 2, page.length - 1, output, 1));
+        if (length > 0) {
+          assertThrows(
+              IndexOutOfBoundsException.class,
+              () -> decoder.uncompress(framed, 2, page.length, output, 2));
+        }
+      }
+    }
+  }
 
   @Test
   public void snappyCompressorTest1() throws IOException {
