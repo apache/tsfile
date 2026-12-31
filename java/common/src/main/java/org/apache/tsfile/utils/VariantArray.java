@@ -26,6 +26,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.lang.reflect.Array;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -1046,6 +1047,65 @@ public final class VariantArray implements Accountable {
     }
     ensureCapacity(rowCount + length);
     copyRange(src, srcPos, rowCount, length);
+  }
+
+  /**
+   * Copies a dense range in logical row order into a primitive array or {@code Binary[]}. Rows must
+   * share a physical group, as for the typed getters. For example, INT32 and DATE can both be
+   * copied into an {@code int[]}. Binary payloads are shared.
+   *
+   * <p>Ordered, contiguous ranges use a bulk copy. When slot order is uncertain, each row is
+   * checked as it is copied. If a vacant row or incompatible physical group is encountered, a
+   * prefix of the destination range may already have been overwritten.
+   *
+   * @param srcPos first source row
+   * @param dest destination array matching the physical group
+   * @param destPos first destination index
+   * @param length number of rows to copy
+   * @throws IndexOutOfBoundsException if either range is invalid
+   * @throws IllegalArgumentException if a row is vacant or the range spans physical groups
+   * @throws ArrayStoreException if the destination array has the wrong type
+   */
+  public void copyTo(int srcPos, Object dest, int destPos, int length) {
+    Objects.checkFromIndexSize(srcPos, length, capacity());
+    Objects.checkFromIndexSize(destPos, length, Array.getLength(dest));
+    if (length == 0) {
+      return;
+    }
+    int g = checkedGroup(srcPos);
+    Object source =
+        switch (g) {
+          case BOOLEAN_GROUP -> booleanValues;
+          case INT_GROUP -> intValues;
+          case LONG_GROUP -> longValues;
+          case FLOAT_GROUP -> floatValues;
+          case DOUBLE_GROUP -> doubleValues;
+          case BINARY_GROUP -> binaryValues;
+          default -> throw invalid("group", g);
+        };
+    if (source.getClass() != dest.getClass()) {
+      throw new ArrayStoreException();
+    }
+    int first = offsets[srcPos];
+    // In row order, each row advances this group's slot by at most one. Matching endpoints
+    // prove that no row in between is vacant or belongs to another group.
+    if (!needsOrderCheck && offset(srcPos + length - 1, g) - first == length - 1) {
+      System.arraycopy(source, first, dest, destPos, length);
+      return;
+    }
+    for (int i = 0; i < length; i++) {
+      int slot = offset(srcPos + i, g);
+      int index = destPos + i;
+      switch (g) {
+        case BOOLEAN_GROUP -> ((boolean[]) dest)[index] = booleanValues[slot];
+        case INT_GROUP -> ((int[]) dest)[index] = intValues[slot];
+        case LONG_GROUP -> ((long[]) dest)[index] = longValues[slot];
+        case FLOAT_GROUP -> ((float[]) dest)[index] = floatValues[slot];
+        case DOUBLE_GROUP -> ((double[]) dest)[index] = doubleValues[slot];
+        case BINARY_GROUP -> ((Binary[]) dest)[index] = binaryValues[slot];
+        default -> throw invalid("group", g);
+      }
+    }
   }
 
   /**
