@@ -23,12 +23,15 @@ endif ()
 include("${CMAKE_CURRENT_LIST_DIR}/TestGeneratorArguments.cmake")
 
 # Package lookup is intentionally isolated below. Keep compiler discovery out
-# of that isolation by reusing the compiler selected by the outer build.
+# of that isolation by reusing the tools selected by the outer build. MSVC
+# with Ninja also needs the Windows resource compiler and manifest tool.
 set(_TSFILE_ANTLR4_COMPILER_ARGUMENTS "")
-if (TEST_CMAKE_CXX_COMPILER)
-    list(APPEND _TSFILE_ANTLR4_COMPILER_ARGUMENTS
-            "-DCMAKE_CXX_COMPILER=${TEST_CMAKE_CXX_COMPILER}")
-endif ()
+foreach (_TSFILE_TOOL CXX_COMPILER RC_COMPILER MT)
+    if (TEST_CMAKE_${_TSFILE_TOOL})
+        list(APPEND _TSFILE_ANTLR4_COMPILER_ARGUMENTS
+                "-DCMAKE_${_TSFILE_TOOL}=${TEST_CMAKE_${_TSFILE_TOOL}}")
+    endif ()
+endforeach ()
 
 set(_TSFILE_FIXTURE_SOURCE
         "${CMAKE_CURRENT_LIST_DIR}/projects/ANTLR4Dependency")

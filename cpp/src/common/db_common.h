@@ -28,32 +28,10 @@
 #include <unordered_set>
 
 #include "common/allocator/my_string.h"
+#include "common/ts_data_type.h"
 #include "utils/util_define.h"
 
 namespace common {
-
-/**
- * @brief Represents the data type of a measurement.
- *
- * This enumeration defines the supported data types for measurements in the
- * system.
- */
-enum TSDataType : uint8_t {
-    BOOLEAN = 0,
-    INT32 = 1,
-    INT64 = 2,
-    FLOAT = 3,
-    DOUBLE = 4,
-    TEXT = 5,
-    VECTOR = 6,
-    UNKNOWN = 7,
-    TIMESTAMP = 8,
-    DATE = 9,
-    BLOB = 10,
-    STRING = 11,
-    NULL_TYPE = 254,
-    INVALID_DATATYPE = 255
-};
 
 /**
  * @brief Represents the encoding method for a measurement.
@@ -125,6 +103,8 @@ FORCE_INLINE bool is_string_type(TSDataType type) {
 }
 
 FORCE_INLINE const char* get_data_type_name(TSDataType type) {
+    if (type == OBJECT) return "OBJECT";
+    if (type == VARIANT) return "VARIANT";
     ASSERT(type >= BOOLEAN && type <= STRING);
     return s_data_type_names[type];
 }

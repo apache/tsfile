@@ -232,4 +232,95 @@ TEST(TabletTest, LargeQuantities) {
     EXPECT_EQ(tablet.get_column_count(), schema_vec.size());
 }
 
+TEST(TabletTest, VariantFieldsPreserveLogicalTypes) {
+    using namespace common;
+    Tablet t("metrics", {"device", "v", "extra", "n"},
+             {STRING, VARIANT, VARIANT, INT32},
+             {ColumnCategory::TAG, ColumnCategory::FIELD, ColumnCategory::FIELD,
+              ColumnCategory::FIELD},
+             6);
+    ASSERT_EQ(E_OK, t.err_code_);
+    EXPECT_EQ(13, static_cast<int>(VARIANT));
+    ASSERT_EQ(E_OK, t.add_timestamp(0, 1));
+    ASSERT_EQ(E_OK, t.add_timestamp(1, 1));
+    ASSERT_EQ(E_OK, t.add_value(0, "device", "d1"));
+    ASSERT_EQ(E_OK, t.add_value(1, "device", "d2"));
+    ASSERT_EQ(E_OK, t.add_value(0, "v", int32_t(42)));
+    ASSERT_EQ(E_OK, t.add_value(1, "v", "online"));
+    ASSERT_EQ(E_OK, t.add_value(0, "EXTRA", TIMESTAMP, int64_t(1000)));
+    ASSERT_EQ(E_OK, t.add_value(1, 2, DATE, int32_t(20261225)));
+    ASSERT_EQ(E_OK, t.add_value(0, 3, int32_t(9)));
+    TSDataType type = INVALID_DATATYPE;
+    EXPECT_EQ(42, *static_cast<int32_t*>(t.get_value(0, 1, type)));
+    EXPECT_EQ(INT32, type);
+    auto* str = static_cast<String*>(t.get_value(1, 1, type));
+    ASSERT_NE(nullptr, str);
+    EXPECT_EQ(STRING, type);
+    EXPECT_EQ("online", std::string(str->buf_, str->len_));
+    EXPECT_EQ(1000, *static_cast<int64_t*>(t.get_value(0, 2, type)));
+    EXPECT_EQ(TIMESTAMP, type);
+    EXPECT_EQ(20261225, *static_cast<int32_t*>(t.get_value(1, 2, type)));
+    EXPECT_EQ(DATE, type);
+    EXPECT_EQ(9, *static_cast<int32_t*>(t.get_value(0, 3, type)));
+    EXPECT_EQ(INT32, type);
+    EXPECT_EQ(nullptr, t.get_value(2, 1, type));
+}
+
+TEST(TabletTest, VariantOverwriteOwnershipAndReuse) {
+    using namespace common;
+    Tablet t({"v"}, {VARIANT}, 5);
+    ASSERT_EQ(E_OK, t.err_code_);
+    TSDataType type = INVALID_DATATYPE;
+    char buf[] = {'a', 0, 'b'};
+    ASSERT_EQ(E_OK, t.add_value(4, 0, BLOB, String(buf, 3)));
+    buf[0] = 'x';
+    ASSERT_EQ(E_OK, t.add_value(0, "v", TEXT, ""));
+    ASSERT_EQ(E_OK, t.add_value(1, 0, true));
+    ASSERT_EQ(E_OK, t.add_value(2, 0, 1.5f));
+    ASSERT_EQ(E_OK, t.add_value(3, 0, 2.5));
+    EXPECT_EQ(0u, static_cast<String*>(t.get_value(0, 0, type))->len_);
+    EXPECT_EQ(TEXT, type);
+    EXPECT_EQ(true, *static_cast<bool*>(t.get_value(1, 0, type)));
+    EXPECT_EQ(BOOLEAN, type);
+    EXPECT_EQ(1.5f, *static_cast<float*>(t.get_value(2, 0, type)));
+    EXPECT_EQ(FLOAT, type);
+    EXPECT_EQ(2.5, *static_cast<double*>(t.get_value(3, 0, type)));
+    EXPECT_EQ(DOUBLE, type);
+    EXPECT_EQ(E_TYPE_NOT_MATCH, t.add_value(4, 0, TIMESTAMP, int32_t(5)));
+    auto* b = static_cast<String*>(t.get_value(4, 0, type));
+    ASSERT_NE(nullptr, b);
+    EXPECT_EQ(BLOB, type);
+    EXPECT_EQ(std::string("a\0b", 3), std::string(b->buf_, b->len_));
+    ASSERT_EQ(E_OK, t.add_value(4, 0, int64_t(7)));
+    EXPECT_EQ(7, *static_cast<int64_t*>(t.get_value(4, 0, type)));
+    EXPECT_EQ(INT64, type);
+    ASSERT_EQ(E_OK, t.set_null(4, 0));
+    EXPECT_EQ(nullptr, t.get_value(4, 0, type));
+    ASSERT_EQ(E_OK, t.add_value(4, 0, std::string("again")));
+    Tablet moved(std::move(t));
+    moved.reset();
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_EQ(nullptr, moved.get_value(i, 0, type));
+    }
+    ASSERT_EQ(E_OK, moved.add_value(0, 0, false));
+    EXPECT_EQ(false, *static_cast<bool*>(moved.get_value(0, 0, type)));
+}
+
+TEST(TabletTest, VariantRejectsInvalidInputs) {
+    using namespace common;
+    Tablet tag("t", {"v"}, {VARIANT}, {ColumnCategory::TAG}, 2);
+    EXPECT_EQ(E_INVALID_ARG, tag.err_code_);
+    std::vector<std::string> names{"v"};
+    std::vector<TSDataType> types{VARIANT};
+    Tablet tree("root.d", &names, &types, 2);
+    EXPECT_EQ(E_INVALID_ARG, tree.err_code_);
+    Tablet t(names, types, 2);
+    EXPECT_EQ(E_OUT_OF_RANGE, t.add_value(2, 0, true));
+    EXPECT_EQ(E_TYPE_NOT_MATCH, t.add_value(0, 0, VARIANT, 1));
+    EXPECT_EQ(E_TYPE_NOT_MATCH, t.add_value(0, 0, BLOB, 1));
+    EXPECT_EQ(E_INVALID_ARG, t.add_value(0, "bad", DATE, int32_t(1)));
+    t.set_column_categories({ColumnCategory::ATTRIBUTE});
+    EXPECT_EQ(E_INVALID_ARG, t.err_code_);
+}
+
 }  // namespace storage

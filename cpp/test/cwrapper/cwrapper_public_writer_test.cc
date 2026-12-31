@@ -40,6 +40,66 @@ namespace cwrapper_public_writer {
 
 class CWrapperPublicWriterTest : public testing::Test {};
 
+TEST_F(CWrapperPublicWriterTest, VariantTabletUsesTypedSetters) {
+    char name[] = "v";
+    char* names[] = {name};
+    TSDataType types[] = {TS_DATATYPE_VARIANT};
+    ERRNO code = RET_OK;
+    Tablet tablet = tablet_new(names, types, 1, 3, &code);
+    ASSERT_EQ(RET_OK, code);
+    ASSERT_NE(nullptr, tablet);
+    EXPECT_EQ(RET_OK, tablet_add_value_by_index_int32_t(tablet, 0, 0, 7));
+    EXPECT_EQ(RET_OK, tablet_add_value_by_name_double(tablet, 1, "v", 1.5));
+    EXPECT_EQ(TS_DATATYPE_INT32, tablet_get_variant_type(tablet, 0, 0));
+    EXPECT_EQ(TS_DATATYPE_DOUBLE, tablet_get_variant_type(tablet, 1, 0));
+    EXPECT_EQ(TS_DATATYPE_NULL_TYPE, tablet_get_variant_type(tablet, 2, 0));
+    EXPECT_EQ(RET_OK, tablet_add_variant_value(tablet, 2, 0, TS_DATATYPE_BLOB,
+                                               "a\0b", 3));
+    EXPECT_EQ(TS_DATATYPE_BLOB, tablet_get_variant_type(tablet, 2, 0));
+    EXPECT_NE(RET_OK, tablet_add_variant_value(tablet, 2, 0, TS_DATATYPE_INT32,
+                                               "bad", 3));
+    EXPECT_EQ(TS_DATATYPE_BLOB, tablet_get_variant_type(tablet, 2, 0));
+    EXPECT_EQ(RET_OK, tablet_set_null(tablet, 0, 0));
+    EXPECT_EQ(TS_DATATYPE_NULL_TYPE, tablet_get_variant_type(tablet, 0, 0));
+    EXPECT_EQ(TS_DATATYPE_INVALID, tablet_get_variant_type(tablet, 3, 0));
+    EXPECT_EQ(TS_DATATYPE_INVALID, tablet_get_variant_type(tablet, 0, 1));
+    free_tablet(&tablet);
+}
+
+TEST_F(CWrapperPublicWriterTest, VariantColumnRangeRoundTrip) {
+    char name[] = "v";
+    char* names[] = {name};
+    TSDataType types[] = {TS_DATATYPE_VARIANT};
+    ERRNO code = RET_OK;
+    Tablet tablet = tablet_new(names, types, 1, 4, &code);
+    ASSERT_NE(nullptr, tablet);
+    ASSERT_EQ(RET_OK, tablet_add_variant_value(tablet, 1, 0, TS_DATATYPE_BLOB,
+                                               "a\0b", 3));
+    uint8_t* data = nullptr;
+    size_t length = 0;
+    ASSERT_EQ(RET_OK,
+              tablet_serialize_variant_column(tablet, 0, 0, 2, &data, &length));
+    EXPECT_NE(RET_OK, tablet_deserialize_variant_column(tablet, 0, 1, 2, data,
+                                                        length - 1));
+    EXPECT_EQ(TS_DATATYPE_BLOB, tablet_get_variant_type(tablet, 1, 0));
+    EXPECT_EQ(RET_OK,
+              tablet_deserialize_variant_column(tablet, 0, 1, 2, data, length));
+    tsfile_free_buffer(data);
+    const void* value = nullptr;
+    uint32_t size = 0;
+    EXPECT_EQ(TS_DATATYPE_BLOB,
+              tablet_get_variant_value(tablet, 2, 0, &value, &size));
+    ASSERT_EQ(3u, size);
+    EXPECT_EQ(0, memcmp(value, "a\0b", 3));
+    EXPECT_EQ(TS_DATATYPE_NULL_TYPE,
+              tablet_get_variant_value(tablet, 1, 0, &value, &size));
+    EXPECT_EQ(nullptr, value);
+    EXPECT_EQ(0u, size);
+    EXPECT_EQ(TS_DATATYPE_INVALID,
+              tablet_get_variant_value(tablet, 4, 0, &value, &size));
+    free_tablet(&tablet);
+}
+
 // CTest runs gtest-discovered cases in parallel processes. Keep writer files
 // unique per process/case so one test cannot remove another test's file while
 // it is being written or read.

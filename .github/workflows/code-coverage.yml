@@ -61,11 +61,19 @@ jobs:
             -Denable.lzma2=ON \
             -Dspotless.skip=true
           # Library objects and inline functions exercised by the test binary both contribute.
+          # Test sources and system headers are outside the report. Filter them
+          # during capture too: newer gcov can report inconsistent function-end
+          # metadata for GTest bodies. SDK headers reached from tests stay included.
           lcov --capture --directory cpp/target/build/src --directory cpp/target/build/test \
+            --directory cpp/target/build/tsfile-common \
+            --exclude "$GITHUB_WORKSPACE/cpp/test/*" --exclude '/usr/*' \
             --output-file cpp/target/coverage.info
           # Tests include copies of SDK headers. Merge their hits into the original files.
-          sed '/^SF:/s|/cpp/target/build/include/|/cpp/src/|' cpp/target/coverage.info > cpp/target/sources.info
+          sed -e '/^SF:/s|/cpp/target/build/include/common/variant_array.h|/cpp/tsfile-common/include/common/variant_array.h|' \
+            -e '/^SF:/s|/cpp/target/build/include/|/cpp/src/|' \
+            cpp/target/coverage.info > cpp/target/sources.info
           lcov --extract cpp/target/sources.info "$GITHUB_WORKSPACE/cpp/src/*" \
+            "$GITHUB_WORKSPACE/cpp/tsfile-common/*" \
             --output-file cpp/target/coverage_filtered.info
 
       - name: Save Maven packages

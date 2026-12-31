@@ -27,6 +27,7 @@
 #include "common/config/config.h"
 #include "common/container/bit_map.h"
 #include "common/db_common.h"
+#include "common/variant_array.h"
 #include "device_id.h"
 #include "schema.h"
 
@@ -122,6 +123,11 @@ class Tablet {
         common::String view_cache_;
     };
 
+    struct VariantColumn {
+        explicit VariantColumn(uint32_t capacity) : values(capacity) {}
+        common::VariantArray values;
+        common::String view;
+    };
     struct ValueMatrixEntry {
         union {
             int32_t* int32_data;
@@ -130,6 +136,7 @@ class Tablet {
             double* double_data;
             bool* bool_data;
             StringColumn* string_col;
+            VariantColumn* variant_data;
         };
     };
 
@@ -154,7 +161,7 @@ class Tablet {
             ASSERT(false);
             max_row_num_ = DEFAULT_MAX_ROWS;
         }
-        err_code_ = init();
+        err_code_ = init(false);
     }
 
     Tablet(const std::string& device_id,
@@ -186,7 +193,7 @@ class Tablet {
                        });
         schema_vec_ =
             std::make_shared<std::vector<MeasurementSchema>>(measurement_vec);
-        err_code_ = init();
+        err_code_ = init(false);
     }
 
     Tablet(const std::string& insert_target_name,
@@ -207,8 +214,8 @@ class Tablet {
                                   common::get_value_encoder(data_types[i]),
                                   common::get_default_compressor()));
         }
-        set_column_categories(column_categories);
-        err_code_ = init();
+        err_code_ = init(true);
+        if (err_code_ == common::E_OK) set_column_categories(column_categories);
     }
 
     /**
@@ -235,7 +242,7 @@ class Tablet {
                                       common::get_value_encoder(data_types[i]),
                                       common::get_default_compressor());
         }
-        err_code_ = init();
+        err_code_ = init(true);
     }
 
     ~Tablet() { destroy(); }
@@ -350,6 +357,58 @@ class Tablet {
     template <typename T>
     int add_value(uint32_t row_index, uint32_t schema_index, T val);
 
+    // Explicit logical types distinguish DATE/TIMESTAMP from their integer
+    // carriers and TEXT/BLOB from STRING. Only valid for VARIANT fields.
+    template <typename T>
+    int add_value(uint32_t row, uint32_t column, common::TSDataType type,
+                  T value) {
+        if (type == common::OBJECT) return common::E_TYPE_NOT_MATCH;
+        return put_variant(row, column, type,
+                           common::GetDataTypeFromTemplateType<T>(), &value);
+    }
+
+    int add_value(uint32_t row, uint32_t column, common::TSDataType type,
+                  const char* value) {
+        if (!value) return common::E_INVALID_ARG;
+        if (type == common::BLOB) return common::E_TYPE_NOT_MATCH;
+        return add_value(row, column, type, common::String(value));
+    }
+
+    int add_value(uint32_t row, uint32_t column, common::TSDataType type,
+                  const std::string& value) {
+        if (type == common::BLOB) return common::E_TYPE_NOT_MATCH;
+        return add_value(row, column, type, common::String(value));
+    }
+
+    template <typename T>
+    int add_value(uint32_t row, const std::string& name,
+                  common::TSDataType type, const T& value) {
+        auto it = schema_map_.find(to_lower(name));
+        if (it == schema_map_.end()) return common::E_INVALID_ARG;
+        return add_value(row, it->second, type, value);
+    }
+
+    // The C API passes native scalars or length-delimited binary data.
+    int add_variant_value(uint32_t row, uint32_t column,
+                          common::TSDataType type, const void* bytes,
+                          uint32_t length) {
+        if (type == common::OBJECT) return common::E_TYPE_NOT_MATCH;
+        return set_variant_cell(row, column, type, bytes, length);
+    }
+
+    // OBJECT values must use the dedicated path or chunk entry points.
+    int add_object_path(uint32_t row, uint32_t column,
+                        const common::String& path) {
+        return put_variant(row, column, common::OBJECT, common::STRING, &path);
+    }
+    int add_object_chunk(uint32_t row, uint32_t column, bool last,
+                         int64_t offset, const common::String& payload);
+    int set_null(uint32_t row, uint32_t column);
+    const common::VariantArray* get_variant_array(uint32_t column) const;
+    int copy_variant(uint32_t column, uint32_t dest,
+                     const common::VariantArray& source, uint32_t start,
+                     uint32_t count);
+
     void set_column_categories(
         const std::vector<common::ColumnCategory>& column_categories);
     std::shared_ptr<IDeviceID> get_device_id(int i) const;
@@ -400,7 +459,12 @@ class Tablet {
 
    private:
     typedef std::map<std::string, int>::iterator SchemaMapIterator;
-    int init();
+    int init(bool table_model);
+    bool has_variant() const;
+    int set_variant_cell(uint32_t row, uint32_t column, common::TSDataType type,
+                         const void* bytes, uint32_t length);
+    int put_variant(uint32_t row, uint32_t column, common::TSDataType type,
+                    common::TSDataType carrier, const void* value);
     void destroy();
 
    private:

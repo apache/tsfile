@@ -36,7 +36,9 @@ message("SDK_LIB_DIR_RELEASE: ${SDK_LIB_DIR_RELEASE}")
 set(SDK_LIB_DIR_DEBUG ${PROJECT_SOURCE_DIR}/../build/Debug/lib)
 message("SDK_LIB_DIR_DEBUG: ${SDK_LIB_DIR_DEBUG}")
 set(BUILD_TYPE "Release")
-include_directories(${SDK_INCLUDE_DIR})
+include_directories(${SDK_INCLUDE_DIR}
+        "${PROJECT_SOURCE_DIR}/../tsfile-common/include"
+        "${PROJECT_SOURCE_DIR}/../tsfile-common/include/cwrapper")
 
 if (DEFINED TSFILE_OPTIMIZATION_FLAGS AND NOT "${TSFILE_OPTIMIZATION_FLAGS}" STREQUAL "")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TSFILE_OPTIMIZATION_FLAGS}")

@@ -490,7 +490,8 @@ Tablet tablet_new(char** column_name_list, TSDataType* data_types,
                 column_name_list[i][0] == '\0') {
                 return nullptr;
             }
-            if (!is_supported_table_type(data_types[i])) {
+            if (data_types[i] != TS_DATATYPE_VARIANT &&
+                !is_supported_table_type(data_types[i])) {
                 *err_code = common::E_TYPE_NOT_SUPPORTED;
                 return nullptr;
             }
@@ -527,6 +528,105 @@ Tablet tablet_new(char** column_name_list, TSDataType* data_types,
 
 uint32_t tablet_get_cur_row_size(Tablet tablet) {
     return static_cast<storage::Tablet*>(tablet)->get_cur_row_size();
+}
+
+ERRNO tablet_add_variant_value(Tablet tablet, uint32_t row_index,
+                               uint32_t column_index, TSDataType type,
+                               const void* value, uint32_t length) {
+    if (!tablet || type > TS_DATATYPE_STRING) return common::E_INVALID_ARG;
+    try {
+        return static_cast<storage::Tablet*>(tablet)->add_variant_value(
+            row_index, column_index, static_cast<common::TSDataType>(type),
+            value, length);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    } catch (...) {
+        return common::E_INVALID_ARG;
+    }
+}
+
+TSDataType tablet_get_variant_type(Tablet tablet, uint32_t row_index,
+                                   uint32_t column_index) {
+    if (!tablet) return TS_DATATYPE_INVALID;
+    const auto* values =
+        static_cast<storage::Tablet*>(tablet)->get_variant_array(column_index);
+    if (!values || row_index >= values->capacity()) return TS_DATATYPE_INVALID;
+    return static_cast<TSDataType>(values->type_at(row_index));
+}
+
+TSDataType tablet_get_variant_value(Tablet tablet, uint32_t row_index,
+                                    uint32_t column_index, const void** value,
+                                    uint32_t* length) {
+    if (!value || !length) return TS_DATATYPE_INVALID;
+    *value = nullptr;
+    *length = 0;
+    if (!tablet) return TS_DATATYPE_INVALID;
+    const auto* values =
+        static_cast<storage::Tablet*>(tablet)->get_variant_array(column_index);
+    if (!values || row_index >= values->capacity()) return TS_DATATYPE_INVALID;
+    *value = values->data(row_index, *length);
+    return static_cast<TSDataType>(values->type_at(row_index));
+}
+
+ERRNO tablet_serialize_variant_column(Tablet tablet, uint32_t column,
+                                      uint32_t start, uint32_t count,
+                                      uint8_t** buffer, size_t* length) {
+    if (!buffer || !length) return common::E_INVALID_ARG;
+    *buffer = nullptr;
+    *length = 0;
+    if (!tablet) return common::E_INVALID_ARG;
+    const auto* values =
+        static_cast<storage::Tablet*>(tablet)->get_variant_array(column);
+    if (!values) return common::E_TYPE_NOT_MATCH;
+    try {
+        std::vector<uint8_t> data;
+        int ret = values->serialize(start, count, data);
+        if (ret != common::E_OK) return ret;
+        auto* copy = static_cast<uint8_t*>(malloc(data.size()));
+        if (!copy) return common::E_OOM;
+        std::memcpy(copy, data.data(), data.size());
+        *buffer = copy;
+        *length = data.size();
+        return common::E_OK;
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    } catch (...) {
+        return common::E_INVALID_ARG;
+    }
+}
+
+ERRNO tablet_deserialize_variant_column(Tablet tablet, uint32_t column,
+                                        uint32_t start, uint32_t count,
+                                        const uint8_t* buffer, size_t length) {
+    if (!tablet || !buffer || length <= count) return common::E_INVALID_ARG;
+    auto* target = static_cast<storage::Tablet*>(tablet);
+    const auto* values = target->get_variant_array(column);
+    if (!values) return common::E_TYPE_NOT_MATCH;
+    if (start > values->capacity() || count > values->capacity() - start)
+        return common::E_OUT_OF_RANGE;
+    // OBJECT needs a dedicated API and has no C scalar representation.
+    if (std::memchr(buffer, common::OBJECT, count))
+        return common::E_TYPE_NOT_SUPPORTED;
+    try {
+        common::VariantArray decoded;
+        size_t consumed = 0;
+        int ret = common::VariantArray::deserialize(buffer, length, count,
+                                                    decoded, consumed);
+        if (ret != common::E_OK) return ret;
+        if (consumed != length) return common::E_INVALID_ARG;
+        return target->copy_variant(column, start, decoded, 0, count);
+    } catch (const std::bad_alloc&) {
+        return common::E_OOM;
+    } catch (...) {
+        return common::E_INVALID_ARG;
+    }
+}
+
+ERRNO tablet_set_null(Tablet tablet, uint32_t row_index,
+                      uint32_t column_index) {
+    if (!tablet) return common::E_INVALID_ARG;
+    return static_cast<storage::Tablet*>(tablet)->set_null(row_index,
+                                                           column_index);
 }
 
 ERRNO tablet_add_timestamp(Tablet tablet, uint32_t row_index,

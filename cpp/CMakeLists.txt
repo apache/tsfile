@@ -439,6 +439,18 @@ if (ENABLE_ASAN AND NOT MSVC AND NOT WIN32)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TSFILE_SANITIZER_COMPILE_FLAGS}")
 endif ()
 
+# Keep the shared column types independent of all optional file codecs.
+add_subdirectory(tsfile-common EXCLUDE_FROM_ALL)
+if (COV_ENABLED)
+    target_compile_options(tsfile_common_objects PRIVATE -fprofile-arcs -ftest-coverage)
+endif ()
+# Stage their headers at the same paths used by the installed C/C++ SDK.
+file(GLOB_RECURSE _common_headers RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/tsfile-common/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tsfile-common/include/*.h")
+foreach(_header IN LISTS _common_headers)
+    configure_file("tsfile-common/include/${_header}" "${LIBRARY_INCLUDE_DIR}/${_header}" COPYONLY)
+endforeach()
+
 # CMake 3.11 cannot call target_link_libraries() on object-library targets, but
 # directory-level link_libraries() initializes both their usage requirements
 # and the final library's link dependencies. Apply every enabled project

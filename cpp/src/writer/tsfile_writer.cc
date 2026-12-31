@@ -279,6 +279,10 @@ int TsFileWriter::register_table(
     const std::shared_ptr<TableSchema>& table_schema) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
     if (!table_schema) return E_INVALID_ARG;
+    for (const auto& schema : table_schema->get_measurement_schemas()) {
+        if (schema && schema->data_type_ == VARIANT)
+            return E_TYPE_NOT_SUPPORTED;
+    }
 
     // Empty table name or column name is not allowed.
     if (table_schema->get_table_name().empty()) {
@@ -1121,6 +1125,7 @@ int TsFileWriter::write_point_aligned(ValueChunkWriter* value_chunk_writer,
 
 int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (tablet.has_variant()) return E_TYPE_NOT_SUPPORTED;
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = E_OK;
     auto device_id =
@@ -1265,6 +1270,7 @@ int TsFileWriter::write_tablet_aligned(const Tablet& tablet) {
 
 int TsFileWriter::write_tablet(const Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (tablet.has_variant()) return E_TYPE_NOT_SUPPORTED;
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = E_OK;
     auto device_id =
@@ -1332,6 +1338,7 @@ int TsFileWriter::write_tablet(const Tablet& tablet) {
 
 int TsFileWriter::write_tree(const Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (tablet.has_variant()) return E_TYPE_NOT_SUPPORTED;
     auto device_id =
         std::make_shared<StringArrayDeviceID>(tablet.insert_target_name_);
     if (schemas_.find(device_id) != schemas_.end()) {
@@ -1359,6 +1366,7 @@ int TsFileWriter::write_tree(const TsRecord& record) {
 
 int TsFileWriter::write_table(Tablet& tablet) {
     std::lock_guard<std::recursive_mutex> write_lock(write_mutex_);
+    if (tablet.has_variant()) return E_TYPE_NOT_SUPPORTED;
     if (UNLIKELY(unrecoverable_)) return E_DATA_INCONSISTENCY;
     int ret = E_OK;
     if (RET_FAIL(do_check_and_prepare_tablet(tablet))) {

@@ -72,7 +72,7 @@ class Vector {
 
     FORCE_INLINE bool is_null(uint32_t row_id) { return nulls_.test(row_id); }
 
-    FORCE_INLINE void set_null(uint32_t row_id) {
+    virtual void set_null(uint32_t row_id) {
         nulls_.set(row_id);
         has_null_ = true;
     }

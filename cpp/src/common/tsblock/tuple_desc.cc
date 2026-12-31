@@ -46,6 +46,7 @@ uint32_t TupleDesc::get_single_row_len(int* erro_code) {
                 total_len += sizeof(double);
                 break;
             }
+            case common::VARIANT:
             case common::TEXT:
             case common::BLOB:
             case common::STRING: {
