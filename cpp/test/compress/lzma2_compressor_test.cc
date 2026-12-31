@@ -73,8 +73,9 @@ TEST(LZMA2CompressorTest, RoundTrip) {
 }
 
 TEST(LZMA2CompressorTest, FactoryAllocatesLZMA2) {
-    Compressor* compressor =
-        CompressorFactory::alloc_compressor(common::CompressionType::LZMA2);
+    Compressor* compressor = nullptr;
+    ASSERT_EQ(common::E_OK, CompressorFactory::alloc_compressor(
+                                common::CompressionType::LZMA2, compressor));
     ASSERT_NE(compressor, nullptr);
     compressor->destroy();
     CompressorFactory::free(compressor);

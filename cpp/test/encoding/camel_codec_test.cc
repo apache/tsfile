@@ -115,14 +115,20 @@ TEST(CamelCodecTest, RepeatedFlushBlocksRoundTrip) {
 }
 
 TEST(CamelCodecTest, FactoryAllocatesDoubleCodecsOnly) {
-    Encoder* double_encoder =
-        EncoderFactory::alloc_value_encoder(common::CAMEL, common::DOUBLE);
-    Decoder* double_decoder =
-        DecoderFactory::alloc_value_decoder(common::CAMEL, common::DOUBLE);
-    Encoder* float_encoder =
-        EncoderFactory::alloc_value_encoder(common::CAMEL, common::FLOAT);
-    Decoder* float_decoder =
-        DecoderFactory::alloc_value_decoder(common::CAMEL, common::FLOAT);
+    Encoder* double_encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::CAMEL, common::DOUBLE, double_encoder));
+    Decoder* double_decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::CAMEL, common::DOUBLE, double_decoder));
+    Encoder* float_encoder = nullptr;
+    ASSERT_EQ(common::E_INVALID_ARG,
+              EncoderFactory::alloc_value_encoder(common::CAMEL, common::FLOAT,
+                                                  float_encoder));
+    Decoder* float_decoder = nullptr;
+    ASSERT_EQ(common::E_INVALID_ARG,
+              DecoderFactory::alloc_value_decoder(common::CAMEL, common::FLOAT,
+                                                  float_decoder));
 
     ASSERT_NE(double_encoder, nullptr);
     ASSERT_NE(double_decoder, nullptr);

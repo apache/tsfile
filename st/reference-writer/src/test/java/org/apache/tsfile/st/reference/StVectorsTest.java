@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -43,6 +44,7 @@ public class StVectorsTest {
   static final File ROOT = new File("..");
   static final File CODESYS = new File(ROOT, "codesys/test/TSF_TestVectors.st");
   static final File SIEMENS = new File(ROOT, "siemens/test/TSF_TestVectors.db");
+  static final File EXPORT_RESULTS = new File(ROOT, "codesys/tools/export_results.py");
   static final File OUT = new File("target/st-vectors");
 
   /** Results of one recording case. */
@@ -71,6 +73,28 @@ public class StVectorsTest {
     }
     check(CODESYS, Render.codesys(recordings, stepCases));
     check(SIEMENS, Render.siemens(recordings, stepCases));
+    String script = read(EXPORT_RESULTS);
+    script = withFallbackCount(script, "TSF_TestVectors.CASE_COUNT", stepCases.size());
+    script = withFallbackCount(script, "TSF_TestVectors.REC_COUNT", recordings.size());
+    check(EXPORT_RESULTS, script);
+  }
+
+  /**
+   * export_results.py falls back to the case counts of the current vectors when the PLC does not
+   * let it read the constants online; the generators keep those fallbacks in step with the vectors.
+   * Returns the script with the fallback of {@code constant} set to {@code value}.
+   */
+  static String withFallbackCount(String script, String constant, int value) {
+    String call = "count(\"" + constant + "\", ";
+    int at = script.indexOf(call);
+    assertTrue(EXPORT_RESULTS + " has no fallback count for " + constant, at >= 0);
+    int from = at + call.length();
+    int to = script.indexOf(')', from);
+    return script.substring(0, from) + value + script.substring(to);
+  }
+
+  static String read(File file) throws IOException {
+    return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
   }
 
   static RecordingResult runRecording(StPatterns.RecordingCase c) throws IOException {
@@ -158,6 +182,7 @@ public class StVectorsTest {
       s.errorId = w.errorId();
       s.full = w.full();
       s.rejectedCount = w.rejectedCount();
+      s.timeOrderCount = w.timeOrderCount();
       s.sampleCount = w.sampleCount();
       s.msgLength = w.msgLength();
       s.crc = w.crc();
@@ -233,11 +258,11 @@ public class StVectorsTest {
     }
 
     static String dw(long v) {
-      return String.format("16#%08X", v & 0xFFFFFFFFL);
+      return String.format(Locale.ROOT, "16#%08X", v & 0xFFFFFFFFL);
     }
 
     static String lw(long v) {
-      return String.format("16#%016X", v);
+      return String.format(Locale.ROOT, "16#%016X", v);
     }
 
     static String bool(boolean b) {
@@ -245,7 +270,7 @@ public class StVectorsTest {
     }
 
     static String w(int v) {
-      return String.format("16#%04X", v);
+      return String.format(Locale.ROOT, "16#%04X", v);
     }
 
     static List<RecordingResult> forSiemens(List<RecordingResult> all) {
@@ -412,6 +437,8 @@ public class StVectorsTest {
               .append(bool(s.full))
               .append(", RejectedCount := ")
               .append(s.rejectedCount)
+              .append(", TimeOrderCount := ")
+              .append(s.timeOrderCount)
               .append(", SampleCount := ")
               .append(s.sampleCount)
               .append(", MsgLength := ")
@@ -432,7 +459,8 @@ public class StVectorsTest {
           continue;
         }
         for (byte x : c.golden) {
-          b.append(g % 12 == 0 ? "\n        " : " ").append(String.format("16#%02X", x & 0xFF));
+          b.append(g % 12 == 0 ? "\n        " : " ")
+              .append(String.format(Locale.ROOT, "16#%02X", x & 0xFF));
           g++;
           if (g < gc) {
             b.append(",");
@@ -529,6 +557,7 @@ public class StVectorsTest {
           b.append(p).append("ErrorID := ").append(w(s.errorId)).append(";\n");
           b.append(p).append("Full := ").append(bool(s.full)).append(";\n");
           b.append(p).append("RejectedCount := ").append(s.rejectedCount).append(";\n");
+          b.append(p).append("TimeOrderCount := ").append(s.timeOrderCount).append(";\n");
           b.append(p).append("SampleCount := ").append(s.sampleCount).append(";\n");
           b.append(p).append("MsgLength := ").append(s.msgLength).append(";\n");
           b.append(p).append("Crc := ").append(dw(s.crc)).append(";\n");
@@ -544,7 +573,7 @@ public class StVectorsTest {
           b.append("   Golden[")
               .append(g++)
               .append("] := ")
-              .append(String.format("16#%02X", x & 0xFF))
+              .append(String.format(Locale.ROOT, "16#%02X", x & 0xFF))
               .append(";\n");
         }
       }
@@ -576,5 +605,36 @@ public class StVectorsTest {
     assertEquals(StModel.OK, c.steps.get(n - 2).result);
     assertEquals(StModel.OK, c.steps.get(n - 1).result);
     assertEquals(1, c.steps.get(n - 1).state);
+  }
+
+  /** A backward clock jump is counted in TimeOrderCount only for time-order refusals. */
+  @Test
+  public void timeJumpCountsOnlyTimeOrder() throws IOException {
+    StPatterns.StepCase c = null;
+    for (StPatterns.StepCase s : StPatterns.stepCases()) {
+      if (s.name.equals("time_jump")) {
+        c = s;
+      }
+    }
+    assertTrue("time_jump exists", c != null);
+    runSteps(c);
+    // the appends: three accepted, equal time, earlier time, another refusal, a later one, busy
+    int[] results = {0, 0, 0, 0x8203, 0x8203, 0x8204, 0, 0x8201};
+    long[] timeOrder = {0, 0, 0, 1, 2, 2, 2, 2};
+    long[] rejected = {0, 0, 0, 1, 2, 3, 3, 4};
+    int k = 0;
+    for (StPatterns.Step s : c.steps) {
+      if (s.op == StPatterns.APPEND) {
+        assertEquals("append " + k, results[k], s.result);
+        assertEquals("append " + k, timeOrder[k], s.timeOrderCount);
+        assertEquals("append " + k, rejected[k], s.rejectedCount);
+        k++;
+      }
+    }
+    assertEquals(results.length, k);
+    StPatterns.Step last = c.steps.get(c.steps.size() - 1);
+    assertEquals(StModel.OK, last.result);
+    assertEquals(0, last.timeOrderCount);
+    assertEquals(0, last.rejectedCount);
   }
 }

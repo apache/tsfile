@@ -124,6 +124,9 @@ STRUCT
     FillLevel : USINT;
     Full : BOOL;
     RejectedCount : UDINT;
+    (* samples (rows) refused because their time was not after the last recorded one, since init;
+       also counted in RejectedCount *)
+    TimeOrderCount : UDINT;
     SampleCount : UDINT;
 
     (* ---- message (valid while prepared or locked), 0-based offsets into the block ---- *)
@@ -155,6 +158,108 @@ STRUCT
     FloatStream : TSF_GorillaState;
     BoolStream : TSF_RleState;
     Stats : TSF_Stats;
+END_STRUCT
+END_TYPE
+
+(* Aligned device definition, input of TSF_AlignedInit. *)
+TYPE TSF_AlignedDefinition :
+STRUCT
+    (* rules of TSF_Definition.DevicePath *)
+    DevicePath : STRING(254);
+    (* 1..TSF_MAX_COLUMNS *)
+    ColumnCount : USINT;
+    (* per column: 1-63 characters A-Z a-z 0-9 _, all different *)
+    Name : ARRAY[1..TSF_MAX_COLUMNS] OF STRING(63);
+    (* per column: TSF_BOOLEAN .. TSF_DOUBLE *)
+    DataType : ARRAY[1..TSF_MAX_COLUMNS] OF USINT;
+    (* per column: weight of its value area, 0 = default per type (BOOLEAN 4, INT32 12, INT64 18,
+       FLOAT 8, DOUBLE 8) *)
+    Weight : ARRAY[1..TSF_MAX_COLUMNS] OF USINT;
+    (* weight of the time area, 0 = default 12 *)
+    TimeWeight : USINT;
+    (* TS_2DIFF block size of the time and integer streams: 0 = automatic per stream (the largest of
+       128, 64, 32, 16, 8 whose open block takes at most half of its area), else 1-128 *)
+    TimeBlockSize : USINT;
+    (* most rows in one message: 0 = automatic (8 x space / (2 + 5 x ColumnCount)) *)
+    MaxRows : DINT;
+    (* 0 = no limit, else the writer uses only that many bytes of the block *)
+    MaxMessageSize : DINT;
+END_STRUCT
+END_TYPE
+
+(* State of one column of an aligned writer (used only through the TSF_Aligned... functions). *)
+TYPE TSF_AlignedColumn :
+STRUCT
+    DataType : USINT;
+    (* areas in the block: head (chunk header up to the row count), bitmap, values [ValueStart,
+       ValueLimit) *)
+    HeadStart : DINT;
+    BitmapStart : DINT;
+    ValueStart : DINT;
+    ValueLimit : DINT;
+    (* where the head currently starts: HeadStart after init, moved by the prepare to start after
+       the bytes its shortest size fields save *)
+    HeadPos : DINT;
+    (* serialised name (zstr incl. length byte) in the head; the file end copies it from there *)
+    NameLen : DINT;
+    (* logical file offset of the chunk header, set by the prepare *)
+    ChunkOffset : DINT;
+    (* the stream of the column's type *)
+    IntStream : TSF_Ts2DiffState;
+    FloatStream : TSF_GorillaState;
+    BoolStream : TSF_RleState;
+    Stats : TSF_Stats;
+    (* value set for the next row: BOOLEAN 0/1, INT32/INT64 the value, FLOAT/DOUBLE the raw bits *)
+    Staged : BOOL;
+    StagedBits : LWORD;
+END_STRUCT
+END_TYPE
+
+(* One aligned writer per device. The program reads the status fields and the message segments;
+   it never writes to this structure. *)
+TYPE TSF_AlignedWriter :
+STRUCT
+    (* ---- status (as TSF_Writer; SampleCount = rows) ---- *)
+    State : USINT;
+    Busy : BOOL;
+    Done : BOOL;
+    Error : BOOL;
+    ErrorID : WORD;
+    (* largest used share of the time area, a value area or the row limit, in percent *)
+    FillLevel : USINT;
+    Full : BOOL;
+    RejectedCount : UDINT;
+    (* samples (rows) refused because their time was not after the last recorded one, since init;
+       also counted in RejectedCount *)
+    TimeOrderCount : UDINT;
+    SampleCount : UDINT;
+
+    (* ---- message (valid while prepared or locked), 0-based offsets into the block ---- *)
+    SegCount : USINT;
+    SegStart : ARRAY[1..2 * TSF_MAX_COLUMNS + 2] OF DINT;
+    SegLength : ARRAY[1..2 * TSF_MAX_COLUMNS + 2] OF DINT;
+    MsgLength : DINT;
+
+    (* ---- layout, set by TSF_AlignedInit ---- *)
+    BlockLength : DINT;
+    ColumnCount : USINT;
+    (* where the file start currently is: 0 after init, moved by the prepare (see HeadPos) *)
+    FileStart : DINT;
+    DevicePos : DINT;
+    DeviceLen : DINT;
+    TimeChunkOffset : DINT;
+    HeaderEnd : DINT;
+    TimeLimit : DINT;
+    TailStart : DINT;
+    MaxRows : DINT;
+    (* columns sorted by name (unsigned byte order) for the file end *)
+    NameOrder : ARRAY[1..TSF_MAX_COLUMNS] OF USINT;
+
+    (* ---- data ---- *)
+    FirstTimestamp : LINT;
+    LastTimestamp : LINT;
+    TimeStream : TSF_Ts2DiffState;
+    Col : ARRAY[1..TSF_MAX_COLUMNS] OF TSF_AlignedColumn;
 END_STRUCT
 END_TYPE
 

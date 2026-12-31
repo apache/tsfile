@@ -126,6 +126,7 @@ enum class ValueProfile {
     RLE_OVERFLOW,
     SPRINTZ,
     SPRINTZ_WIDE,
+    NUMERIC,
     RUNS,
     STRINGS,
     DICT_HIGH,
@@ -169,6 +170,8 @@ const char* ProfileName(ValueProfile profile) {
             return "SPRINTZ";
         case ValueProfile::SPRINTZ_WIDE:
             return "SPRINTZ_WIDE";
+        case ValueProfile::NUMERIC:
+            return "NUMERIC";
         case ValueProfile::RUNS:
             return "RUNS";
         case ValueProfile::STRINGS:
@@ -553,6 +556,11 @@ bool BooleanValue(int row) {
 }
 
 int32_t IntValue(const FixtureCase& fixture_case, int row) {
+    if (fixture_case.profile == ValueProfile::NUMERIC) {
+        if (row % 509 == 0) return std::numeric_limits<int32_t>::min();
+        if (row % 509 == 1) return std::numeric_limits<int32_t>::max();
+        return row % 4096;
+    }
     if (fixture_case.profile == ValueProfile::RUNS) {
         return (row / 256) % 4 - 1;
     }
@@ -566,6 +574,11 @@ int32_t IntValue(const FixtureCase& fixture_case, int row) {
 }
 
 int64_t LongValue(const FixtureCase& fixture_case, int row) {
+    if (fixture_case.profile == ValueProfile::NUMERIC) {
+        if (row % 509 == 0) return std::numeric_limits<int64_t>::min();
+        if (row % 509 == 1) return std::numeric_limits<int64_t>::max();
+        return row % 4096;
+    }
     if (fixture_case.profile == ValueProfile::RUNS) {
         return static_cast<int64_t>((row / 256) % 4 - 1) * 1000000000LL;
     }
@@ -637,8 +650,30 @@ T SprintzWideFloatingValue(int row, T negative_nan, T payload_nan) {
                   (sizeof(values) / sizeof(values[0]))];
 }
 
+double NumericValue(int row) {
+    switch (row % 509) {
+        case 0:
+            return -0.0;
+        case 1:
+            return BitsToDouble(UINT64_C(0x3feccccccccccccc));
+        case 2:
+            return std::numeric_limits<double>::infinity();
+        case 3:
+            return BitsToDouble(UINT64_C(0x7ff8000000000001));
+        case 4:
+            return std::numeric_limits<double>::denorm_min();
+        default:
+            return (row % 40 - 20) / 100.0;
+    }
+}
+
 float FloatValue(const FixtureCase& fixture_case, int row) {
     switch (fixture_case.profile) {
+        case ValueProfile::NUMERIC:
+            if (row % 509 == 1) return BitsToFloat(0x3f666665U);
+            if (row % 509 == 3) return BitsToFloat(0x7fc00001U);
+            if (row % 509 == 4) return std::numeric_limits<float>::denorm_min();
+            return static_cast<float>(NumericValue(row));
         case ValueProfile::RLE_OVERFLOW:
             return kRleOverflowFloatValues[RleOverflowIndex(row)];
         case ValueProfile::TS2DIFF:
@@ -660,6 +695,8 @@ float FloatValue(const FixtureCase& fixture_case, int row) {
 
 double DoubleValue(const FixtureCase& fixture_case, int row) {
     switch (fixture_case.profile) {
+        case ValueProfile::NUMERIC:
+            return static_cast<double>(NumericValue(row));
         case ValueProfile::RLE_OVERFLOW:
             return kRleOverflowDoubleValues[RleOverflowIndex(row)];
         case ValueProfile::TS2DIFF:
@@ -763,7 +800,8 @@ std::vector<std::string> Split(const std::string& line, char delimiter) {
 }
 
 bool ParseEncodingName(const std::string& value, TSEncoding& out) {
-    for (int encoding = PLAIN; encoding <= CAMEL; ++encoding) {
+    for (int encoding = PLAIN; encoding < static_cast<int>(ENCODING_COUNT);
+         ++encoding) {
         TSEncoding candidate = static_cast<TSEncoding>(encoding);
         if (value == get_encoding_name(candidate)) {
             out = candidate;
@@ -821,9 +859,9 @@ bool ParseProfile(const std::string& value, ValueProfile& out) {
         ValueProfile::TS2DIFF_MPN0, ValueProfile::TS2DIFF_MPN2,
         ValueProfile::TS2DIFF_MPN5, ValueProfile::SPRINTZ,
         ValueProfile::SPRINTZ_WIDE, ValueProfile::RLE_OVERFLOW,
-        ValueProfile::RUNS,         ValueProfile::STRINGS,
-        ValueProfile::DICT_HIGH,    ValueProfile::BLOB,
-        ValueProfile::UNICODE_TAGS,
+        ValueProfile::NUMERIC,      ValueProfile::RUNS,
+        ValueProfile::STRINGS,      ValueProfile::DICT_HIGH,
+        ValueProfile::BLOB,         ValueProfile::UNICODE_TAGS,
     };
     for (ValueProfile profile : kProfiles) {
         if (upper == ProfileName(profile)) {
@@ -2019,8 +2057,11 @@ void ValidateFixture(const std::string& directory,
 // ---------------------------------------------------------------------------
 
 bool EncoderSupported(TSEncoding encoding, TSDataType data_type) {
-    Encoder* encoder = EncoderFactory::alloc_value_encoder(encoding, data_type);
-    if (encoder == nullptr) {
+    Encoder* encoder = nullptr;
+    const int ret =
+        EncoderFactory::alloc_value_encoder(encoding, data_type, encoder);
+    EXPECT_NE(common::E_OOM, ret);
+    if (ret != common::E_OK) {
         return false;
     }
     EncoderFactory::free(encoder);
@@ -2028,8 +2069,11 @@ bool EncoderSupported(TSEncoding encoding, TSDataType data_type) {
 }
 
 bool DecoderSupported(TSEncoding encoding, TSDataType data_type) {
-    Decoder* decoder = DecoderFactory::alloc_value_decoder(encoding, data_type);
-    if (decoder == nullptr) {
+    Decoder* decoder = nullptr;
+    const int ret =
+        DecoderFactory::alloc_value_decoder(encoding, data_type, decoder);
+    EXPECT_NE(common::E_OOM, ret);
+    if (ret != common::E_OK) {
         return false;
     }
     DecoderFactory::free(decoder);
@@ -2037,8 +2081,11 @@ bool DecoderSupported(TSEncoding encoding, TSDataType data_type) {
 }
 
 bool CompressionSupported(CompressionType compression) {
-    Compressor* compressor = CompressorFactory::alloc_compressor(compression);
-    if (compressor == nullptr) {
+    Compressor* compressor = nullptr;
+    const int ret =
+        CompressorFactory::alloc_compressor(compression, compressor);
+    EXPECT_NE(common::E_OOM, ret);
+    if (ret != common::E_OK) {
         return false;
     }
     CompressorFactory::free(compressor);
@@ -2115,14 +2162,12 @@ TEST_F(EncodingCompressionCompatibilityTest, SpecMatchesCppCapabilities) {
     ASSERT_FALSE(available_compressions.empty());
 
     int missing = 0;
-    // Only the table model is exercised by the cross-language matrix.
+    // Only the table model has a complete capability matrix.
     for (Model model : {Model::TABLE}) {
         for (TSDataType data_type : kMatrixDataTypes) {
-            // The upper bound stops at CAMEL on purpose: ALP (15) is
-            // C++/Python-only and has no matrix rows until the Java
-            // implementation gains an ALP decoder. Extend this bound together
-            // with the Java decoder and the corresponding matrix rows.
-            for (int e = PLAIN; e <= CAMEL; e++) {
+            // Keep this sweep in sync with the Java-readable and C++-writable
+            // encodings declared in compatibility-matrix.csv.
+            for (int e = PLAIN; e < static_cast<int>(ENCODING_COUNT); e++) {
                 TSEncoding encoding = static_cast<TSEncoding>(e);
                 const bool can_write = EncoderSupported(encoding, data_type);
                 const bool can_read = DecoderSupported(encoding, data_type);
@@ -2166,12 +2211,16 @@ TEST_F(EncodingCompressionCompatibilityTest, FloatingRleOverflowPages) {
             continue;
         }
         SCOPED_TRACE(fixture_case.Describe());
+        Encoder* raw_encoder = nullptr;
+        ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                    RLE, fixture_case.data_type, raw_encoder));
         std::unique_ptr<Encoder, decltype(&EncoderFactory::free)> encoder(
-            EncoderFactory::alloc_value_encoder(RLE, fixture_case.data_type),
-            EncoderFactory::free);
+            raw_encoder, EncoderFactory::free);
+        Decoder* raw_decoder = nullptr;
+        ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                    RLE, fixture_case.data_type, raw_decoder));
         std::unique_ptr<Decoder, decltype(&DecoderFactory::free)> decoder(
-            DecoderFactory::alloc_value_decoder(RLE, fixture_case.data_type),
-            DecoderFactory::free);
+            raw_decoder, DecoderFactory::free);
         ASSERT_NE(nullptr, encoder);
         ASSERT_NE(nullptr, decoder);
         ASSERT_EQ(64, fixture_case.page_rows);

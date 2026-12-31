@@ -80,11 +80,10 @@ template <typename T>
 int EncodeOnce(common::TSEncoding encoding, common::TSDataType data_type,
                const std::vector<T>& values, std::vector<uint8_t>& bytes,
                double& elapsed_ms) {
-    storage::Encoder* encoder =
-        storage::EncoderFactory::alloc_value_encoder(encoding, data_type);
-    if (encoder == NULL) {
-        return common::E_NOT_SUPPORT;
-    }
+    storage::Encoder* encoder = nullptr;
+    const int alloc_ret = storage::EncoderFactory::alloc_value_encoder(
+        encoding, data_type, encoder);
+    if (alloc_ret != common::E_OK) return alloc_ret;
     if (encoding == common::TS_2DIFF && g_ts2diff_mpn >= 0) {
         if (data_type == common::FLOAT) {
             static_cast<storage::FloatTS2DIFFEncoder*>(encoder)
@@ -120,11 +119,10 @@ int DecodeOnce(common::TSEncoding encoding, common::TSDataType data_type,
     common::ByteStream stream;
     stream.wrap_from(reinterpret_cast<const char*>(&bytes[0]),
                      static_cast<int32_t>(bytes.size()));
-    storage::Decoder* decoder =
-        storage::DecoderFactory::alloc_value_decoder(encoding, data_type);
-    if (decoder == NULL) {
-        return common::E_NOT_SUPPORT;
-    }
+    storage::Decoder* decoder = nullptr;
+    const int alloc_ret = storage::DecoderFactory::alloc_value_decoder(
+        encoding, data_type, decoder);
+    if (alloc_ret != common::E_OK) return alloc_ret;
     decoded.resize(static_cast<size_t>(count));
     const Clock::time_point start = Clock::now();
     int ret = common::E_OK;

@@ -26,6 +26,8 @@
 #include <string>
 #include <vector>
 
+#include "compress/compressor_factory.h"
+
 namespace {
 
 class LZOTest : public ::testing::Test {
@@ -94,8 +96,12 @@ TEST_F(LZOTest, TestBytes1) {
     compressor.after_uncompress(decompressed_buf);
 }
 
-TEST_F(LZOTest, TestBytes2) {
-    storage::LZOCompressor compressor;
+TEST_F(LZOTest, FactoryCompressorCanBeReused) {
+    storage::Compressor* codec = nullptr;
+    ASSERT_EQ(storage::CompressorFactory::alloc_compressor(common::LZO, codec),
+              common::E_OK);
+    ASSERT_NE(codec, nullptr);
+    auto& compressor = *codec;
 
     int n = 500000;
     std::string input = RandomString(n);
@@ -125,6 +131,7 @@ TEST_F(LZOTest, TestBytes2) {
 
     compressor.after_compress(compressed_buf);
     compressor.after_uncompress(decompressed_buf);
+    storage::CompressorFactory::free(codec);
 }
 
 TEST_F(LZOTest, DestroyAfterReleasedBuffersIsSafe) {

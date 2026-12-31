@@ -86,7 +86,8 @@ CI compiles, links, and packages through Maven, so running the C++ test binary a
 ## CLI and Skill Synchronization
 
 - When SDK functionality is added or changed, review the corresponding CLI integration (`cpp/tools/` and `java/tools/`, as applicable) and synchronize commands, options, defaults, supported types/codecs, and errors in the same change. Reuse SDK capability information where available and add regression tests. If no CLI change is applicable, explain why in the change description.
-- Update the relevant skill when a change affects how an assistant chooses a TsFile tool, constructs a call, handles failure, or verifies the result. Correct bundled instructions and examples when they become inaccurate.
+- Update a skill only to correct misleading instructions or examples, remove obsolete workarounds, or add guidance needed to choose a tool, construct a call, handle a failure, or verify the result.
+- Leave skills unchanged when a bug fix restores expected behavior and the existing guidance remains accurate and sufficient. Do not add notes solely to record a behavior change or restate an API default.
 - Keep `skills/tsfile/` and `skills/tsfile-cli/` focused on task routing, operational constraints, and offline examples needed to complete a task. Link to the version-matched SDK documentation, examples, and CLI help for public behavior.
 - Place implementation and performance notes with the relevant module or source. Keep build verification and CI procedures in the contributor documentation or workflow that runs them.
 

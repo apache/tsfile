@@ -114,6 +114,16 @@ TEST(AlpCodecTest, SpecialValuesRoundTrip) {
     ExpectRoundTrip(doubles);
 }
 
+TEST(AlpCodecTest, ExceptionsAtBlockAndPageBoundaries) {
+    // Keep the partial block long enough to use a complete SIMD vector.
+    std::vector<float> values(ALP_BLOCK_SIZE + 8, 1.25f);
+    values.front() = std::numeric_limits<float>::quiet_NaN();
+    values[ALP_BLOCK_SIZE - 1] = std::numeric_limits<float>::max();
+    values[ALP_BLOCK_SIZE] = std::numeric_limits<float>::lowest();
+    values.back() = std::numeric_limits<float>::infinity();
+    ExpectRoundTrip(values);
+}
+
 TEST(AlpCodecTest, PartialAndEmptyBlocks) {
     ExpectRoundTrip(std::vector<float>());
     ExpectRoundTrip(std::vector<float>(1, 1.25f));

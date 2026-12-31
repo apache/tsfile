@@ -48,6 +48,28 @@ void append_bits(std::vector<uint8_t>& bytes, int& bit_count, uint32_t value,
 
 }  // namespace
 
+TEST(RLBECodecTest, FlushEstimateTracksPendingValues) {
+    LongRLBEEncoder encoder;
+    common::ByteStream stream(128, common::MOD_DEFAULT);
+    for (int n : {1, 2, 9, 511, RLBE_BLOCK_DEFAULT_SIZE - 1}) {
+        EXPECT_EQ(0, encoder.get_max_byte_size());
+        for (int i = 0; i < n; ++i) {
+            const int64_t v = i % 2 ? INT64_MAX : -static_cast<int64_t>(i);
+            ASSERT_EQ(common::E_OK, encoder.encode(v, stream));
+        }
+        const int estimate = encoder.get_max_byte_size();
+        EXPECT_GT(estimate, 0);
+        EXPECT_LE(estimate, 4 + 10 * n);
+        ASSERT_EQ(common::E_OK, encoder.flush(stream));
+        EXPECT_LE(stream.total_size(), static_cast<uint64_t>(estimate));
+        EXPECT_EQ(0, encoder.get_max_byte_size());
+        stream.reset();
+    }
+    ASSERT_EQ(common::E_OK, encoder.encode(int64_t{1}, stream));
+    encoder.reset();
+    EXPECT_EQ(0, encoder.get_max_byte_size());
+}
+
 TEST(RLBECodecTest, Int32RoundTrip) {
     IntRLBEEncoder encoder;
     IntRLBEDecoder decoder;
@@ -155,14 +177,18 @@ TEST(RLBECodecTest, DoubleRoundTripWithRepeatedFlushes) {
 }
 
 TEST(RLBECodecTest, FactoryAllocatesRLBECodecs) {
-    Encoder* float_encoder =
-        EncoderFactory::alloc_value_encoder(common::RLBE, common::FLOAT);
-    Decoder* float_decoder =
-        DecoderFactory::alloc_value_decoder(common::RLBE, common::FLOAT);
-    Encoder* double_encoder =
-        EncoderFactory::alloc_value_encoder(common::RLBE, common::DOUBLE);
-    Decoder* double_decoder =
-        DecoderFactory::alloc_value_decoder(common::RLBE, common::DOUBLE);
+    Encoder* float_encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::RLBE, common::FLOAT, float_encoder));
+    Decoder* float_decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::RLBE, common::FLOAT, float_decoder));
+    Encoder* double_encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::RLBE, common::DOUBLE, double_encoder));
+    Decoder* double_decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::RLBE, common::DOUBLE, double_decoder));
 
     ASSERT_NE(float_encoder, nullptr);
     ASSERT_NE(float_decoder, nullptr);

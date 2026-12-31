@@ -30,7 +30,7 @@
 #endif
 #include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
-#include "reader/read_chunk_header.h"
+#include "reader/chunk_codec.h"
 
 using namespace common;
 namespace storage {
@@ -51,16 +51,14 @@ int AlignedChunkReader::init(RandomAccessReadFile* read_file, String m_name,
                              TSDataType data_type, Filter* time_filter) {
     read_file_ = read_file;
     measurement_name_.shallow_copy_from(m_name);
-    time_decoder_ = DecoderFactory::alloc_time_decoder();
     value_decoder_ = nullptr;
     time_compressor_ = nullptr;
     value_compressor_ = nullptr;
     time_filter_ = time_filter;
     time_uncompressed_buf_ = nullptr;
     value_uncompressed_buf_ = nullptr;
-    if (IS_NULL(time_decoder_)) {
-        return E_OOM;
-    }
+    // Aligned time chunks carry their own physical encoding in the header.
+    time_decoder_ = nullptr;
     return E_OK;
 }
 
@@ -137,8 +135,7 @@ void AlignedChunkReader::reset() {
         col->pending_decoded_count = 0;
         col->pending_decoded_cursor = 0;
         col->pending_decoded = false;
-        // Note: decoder/compressor are NOT freed here — they are reused by
-        // alloc_compressor_and_decoder() in load_by_aligned_meta_multi().
+        // The next header determines whether the cached codecs can be reused.
     }
     release_current_page_state();
     chunk_pages_.clear();
@@ -247,42 +244,23 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
 #endif
     /* ================ deserialize time_chunk_header ================*/
     // TODO configurable
-    file_data_time_buf_size_ = 1024;
-    file_data_value_buf_size_ = 1024;
-    int32_t ret_read_len = 0;
-    ChunkReadAheadBuffer time_file_data_buf(static_cast<char*>(
-        mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
-    if (!time_file_data_buf) {
-        return E_OOM;
-    }
-    ret =
-        read_chunk_header(read_file_, time_chunk_meta_->offset_of_chunk_header_,
-                          time_chunk_header_, time_file_data_buf,
-                          file_data_time_buf_size_, ret_read_len);
-    if (!IS_SUCC(ret)) {
-        if (ret == E_TSFILE_CORRUPTED || ret == E_PARTIAL_READ) {
-            LOGE("file corrupted, ret="
-                 << ret
-                 << ", offset=" << time_chunk_meta_->offset_of_chunk_header_
-                 << "read_len=" << ret_read_len);
-        }
+    if (RET_FAIL(load_time_header())) {
+        reset();
         return ret;
     }
-    time_in_stream_.wrap_from(time_file_data_buf.release(), ret_read_len);
-    time_in_stream_.wrapped_buf_advance_read_pos(
-        time_chunk_header_.serialized_size_);
-    time_chunk_visit_offset_ = time_in_stream_.read_pos();
+    file_data_value_buf_size_ = 1024;
+    int32_t ret_read_len = 0;
     /* ================ deserialize value_chunk_header ================*/
-    ret_read_len = 0;
     ChunkReadAheadBuffer value_file_data_buf(static_cast<char*>(
         mem_alloc(file_data_value_buf_size_, MOD_CHUNK_READER)));
     if (!value_file_data_buf) {
+        reset();
         return E_OOM;
     }
-    ret = read_chunk_header(read_file_,
-                            value_chunk_meta_->offset_of_chunk_header_,
-                            value_chunk_header_, value_file_data_buf,
-                            file_data_value_buf_size_, ret_read_len);
+    ret = read_chunk_with_codecs(
+        read_file_, value_chunk_meta_->offset_of_chunk_header_,
+        value_chunk_header_, value_file_data_buf, file_data_value_buf_size_,
+        ret_read_len, value_decoder_, value_compressor_);
     if (!IS_SUCC(ret)) {
         if (ret == E_TSFILE_CORRUPTED || ret == E_PARTIAL_READ) {
             LOGE("file corrupted, ret="
@@ -290,57 +268,57 @@ int AlignedChunkReader::load_by_aligned_meta(ChunkMeta* time_chunk_meta,
                  << ", offset=" << value_chunk_meta_->offset_of_chunk_header_
                  << "read_len=" << ret_read_len);
         }
+        // A time page is not readable without its matching value decoder.
+        // A retry must not continue with a partially loaded pair of chunks.
+        reset();
         return ret;
     }
     value_in_stream_.wrap_from(value_file_data_buf.release(), ret_read_len);
     value_in_stream_.wrapped_buf_advance_read_pos(
         value_chunk_header_.serialized_size_);
-    if (RET_FAIL(alloc_compressor_and_decoder(
-            time_decoder_, time_compressor_, time_chunk_header_.encoding_type_,
-            time_chunk_header_.data_type_,
-            time_chunk_header_.compression_type_))) {
-    } else if (RET_FAIL(alloc_compressor_and_decoder(
-                   value_decoder_, value_compressor_,
-                   value_chunk_header_.encoding_type_,
-                   value_chunk_header_.data_type_,
-                   value_chunk_header_.compression_type_))) {
-    } else {
-        value_chunk_visit_offset_ = value_in_stream_.read_pos();
+    value_chunk_visit_offset_ = value_in_stream_.read_pos();
 #if DEBUG_SE
-        std::cout << "AlignedChunkReader::load_by_meta, time_chunk_header="
-                  << time_chunk_header_
-                  << ", value_chunk_header=" << value_chunk_header_
-                  << std::endl;
+    std::cout << "AlignedChunkReader::load_by_meta, time_chunk_header="
+              << time_chunk_header_
+              << ", value_chunk_header=" << value_chunk_header_ << std::endl;
 #endif
-    }
     return ret;
 }
 
-int AlignedChunkReader::alloc_compressor_and_decoder(
-    storage::Decoder*& decoder, storage::Compressor*& compressor,
-    TSEncoding encoding, TSDataType data_type, CompressionType compression) {
-    // Invalid enum bytes indicate corrupted chunk metadata, not an allocator
-    // failure.  Reject them before asking the factory for a decoder.
-    if (encoding < common::PLAIN || encoding > common::ALP) {
-        return E_TSFILE_CORRUPTED;
-    }
-    if (decoder != nullptr) {
-        decoder->reset();
-    } else {
-        decoder = DecoderFactory::alloc_value_decoder(encoding, data_type);
-        if (IS_NULL(decoder)) {
-            return E_OOM;
+int AlignedChunkReader::load_time_header() {
+    file_data_time_buf_size_ = 1024;
+    int32_t length = 0;
+    ChunkReadAheadBuffer buffer(static_cast<char*>(
+        mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
+    if (!buffer) return E_OOM;
+#ifdef ENABLE_THREADS
+    const auto encoding = time_chunk_header_.encoding_type_;
+    const auto compression = time_chunk_header_.compression_type_;
+#endif
+    const int ret = read_chunk_with_codecs(
+        read_file_, time_chunk_meta_->offset_of_chunk_header_,
+        time_chunk_header_, buffer, file_data_time_buf_size_, length,
+        time_decoder_, time_compressor_, true);
+#ifdef ENABLE_THREADS
+    // Time-page workers have their own instances. Invalidate them even if
+    // allocation for the newly loaded chunk failed and is retried later.
+    if (encoding != time_chunk_header_.encoding_type_ ||
+        compression != time_chunk_header_.compression_type_) {
+        for (auto*& decoder : time_decoder_pool_) {
+            DecoderFactory::free(decoder);
+            decoder = nullptr;
+        }
+        for (auto*& compressor : time_compressor_pool_) {
+            CompressorFactory::free(compressor);
+            compressor = nullptr;
         }
     }
-
-    if (compressor != nullptr) {
-        compressor->reset(false);
-    } else {
-        compressor = CompressorFactory::alloc_compressor(compression);
-        if (compressor == nullptr) {
-            return E_OOM;
-        }
-    }
+#endif
+    if (ret != E_OK) return ret;
+    time_in_stream_.wrap_from(buffer.release(), length);
+    time_in_stream_.wrapped_buf_advance_read_pos(
+        time_chunk_header_.serialized_size_);
+    time_chunk_visit_offset_ = time_in_stream_.read_pos();
     return E_OK;
 }
 
@@ -1229,35 +1207,11 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
 
     chunk_field_all_match_ = field_all_match;
 
-    // ── Load time chunk header ──
-    file_data_time_buf_size_ = 1024;
-    int32_t ret_read_len = 0;
-    ChunkReadAheadBuffer time_file_data_buf(static_cast<char*>(
-        mem_alloc(file_data_time_buf_size_, MOD_CHUNK_READER)));
-    if (!time_file_data_buf) return E_OOM;
-
-    ret =
-        read_chunk_header(read_file_, time_chunk_meta_->offset_of_chunk_header_,
-                          time_chunk_header_, time_file_data_buf,
-                          file_data_time_buf_size_, ret_read_len);
-    if (!IS_SUCC(ret)) {
+    if (RET_FAIL(load_time_header())) {
+        reset();
         return ret;
     }
-    time_in_stream_.wrap_from(time_file_data_buf.release(), ret_read_len);
-    time_in_stream_.wrapped_buf_advance_read_pos(
-        time_chunk_header_.serialized_size_);
-    time_chunk_visit_offset_ = time_in_stream_.read_pos();
-
-    // Alloc time decoder/compressor
-    if (IS_SUCC(ret)) {
-        if (RET_FAIL(alloc_compressor_and_decoder(
-                time_decoder_, time_compressor_,
-                time_chunk_header_.encoding_type_,
-                time_chunk_header_.data_type_,
-                time_chunk_header_.compression_type_))) {
-            return ret;
-        }
-    }
+    int32_t ret_read_len = 0;
 
     // ── Load each value column ──
     // Reuse existing ValueColumnState objects if count matches (reset() already
@@ -1277,24 +1231,23 @@ int AlignedChunkReader::load_by_aligned_meta_multi(
         ret_read_len = 0;
         ChunkReadAheadBuffer vbuf(static_cast<char*>(
             mem_alloc(col->file_data_buf_size, MOD_CHUNK_READER)));
-        if (!vbuf) return E_OOM;
+        if (!vbuf) {
+            reset();
+            return E_OOM;
+        }
 
-        ret = read_chunk_header(
+        ret = read_chunk_with_codecs(
             read_file_, col->chunk_meta->offset_of_chunk_header_,
-            col->chunk_header, vbuf, col->file_data_buf_size, ret_read_len);
+            col->chunk_header, vbuf, col->file_data_buf_size, ret_read_len,
+            col->decoder, col->compressor);
         if (!IS_SUCC(ret)) {
+            reset();
             return ret;
         }
         col->in_stream.wrap_from(vbuf.release(), ret_read_len);
         col->in_stream.wrapped_buf_advance_read_pos(
             col->chunk_header.serialized_size_);
         col->chunk_visit_offset = col->in_stream.read_pos();
-        if (RET_FAIL(alloc_compressor_and_decoder(
-                col->decoder, col->compressor, col->chunk_header.encoding_type_,
-                col->chunk_header.data_type_,
-                col->chunk_header.compression_type_))) {
-            break;
-        }
     }
 
     return ret;
@@ -2098,10 +2051,7 @@ int AlignedChunkReader::decode_all_planned_pages() {
 #ifdef ENABLE_THREADS
     if (decode_pool_ != nullptr && value_columns_.size() > 1) {
         page_plan_lazy_ = false;
-        // Lazily grow the per-task time decoder/compressor pool. Both
-        // factories can return nullptr on OOM/unsupported config; without
-        // checking, the worker task below dereferences null when calling
-        // decode_time_page_with().
+        // Initialize all worker codecs before scheduling any decoding.
         size_t worker_count = decode_pool_->num_threads();
         if (time_decoder_pool_.size() < worker_count) {
             time_decoder_pool_.resize(worker_count, nullptr);
@@ -2111,13 +2061,15 @@ int AlignedChunkReader::decode_all_planned_pages() {
         // even when the vectors already have the requested size.
         for (size_t w = 0; w < worker_count; w++) {
             if (time_decoder_pool_[w] == nullptr) {
-                time_decoder_pool_[w] = DecoderFactory::alloc_time_decoder();
-                if (time_decoder_pool_[w] == nullptr) return E_OOM;
+                int ret = DecoderFactory::alloc_time_decoder(
+                    time_chunk_header_.encoding_type_, time_decoder_pool_[w]);
+                if (ret != E_OK) return ret;
             }
             if (time_compressor_pool_[w] == nullptr) {
-                time_compressor_pool_[w] = CompressorFactory::alloc_compressor(
-                    time_chunk_header_.compression_type_);
-                if (time_compressor_pool_[w] == nullptr) return E_OOM;
+                int ret = CompressorFactory::alloc_compressor(
+                    time_chunk_header_.compression_type_,
+                    time_compressor_pool_[w]);
+                if (ret != E_OK) return ret;
             }
         }
 

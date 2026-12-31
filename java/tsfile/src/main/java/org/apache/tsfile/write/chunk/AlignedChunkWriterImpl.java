@@ -138,6 +138,19 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
     this.remainingPointsNumber = timeChunkWriter.getRemainingPointNumberForCurrentPage();
   }
 
+  private static TimeChunkWriter createTimeChunkWriter(
+      IMeasurementSchema timeSchema, EncryptParameter encryptParam) {
+    // The explicit schema must not request a value-only encoding. The header
+    // must describe getTimeEncoder(), which can differ from the value encoding.
+    TSEncoding.requireTimeEncoding(timeSchema.getEncodingType());
+    return new TimeChunkWriter(
+        timeSchema.getMeasurementName(),
+        timeSchema.getCompressor(),
+        timeSchema.getTimeTSEncoding(),
+        timeSchema.getTimeEncoder(),
+        encryptParam);
+  }
+
   /**
    * This is used to rewrite file. The encoding and compression of the time column should be the
    * same as the source file.
@@ -155,13 +168,7 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
       List<IMeasurementSchema> valueSchemaList,
       boolean ignoreTimeForFirstLastValue) {
     this.encryptParam = EncryptUtils.getEncryptParameter();
-    timeChunkWriter =
-        new TimeChunkWriter(
-            timeSchema.getMeasurementName(),
-            timeSchema.getCompressor(),
-            timeSchema.getEncodingType(),
-            timeSchema.getTimeEncoder(),
-            this.encryptParam);
+    timeChunkWriter = createTimeChunkWriter(timeSchema, this.encryptParam);
 
     valueChunkWriterList = new ArrayList<>(valueSchemaList.size());
     for (int i = 0; i < valueSchemaList.size(); i++) {
@@ -194,13 +201,7 @@ public class AlignedChunkWriterImpl implements IChunkWriter {
       EncryptParameter encryptParam,
       boolean ignoreTimeForFirstLastValue) {
     this.encryptParam = encryptParam;
-    timeChunkWriter =
-        new TimeChunkWriter(
-            timeSchema.getMeasurementName(),
-            timeSchema.getCompressor(),
-            timeSchema.getEncodingType(),
-            timeSchema.getTimeEncoder(),
-            this.encryptParam);
+    timeChunkWriter = createTimeChunkWriter(timeSchema, this.encryptParam);
 
     valueChunkWriterList = new ArrayList<>(valueSchemaList.size());
     for (int i = 0; i < valueSchemaList.size(); i++) {

@@ -36,6 +36,7 @@ from tsfile import TsFileTableWriter
 from tsfile import TsFileWriter, TsFileReader, ColumnCategory
 from tsfile import to_dataframe
 from tsfile.exceptions import (
+    InvalidArgumentError,
     TableNotExistError,
     ColumnNotExistError,
     NotSupportedError,
@@ -137,6 +138,71 @@ def test_row_record_write_and_read():
     finally:
         if os.path.exists("record_write_and_read.tsfile"):
             os.remove("record_write_and_read.tsfile")
+
+
+@pytest.mark.parametrize("encoding", [TSEncoding.ALP, TSEncoding.DICTIONARY])
+def test_incompatible_int64_encoding_is_invalid_argument(tmp_path, encoding):
+    writer = TsFileWriter(str(tmp_path / "invalid-encoding.tsfile"))
+    try:
+        writer.register_timeseries(
+            "root.device",
+            TimeseriesSchema("s", TSDataType.INT64, encoding, Compressor.UNCOMPRESSED),
+        )
+        row = RowRecord("root.device", 1, [Field("s", 42, TSDataType.INT64)])
+        for _ in range(2):
+            with pytest.raises(InvalidArgumentError) as error:
+                writer.write_row_record(row)
+            assert error.value.code == 4
+    finally:
+        writer.close()
+
+
+def test_query_timeseries_default_time_range(tmp_path):
+    path = str(tmp_path / "time_range.tsfile")
+    with TsFileWriter(path) as writer:
+        writer.register_timeseries("root.d", TimeseriesSchema("s", TSDataType.INT32))
+        for ts in (-5, 0, 5):
+            writer.write_row_record(
+                RowRecord("root.d", ts, [Field("s", ts, TSDataType.INT32)])
+            )
+
+    with TsFileReader(path) as reader:
+        for bounds, expected in [
+            ({}, [-5, 0, 5]),
+            ({"start_time": 0}, [0, 5]),
+            ({"end_time": 0}, [-5, 0]),
+            ({"start_time": 0, "end_time": 0}, [0]),
+        ]:
+            with reader.query_timeseries("root.d", ["s"], **bounds) as result:
+                timestamps = []
+                while result.next():
+                    timestamps.append(result.get_value_by_index(1))
+                assert timestamps == expected
+
+
+@pytest.mark.parametrize(
+    "encoding",
+    [e for e in TSEncoding if TSEncoding.DBP <= e <= TSEncoding.RANS8_NATIVE],
+)
+def test_numeric_block_codec_binding(tmp_path, encoding):
+    path = str(tmp_path / "numeric.tsfile")
+    dtype = TSDataType.INT64 if encoding <= TSEncoding.SVB else TSDataType.DOUBLE
+    values = [i % 41 for i in range(1027)]
+    if dtype == TSDataType.DOUBLE:
+        values = [v / 100 for v in values]
+        values[1] = 0.8999999999999999
+    with TsFileWriter(path) as writer:
+        writer.register_timeseries(
+            "root.d", TimeseriesSchema("s", dtype, encoding, Compressor.UNCOMPRESSED)
+        )
+        for i, v in enumerate(values):
+            writer.write_row_record(RowRecord("root.d", i, [Field("s", v, dtype)]))
+    with TsFileReader(path) as reader:
+        with reader.query_timeseries("root.d", ["s"]) as result:
+            for value in values:
+                assert result.next()
+                assert result.get_value_by_index(2) == value
+            assert not result.next()
 
 
 def test_alp_encoding_round_trip():
@@ -559,8 +625,9 @@ def test_table_writer_and_reader():
             ) as result:
                 line_num = 0
                 print("dataframe")
-                while result.next():
-                    data_frame = result.read_data_frame(max_row_num=30)
+                while (
+                    data_frame := result.read_data_frame(max_row_num=30)
+                ) is not None:
                     if 100 - line_num >= 30:
                         assert data_frame.shape == (30, 3)
                     else:
@@ -634,14 +701,32 @@ def test_lower_case_name():
 
         with TsFileReader("lower_case_name.tsfile") as reader:
             result = reader.query_table("test_Table", ["DEvice", "value"], 0, 100)
-            while result.next():
-                print(result.get_value_by_name("DEVICE"))
-                data_frame = result.read_data_frame(max_row_num=130)
-                assert data_frame.shape == (100, 3)
-                assert data_frame["value"].sum() == 5445.0
+            data_frame = result.read_data_frame(max_row_num=130)
+            assert data_frame.shape == (100, 3)
+            assert data_frame["value"].sum() == 5445.0
+            assert result.read_data_frame(max_row_num=130) is None
+            result.close()
+            with reader.query_table("test_Table", ["DEvice", "value"], 0, 100) as rows:
+                assert rows.next()
+                assert rows.get_value_by_name("DEVICE") == "device0"
     finally:
         if os.path.exists("lower_case_name.tsfile"):
             os.remove("lower_case_name.tsfile")
+
+
+def test_tsblock_increment_preserves_memory_limit():
+    from tsfile import get_tsfile_config, set_tsfile_config
+
+    step = "tsblock_mem_inc_step_size_"
+    limit = "tsblock_max_memory_"
+    before = get_tsfile_config()
+    try:
+        set_tsfile_config({step: 16384})
+        after = get_tsfile_config()
+        assert after[limit] == before[limit]
+        assert after[step] == 16384
+    finally:
+        set_tsfile_config({step: before[step], limit: before[limit]})
 
 
 def test_tsfile_config():
@@ -870,6 +955,66 @@ def test_parallel_switches_and_thread_count():
         set_thread_count(original_threads)
         if os.path.exists(file_name):
             os.remove(file_name)
+
+
+@pytest.mark.parametrize("first_open", ["TsFileWriter", "TsFileReader"])
+def test_config_before_first_open(tmp_path, first_open):
+    # Other tests may already have initialized the library in this process.
+    path = tmp_path / "first.tsfile"
+    if first_open == "TsFileReader":
+        with TsFileWriter(path) as writer:
+            writer.register_timeseries(
+                "root.d", TimeseriesSchema("s", TSDataType.INT32)
+            )
+            writer.write_row_record(
+                RowRecord("root.d", 1, [Field("s", 42, TSDataType.INT32)])
+            )
+
+    script = """
+import sys
+import tsfile
+
+defaults = tsfile.get_tsfile_config()
+assert defaults["time_data_type_"] == tsfile.TSDataType.INT64
+assert defaults["page_writer_max_point_num_"] == 10000
+tsfile.set_tsfile_config(defaults)
+assert tsfile.get_tsfile_config() == defaults
+tsfile.set_tsfile_config({"page_writer_max_point_num_": 777})
+with getattr(tsfile, sys.argv[1])(sys.argv[2]):
+    assert tsfile.get_tsfile_config()["page_writer_max_point_num_"] == 777
+assert tsfile.get_tsfile_config()["page_writer_max_point_num_"] == 777
+"""
+    subprocess.run([sys.executable, "-c", script, first_open, str(path)], check=True)
+
+
+def test_config_limits_before_and_after_first_open(tmp_path):
+    script = """
+import sys
+import pytest
+import tsfile
+from tsfile.exceptions import InvalidArgumentError
+
+def check_limits():
+    for key, minimum in (
+        ("page_writer_max_point_num_", 1),
+        ("max_degree_of_index_node_", 2),
+    ):
+        tsfile.set_tsfile_config({key: minimum})
+        assert tsfile.get_tsfile_config()[key] == minimum
+        for invalid in range(minimum):
+            with pytest.raises(InvalidArgumentError):
+                tsfile.set_tsfile_config({key: invalid})
+            assert tsfile.get_tsfile_config()[key] == minimum
+
+check_limits()
+with tsfile.TsFileWriter(sys.argv[1]):
+    assert tsfile.get_tsfile_config()["page_writer_max_point_num_"] == 1
+    assert tsfile.get_tsfile_config()["max_degree_of_index_node_"] == 2
+    check_limits()
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "limits.tsfile")], check=True
+    )
 
 
 def test_parallel_toggles_apply_before_first_use():

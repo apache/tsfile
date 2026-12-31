@@ -227,6 +227,7 @@ final class StPatterns {
     int errorId;
     boolean full;
     long rejectedCount;
+    long timeOrderCount;
     int sampleCount;
     int msgLength;
     long crc;
@@ -524,6 +525,20 @@ final class StPatterns {
     regular(l5, 3, T0);
     l5.op(PREPARE).op(LOCK).op(INIT).op(INIT, 1).op(RELEASE);
     cases.add(l5.op(INIT));
+
+    // a backward clock jump: samples at and before the last time are refused and counted in
+    // TimeOrderCount as well as RejectedCount; other refusals leave TimeOrderCount alone; init
+    // resets it
+    StepCase tj = lifecycle("time_jump");
+    regular(tj, 3, T0);
+    tj.append(DataType.DOUBLE, T0 + 2000, stepValue(DataType.DOUBLE, 3));
+    tj.append(DataType.DOUBLE, T0 + 1999, stepValue(DataType.DOUBLE, 3));
+    tj.append(DataType.INT32, T0 + 3000, 3);
+    tj.append(DataType.DOUBLE, T0 + 3000, stepValue(DataType.DOUBLE, 3));
+    tj.op(PREPARE);
+    tj.append(DataType.DOUBLE, T0 + 4000, stepValue(DataType.DOUBLE, 4));
+    tj.op(LOCK).op(RELEASE);
+    cases.add(tj.op(INIT));
     return cases;
   }
 

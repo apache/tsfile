@@ -32,6 +32,7 @@ import org.apache.tsfile.encoding.decoder.IntRleDecoder;
 import org.apache.tsfile.encoding.decoder.IntSprintzDecoder;
 import org.apache.tsfile.encoding.decoder.IntZigzagDecoder;
 import org.apache.tsfile.encoding.decoder.RegularDataDecoder;
+import org.apache.tsfile.encoding.numeric.NumericBlockDecoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
@@ -144,6 +145,9 @@ public abstract class AbstractIntType extends AbstractType {
 
   @Override
   public Decoder getDecoder(TSEncoding encoding) {
+    if (encoding.isNumericBlock() && encoding.isSupported(TSDataType.INT32)) {
+      return new NumericBlockDecoder(encoding, TSDataType.INT32);
+    }
     return switch (encoding) {
       case PLAIN, DICTIONARY -> super.getDecoder(encoding);
       case RLE -> new IntRleDecoder();

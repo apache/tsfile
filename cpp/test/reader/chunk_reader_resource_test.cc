@@ -204,7 +204,15 @@ class AlignedReaderFailureTest : public ::testing::Test {
         flags |= O_BINARY;
 #endif
         ASSERT_EQ(file.create(path_, flags, 0666), E_OK);
-        TsFileTableWriter writer(&file, schema_.get());
+        // The reader's schema_ also declares "missing", which must have no data
+        // in the file, so leave it out of the writer's schema.
+        TableSchema written_schema(
+            "t",
+            std::vector<ColumnSchema>{
+                {"v", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+                {"w", INT64, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD},
+                {"s", STRING, UNCOMPRESSED, PLAIN, ColumnCategory::FIELD}});
+        TsFileTableWriter writer(&file, &written_schema);
         Tablet tablet("t", {"v", "w", "s"}, {INT64, INT64, STRING},
                       {ColumnCategory::FIELD, ColumnCategory::FIELD,
                        ColumnCategory::FIELD},

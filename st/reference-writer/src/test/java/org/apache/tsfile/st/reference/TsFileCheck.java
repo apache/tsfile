@@ -49,6 +49,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -200,7 +201,7 @@ final class TsFileCheck {
   static String hex(byte[] b) {
     StringBuilder sb = new StringBuilder();
     for (byte x : b) {
-      sb.append(String.format("%02x ", x));
+      sb.append(String.format(Locale.ROOT, "%02x ", x));
     }
     return sb.toString().trim();
   }

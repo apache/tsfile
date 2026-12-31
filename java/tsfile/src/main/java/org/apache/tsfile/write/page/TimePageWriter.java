@@ -22,6 +22,7 @@ import org.apache.tsfile.compress.ICompressor;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
+import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
@@ -58,17 +59,13 @@ public class TimePageWriter {
   private int lastPageDataSize;
 
   public TimePageWriter(Encoder timeEncoder, ICompressor compressor) {
-    this.timeOut = new PublicBAOS();
-    this.timeEncoder = timeEncoder;
-    this.statistics = new TimeStatistics();
-    this.compressor = compressor;
-    this.encryptParam = EncryptUtils.getEncryptParameter();
+    this(timeEncoder, compressor, EncryptUtils.getEncryptParameter());
   }
 
   public TimePageWriter(
       Encoder timeEncoder, ICompressor compressor, EncryptParameter encryptParam) {
     this.timeOut = new PublicBAOS();
-    this.timeEncoder = timeEncoder;
+    this.timeEncoder = checkedTimeEncoder(timeEncoder);
     this.statistics = new TimeStatistics();
     this.compressor = compressor;
     this.encryptParam = encryptParam;
@@ -185,8 +182,15 @@ public class TimePageWriter {
     this.chunkOrdinal = chunkOrdinal;
   }
 
+  static Encoder checkedTimeEncoder(Encoder encoder) {
+    if (encoder != null) {
+      TSEncoding.requireTimeEncoding(encoder.getType());
+    }
+    return encoder;
+  }
+
   public void setTimeEncoder(Encoder encoder) {
-    this.timeEncoder = encoder;
+    this.timeEncoder = checkedTimeEncoder(encoder);
   }
 
   public void initStatistics() {

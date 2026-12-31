@@ -44,6 +44,17 @@ final class TestFiles {
     return out;
   }
 
+  /** The message of a prepared aligned block. */
+  static byte[] message(byte[] block, AlignedBlock aligned) {
+    byte[] out = new byte[aligned.messageLength()];
+    int off = 0;
+    for (Segment s : aligned.messageSegments()) {
+      System.arraycopy(block, s.start(), out, off, s.length());
+      off += s.length();
+    }
+    return out;
+  }
+
   static File write(String name, byte[] bytes) throws IOException {
     if (!DIR.isDirectory() && !DIR.mkdirs()) {
       throw new IOException("Cannot create " + DIR);

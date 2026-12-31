@@ -48,6 +48,12 @@ runtime and output failures.
   to `null` and writes INT64 and TIMESTAMP values as decimal strings.
 - `head` and `cat` stage stdout on disk. Bound the read with `-n` or filters
   and keep diagnostics on stderr.
+- Use `analyze` to see where a file's bytes went or how well it compresses:
+  `analyze` for the layout summary, `analyze --by column|type|encoding|compression`
+  for grouped payload sizes. It reads only headers, accepts `-f` and `--by`
+  but no scope flags, and is NULL (CSV `\N`, NDJSON `null`, table `n/a`) where a
+  ratio or count is undefined, never zero. It is a size report, not a value
+  query; use `stats` or `cat` for values.
 - The CLI's `count` is a read-only per-column report. For the Java tool that
   verifies or backfills persisted table point counts, see the sibling
   `../tsfile/SKILL.md` if installed.
@@ -62,7 +68,7 @@ runtime and output failures.
   declarations. Create a new output file and use strictly increasing
   timestamps per device. Use command help for the CSV NULL and escaping rules.
 - Avoid `RLE` and `TS_2DIFF` for FLOAT or DOUBLE when precision matters.
-  The CLI scales these values to two decimal places. Avoid `ALP` when Java
-  must read the series.
+  The CLI scales these values to two decimal places. Before writing `ALP`,
+  check that any Java readers support ALP v1 decoding.
 - Use the SDK to write Tree-model files or to write programmatically. Use the
   Java tools for directory imports, schema inference, Parquet, or Arrow input.

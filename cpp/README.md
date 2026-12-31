@@ -139,6 +139,12 @@ mvn clean verify -P with-cpp -Dcpp.toolchain=msvc
 
 By default, the shared library is written to `./cpp/target/build/lib`.
 
+The C++ query and filter types now use ABI version 2. Start with a clean
+build directory and rebuild clients against the matching headers and library.
+Call `query.optimize()` to optimize a query in place. For a standalone
+`Expression::Ptr`, use `auto result = QueryExpression::optimize(std::move(tree), paths);`.
+The call consumes the tree even when it returns null.
+
 To build `libtsfile` as a static library instead, disable
 `TSFILE_BUILD_SHARED` through Maven:
 

@@ -50,8 +50,9 @@ TEST(EncodingProps, FactorySetsPagePrecisionAndPreservesItOnReset) {
     for (auto type : {FLOAT, DOUBLE}) {
         for (const auto& item : cases) {
             SCOPED_TRACE(testing::PrintToString(item.props));
-            auto* encoder =
-                EncoderFactory::alloc_value_encoder(TS_2DIFF, type, item.props);
+            Encoder* encoder = nullptr;
+            ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                        TS_2DIFF, type, item.props, encoder));
             ASSERT_NE(encoder, nullptr);
             for (int page = 0; page < 2; ++page) {
                 ByteStream bytes(64, MOD_DEFAULT);
@@ -74,20 +75,28 @@ TEST(EncodingProps, FactorySetsPagePrecisionAndPreservesItOnReset) {
 TEST(EncodingProps, IgnoresPropertiesForOtherCodecsAndTypes) {
     const std::map<std::string, std::string> props{{"max_point_number", "0"}};
     for (auto type : {INT32, INT64, FLOAT, DOUBLE}) {
-        auto* encoder = EncoderFactory::alloc_value_encoder(PLAIN, type, props);
+        Encoder* encoder = nullptr;
+        ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                    PLAIN, type, props, encoder));
         ASSERT_NE(encoder, nullptr);
         EncoderFactory::free(encoder);
     }
     for (auto type : {INT32, INT64}) {
-        auto* encoder =
-            EncoderFactory::alloc_value_encoder(TS_2DIFF, type, props);
+        Encoder* encoder = nullptr;
+        ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                    TS_2DIFF, type, props, encoder));
         ASSERT_NE(encoder, nullptr);
         EncoderFactory::free(encoder);
     }
-    EXPECT_EQ(EncoderFactory::alloc_value_encoder(TS_2DIFF, BOOLEAN, props),
-              nullptr);
+    Encoder* invalid = nullptr;
+    EXPECT_EQ(
+        EncoderFactory::alloc_value_encoder(TS_2DIFF, BOOLEAN, props, invalid),
+        E_INVALID_ARG);
+    EXPECT_EQ(invalid, nullptr);
     for (auto type : {FLOAT, DOUBLE}) {
-        auto* encoder = EncoderFactory::alloc_value_encoder(TS_2DIFF, type, {});
+        Encoder* encoder = nullptr;
+        ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                    TS_2DIFF, type, {}, encoder));
         ASSERT_NE(encoder, nullptr);
         EncoderFactory::free(encoder);
     }
@@ -95,8 +104,10 @@ TEST(EncodingProps, IgnoresPropertiesForOtherCodecsAndTypes) {
 
 TEST(EncodingProps, InfiniteScalePreservesZero) {
     for (auto type : {FLOAT, DOUBLE}) {
-        auto* encoder = EncoderFactory::alloc_value_encoder(
-            TS_2DIFF, type, {{"max_point_number", "1000"}});
+        Encoder* encoder = nullptr;
+        ASSERT_EQ(common::E_OK,
+                  EncoderFactory::alloc_value_encoder(
+                      TS_2DIFF, type, {{"max_point_number", "1000"}}, encoder));
         ASSERT_NE(encoder, nullptr);
         ByteStream bytes(64, MOD_DEFAULT);
         for (double value : {0.0, -0.0}) {
@@ -130,9 +141,12 @@ TEST(EncodingProps, InfiniteScalePreservesZero) {
 TEST(EncodingProps, ZeroOnlyPagesEscapeReservedPrecisionMarkers) {
     for (auto type : {FLOAT, DOUBLE}) {
         for (int precision : {1000, 2147483645, 2147483646, 2147483647}) {
-            auto* encoder = EncoderFactory::alloc_value_encoder(
-                TS_2DIFF, type,
-                {{"max_point_number", std::to_string(precision)}});
+            Encoder* encoder = nullptr;
+            ASSERT_EQ(common::E_OK,
+                      EncoderFactory::alloc_value_encoder(
+                          TS_2DIFF, type,
+                          {{"max_point_number", std::to_string(precision)}},
+                          encoder));
             ASSERT_NE(encoder, nullptr);
             for (int rows : {1, 8, 129, 260}) {
                 SCOPED_TRACE(std::to_string(type) + ":" +

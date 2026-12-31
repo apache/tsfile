@@ -128,14 +128,18 @@ TEST(ChimpCodecTest, DoubleRoundTripWithRepeatedFlushes) {
 }
 
 TEST(ChimpCodecTest, FactoryAllocatesChimpCodecs) {
-    Encoder* int_encoder =
-        EncoderFactory::alloc_value_encoder(common::CHIMP, common::INT32);
-    Decoder* int_decoder =
-        DecoderFactory::alloc_value_decoder(common::CHIMP, common::INT32);
-    Encoder* double_encoder =
-        EncoderFactory::alloc_value_encoder(common::CHIMP, common::DOUBLE);
-    Decoder* double_decoder =
-        DecoderFactory::alloc_value_decoder(common::CHIMP, common::DOUBLE);
+    Encoder* int_encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::CHIMP, common::INT32, int_encoder));
+    Decoder* int_decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::CHIMP, common::INT32, int_decoder));
+    Encoder* double_encoder = nullptr;
+    ASSERT_EQ(common::E_OK, EncoderFactory::alloc_value_encoder(
+                                common::CHIMP, common::DOUBLE, double_encoder));
+    Decoder* double_decoder = nullptr;
+    ASSERT_EQ(common::E_OK, DecoderFactory::alloc_value_decoder(
+                                common::CHIMP, common::DOUBLE, double_decoder));
 
     ASSERT_NE(int_encoder, nullptr);
     ASSERT_NE(int_decoder, nullptr);

@@ -22,6 +22,7 @@ package org.apache.tsfile.encoding.encoder;
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.common.constant.JsonFormatConstant;
+import org.apache.tsfile.encoding.numeric.NumericBlockEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
@@ -60,6 +61,9 @@ public abstract class TSEncodingBuilder {
    * @return - responding TSEncodingBuilder
    */
   public static TSEncodingBuilder getEncodingBuilder(TSEncoding type) {
+    if (type.isNumericBlock()) {
+      return new Numeric(type);
+    }
     switch (type) {
       case PLAIN:
         return new Plain();
@@ -122,6 +126,29 @@ public abstract class TSEncodingBuilder {
   @Override
   public String toString() {
     return "";
+  }
+
+  private static final class Numeric extends TSEncodingBuilder {
+    private final TSEncoding encoding;
+
+    Numeric(TSEncoding encoding) {
+      this.encoding = encoding;
+    }
+
+    @Override
+    public Encoder getEncoder(TSDataType type) {
+      if (!TSEncoding.TYPE_SUPPORTED_ENCODINGS
+          .getOrDefault(type, java.util.Collections.emptySet())
+          .contains(encoding)) {
+        throw new UnSupportedDataTypeException(Messages.format(ERROR_MSG_KEY, encoding, type));
+      }
+      return new NumericBlockEncoder(encoding, type);
+    }
+
+    @Override
+    public void initFromProps(Map<String, String> props) {
+      // These encodings never use the configurable floating-point precision.
+    }
   }
 
   /** for all TSDataType. */

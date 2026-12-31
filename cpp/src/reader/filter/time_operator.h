@@ -36,28 +36,31 @@ class TimeBetween : public Filter {
 
     ~TimeBetween();
 
-    bool satisfy(Statistic* statistic);
+    bool satisfy(Statistic* statistic) override;
 
-    bool satisfy(int64_t time, int64_t value);
+    bool satisfy(int64_t time, int64_t value) override;
 
-    bool satisfy(int64_t time, common::String value);
+    bool satisfy(int64_t time, common::String value) override;
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time);
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time);
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    std::vector<TimeRange*>* get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override;
 
     bool is_unbounded_time_filter() const override {
         return !not_ && value1_ == std::numeric_limits<int64_t>::min() &&
                value2_ == std::numeric_limits<int64_t>::max();
     }
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask);
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override;
 
     FilterType get_filter_type() { return type_; }
 
     bool is_contiguous_time_filter() const override { return !not_; }
+
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value1_;
@@ -72,19 +75,21 @@ class TimeIn : public Filter {
 
     ~TimeIn();
 
-    bool satisfy(Statistic* statistic);
+    bool satisfy(Statistic* statistic) override;
 
-    bool satisfy(int64_t time, int64_t value);
+    bool satisfy(int64_t time, int64_t value) override;
 
-    bool satisfy(int64_t time, common::String value);
+    bool satisfy(int64_t time, common::String value) override;
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time);
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time);
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    std::vector<TimeRange*>* get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override;
 
     FilterType get_filter_type() { return type_; }
+
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     std::vector<int64_t> values_;
@@ -97,21 +102,24 @@ class TimeEq : public Filter {
     explicit TimeEq(int64_t value);
     ~TimeEq();
 
-    bool satisfy(Statistic* statistic);
+    bool satisfy(Statistic* statistic) override;
 
-    bool satisfy(int64_t time, int64_t value);
+    bool satisfy(int64_t time, int64_t value) override;
 
-    bool satisfy(int64_t time, common::String value);
+    bool satisfy(int64_t time, common::String value) override;
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time);
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time);
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    std::vector<TimeRange*>* get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override;
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask);
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override;
 
     FilterType get_filter_type() { return type_; }
+
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -123,21 +131,24 @@ class TimeNotEq : public Filter {
     explicit TimeNotEq(int64_t value);
     ~TimeNotEq();
 
-    bool satisfy(Statistic* statistic);
+    bool satisfy(Statistic* statistic) override;
 
-    bool satisfy(int64_t time, int64_t value);
+    bool satisfy(int64_t time, int64_t value) override;
 
-    bool satisfy(int64_t time, common::String value);
+    bool satisfy(int64_t time, common::String value) override;
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time);
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time);
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    std::vector<TimeRange*>* get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override;
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask);
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override;
 
     FilterType get_filter_type() { return type_; }
+
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -149,21 +160,24 @@ class TimeGt : public Filter {
     explicit TimeGt(int64_t value);
     ~TimeGt();
 
-    bool satisfy(Statistic* statistic);
+    bool satisfy(Statistic* statistic) override;
 
-    bool satisfy(int64_t time, int64_t value);
+    bool satisfy(int64_t time, int64_t value) override;
 
-    bool satisfy(int64_t time, common::String value);
+    bool satisfy(int64_t time, common::String value) override;
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time);
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time);
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    std::vector<TimeRange*>* get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override;
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask);
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override;
 
     FilterType get_filter_type() { return type_; }
+
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -175,22 +189,25 @@ class TimeGtEq : public Filter {
     explicit TimeGtEq(int64_t value);
     ~TimeGtEq();
 
-    bool satisfy(Statistic* statistic);
+    bool satisfy(Statistic* statistic) override;
 
-    bool satisfy(int64_t time, int64_t value);
+    bool satisfy(int64_t time, int64_t value) override;
 
-    bool satisfy(int64_t time, common::String value);
+    bool satisfy(int64_t time, common::String value) override;
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time);
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time);
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    std::vector<TimeRange*>* get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override;
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask);
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override;
 
     void reset_value(int64_t val) { value_ = val; }
     FilterType get_filter_type() { return type_; }
+
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -202,21 +219,24 @@ class TimeLt : public Filter {
     explicit TimeLt(int64_t value);
     ~TimeLt();
 
-    bool satisfy(Statistic* statistic);
+    bool satisfy(Statistic* statistic) override;
 
-    bool satisfy(int64_t time, int64_t value);
+    bool satisfy(int64_t time, int64_t value) override;
 
-    bool satisfy(int64_t time, common::String value);
+    bool satisfy(int64_t time, common::String value) override;
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time);
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time);
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    std::vector<TimeRange*>* get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override;
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask);
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override;
 
     FilterType get_filter_type() { return type_; }
+
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;
@@ -228,21 +248,24 @@ class TimeLtEq : public Filter {
     explicit TimeLtEq(int64_t value);
     ~TimeLtEq();
 
-    bool satisfy(Statistic* statistic);
+    bool satisfy(Statistic* statistic) override;
 
-    bool satisfy(int64_t time, int64_t value);
+    bool satisfy(int64_t time, int64_t value) override;
 
-    bool satisfy(int64_t time, common::String value);
+    bool satisfy(int64_t time, common::String value) override;
 
-    bool satisfy_start_end_time(int64_t start_time, int64_t end_time);
+    bool satisfy_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    bool contain_start_end_time(int64_t start_time, int64_t end_time);
+    bool contain_start_end_time(int64_t start_time, int64_t end_time) override;
 
-    std::vector<TimeRange*>* get_time_ranges();
+    std::vector<TimeRange*>* get_time_ranges() override;
 
-    int satisfy_batch_time(const int64_t* times, int count, bool* mask);
+    int satisfy_batch_time(const int64_t* times, int count,
+                           bool* mask) override;
 
     FilterType get_filter_type() { return type_; }
+
+    std::unique_ptr<Filter> clone() const override { return clone_leaf(*this); }
 
    private:
     int64_t value_;

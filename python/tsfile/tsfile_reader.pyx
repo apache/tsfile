@@ -29,7 +29,7 @@ import pandas as pd
 from libc.stdlib cimport free, malloc
 from cpython.bytes cimport PyBytes_FromStringAndSize
 from cpython.ref cimport PyObject
-from cpython.unicode cimport PyUnicode_AsUTF8AndSize
+from cpython.unicode cimport PyUnicode_AsUTF8AndSize, PyUnicode_DecodeUTF8
 from libc.string cimport memset
 import pyarrow as pa
 from libc.stdint cimport INT64_MIN, INT64_MAX, uint32_t, uintptr_t
@@ -89,6 +89,62 @@ _CACHE_FALLBACK_CODES = frozenset((4, 27, 40, 44, 45, 49, 50))
 # projection would reload the device index per column and never reach that
 # path; keep those queries on the regular path.
 _PREPARED_CACHE_MAX_COLUMNS = 16
+
+# Arrow type each TsFile data type is read as. Row-mode frames are built with
+# these types so that they go through the same pandas conversion as native
+# batches.
+_ARROW_TYPES = {
+    TSDataTypePy.BOOLEAN: pa.bool_(),
+    TSDataTypePy.INT32: pa.int32(),
+    TSDataTypePy.INT64: pa.int64(),
+    TSDataTypePy.TIMESTAMP: pa.int64(),
+    TSDataTypePy.FLOAT: pa.float32(),
+    TSDataTypePy.DOUBLE: pa.float64(),
+    TSDataTypePy.TEXT: pa.string(),
+    TSDataTypePy.STRING: pa.string(),
+    TSDataTypePy.BLOB: pa.binary(),
+    TSDataTypePy.DATE: pa.date32(),
+}
+
+# Rows per frame of a row-mode read_data_frame call when none is given.
+DEFAULT_FRAME_ROWS = 1024
+# Largest native batch to_dataframe requests; larger frame caps are met by
+# splitting frames, not by sizing the native batch.
+MAX_FRAME_ROWS = 65536
+
+
+def _arrow_column_to_pandas(column, data_type):
+    """Convert one Arrow column to a pandas Series with an explicit dtype.
+
+    Integer columns use the nullable ``Int32``/``Int64`` dtypes so that values
+    above 2**53 stay exact, and timestamps stay the integers stored in the
+    file. Strings, blobs and dates are Python objects, with None for null.
+    """
+    dtype = data_type.to_pandas_dtype()
+    if dtype == "object":
+        return pd.Series(column.to_pylist(), dtype=object)
+    if pa.types.is_timestamp(column.type):
+        column = column.cast(pa.int64())
+    pandas_dtype = pd.api.types.pandas_dtype(dtype)
+    return column.to_pandas(types_mapper=lambda _: pandas_dtype)
+
+
+def _record_batch_to_dataframe(batch, column_names, data_types):
+    """Convert an Arrow RecordBatch of a query result to a pandas DataFrame."""
+    if batch.num_columns != len(column_names):
+        raise RuntimeError(
+            f"Arrow batch has {batch.num_columns} columns, "
+            f"expected {len(column_names)}")
+    # Columns are joined by position, not by name: a result may repeat a name
+    # (the implicit "time" column and a FIELD called "time").
+    columns = [
+        _arrow_column_to_pandas(batch.column(i), data_type)
+        for i, data_type in enumerate(data_types)
+    ]
+    dataframe = pd.concat(columns, axis=1) if columns else pd.DataFrame()
+    dataframe.columns = list(column_names)
+    return dataframe
+
 
 # The native reader and its results share metadata and I/O state. Acquiring
 # a Python lock lets other threads run while a reader is doing native I/O.
@@ -205,6 +261,9 @@ cdef class ResultSetPy:
     cdef object tsfile_reader
     cdef object _operation_lock
     cdef object is_tree
+    # True when the query returns native batches (batch_size > 0). It is set
+    # once when the result set is created and never changes while reading.
+    cdef bint _batch_mode
 
     def __cinit__(self, TsFileReaderPy tsfile_reader not None, is_tree=False):
         self._operation_lock = tsfile_reader._operation_lock
@@ -256,56 +315,78 @@ cdef class ResultSetPy:
         }
 
     @_result_operation
-    def read_data_frame(self, max_row_num : int = 1024):
+    def read_data_frame(self, max_row_num : Optional[int] = None):
         """
-        :param max_row_num: default row num: 1024
-        :return: a dataframe contains data from query result.
+        Read the next frame of the query result as a pandas DataFrame.
+
+        Like :meth:`read_arrow_batch`, call it until it returns None::
+
+            with reader.query_table("t", ["v"], batch_size=1024) as rs:
+                while (df := rs.read_data_frame()) is not None:
+                    process(df)
+
+        With ``batch_size > 0`` each call consumes exactly one native batch.
+        The query's ``batch_size`` bounds the frame, so ``max_row_num`` must be
+        left as None. A batch can be shorter than ``batch_size``, for example
+        at a device boundary.
+
+        Row-mode result sets (``batch_size <= 0`` and tree-model queries) read
+        up to ``max_row_num`` rows per call (default 1024).
+
+        Each frame starts after the last row that was read. ``next()`` is the
+        row-by-row cursor; do not mix it with ``read_data_frame`` on one result
+        set: a frame never includes the row ``next()`` is positioned on.
+
+        Integer and timestamp columns use the nullable ``Int32``/``Int64``
+        dtypes, FLOAT and DOUBLE ``Float32``/``Float64``, BOOLEAN ``boolean``;
+        strings, blobs and dates are Python objects.
+
+        :param max_row_num: rows per frame for row-mode result sets.
+        :return: a DataFrame with at least one row, or None at EOF.
         """
         column_names = self.metadata.get_column_list()
-        column_num = self.metadata.get_column_num()
-
-        date_columns = [
-            column_names[i]
-            for i in range(column_num)
-            if self.metadata.get_data_type(i + 1) == TSDataTypePy.DATE
+        data_types = [
+            self.metadata.get_data_type(i + 1)
+            for i in range(self.metadata.get_column_num())
         ]
+        if self._batch_mode:
+            if max_row_num is not None:
+                raise ValueError(
+                    "max_row_num applies to row-mode result sets; with "
+                    "batch_size > 0 the query's batch_size sets the frame size")
+            batch = self.read_arrow_record_batch()
+        else:
+            if max_row_num is None:
+                max_row_num = DEFAULT_FRAME_ROWS
+            if max_row_num <= 0:
+                raise ValueError("max_row_num must be positive")
+            batch = self._read_rows_as_record_batch(
+                column_names, data_types, max_row_num)
+        if batch is None:
+            return None
+        return _record_batch_to_dataframe(batch, column_names, data_types)
 
-        data_type = [self.metadata.get_data_type(i + 1).to_pandas_dtype() for i in range(column_num)]
-
-        data_container = {
-            column_name: [] for column_name in column_names
-        }
-
-        cur_line = 0
-
-        # User may call result_set.next() before or not, so we just get current data.
-        # if there is no data in result set, we just get a None list.
-        row_data = [
-            self.get_value_by_index(i + 1)
-            for i in range(column_num)
-        ]
-
-        if not all(value is None for value in row_data):
-            for column_name, value in zip(column_names, row_data):
-                data_container[column_name].append(value)
-            cur_line += 1
-
-        while cur_line < max_row_num:
-            if self.next():
-                row_data = (
-                    self.get_value_by_index(i + 1)
-                    for i in range(column_num)
-                )
-                for column_name, value in zip(column_names, row_data):
-                    data_container[column_name].append(value)
-                cur_line += 1
-            else:
-                break
-
-        df = pd.DataFrame(data_container)
-        data_type_dict = {col: dtype for col, dtype in zip(column_names, data_type)}
-        df = df.astype(data_type_dict)
-        return df
+    cdef object _read_rows_as_record_batch(self, object column_names,
+                                           object data_types,
+                                           Py_ssize_t max_row_num):
+        """Read up to max_row_num rows; return None when no row is left."""
+        cdef Py_ssize_t column_num = len(column_names)
+        cdef Py_ssize_t rows = 0
+        cdef Py_ssize_t i
+        columns = [[] for _ in range(column_num)]
+        while rows < max_row_num and self.next():
+            for i in range(column_num):
+                columns[i].append(self.get_value_by_index(i + 1))
+            rows += 1
+        if rows == 0:
+            return None
+        return pa.RecordBatch.from_arrays(
+            [
+                pa.array(values, type=_ARROW_TYPES[data_type])
+                for values, data_type in zip(columns, data_types)
+            ],
+            names=list(column_names),
+        )
 
     @_result_operation
     def read_arrow_record_batch(self):
@@ -353,9 +434,9 @@ cdef class ResultSetPy:
     def get_value_by_index(self, index : int):
         """
         Get value by index from query result set.
+        STRING and TEXT preserve embedded NUL characters when decoded as UTF-8.
         NOTE: index start from 1.
         """
-        cdef char * string = NULL
         cdef uint8_t * blob = NULL
         cdef uint32_t blob_len = 0
         cdef ErrorCode binary_code = 0
@@ -377,24 +458,17 @@ cdef class ResultSetPy:
             return tsfile_result_set_get_value_by_index_double(self.result, index)
         elif data_type == TSDataTypePy.BOOLEAN:
             return tsfile_result_set_get_value_by_index_bool(self.result, index)
-        elif data_type == TSDataTypePy.STRING or data_type == TSDataTypePy.TEXT:
-            string = tsfile_result_set_get_value_by_index_string(self.result, index)
-            if string == NULL:
-                return None
-            try:
-                return string.decode('utf-8')
-            finally:
-                tsfile_free_buffer(string)
-        elif data_type == TSDataTypePy.BLOB:
+        elif data_type in (TSDataTypePy.STRING, TSDataTypePy.TEXT, TSDataTypePy.BLOB):
+            # Text can contain NUL bytes too. Read the stored byte length for all three types.
             binary_code = tsfile_result_set_get_value_by_index_binary(
                 self.result, index, &blob, &blob_len)
             try:
                 check_error(binary_code)
                 if blob == NULL:
-                    return b""
-                # Use the length-returning getter: strlen would truncate a
-                # BLOB at its first NUL byte.
-                return PyBytes_FromStringAndSize(<const char*>blob, blob_len)
+                    return b"" if data_type == TSDataTypePy.BLOB else ""
+                if data_type == TSDataTypePy.BLOB:
+                    return PyBytes_FromStringAndSize(<const char*>blob, blob_len)
+                return PyUnicode_DecodeUTF8(<char*>blob, blob_len, NULL)
             finally:
                 tsfile_free_buffer(blob)
 
@@ -685,6 +759,7 @@ cdef class TsFileReaderPy:
             tsfile_expression_free(tag)
             tsfile_expression_free(field)
         pyresult.init_c(result, table_name)
+        pyresult._batch_mode = batch_size > 0
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
@@ -828,10 +903,11 @@ cdef class TsFileReaderPy:
                                  limit, tag_filter, field_filter, batch_size)
 
     @_reader_operation
-    def query_timeseries(self, device_name : str, sensor_list : List[str], start_time : int = 0,
-                         end_time : int = 0) -> ResultSetPy:
+    def query_timeseries(self, device_name : str, sensor_list : List[str],
+                         start_time : int = INT64_MIN, end_time : int = INT64_MAX) -> ResultSetPy:
         """
-        Execute a time range query on a specify device.
+        Query a device's measurements over the inclusive range [start_time, end_time].
+        By default, the query covers the full signed 64-bit timestamp range.
         """
         cdef ResultSet result;
         result = tsfile_reader_query_paths_c(self.reader, device_name, sensor_list, start_time, end_time)
@@ -870,6 +946,7 @@ cdef class TsFileReaderPy:
         """
         cdef _PreparedHandle handle = prepared.borrow()
         cdef ResultSet result
+        cdef ResultSetPy pyresult
         if block_rows > 0:
             result = tsfile_reader_query_prepared_ex_c(
                 self.reader, handle.value, start_time, end_time, offset,
@@ -880,6 +957,8 @@ cdef class TsFileReaderPy:
                 limit)
         pyresult = ResultSetPy(self, True)
         pyresult.init_c(result, "prepared")
+        # Prepared queries always return native batches.
+        pyresult._batch_mode = True
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
@@ -907,6 +986,7 @@ cdef class TsFileReaderPy:
         cdef int c_offset = offset
         cdef int c_limit = limit
         cdef uint32_t c_block_rows = block_rows if block_rows > 0 else 0
+        cdef ResultSetPy pyresult
         if count <= 0:
             raise ValueError("prepared_list must not be empty")
         handles = <PreparedSeriesHandle*>malloc(
@@ -937,6 +1017,8 @@ cdef class TsFileReaderPy:
             free(handles)
         pyresult = ResultSetPy(self, True)
         pyresult.init_c(result, "prepared")
+        # Prepared queries always return native batches.
+        pyresult._batch_mode = True
         self.activate_result_set_list.add(pyresult)
         return pyresult
 
@@ -985,9 +1067,14 @@ cdef class TsFileReaderPy:
         Return map device-segments-tuple -> :class:`tsfile.schema.DeviceTimeseriesMetadataGroup`
         (table name, segments, and list of :class:`tsfile.schema.TimeseriesMetadata`).
 
-        The key is the device's full segment tuple (a null tag is ``None``), not
-        the dotted path string, so a real null tag and the literal string
-        ``"null"`` map to distinct entries instead of colliding.
+        Each key is the tuple of device ID segments stored in the file.
+        The current table writer omits trailing null TAGs, so the tuple may
+        be shorter than the table name plus all declared TAGs. Interior null
+        TAGs appear as ``None`` and the literal ``"null"`` stays a string.
+
+        Older writers may have stored trailing nulls as additional ``None``
+        segments. For an exact match across writer versions, pass the
+        ``DeviceID`` objects returned by this file's ``get_all_devices()``.
 
         ``device_ids is None``: all devices. ``device_ids == []``: empty map.
         Non-empty list restricts to those devices (only existing devices appear).

@@ -340,6 +340,10 @@ final class StModel {
     return series == null ? 0 : series.status().rejectedCount();
   }
 
+  long timeOrderCount() {
+    return series == null ? 0 : series.status().timeOrderCount();
+  }
+
   int sampleCount() {
     return series == null ? 0 : series.status().sampleCount();
   }

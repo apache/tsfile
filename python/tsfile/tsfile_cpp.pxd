@@ -74,6 +74,24 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
         TS_ENCODING_RLBE = 13,
         TS_ENCODING_CAMEL = 14,
         TS_ENCODING_ALP = 15,
+        TS_ENCODING_DBP = 16,
+        TS_ENCODING_FASTPFOR = 17,
+        TS_ENCODING_LECO = 18,
+        TS_ENCODING_SIMPLE8B = 19,
+        TS_ENCODING_SVB = 20,
+        TS_ENCODING_BUFF = 21,
+        TS_ENCODING_CORAD = 22,
+        TS_ENCODING_ELF = 23,
+        TS_ENCODING_ELF_PLUS = 24,
+        TS_ENCODING_FPC = 25,
+        TS_ENCODING_PFPC = 26,
+        TS_ENCODING_FPCMP_R = 27,
+        TS_ENCODING_FPCMP_S = 28,
+        TS_ENCODING_FPZIP = 29,
+        TS_ENCODING_SPDP = 30,
+        TS_ENCODING_PONGO = 31,
+        TS_ENCODING_BOS = 32,
+        TS_ENCODING_RANS8_NATIVE = 33,
         TS_ENCODING_INVALID = 255
 
     ctypedef enum CompressionType:
@@ -567,6 +585,9 @@ cdef extern from "cwrapper/tsfile_cwrapper.h":
 
 
 cdef extern from "common/config/config.h" namespace "common":
+    int config_set_page_max_point_count(uint32_t page_max_point_count)
+    int config_set_max_degree_of_index_node(uint32_t max_degree_of_index_node)
+
     cdef cppclass ConfigValue:
         uint32_t tsblock_mem_inc_step_size_
         uint32_t tsblock_max_memory_

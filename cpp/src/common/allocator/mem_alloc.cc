@@ -36,8 +36,11 @@ namespace common {
 
 #ifdef ENABLE_TEST
 namespace {
+thread_local AllocModID g_fail_next_mem_alloc = __LAST_MOD_ID;
 std::atomic<bool> g_fail_next_mem_realloc(false);
-}
+}  // namespace
+
+void TEST_fail_next_mem_alloc(AllocModID mid) { g_fail_next_mem_alloc = mid; }
 
 void TEST_fail_next_mem_realloc() {
     g_fail_next_mem_realloc.store(true, std::memory_order_release);
@@ -90,6 +93,12 @@ constexpr size_t HEADER_PTR_SIZE = 8;
 constexpr size_t ALIGNMENT = 8;
 
 void* mem_alloc(uint32_t size, AllocModID mid) {
+#ifdef ENABLE_TEST
+    if (g_fail_next_mem_alloc == mid) {
+        g_fail_next_mem_alloc = __LAST_MOD_ID;
+        return nullptr;
+    }
+#endif
     // use 7bit at most
     ASSERT(mid <= 127);
     static_assert(HEADER_PTR_SIZE <= ALIGNMENT,

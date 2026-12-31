@@ -210,8 +210,9 @@ TEST_F(LZ4Test, UncompressReusesBufferAcrossDifferentPageSizes) {
 // buffer there.  Before the fix the buffer leaked on every recovered chunk
 // (LeakSanitizer caught it in the file-recovery tests).
 TEST_F(LZ4Test, FactoryFreeReleasesRetainedBuffer) {
-    storage::Compressor* compressor =
-        storage::CompressorFactory::alloc_compressor(common::LZ4);
+    storage::Compressor* compressor = nullptr;
+    ASSERT_EQ(common::E_OK, storage::CompressorFactory::alloc_compressor(
+                                common::LZ4, compressor));
     ASSERT_NE(nullptr, compressor);
 
     std::string input(100000, 'z');

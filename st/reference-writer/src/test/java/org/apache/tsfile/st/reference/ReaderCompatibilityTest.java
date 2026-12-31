@@ -84,7 +84,7 @@ public class ReaderCompatibilityTest {
 
   @Test
   public void roundTrip() throws Exception {
-    check(DEVICE, MEASUREMENT, samples(), type.name().toLowerCase() + "-" + pattern);
+    check(DEVICE, MEASUREMENT, samples(), StPatterns.lower(type) + "-" + pattern);
   }
 
   @Test

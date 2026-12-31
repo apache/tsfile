@@ -82,8 +82,9 @@ jobs:
 
       # Setup caching of the artifacts in the .m2 directory, so they don't have
       # to all be downloaded again for every build.
-      - name: Cache Maven packages
-        uses: actions/cache@v6
+      - name: Restore Maven packages
+        id: m2-cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-msvc-${{ hashFiles('**/pom.xml') }}
@@ -149,6 +150,13 @@ jobs:
             -Dbuild.type=Release \
             -Dspotless.skip=true \
             clean verify
+
+      - name: Save Maven packages
+        if: github.event_name == 'push' && steps.m2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
 
       - name: Upload whl Artifact
         uses: actions/upload-artifact@v7

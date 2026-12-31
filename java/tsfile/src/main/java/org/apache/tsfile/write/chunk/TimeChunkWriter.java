@@ -111,7 +111,7 @@ public class TimeChunkWriter {
       Encoder timeEncoder,
       EncryptParameter encryptParam) {
     this.measurementId = measurementId;
-    this.encodingType = encodingType;
+    this.encodingType = TSEncoding.requireTimeEncoding(encodingType);
     this.compressionType = compressionType;
     this.encryptParam = encryptParam;
     this.chunkOrdinal = nextChunkOrdinal();

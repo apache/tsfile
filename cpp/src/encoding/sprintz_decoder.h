@@ -51,9 +51,12 @@ class SprintzDecoder : public Decoder {
     virtual int recalculate() = 0;
 
    protected:
+    // Values per packed block (the packers unpack exactly 8 at a time).
+    enum { kBlockSize = 8 };
+
     SprintzDecoder()
         : bit_width_(0),
-          block_size_(8),
+          block_size_(kBlockSize),
           is_block_read_(false),
           current_count_(0),
           decode_size_(0) {}
@@ -72,15 +75,11 @@ class SprintzDecoder : public Decoder {
     // short block holds decode_size_ values.
     //
     // `min_block_bytes` is how much unread data the subclass's has_remaining()
-    // needs before a new block may be started. `gate_tail` mirrors the other
-    // half of that check: INT32/INT64 has_remaining() reports a pending block
-    // as readable only while current_count_ < block_size_, so a full block's
-    // last value is returned only when the stream still has data; FLOAT/DOUBLE
-    // compare against decode_size_ and return it unconditionally.
+    // needs before a new block may be started. Values already decoded,
+    // including the ninth value of a full block, need no further input.
     template <typename T>
     int batch_read(T* out, int capacity, int& actual, T* buffer,
-                   common::ByteStream& in, bool gate_tail,
-                   uint64_t min_block_bytes) {
+                   common::ByteStream& in, uint64_t min_block_bytes) {
         actual = 0;
         if (capacity <= 0) {
             return common::E_OK;
@@ -98,15 +97,7 @@ class SprintzDecoder : public Decoder {
                     return ret;
                 }
             }
-            int usable = decode_size_ - current_count_;
-            if (usable > 0 && current_count_ + usable > block_size_) {
-                // The full block's last value (index block_size_) is the one
-                // the per-value gate only returns while more data follows.
-                usable = block_size_ - current_count_;
-                if (!gate_tail || in.remaining_size() >= min_block_bytes) {
-                    ++usable;
-                }
-            }
+            const int usable = decode_size_ - current_count_;
             if (usable <= 0) {
                 break;
             }
@@ -128,7 +119,7 @@ class SprintzDecoder : public Decoder {
     // The thresholds mirror each subclass's has_remaining() so mixed reads
     // and skips leave the same residual state as the scalar path.
     int batch_skip(int count, int& skipped, common::ByteStream& in,
-                   bool gate_tail, uint64_t min_block_bytes) {
+                   uint64_t min_block_bytes) {
         skipped = 0;
         int ret = common::E_OK;
         while (skipped < count) {
@@ -140,13 +131,7 @@ class SprintzDecoder : public Decoder {
                     return ret;
                 }
             }
-            int usable = decode_size_ - current_count_;
-            if (usable > 0 && current_count_ + usable > block_size_) {
-                usable = block_size_ - current_count_;
-                if (!gate_tail || in.remaining_size() >= min_block_bytes) {
-                    ++usable;
-                }
-            }
+            const int usable = decode_size_ - current_count_;
             if (usable <= 0) {
                 break;
             }

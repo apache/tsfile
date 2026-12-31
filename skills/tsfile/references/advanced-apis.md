@@ -75,9 +75,12 @@ tablet before reading its rows. Reset and refill the tablet to retry.
 
 - C++ `TsFileReader::get_timeseries_metadata()` returns metadata for all
   devices; its device-list overload restricts the request.
-- Python `get_timeseries_metadata(device_ids=None)` returns a mapping keyed by
-  the full device-segment tuple. `None` selects all devices, while `[]` returns
-  an empty map; null TAG segments remain `None`.
+- Python `get_timeseries_metadata(device_ids=None)` keys the mapping by the
+  device segments stored in the file. `None` selects all devices and `[]`
+  returns an empty map. The current table writer omits trailing null TAGs.
+  Stored nulls appear as `None` and the literal `"null"` stays a string.
+  Older files may include trailing `None` segments. For selected devices,
+  pass `DeviceID` objects from that file's `get_all_devices()`.
 - C callers must use the all-devices or selected-devices declarations and the
   matching free routine in `tsfile_cwrapper.h`.
 
@@ -141,6 +144,11 @@ incomplete file before continuing a write. After `open(path, true)`, require
 do not register a replacement schema. A complete file reports
 `can_write() == false`. Keep the restorable writer alive longer than the facade
 writer and preserve increasing timestamps beyond the recovered last values.
+For table writes, recovery counts all stored TAG positions when inferring the
+schema. Omitting trailing null TAGs or supplying them as null addresses the
+same device, including in files from older writers. An append earlier than
+that device's last timestamp returns `E_OUT_OF_ORDER`.
+
 Tree recovery restores alignment per device, including when aligned and
 non-aligned devices share a path prefix. The recovered timestamp boundary is per
 device for aligned writes and per measurement for non-aligned writes.

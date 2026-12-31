@@ -43,6 +43,7 @@
 #include "common/datatype/date_converter.h"
 #include "common/schema.h"
 #include "common/tablet.h"
+#include "compress/compressor_factory.h"
 #include "encoding/decoder_factory.h"
 #include "encoding/encoder_factory.h"
 #include "file/write_file.h"
@@ -194,22 +195,24 @@ bool parse_compression_name(const std::string& name,
     return false;
 }
 
-bool encoding_supported(common::TSDataType type, common::TSEncoding encoding) {
-    auto* encoder =
-        storage::EncoderFactory::alloc_value_encoder(encoding, type);
-    auto* decoder =
-        storage::DecoderFactory::alloc_value_decoder(encoding, type);
-    const bool supported = encoder != nullptr && decoder != nullptr;
+int check_encoding(common::TSDataType type, common::TSEncoding encoding) {
+    storage::Encoder* encoder = nullptr;
+    int ret =
+        storage::EncoderFactory::alloc_value_encoder(encoding, type, encoder);
+    if (ret != common::E_OK) return ret;
     storage::EncoderFactory::free(encoder);
+    storage::Decoder* decoder = nullptr;
+    ret = storage::DecoderFactory::alloc_value_decoder(encoding, type, decoder);
     storage::DecoderFactory::free(decoder);
-    return supported;
+    return ret;
 }
 
-bool compression_supported(common::CompressionType compression) {
-    return compression == common::UNCOMPRESSED ||
-           compression == common::SNAPPY || compression == common::GZIP ||
-           compression == common::LZO || compression == common::LZ4 ||
-           compression == common::ZSTD || compression == common::LZMA2;
+int check_compression(common::CompressionType compression) {
+    storage::Compressor* compressor = nullptr;
+    int ret =
+        storage::CompressorFactory::alloc_compressor(compression, compressor);
+    storage::CompressorFactory::free(compressor);
+    return ret;
 }
 
 bool build_physical_config(const ParsedArgs& args,
@@ -239,8 +242,15 @@ bool build_physical_config(const ParsedArgs& args,
                 return false;
             }
             common::TSEncoding encoding = common::INVALID_ENCODING;
-            if (!parse_encoding_name(o.value, encoding) ||
-                !encoding_supported(type, encoding)) {
+            const int ret = parse_encoding_name(o.value, encoding)
+                                ? check_encoding(type, encoding)
+                                : common::E_INVALID_ARG;
+            if (ret == common::E_OOM) {
+                err << "Error: out of memory checking encoding " << o.value
+                    << "\n";
+                return false;
+            }
+            if (ret != common::E_OK) {
                 err << "Error: encoding " << o.value
                     << " is not supported for data type " << o.data_type
                     << "\n";
@@ -254,8 +264,15 @@ bool build_physical_config(const ParsedArgs& args,
                 return false;
             }
             common::CompressionType compression = common::INVALID_COMPRESSION;
-            if (!parse_compression_name(o.value, compression) ||
-                !compression_supported(compression)) {
+            const int ret = parse_compression_name(o.value, compression)
+                                ? check_compression(compression)
+                                : common::E_INVALID_ARG;
+            if (ret == common::E_OOM) {
+                err << "Error: out of memory checking compression " << o.value
+                    << "\n";
+                return false;
+            }
+            if (ret != common::E_OK) {
                 err << "Error: compression " << o.value
                     << " is not supported\n";
                 return false;

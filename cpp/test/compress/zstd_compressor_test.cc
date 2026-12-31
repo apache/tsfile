@@ -73,8 +73,9 @@ TEST(ZstdCompressorTest, RoundTrip) {
 }
 
 TEST(ZstdCompressorTest, FactoryAllocatesZstd) {
-    Compressor* compressor =
-        CompressorFactory::alloc_compressor(common::CompressionType::ZSTD);
+    Compressor* compressor = nullptr;
+    ASSERT_EQ(common::E_OK, CompressorFactory::alloc_compressor(
+                                common::CompressionType::ZSTD, compressor));
     ASSERT_NE(compressor, nullptr);
     compressor->destroy();
     CompressorFactory::free(compressor);

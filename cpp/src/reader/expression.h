@@ -167,6 +167,8 @@ struct Expression {
 class QueryExpression {
    public:
     QueryExpression() : has_filter_(false), expression_(nullptr) {}
+    QueryExpression(const QueryExpression&) = delete;
+    QueryExpression& operator=(const QueryExpression&) = delete;
     ~QueryExpression() { destory(); }
 
     static QueryExpression* create(const std::vector<Path>& selected_series,
@@ -195,32 +197,18 @@ class QueryExpression {
             has_filter_ = true;
         }
     }
-    Expression* optimize(Expression* expression,
-                         std::vector<Path>& series_paths);
+    // On failure the root is consumed. Install a new predicate with
+    // set_expression() before retrying this filtered query.
+    bool optimize();
+    // Consume a standalone tree and return its new owner, or null on failure.
+    static Expression::Ptr optimize(Expression::Ptr expression,
+                                    const std::vector<Path>& series_paths);
     void destory();
 
-   private:
-    Expression* handle_one_global_time_filter(
-        Expression* time_expression, Expression* series_expression,
-        std::vector<Path>& selected_series, ExpressionType type);
-    void add_time_filter_to_query_filter(Filter* time_filter,
-                                         Expression* expression);
-    void add_time_filter_to_series_filter(Filter* time_filter,
-                                          Expression* single_series_expr);
-    Expression* push_global_time_filter_to_all_series(
-        Expression* time_filter, std::vector<Path>& selected_series);
-    Expression* merge_second_tree_to_first_tree(Expression* left_expression,
-                                                Expression* right_expression);
-    bool update_filter_with_or(Expression* expression, Filter* filter,
-                               Path& path);
-
-   public:
     bool has_filter_;
     std::vector<Path> selected_series_;
     std::vector<common::TSDataType> data_types_;
     Expression* expression_;
-    std::vector<Expression*> my_exprs_;
-    std::vector<Filter*> my_filters_;
 };
 
 }  // namespace storage

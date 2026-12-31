@@ -77,6 +77,8 @@ int cmd_export(const ParsedArgs& args, storage::TsFileReader& reader,
                OutputFormat fmt, std::ostream& out, std::ostream& err);
 int cmd_write(const ParsedArgs& args, std::ostream& out, std::ostream& err);
 int cmd_sketch(const ParsedArgs& args, std::ostream& out, std::ostream& err);
+int cmd_analyze(const ParsedArgs& args, storage::TsFileReader& reader,
+                OutputFormat fmt, std::ostream& out, std::ostream& err);
 
 }  // namespace tsfile_cli
 

@@ -26,6 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 #include "common/allocator/byte_stream.h"
@@ -152,6 +153,38 @@ TEST_F(SprintzCodecTest, Int64EdgeValues) {
         ASSERT_EQ(actual, expected);
     }
     ASSERT_FALSE(decoder.has_remaining(stream));
+}
+
+TEST_F(SprintzCodecTest, FullIntegerBlockKeepsItsNinthValueAtEndOfPage) {
+    Int32SprintzEncoder enc32;
+    Int64SprintzEncoder enc64;
+    ByteStream a(128, MOD_ENCODER_OBJ), b(128, MOD_ENCODER_OBJ);
+    for (int i = 0; i < 9; ++i) {
+        ASSERT_EQ(E_OK, enc32.encode(static_cast<int32_t>(i), a));
+        ASSERT_EQ(E_OK, enc64.encode(static_cast<int64_t>(i), b));
+    }
+    ASSERT_EQ(E_OK, enc32.flush(a));
+    ASSERT_EQ(E_OK, enc64.flush(b));
+    Int32SprintzDecoder dec32;
+    Int64SprintzDecoder dec64;
+    int n = 0;
+    ASSERT_EQ(E_OK, dec32.skip_int32(8, n, a));
+    ASSERT_EQ(8, n);
+    int64_t values[9] = {};
+    ASSERT_EQ(E_OK, dec64.read_batch_int64(values, 8, n, b));
+    ASSERT_EQ(8, n);
+    EXPECT_TRUE(dec32.has_remaining(a));
+    EXPECT_TRUE(dec32.has_next(a));
+    EXPECT_TRUE(dec64.has_remaining(b));
+    EXPECT_TRUE(dec64.has_next(b));
+    int32_t last = 0;
+    ASSERT_EQ(E_OK, dec32.read_batch_int32(&last, 1, n, a));
+    EXPECT_EQ(1, n);
+    EXPECT_EQ(8, last);
+    ASSERT_EQ(E_OK, dec64.skip_int64(1, n, b));
+    EXPECT_EQ(1, n);
+    EXPECT_FALSE(dec32.has_remaining(a));
+    EXPECT_FALSE(dec64.has_remaining(b));
 }
 
 TEST_F(SprintzCodecTest, Int32ZeroNumber) {
@@ -524,7 +557,7 @@ std::vector<int> RepeatScript(const std::vector<int>& base, int rounds) {
 
 // Compare batch reads against the per-value loop, round by round on identical
 // streams, including a per-value read between rounds so a batch that stopped
-// at a gated block tail is resumed on both paths.
+// within a block is resumed on both paths.
 template <typename T>
 void CheckBatchParity(const std::vector<T>& values,
                       const std::vector<int>& capacities,
@@ -588,9 +621,7 @@ void CheckBatchParity(const std::vector<T>& values,
     ASSERT_FALSE(bat_dec.has_remaining(bat_in));
     ASSERT_EQ(ref_in.remaining_size(), bat_in.remaining_size());
 
-    // What both paths produced is a prefix of the encoded sequence (a stream
-    // that ends on a full block leaves its last value unreadable per value).
-    ASSERT_LE(emitted.size(), values.size());
+    ASSERT_EQ(emitted.size(), values.size());
     for (size_t i = 0; i < emitted.size(); ++i) {
         ExpectSameBits(values[i], emitted[i], "emitted value");
     }
@@ -1897,9 +1928,7 @@ TEST_F(SprintzCodecTest, Int32DeltaIntMinResidual) {
 
     Int32SprintzDecoder decoder;
     decoder.set_predict_method("delta");
-    // read_exact consumes the whole lone full block; the per-value
-    // has_remaining() loop stops one short of a stream that ends on a full
-    // block (documented in CheckBatchParity).
+    // read_exact must consume the entire block, including its ninth value.
     std::vector<int32_t> out(values.size());
     ASSERT_EQ(
         ReadExact(decoder, out.data(), static_cast<int>(values.size()), stream),
@@ -2116,5 +2145,139 @@ TEST_F(SprintzCodecTest, DoubleNaNBase) {
         CheckNaNBase(long_to_double(static_cast<int64_t>(bits)), bits);
     }
 }
+
+// Integer values that mix small steps with full-range jumps and the type
+// limits, so residuals and reconstructed values wrap around.
+template <typename T>
+T SchemeValue(std::mt19937_64& rng, T prev, std::false_type) {
+    typedef typename std::make_unsigned<T>::type U;
+    switch (rng() % 5) {
+        case 0:
+            return static_cast<T>(static_cast<U>(prev) + rng() % 9 - 4);
+        case 1:
+            return static_cast<T>(rng());
+        case 2:
+            return std::numeric_limits<T>::min();
+        case 3:
+            return std::numeric_limits<T>::max();
+        default:
+            return static_cast<T>(rng() % 5);
+    }
+}
+
+// Finite floating-point values: small steps, arbitrary bit patterns, the
+// extremes, denormals and both zeros.
+template <typename T>
+T SchemeValue(std::mt19937_64& rng, T prev, std::true_type) {
+    switch (rng() % 5) {
+        case 0:
+            return prev + static_cast<T>(static_cast<int>(rng() % 21) - 10) *
+                              static_cast<T>(0.01);
+        case 1: {
+            typename std::conditional<sizeof(T) == 4, uint32_t, uint64_t>::type
+                bits = static_cast<decltype(bits)>(rng());
+            T value;
+            std::memcpy(&value, &bits, sizeof(value));
+            return std::isfinite(value) ? value : static_cast<T>(1);
+        }
+        case 2:
+            return -std::numeric_limits<T>::max();
+        case 3:
+            return std::numeric_limits<T>::denorm_min();
+        default:
+            return (rng() & 1) ? static_cast<T>(0) : -static_cast<T>(0);
+    }
+}
+
+// Both predictors over many blocks and a short tail, read one block at a time
+// and in batches: the reconstruction must reproduce every input bit pattern.
+template <typename T>
+void CheckSchemeRoundTrip() {
+    for (const char* method : {"fire", "delta"}) {
+        SCOPED_TRACE(method);
+        std::mt19937_64 rng(2024);
+        std::vector<T> values;
+        T prev = 0;
+        for (int i = 0; i < 8 * 40 + 3; ++i) {
+            prev = SchemeValue<T>(rng, prev, std::is_floating_point<T>());
+            values.push_back(prev);
+        }
+
+        ByteStream exact_in(512, MOD_ENCODER_OBJ);
+        ByteStream batch_in(512, MOD_ENCODER_OBJ);
+        for (ByteStream* stream : {&exact_in, &batch_in}) {
+            typename SprintzTypes<T>::Encoder encoder;
+            encoder.set_predict_method(method);
+            for (size_t i = 0; i < values.size(); ++i) {
+                ASSERT_EQ(E_OK, encoder.encode(values[i], *stream));
+            }
+            ASSERT_EQ(E_OK, encoder.flush(*stream));
+        }
+
+        typename SprintzTypes<T>::Decoder exact_decoder;
+        exact_decoder.set_predict_method(method);
+        std::vector<T> exact(values.size());
+        ASSERT_EQ(E_OK, ReadExact(exact_decoder, exact.data(),
+                                  static_cast<int>(exact.size()), exact_in));
+
+        typename SprintzTypes<T>::Decoder batch_decoder;
+        batch_decoder.set_predict_method(method);
+        std::vector<T> batch;
+        T buffer[5];
+        while (batch_decoder.has_remaining(batch_in)) {
+            int actual = 0;
+            ASSERT_EQ(E_OK,
+                      ReadBatch(batch_decoder, buffer, 5, actual, batch_in));
+            if (actual <= 0) {
+                break;
+            }
+            batch.insert(batch.end(), buffer, buffer + actual);
+        }
+
+        ASSERT_EQ(values.size(), batch.size());
+        for (size_t i = 0; i < values.size(); ++i) {
+            ExpectSameBits(values[i], exact[i], "block read");
+            ExpectSameBits(values[i], batch[i], "batch read");
+        }
+    }
+}
+
+TEST_F(SprintzCodecTest, Int32SchemeRoundTrip) {
+    CheckSchemeRoundTrip<int32_t>();
+}
+
+TEST_F(SprintzCodecTest, Int64SchemeRoundTrip) {
+    CheckSchemeRoundTrip<int64_t>();
+}
+
+TEST_F(SprintzCodecTest, FloatSchemeRoundTrip) {
+    CheckSchemeRoundTrip<float>();
+}
+
+TEST_F(SprintzCodecTest, DoubleSchemeRoundTrip) {
+    CheckSchemeRoundTrip<double>();
+}
+
+// An unrecognised predictor must fail the block instead of returning
+// unreconstructed residuals.
+template <typename T>
+void CheckUnknownScheme() {
+    const std::vector<T> values = {0, 1, 3, 2, 5, 4, 7, 6, 9};
+    ByteStream stream(128, MOD_ENCODER_OBJ);
+    ASSERT_NO_FATAL_FAILURE(EncodeAll(values, stream));
+
+    typename SprintzTypes<T>::Decoder decoder;
+    decoder.set_predict_method("no-such-predictor");
+    T value;
+    ASSERT_EQ(E_DECODE_ERR, ReadOne(decoder, value, stream));
+}
+
+TEST_F(SprintzCodecTest, Int32UnknownScheme) { CheckUnknownScheme<int32_t>(); }
+
+TEST_F(SprintzCodecTest, Int64UnknownScheme) { CheckUnknownScheme<int64_t>(); }
+
+TEST_F(SprintzCodecTest, FloatUnknownScheme) { CheckUnknownScheme<float>(); }
+
+TEST_F(SprintzCodecTest, DoubleUnknownScheme) { CheckUnknownScheme<double>(); }
 
 }  // namespace

@@ -18,8 +18,12 @@
  */
 package org.apache.tsfile.write.writer;
 
+import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.common.conf.TSFileDescriptor;
+import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encoding.encoder.PlainEncoder;
+import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.PageException;
 import org.apache.tsfile.file.MetaMarker;
@@ -46,11 +50,62 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class AlignedChunkWriterImplTest {
+
+  @Test
+  public void timeHeaderMatchesTheActualEncoderInBothRewriteConstructors() throws IOException {
+    TSFileConfig config = TSFileDescriptor.getInstance().getConfig();
+    String original = config.getTimeEncoder();
+    try {
+      for (TSEncoding actual : new TSEncoding[] {TSEncoding.TS_2DIFF, TSEncoding.PLAIN}) {
+        config.setTimeEncoder(actual.name());
+        TSEncoding other = actual == TSEncoding.PLAIN ? TSEncoding.TS_2DIFF : TSEncoding.PLAIN;
+        MeasurementSchema schema =
+            new MeasurementSchema("", TSDataType.INT64, other, CompressionType.UNCOMPRESSED);
+        for (boolean explicitEncryption : new boolean[] {false, true}) {
+          AlignedChunkWriterImpl chunks =
+              explicitEncryption
+                  ? new AlignedChunkWriterImpl(
+                      schema, Collections.emptyList(), EncryptUtils.getEncryptParameter())
+                  : new AlignedChunkWriterImpl(schema, Collections.emptyList());
+          for (int i = 0; i < 1000; i++) {
+            chunks.write(1_700_000_000_000L + i * 17L);
+          }
+          chunks.sealCurrentPage();
+          TestTsFileOutput output = new TestTsFileOutput();
+          TsFileIOWriter writer = new TsFileIOWriter(output, true);
+          chunks.writeToFileWriter(writer);
+          ByteBuffer data =
+              ByteBuffer.wrap(output.publicBAOS.getBuf(), 0, output.publicBAOS.size());
+          assertEquals(MetaMarker.ONLY_ONE_PAGE_TIME_CHUNK_HEADER, data.get());
+          assertEquals("", ReadWriteIOUtils.readVarIntString(data));
+          ReadWriteForEncodingUtils.readUnsignedVarInt(data);
+          assertEquals(TSDataType.VECTOR.serialize(), data.get());
+          assertEquals(CompressionType.UNCOMPRESSED.serialize(), data.get());
+          TSEncoding header = TSEncoding.deserialize(data.get());
+          assertEquals(actual, header);
+          int uncompressed = ReadWriteForEncodingUtils.readUnsignedVarInt(data);
+          assertEquals(uncompressed, ReadWriteForEncodingUtils.readUnsignedVarInt(data));
+          assertEquals(uncompressed, data.remaining());
+          Decoder decoder = Decoder.getDecoderByType(header, TSDataType.INT64);
+          for (int i = 0; i < 1000; i++) {
+            assertTrue(decoder.hasNext(data));
+            assertEquals(1_700_000_000_000L + i * 17L, decoder.readLong(data));
+          }
+          assertFalse(decoder.hasNext(data));
+        }
+      }
+    } finally {
+      config.setTimeEncoder(original);
+    }
+  }
 
   // A configured value-buffer capacity must reach the aligned column encoder before its first
   // write.

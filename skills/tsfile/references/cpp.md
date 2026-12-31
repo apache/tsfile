@@ -48,6 +48,12 @@ writer.flush();
 writer.close();
 ```
 
+Tablet columns can appear in any order. The writer matches them by name and
+builds each device ID in the registered table's TAG order. If a tablet omits
+a TAG before another supplied TAG, the omitted position is null. Even when
+the tablet supplies column categories, an unknown column returns
+`E_COLUMN_NOT_EXIST` and a type mismatch returns `E_TYPE_NOT_MATCH`.
+
 The current method is `write_table(Tablet&)`, not `write_tablet`. Flush
 buffered rows before closing as demonstrated by the maintained examples. Check
 the return value of `close()` before treating the file as complete. It also

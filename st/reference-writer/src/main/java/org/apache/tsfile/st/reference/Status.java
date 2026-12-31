@@ -27,15 +27,23 @@ public final class Status {
   private final int fillLevel;
   private final boolean full;
   private final long rejectedCount;
+  private final long timeOrderCount;
   private final int sampleCount;
 
   Status(
-      State state, boolean done, int fillLevel, boolean full, long rejectedCount, int sampleCount) {
+      State state,
+      boolean done,
+      int fillLevel,
+      boolean full,
+      long rejectedCount,
+      long timeOrderCount,
+      int sampleCount) {
     this.state = state;
     this.done = done;
     this.fillLevel = fillLevel;
     this.full = full;
     this.rejectedCount = rejectedCount;
+    this.timeOrderCount = timeOrderCount;
     this.sampleCount = sampleCount;
   }
 
@@ -68,6 +76,14 @@ public final class Status {
     return rejectedCount;
   }
 
+  /**
+   * Samples rejected since initialisation because their time was not after the last recorded one
+   * (also counted in {@link #rejectedCount()}).
+   */
+  public long timeOrderCount() {
+    return timeOrderCount;
+  }
+
   /** Samples recorded since the last reset. */
   public int sampleCount() {
     return sampleCount;
@@ -85,6 +101,8 @@ public final class Status {
         + full
         + ", rejected="
         + rejectedCount
+        + ", timeOrder="
+        + timeOrderCount
         + ", samples="
         + sampleCount
         + "}";

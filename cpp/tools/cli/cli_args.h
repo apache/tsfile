@@ -85,6 +85,8 @@ struct ParsedArgs {
     Format export_format = Format::kAuto;  // --type for export
     bool export_format_set = false;        // whether --type was supplied
     bool force = false;                    // --force for export/sketch
+    std::string by;       // --by for analyze: column|type|encoding|compression
+    bool by_set = false;  // whether --by was supplied
     std::string output_dir;  // --output-dir for multi-object export
     std::vector<PhysicalOverride> physical_overrides;
     std::string error;  // non-empty if parsing failed (the message)

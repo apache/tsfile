@@ -1231,40 +1231,69 @@ class TsFileDataFrame:
         # Reuse list_timeseries to apply prefix filtering, then map names back
         # to the underlying series_ref (this respects view subsetting too).
         names = self.list_timeseries(path_prefix)
+        is_table = self._index.model != MODEL_TREE
 
-        rows = []
-        for series_name in names:
-            series_ref = self._resolve_series_name(series_name)
-            info = self._build_series_info(series_ref)
-            row = {
-                "field": info["field"],
-                "start_time": pd.to_datetime(info["min_time"], unit="ms"),
-                "end_time": pd.to_datetime(info["max_time"], unit="ms"),
-                "count": int(info["count"]),
-            }
-            if self._index.model != MODEL_TREE:
-                row["table"] = info["table_name"]
-            tag_columns = info["tag_columns"]
-            tag_values_ordered = info["tag_values_ordered"]
-            for column, value in zip(tag_columns, tag_values_ordered):
-                row[column] = value
-            rows.append((series_name, row))
-
-        if not rows:
+        if not names:
             columns = ["field", "start_time", "end_time", "count"]
-            if self._index.model != MODEL_TREE:
+            if is_table:
                 columns.insert(0, "table")
             columns.extend(self._collect_tag_columns())
             return pd.DataFrame(columns=columns)
 
-        index = [name for name, _ in rows]
-        data = [row for _, row in rows]
-        df = pd.DataFrame(data, index=index)
+        num_rows = len(names)
+        fields = []
+        min_times = []
+        max_times = []
+        counts = []
+        tables = [] if is_table else None
+        leading = ["field", "start_time", "end_time", "count"]
+        if is_table:
+            leading.insert(0, "table")
+        leading_set = set(leading)
+        tag_columns_data = {}
+        metadata_overrides = {}
+
+        for row_idx, series_name in enumerate(names):
+            series_ref = self._resolve_series_name(series_name)
+            info = self._build_series_info(series_ref)
+            fields.append(info["field"])
+            min_times.append(info["min_time"])
+            max_times.append(info["max_time"])
+            counts.append(int(info["count"]))
+            if tables is not None:
+                tables.append(info["table_name"])
+            for column, value in zip(info["tag_columns"], info["tag_values_ordered"]):
+                if column in leading_set:
+                    overrides = metadata_overrides.get(column)
+                    if overrides is None:
+                        overrides = {}
+                        metadata_overrides[column] = overrides
+                    overrides[row_idx] = value
+                    continue
+                col_values = tag_columns_data.get(column)
+                if col_values is None:
+                    col_values = [np.nan] * num_rows
+                    tag_columns_data[column] = col_values
+                col_values[row_idx] = value
+
+        columns_data = {}
+        if tables is not None:
+            columns_data["table"] = tables
+        columns_data["field"] = fields
+        columns_data["start_time"] = pd.to_datetime(min_times, unit="ms")
+        columns_data["end_time"] = pd.to_datetime(max_times, unit="ms")
+        columns_data["count"] = counts
+        for column, overrides in metadata_overrides.items():
+            merged = list(columns_data[column])
+            for row_idx, value in overrides.items():
+                merged[row_idx] = value
+            columns_data[column] = merged
+        for column, values in tag_columns_data.items():
+            columns_data[column] = values
+
+        df = pd.DataFrame(columns_data, index=names)
 
         # Stable, predictable column order: leading bookkeeping, then tags.
-        leading = ["field", "start_time", "end_time", "count"]
-        if self._index.model != MODEL_TREE:
-            leading.insert(0, "table")
         tag_order = list(self._collect_tag_columns())
         ordered_columns = leading + [c for c in tag_order if c in df.columns]
         # Preserve any extra columns at the end (defensive against schema drift).

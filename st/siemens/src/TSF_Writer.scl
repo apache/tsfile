@@ -22,8 +22,10 @@
    Results: 16#0000 OK; 16#81xx init refusals, 16#82xx append rejections, 16#8301 nothing
    recorded, 16#8302 not recording, 16#8401 not prepared, 16#8402 not locked,
    16#810C init refused while locked, 16#8501 buffer too small, 16#8502 copy failed,
-   16#8F01 block changed, 16#8F02 not initialised. TIA external sources cannot declare global
-   constants, so the numbers are written out here; the list is in st/README.md.
+   16#8F01 block changed, 16#8F02 not initialised; the aligned writer (TSF_Aligned.scl) adds
+   16#8109 bad column count, 16#810A duplicate measurement, 16#810B bad MaxRows, 16#8205 rejected:
+   empty row, 16#8206 bad column number. TIA external sources cannot declare global constants, so
+   the numbers are written out here; the list is in st/README.md.
    Needs all other sources in src/ (not src/s7-1500/). *)
 
 (* Length of the block in bytes. *)
@@ -202,6 +204,7 @@ BEGIN
 	#Writer.FillLevel := 0;
 	#Writer.Full := FALSE;
 	#Writer.RejectedCount := 0;
+	#Writer.TimeOrderCount := 0;
 	#Writer.SampleCount := 0;
 	FOR #I := 1 TO 3 DO
 	    #Writer.SegStart[#I] := 0;
@@ -416,6 +419,9 @@ BEGIN
 	END_IF;
 	IF #Code <> 16#0000 THEN
 	    #Writer.RejectedCount := #Writer.RejectedCount + 1;
+	    IF #Code = 16#8203 THEN
+	        #Writer.TimeOrderCount := #Writer.TimeOrderCount + 1;
+	    END_IF;
 	END_IF;
 	#TSF_CheckAppend := #Code;
 END_FUNCTION

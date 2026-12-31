@@ -58,7 +58,7 @@ class Int64SprintzDecoder : public SprintzDecoder {
     }
 
     int skip_int64(int count, int& skipped, common::ByteStream& in) override {
-        return batch_skip(count, skipped, in, true, 1);
+        return batch_skip(count, skipped, in, 1);
     }
 
     void reset() override {
@@ -70,14 +70,11 @@ class Int64SprintzDecoder : public SprintzDecoder {
     }
 
     bool has_remaining(const common::ByteStream& in) override {
-        return (is_block_read_ && current_count_ < block_size_) ||
+        return (is_block_read_ && current_count_ < decode_size_) ||
                in.has_remaining();
     }
 
-    bool has_next(common::ByteStream& input) {
-        return (is_block_read_ && current_count_ < block_size_) ||
-               input.remaining_size() > 0;
-    }
+    bool has_next(common::ByteStream& input) { return has_remaining(input); }
 
     int read_int32(int32_t& ret_value, common::ByteStream& in) override {
         return common::E_TYPE_NOT_MATCH;
@@ -118,8 +115,7 @@ class Int64SprintzDecoder : public SprintzDecoder {
     int read_batch_int64(int64_t* out, int capacity, int& actual,
                          common::ByteStream& in) override {
         // has_remaining() here only asks for any unread byte.
-        return batch_read(out, capacity, actual, current_buffer_.data(), in,
-                          true, 1);
+        return batch_read(out, capacity, actual, current_buffer_.data(), in, 1);
     }
 
    protected:
@@ -158,17 +154,23 @@ class Int64SprintzDecoder : public SprintzDecoder {
             }
             decode_size_ = block_size_ + 1;
 
-            common::SerializationUtil::read_i64(pre_value_, input);
+            if (common::SerializationUtil::read_i64(pre_value_, input) !=
+                common::E_OK) {
+                return common::E_DECODE_ERR;
+            }
             current_buffer_[0] = pre_value_;
 
             // Read packed buffer
             uint32_t read_len = 0;
-            input.read_buf(reinterpret_cast<char*>(pack_buf_.data()),
-                           bit_width_, read_len);
+            if (bit_width_ > 0 &&
+                (input.read_buf(reinterpret_cast<char*>(pack_buf_.data()),
+                                bit_width_, read_len) != common::E_OK ||
+                 read_len != static_cast<uint32_t>(bit_width_))) {
+                return common::E_DECODE_ERR;
+            }
             // The SIMD unpack gathers 8 bytes per value and may read up to 7
             // bytes past the packed group. Zero everything the read did not
-            // fill so a reused buffer never carries a previous block's bytes
-            // into the padding or into a short read's tail.
+            // fill so a reused buffer never carries old bytes into the padding.
             if (read_len < pack_buf_.size()) {
                 std::memset(pack_buf_.data() + read_len, 0,
                             pack_buf_.size() - read_len);
@@ -186,7 +188,10 @@ class Int64SprintzDecoder : public SprintzDecoder {
     }
 
     int recalculate() override {
-        int ret = common::E_OK;
+        const bool delta = predict_scheme_ == "delta";
+        if (!delta && predict_scheme_ != "fire") {
+            return common::E_DECODE_ERR;
+        }
         for (int i = 1; i <= block_size_; ++i) {
             // Inverse of the encoder's ZigZag. Unsigned arithmetic decodes a
             // residual whose encoded form has bit 63 set (which arrives as a
@@ -198,26 +203,35 @@ class Int64SprintzDecoder : public SprintzDecoder {
             current_buffer_[i] = int64_from_bits(residual);
         }
 
-        if (predict_scheme_ == "delta") {
-            for (int i = 1; i <= block_size_; ++i) {
-                current_buffer_[i] = int64_from_bits(
-                    static_cast<uint64_t>(current_buffer_[i]) +
-                    static_cast<uint64_t>(current_buffer_[i - 1]));
-            }
-        } else if (predict_scheme_ == "fire") {
-            fire_pred_.reset();
-            for (int i = 1; i <= block_size_; ++i) {
-                int64_t pred = fire_pred_.predict(current_buffer_[i - 1]);
-                int64_t err = current_buffer_[i];
-                current_buffer_[i] = int64_from_bits(
-                    static_cast<uint64_t>(pred) + static_cast<uint64_t>(err));
-                fire_pred_.train(current_buffer_[i - 1], current_buffer_[i],
-                                 err);
+        // Reconstruct into a local block and copy it back once. Updating
+        // current_buffer_ and the member predictor in place makes the compiler
+        // keep the running value and the predictor state in memory (the
+        // buffer stores may alias them), which puts a store-to-load forward on
+        // the loop-carried dependency chain.
+        int64_t block[kBlockSize];
+        int64_t prev = current_buffer_[0];
+        if (delta) {
+            for (int i = 0; i < block_size_; ++i) {
+                prev = int64_from_bits(
+                    static_cast<uint64_t>(current_buffer_[i + 1]) +
+                    static_cast<uint64_t>(prev));
+                block[i] = prev;
             }
         } else {
-            ret = common::E_DECODE_ERR;
+            LongFire fire = fire_pred_;
+            fire.reset();
+            for (int i = 0; i < block_size_; ++i) {
+                int64_t err = current_buffer_[i + 1];
+                int64_t cur =
+                    int64_from_bits(static_cast<uint64_t>(fire.predict(prev)) +
+                                    static_cast<uint64_t>(err));
+                fire.train(prev, cur, err);
+                block[i] = cur;
+                prev = cur;
+            }
         }
-        return ret;
+        std::memcpy(current_buffer_.data() + 1, block, sizeof(block));
+        return common::E_OK;
     }
 
    private:

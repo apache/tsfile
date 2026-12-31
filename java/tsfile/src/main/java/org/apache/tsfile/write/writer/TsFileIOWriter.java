@@ -1093,7 +1093,9 @@ public class TsFileIOWriter implements AutoCloseable {
           new Pair<>(
               new Pair<>(seriesPath.getIDeviceID(), seriesPath.getMeasurement()),
               iChunkMetadataList));
-      logger.debug(Messages.get("log.write.flushing_series"), seriesPath);
+      if (logger.isDebugEnabled()) {
+        logger.debug(Messages.get("log.write.flushing_series"), seriesPath);
+      }
     }
 
     // notify the listeners

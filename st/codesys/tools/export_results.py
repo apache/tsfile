@@ -16,7 +16,7 @@
 # under the License.
 # -*- coding: utf-8 -*-
 """
-Reads the results of TSF_TestPlatform and TSF_TestMain from the running PLC and writes them to
+Reads the results of TSF_TestPlatform, TSF_TestMain and TSF_AlignedTest from the running PLC and writes them to
 results.txt: the summary, the timing case, and one line per test case (failed cases first).
 
 Run inside Codesys while logged in to the application: Tools > Scripting > Execute Script
@@ -66,6 +66,15 @@ def main():
         except Exception as e:
             return u"<%s>" % e
 
+    def count(constant, default):
+        # values come with their type, e.g. INT#28; constants may not be readable online, then
+        # the counts of the current vectors apply (StVectorsTest and StAlignedVectorsTest keep
+        # these defaults in step with the vectors)
+        try:
+            return int(read(constant).split("#")[-1])
+        except ValueError:
+            return default
+
     out = []
     for name in ("Finished", "Passed", "FailedCheck", "NowMs"):
         out.append(u"TSF_TestPlatform.%s = %s" % (name, read("TSF_TestPlatform." + name)))
@@ -83,14 +92,8 @@ def main():
     out.append(u"")
     out.append(u"case\t" + u"\t".join(FIELDS))
     passed = []
-    for array, count, default in (("Results", "TSF_TestVectors.CASE_COUNT", 28),
-                                  ("RecResults", "TSF_TestVectors.REC_COUNT", 32)):
-        try:
-            # values come with their type, e.g. INT#28
-            n = int(read(count).split("#")[-1])
-        except ValueError:
-            # constants may not be readable online: the counts of the current vectors
-            n = default
+    for array, n in (("Results", count("TSF_TestVectors.CASE_COUNT", 40)),
+                     ("RecResults", count("TSF_TestVectors.REC_COUNT", 32))):
         for i in range(1, n + 1):
             prefix = u"TSF_TestMain.%s[%d]." % (array, i)
             if read(prefix + "Passed").upper() == u"TRUE":
@@ -100,6 +103,45 @@ def main():
                 out.append(u"%s[%d]\t%s" % (array, i, u"\t".join(values)))
     out.append(u"")
     out.append(u"passed: " + u", ".join(passed))
+
+    # aligned writer
+    out.append(u"")
+    for name in ("Finished", "Passed", "Failed", "Skipped"):
+        out.append(u"Aligned.Summary.%s = %s" % (name, read("TSF_AlignedTest.Summary." + name)))
+    out.append(u"Aligned.WriterSize = %s" % read("TSF_AlignedTest.WriterSize"))
+    out.append(u"aligned case\t" + u"\t".join(FIELDS))
+    passed = []
+    skipped = []
+    n = count("TSF_AlignedTestVectors.STEP_CASE_COUNT", 24)
+    for i in range(1, n + 1):
+        prefix = u"TSF_AlignedTest.StepResults[%d]." % i
+        if read(prefix + "Passed").upper() == u"TRUE":
+            passed.append(u"AlignedSteps[%d]" % i)
+        elif read(prefix + "Skipped").upper() == u"TRUE":
+            # more columns than TSF_MAX_COLUMNS: neither passed nor failed
+            skipped.append(u"AlignedSteps[%d]" % i)
+        else:
+            values = [read(prefix + f) for f in FIELDS]
+            out.append(u"AlignedSteps[%d]\t%s" % (i, u"\t".join(values)))
+    n = count("TSF_AlignedTestVectors.CASE_COUNT", 10)
+    for i in range(1, n + 1):
+        prefix = u"TSF_AlignedTest.Results[%d]." % i
+        name = read(prefix + "Name")
+        if name.strip("'") == u"a_fill_16k":
+            if read(prefix + "TimingMeasured").upper() != u"TRUE":
+                out.append(u"a_fill_16k timing not measured (fewer than 10 accepted rows)")
+            for f in ("MaxAppendUsEmpty", "MaxAppendUsFull", "AvgAppendUsEmpty", "AvgAppendUsFull",
+                      "PeakAppendUsEmpty", "PeakAppendUsFull"):
+                out.append(u"a_fill_16k.%s = %s" % (f, read(prefix + f)))
+        if read(prefix + "Passed").upper() == u"TRUE":
+            passed.append(u"Aligned[%d]" % i)
+        elif read(prefix + "Skipped").upper() == u"TRUE":
+            skipped.append(u"Aligned[%d]" % i)
+        else:
+            values = [read(prefix + f) for f in FIELDS]
+            out.append(u"Aligned[%d]\t%s" % (i, u"\t".join(values)))
+    out.append(u"aligned passed: " + u", ".join(passed))
+    out.append(u"aligned skipped (more columns than TSF_MAX_COLUMNS): " + u", ".join(skipped))
 
     path = os.path.join(directory, "results.txt")
     with io.open(path, "w", encoding="utf-8") as f:

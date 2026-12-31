@@ -142,6 +142,13 @@ class StringArrayDeviceID : public IDeviceID {
     bool operator==(const IDeviceID& other) override;
     bool operator!=(const IDeviceID& other) override;
 
+    // Normalize a table device before using it as a lookup key.
+    void trim_trailing_null_tags() {
+        while (segments_.size() > 1 && segments_.back() == nullptr) {
+            segments_.pop_back();
+        }
+    }
+
     void split_table_name() override { init_prefix_segments(); }
 
     std::string* get_split_segname_at(int pos) override {

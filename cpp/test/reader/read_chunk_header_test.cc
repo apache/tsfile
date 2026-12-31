@@ -29,6 +29,7 @@
 #include "common/allocator/byte_stream.h"
 #include "common/tsfile_common.h"
 #include "file/memory_random_access_read_file.h"
+#include "reader/chunk_reader.h"
 
 using namespace common;
 using namespace storage;
@@ -63,6 +64,37 @@ ChunkHeader make_header(const std::string& name) {
     header.encoding_type_ = PLAIN;
     header.chunk_type_ = ONLY_ONE_PAGE_CHUNK_HEADER_MARKER;
     return header;
+}
+
+TEST(ReadChunkHeaderTest, ReportsCodecErrorsSeparatelyFromCorruptEnumBytes) {
+    struct Case {
+        TSEncoding encoding;
+        CompressionType compression;
+        int expected;
+    };
+    for (auto test : {Case{ALP, UNCOMPRESSED, E_INVALID_ARG},
+                      Case{PLAIN, SDT, E_NOT_SUPPORT},
+                      Case{INVALID_ENCODING, UNCOMPRESSED, E_TSFILE_CORRUPTED},
+                      Case{PLAIN, INVALID_COMPRESSION, E_TSFILE_CORRUPTED},
+                      Case{PLAIN, UNCOMPRESSED, E_OOM}}) {
+        ChunkHeader header = make_header("s");
+        header.encoding_type_ = test.encoding;
+        header.compression_type_ = test.compression;
+        ByteStream out(64, MOD_DEFAULT);
+        ASSERT_EQ(header.serialize_to(out), E_OK);
+        MemoryRandomAccessReadFile file(take_stream_bytes(out));
+        ChunkMeta meta;
+        meta.offset_of_chunk_header_ = 0;
+        void* buf = mem_alloc(sizeof(ChunkReader), MOD_CHUNK_READER);
+        ASSERT_NE(buf, nullptr);
+        auto* reader = new (buf) ChunkReader;
+        ASSERT_EQ(reader->init(&file, common::String("s", 1), INT64, nullptr),
+                  E_OK);
+        if (test.expected == E_OOM) TEST_fail_next_mem_alloc(MOD_DECODER_OBJ);
+        EXPECT_EQ(reader->load_by_meta(&meta), test.expected);
+        reader->destroy();
+        mem_free(reader);
+    }
 }
 
 TEST(ReadChunkHeaderTest, ReadsAgainOnlyWhenTheActualHeaderCrossesWindow) {

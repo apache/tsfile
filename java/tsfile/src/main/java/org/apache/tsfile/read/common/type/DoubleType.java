@@ -23,6 +23,7 @@ import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.block.column.ColumnBuilderStatus;
 import org.apache.tsfile.common.conf.TSFileConfig;
+import org.apache.tsfile.encoding.decoder.AlpDecoder;
 import org.apache.tsfile.encoding.decoder.CamelDecoder;
 import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.encoding.decoder.DoublePrecisionChimpDecoder;
@@ -31,6 +32,7 @@ import org.apache.tsfile.encoding.decoder.DoublePrecisionDecoderV2;
 import org.apache.tsfile.encoding.decoder.DoubleRLBEDecoder;
 import org.apache.tsfile.encoding.decoder.DoubleSprintzDecoder;
 import org.apache.tsfile.encoding.decoder.FloatDecoder;
+import org.apache.tsfile.encoding.numeric.NumericBlockDecoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
@@ -147,6 +149,9 @@ public class DoubleType extends AbstractType {
 
   @Override
   public Decoder getDecoder(TSEncoding encoding) {
+    if (encoding.isNumericBlock() && encoding.isSupported(TSDataType.DOUBLE)) {
+      return new NumericBlockDecoder(encoding, TSDataType.DOUBLE);
+    }
     return switch (encoding) {
       case PLAIN, DICTIONARY -> super.getDecoder(encoding);
       case RLE, TS_2DIFF -> new FloatDecoder(encoding, TSDataType.DOUBLE);
@@ -156,6 +161,7 @@ public class DoubleType extends AbstractType {
       case SPRINTZ -> new DoubleSprintzDecoder();
       case RLBE -> new DoubleRLBEDecoder();
       case CAMEL -> new CamelDecoder();
+      case ALP -> new AlpDecoder(TSDataType.DOUBLE);
       default -> throw decoderNotFound(encoding);
     };
   }
