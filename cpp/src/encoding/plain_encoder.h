@@ -78,6 +78,60 @@ class PlainEncoder : public Encoder {
 
     int get_max_byte_size() override { return 0; }
 
+    using Encoder::encode_batch;
+
+    // Batch encode signed INT32 / DATE values via ZigZag + LEB128 varint
+    // directly into ByteStream's page buffer, bridging page boundaries with
+    // scalar write_var_int when < 5 bytes remain in the current page.
+    int encode_batch(const int32_t* values, uint32_t count,
+                     common::ByteStream& out_stream) override {
+        if (count == 0) return common::E_OK;
+        if (UNLIKELY(values == nullptr)) return common::E_INVALID_ARG;
+        uint32_t offset = 0;
+        while (offset < count) {
+            common::ByteStream::Buffer buf = out_stream.acquire_buf();
+            if (UNLIKELY(buf.buf_ == nullptr)) return common::E_OOM;
+            if (buf.len_ < 5) {
+                uint32_t raw = static_cast<uint32_t>(values[offset++]);
+                uint32_t ui32 = (raw << 1) ^ (0U - (raw >> 31));
+                uint8_t vbuf[5];
+                uint32_t vlen = 0;
+                while (ui32 >= 0x80U) {
+                    vbuf[vlen++] = static_cast<uint8_t>((ui32 & 0x7FU) | 0x80U);
+                    ui32 >>= 7;
+                }
+                vbuf[vlen++] = static_cast<uint8_t>(ui32);
+                const uint32_t head = std::min(vlen, buf.len_);
+                std::memcpy(buf.buf_, vbuf, head);
+                out_stream.buffer_used(head);
+                if (vlen > head) {
+                    int ret = out_stream.write_buf(vbuf + head, vlen - head);
+                    if (UNLIKELY(ret != common::E_OK)) return ret;
+                }
+                continue;
+            }
+            uint8_t* dst = reinterpret_cast<uint8_t*>(buf.buf_);
+            uint32_t pos = 0;
+            const uint32_t limit = buf.len_ - 5;
+            while (offset < count && pos <= limit) {
+                uint32_t raw = static_cast<uint32_t>(values[offset++]);
+                uint32_t ui32 = (raw << 1) ^ (0U - (raw >> 31));
+                if (LIKELY(ui32 < 0x80U)) {
+                    dst[pos++] = static_cast<uint8_t>(ui32);
+                } else {
+                    do {
+                        dst[pos++] =
+                            static_cast<uint8_t>((ui32 & 0x7FU) | 0x80U);
+                        ui32 >>= 7;
+                    } while (ui32 >= 0x80U);
+                    dst[pos++] = static_cast<uint8_t>(ui32);
+                }
+            }
+            out_stream.buffer_used(pos);
+        }
+        return common::E_OK;
+    }
+
     // Optimized batch encoding: directly byte-swap into ByteStream page buffer.
     // Avoids per-value write_buf overhead entirely — only calls acquire_buf()
     // once per page boundary crossing.
