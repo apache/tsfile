@@ -148,6 +148,8 @@ class SketchLayout {
     ~SketchLayout();
 
     int load_file(const std::string& path);
+    int load_source(const std::string& display_path,
+                    std::unique_ptr<storage::RandomAccessReadFile> source);
     int collect_metadata_layout();
     int scan_data_area();
     void close();
@@ -211,7 +213,7 @@ class SketchLayout {
 
     common::PageArena pa_;
     storage::TsFileMeta tsfile_meta_;
-    storage::LocalRandomAccessReadFile file_;
+    std::unique_ptr<storage::RandomAccessReadFile> file_;
     std::vector<char> metadata_buf_;
     std::map<int64_t, std::string> chunk_path_by_offset_;
     std::map<int64_t, std::string> chunk_stat_by_offset_;

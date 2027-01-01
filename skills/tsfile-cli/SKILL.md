@@ -37,10 +37,23 @@ runtime and output failures.
 
 ## Inspect and read
 
-- Use `ls` and `schema` to discover objects and columns. Use `head` with a limit
-  for a preview, and `cat` for matching rows. Set `-t <table>` or `-d <device>`
-  explicitly for multi-object input. For `head`, `cat`, and `export`, pass one
-  `-m` per selected FIELD. Table results always include time and all TAGs.
+- Use `ls`, `schema`, and `preview` to discover objects, columns, and numeric
+  sparklines. Use `head` with a limit for a preview, and `cat` for matching
+  rows. Set `-t <table>` or `-d <device>` explicitly for multi-object input.
+  For `head`, `cat`, and `export`, pass one `-m` per selected FIELD. Table
+  results always include time and all TAGs.
+- Read commands also accept `s3://`, `oss://`, and `http(s)://` URIs (via
+  cached range reads; configure `--s3-endpoint`/`--s3-region` or `TSFILE_S3_*`/
+  `AWS_*` env vars), as well as globs (e.g. `'./lake/**/*.tsfile'`) and
+  directories with `-r`/`--recursive` (or bare directories for `preview`)
+  with automatic footer-level time-range and scope pruning.
+- Use `--field-filter C OP [V]` (`eq|neq|lt|le|gt|ge|regexp|is-null|not-null`)
+  with `--field-match all|any` for table FIELD predicate pushdown.
+- Use `-f arrow-stream` (or `export --type arrow-stream`) to stream columnar
+  Arrow IPC directly into DuckDB (`read_arrow('/dev/stdin')`), Polars, or
+  PyArrow without disk staging.
+- Use `repair (-o <out> | --in-place)` to recover and seal unclosed local
+  TsFiles.
 - TAG regexes match the entire UTF-8 byte string. A single `.` matches
   `A` but cannot match `西`. Use `eq` for literal values. With two or more
   `--tag-filter` options, specify `--tag-match all` or `--tag-match any`.

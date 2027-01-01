@@ -20,7 +20,8 @@ under the License.
 file(GLOB_RECURSE TSFILE_CLI_SRCS
         "cli/*.cc"
         "format/*.cc"
-        "commands/*.cc")
+        "commands/*.cc"
+        "source/*.cc")
 
 add_library(tsfile_cli_obj OBJECT ${TSFILE_CLI_SRCS})
 # Tool-own headers (cli/, commands/, format/) resolve from this directory;
@@ -55,6 +56,9 @@ target_compile_definitions(tsfile_cli_obj PRIVATE
 add_executable(tsfile_cli tools_main.cc $<TARGET_OBJECTS:tsfile_cli_obj>)
 target_include_directories(tsfile_cli PRIVATE ${CMAKE_SOURCE_DIR}/tools)
 target_link_libraries(tsfile_cli tsfile)
+if (TSFILE_S3_ENABLED)
+    target_link_libraries(tsfile_cli CURL::libcurl)
+endif ()
 set_target_properties(tsfile_cli PROPERTIES
         OUTPUT_NAME tsfile-cli
         RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)

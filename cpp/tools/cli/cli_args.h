@@ -29,7 +29,7 @@
 namespace tsfile_cli {
 
 struct ParsedArgs {
-    enum class Format { kAuto, kCsv, kTsv, kJson, kTable };
+    enum class Format { kAuto, kCsv, kTsv, kJson, kTable, kArrowStream };
     enum class TagFilterOp {
         kNone,
         kEq,
@@ -39,9 +39,28 @@ struct ParsedArgs {
         kNotNull,
     };
 
+    enum class FieldFilterOp {
+        kNone,
+        kEq,
+        kNeq,
+        kLt,
+        kLe,
+        kGt,
+        kGe,
+        kRegexp,
+        kIsNull,
+        kNotNull,
+    };
+
     struct TagFilterSpec {
         std::string column;
         TagFilterOp op = TagFilterOp::kNone;
+        std::string value;
+    };
+
+    struct FieldFilterSpec {
+        std::string column;
+        FieldFilterOp op = FieldFilterOp::kNone;
         std::string value;
     };
 
@@ -80,6 +99,15 @@ struct ParsedArgs {
     bool has_tag_filter = false;   // one or more --tag-filter was supplied
     std::vector<TagFilterSpec> tag_filters;
     std::string tag_match;  // empty, all, or any
+    bool has_field_filter = false;  // one or more --field-filter was supplied
+    std::vector<FieldFilterSpec> field_filters;
+    std::string field_match;  // empty, all, or any
+    std::string s3_endpoint;  // --s3-endpoint
+    std::string s3_region;    // --s3-region
+    int s3_path_style = -1;   // -1 auto, 0 virtual-hosted, 1 path-style
+    bool recursive = false;   // -r/--recursive for directory multi-file reads
+    bool in_place = false;    // --in-place for repair
+    bool no_sparkline = false;  // --no-sparkline for preview
     bool help = false;      // -h/--help requested
     bool version = false;   // --version requested
     Format export_format = Format::kAuto;  // --type for export

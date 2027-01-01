@@ -217,12 +217,27 @@ SketchLayout::~SketchLayout() {
 }
 
 int SketchLayout::load_file(const std::string& path) {
-    path_ = path;
-    int ret = file_.open(path_);
+    std::unique_ptr<storage::LocalRandomAccessReadFile> local(
+        new storage::LocalRandomAccessReadFile());
+    int ret = local->open(path);
     if (ret != common::E_OK) {
+        path_ = path;
         return ret;
     }
-    file_size_ = file_.file_size();
+    return load_source(
+        path, std::unique_ptr<storage::RandomAccessReadFile>(local.release()));
+}
+
+int SketchLayout::load_source(
+    const std::string& display_path,
+    std::unique_ptr<storage::RandomAccessReadFile> source) {
+    path_ = display_path;
+    file_ = std::move(source);
+    if (!file_ || !file_->is_opened()) {
+        return common::E_FILE_OPEN_ERR;
+    }
+    file_size_ = file_->file_size();
+    int ret = common::E_OK;
     if (file_size_ < kSketchFileHeaderSize + kSketchFileTailSize) {
         return common::E_TSFILE_CORRUPTED;
     }
@@ -383,7 +398,11 @@ int SketchLayout::scan_data_area() {
     return common::E_OK;
 }
 
-void SketchLayout::close() { file_.close(); }
+void SketchLayout::close() {
+    if (file_) {
+        file_->close();
+    }
+}
 
 void SketchLayout::add_blocker(const std::string& blocker) {
     if (std::find(blockers_.begin(), blockers_.end(), blocker) ==
@@ -414,8 +433,11 @@ int SketchLayout::read_block(int64_t offset, int64_t len,
         return common::E_OK;
     }
     int32_t read_len = 0;
+    if (!file_) {
+        return common::E_FILE_OPEN_ERR;
+    }
     int ret =
-        file_.read(offset, out->data(), static_cast<int32_t>(len), read_len);
+        file_->read(offset, out->data(), static_cast<int32_t>(len), read_len);
     if (ret != common::E_OK) {
         return ret;
     }
@@ -426,7 +448,10 @@ int SketchLayout::read_block(int64_t offset, int64_t len,
 int SketchLayout::read_marker(int64_t offset, unsigned char* marker) {
     char ch = 0;
     int32_t read_len = 0;
-    int ret = file_.read(offset, &ch, 1, read_len);
+    if (!file_) {
+        return common::E_FILE_OPEN_ERR;
+    }
+    int ret = file_->read(offset, &ch, 1, read_len);
     if (ret != common::E_OK) {
         return ret;
     }

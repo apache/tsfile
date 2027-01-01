@@ -20,6 +20,7 @@
 #ifndef TSFILE_CLI_STATISTICS_H
 #define TSFILE_CLI_STATISTICS_H
 
+#include <cstdint>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -67,7 +68,8 @@ StatisticCells statistic_value_cells(storage::Statistic* st);
 int collect_series_stats(const ParsedArgs& args, storage::TsFileReader& reader,
                          std::vector<SeriesStatRow>& rows, std::ostream& err);
 int collect_file_summary(const ParsedArgs& args, storage::TsFileReader& reader,
-                         FileSummary& summary, std::ostream& err);
+                         FileSummary& summary, std::ostream& err,
+                         int64_t known_file_size = -1);
 
 }  // namespace tsfile_cli
 

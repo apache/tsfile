@@ -20,6 +20,7 @@
 #include "cli/run_cli.h"
 
 #include <cstdio>
+#include <iostream>
 #include <set>
 
 #include "cli/cli_args.h"
@@ -27,6 +28,8 @@
 #include "commands/commands.h"
 #include "format/output_format.h"
 #include "reader/tsfile_reader.h"
+#include "source/file_discovery.h"
+#include "source/uri_source.h"
 
 #ifdef _WIN32
 #include <io.h>
@@ -54,20 +57,30 @@ namespace {
 void print_usage(std::ostream& os) {
     os << "Usage: tsfile-cli <command> [options]\n"
           "Commands: ls schema meta stats count sketch head cat export write "
-          "analyze\n"
-          "Formats: table ndjson csv\n"
+          "analyze preview repair\n"
+          "Formats: table ndjson csv arrow-stream\n"
           "Common read options:\n"
-          "  -f, --format table|ndjson|csv  output format (default: table)\n"
+          "  -f, --format table|ndjson|csv|arrow-stream  output format "
+          "(default: table)\n"
           "  -d, --device <name>            select one tree-model device\n"
           "  -t, --table <name>             select one table-model table\n"
           "  -m, --measurements <name>      repeat for FIELD projection\n"
-          "  -n, --limit N                  max rows for head/cat\n"
+          "  -n, --limit N                  max rows for head/cat/preview\n"
           "      --offset N                 skip N matching rows\n"
           "      --start <int64>            inclusive lower time bound\n"
           "      --end <int64>              inclusive upper time bound\n"
+          "      --field-filter C OP [V]    table FIELD predicate "
+          "(eq|neq|lt|le|gt|ge|regexp|is-null|not-null)\n"
+          "      --field-match all|any      combiner for multiple "
+          "--field-filter flags\n"
+          "Remote source options (s3://, oss://, http(s)://):\n"
+          "      --s3-endpoint <url>        override S3/OSS endpoint URL\n"
+          "      --s3-region <region>       override S3/OSS region\n"
+          "      --s3-path-style            force path-style S3 URLs\n"
+          "      --s3-virtual-hosted        force virtual-hosted S3 URLs\n"
           "Export options:\n"
           "  -o, --output <file>            single-object export target\n"
-          "      --type table|ndjson|csv    export file type\n"
+          "      --type table|ndjson|csv|arrow-stream  export file type\n"
           "      --force                    replace a regular output file\n"
           "Analyze options:\n"
           "      --by column|type|encoding|compression  group storage by key\n"
@@ -78,7 +91,7 @@ void print_usage(std::ostream& os) {
           "  -i, --input <file.csv>         input CSV file\n"
           "      --stdin                    read CSV from stdin\n"
           "  -o, --output <file>            destination .tsfile\n"
-          "  -v, --verbose                  report write details to stderr\n"
+          "  -v, --verbose                  report details to stderr\n"
           "  -h, --help                     print help\n"
           "      --version                  print version\n";
 }
@@ -261,6 +274,24 @@ CSV examples: \\N -> literal \N; \\path -> \path; \\\path -> \\path.
               "Examples:\n"
               "  tsfile-cli write --table sensors --tag site STRING "
               "--field temperature DOUBLE -i input.csv -o out.tsfile\n";
+    } else if (command == "preview") {
+        os << "Usage: tsfile-cli preview [-d|--device <device> | -t|--table "
+              "<table>] [-n|--limit N] [--no-sparkline] [-f|--format "
+              "table|ndjson] <file.tsfile|uri>\n"
+              "Shows a fast summary card with metadata, schema, numeric trend "
+              "sparklines, and sample rows.\n"
+              "Default: --limit 5, --format table.\n"
+              "Examples:\n"
+              "  tsfile-cli preview data.tsfile\n"
+              "  tsfile-cli preview -f ndjson s3://bucket/data.tsfile\n";
+    } else if (command == "repair") {
+        os << "Usage: tsfile-cli repair (-o|--output <out.tsfile> [--force] | "
+              "--in-place) [-f|--format table|ndjson|csv] <file.tsfile>\n"
+              "Recovers and seals an unclosed or tail-truncated local TsFile "
+              "using RestorableTsFileIOWriter.\n"
+              "Examples:\n"
+              "  tsfile-cli repair -o fixed.tsfile crashed.tsfile\n"
+              "  tsfile-cli repair --in-place crashed.tsfile\n";
     } else {
         print_usage(os);
     }
@@ -311,9 +342,18 @@ int validate_file_model(storage::TsFileReader& reader, std::ostream& err) {
 
 bool is_known_command(const std::string& c) {
     static const std::set<std::string> kCmds = {
-        "ls",   "schema", "meta",   "stats", "count",  "sketch",
-        "head", "cat",    "export", "write", "analyze"};
+        "ls",      "schema", "meta",   "stats", "count",
+        "sketch",  "head",   "cat",    "export", "write",
+        "analyze", "preview", "repair"};
     return kCmds.find(c) != kCmds.end();
+}
+
+SourceOptions make_source_options(const ParsedArgs& p) {
+    SourceOptions opts;
+    opts.s3_endpoint = p.s3_endpoint;
+    opts.s3_region = p.s3_region;
+    opts.s3_path_style = p.s3_path_style;
+    return opts;
 }
 
 bool validate_command_flags(const ParsedArgs& p, std::ostream& err) {
@@ -388,6 +428,10 @@ bool validate_write_flags(const ParsedArgs& p, std::ostream& err) {
         err << "Error: --tag-match is not valid for write\n";
         return false;
     }
+    if (p.has_field_filter || !p.field_match.empty()) {
+        err << "Error: field filter flags are not valid for write\n";
+        return false;
+    }
     // Name the offending flag so the user does not have to guess which of
     // the read-only options triggered the rejection.
     if (!p.measurements.empty()) {
@@ -427,7 +471,8 @@ bool validate_write_flags(const ParsedArgs& p, std::ostream& err) {
 
 bool validate_export_flags(const ParsedArgs& p, std::ostream& err) {
     if (!p.export_format_set) {
-        err << "Error: export requires --type table|ndjson|csv\n";
+        err << "Error: export requires --type "
+               "table|ndjson|csv|arrow-stream\n";
         return false;
     }
     if (p.format_set) {
@@ -440,6 +485,21 @@ bool validate_export_flags(const ParsedArgs& p, std::ostream& err) {
     }
     if (p.has_tag_filter && !p.devices.empty()) {
         err << "Error: tag filter flags are only valid for table export\n";
+        return false;
+    }
+    if (p.has_field_filter && !p.devices.empty()) {
+        err << "Error: field filter flags are only valid for table export\n";
+        return false;
+    }
+    if (!p.field_match.empty()) {
+        if (p.field_filters.size() < 2) {
+            err << "Error: --field-match requires at least two field filters\n";
+            return false;
+        }
+    }
+    if (p.field_filters.size() >= 2 && p.field_match.empty()) {
+        err << "Error: two or more field filters require --field-match all or "
+               "any\n";
         return false;
     }
     if (!p.tag_match.empty()) {
@@ -495,7 +555,28 @@ bool validate_export_flags(const ParsedArgs& p, std::ostream& err) {
 bool validate_read_flag_applicability(const ParsedArgs& p, std::ostream& err) {
     const std::string& c = p.command;
     const bool is_row = (c == "head" || c == "cat");
-    const bool scoped = is_row || c == "schema" || c == "stats" || c == "count";
+    const bool is_preview = (c == "preview");
+    const bool scoped = is_row || is_preview || c == "schema" || c == "stats" ||
+                        c == "count";
+
+    if (p.format == ParsedArgs::Format::kArrowStream && !is_row) {
+        err << "Error: --format arrow-stream is only supported for head and "
+               "cat (or export --type arrow-stream)\n";
+        return false;
+    }
+    if (p.recursive && !is_row && !is_preview && c != "meta" && c != "ls") {
+        err << "Error: -r/--recursive is only valid for ls/meta/head/cat/"
+               "preview\n";
+        return false;
+    }
+    if (p.in_place && c != "repair") {
+        err << "Error: --in-place is only valid for repair\n";
+        return false;
+    }
+    if (p.no_sparkline && !is_preview) {
+        err << "Error: --no-sparkline is only valid for preview\n";
+        return false;
+    }
 
     if (c == "sketch") {
         if (p.format_set) {
@@ -509,8 +590,31 @@ bool validate_read_flag_applicability(const ParsedArgs& p, std::ostream& err) {
         }
         if (!p.device.empty() || !p.table.empty() || !p.measurements.empty() ||
             p.limit != -1 || p.offset != 0 || p.has_start || p.has_end ||
-            p.has_tag_filter) {
+            p.has_tag_filter || p.has_field_filter) {
             err << "Error: sketch does not accept scope or query options\n";
+            return false;
+        }
+        return true;
+    }
+
+    if (c == "repair") {
+        if (p.in_place && !p.output.empty()) {
+            err << "Error: repair accepts either -o/--output or --in-place, "
+                   "not both\n";
+            return false;
+        }
+        if (!p.in_place && p.output.empty()) {
+            err << "Error: repair requires -o/--output <file> or --in-place\n";
+            return false;
+        }
+        if (p.force && p.in_place) {
+            err << "Error: --force requires -o/--output\n";
+            return false;
+        }
+        if (!p.device.empty() || !p.table.empty() || !p.measurements.empty() ||
+            p.limit != -1 || p.offset != 0 || p.has_start || p.has_end ||
+            p.has_tag_filter || p.has_field_filter) {
+            err << "Error: repair does not accept query or scope options\n";
             return false;
         }
         return true;
@@ -533,11 +637,11 @@ bool validate_read_flag_applicability(const ParsedArgs& p, std::ostream& err) {
         err << "Error: --header-match is only valid for write\n";
         return false;
     }
-    if (p.verbose) {
+    if (p.verbose && !is_row) {
         err << "Error: -v/--verbose is only valid for write\n";
         return false;
     }
-    if (!is_row && p.limit != -1) {
+    if (!is_row && !is_preview && p.limit != -1) {
         err << "Error: -n/--limit is only valid for head/cat\n";
         return false;
     }
@@ -555,6 +659,28 @@ bool validate_read_flag_applicability(const ParsedArgs& p, std::ostream& err) {
     }
     if (!p.tag_match.empty() && !is_row) {
         err << "Error: --tag-match is only valid for head/cat\n";
+        return false;
+    }
+    if (p.has_field_filter && !is_row) {
+        err << "Error: field filter flags are only valid for head/cat\n";
+        return false;
+    }
+    if (!p.field_match.empty() && !is_row) {
+        err << "Error: --field-match is only valid for head/cat\n";
+        return false;
+    }
+    if (!p.field_match.empty() && p.field_filters.size() < 2) {
+        err << "Error: --field-match requires at least two field filters\n";
+        return false;
+    }
+    if (p.field_filters.size() >= 2 && p.field_match.empty()) {
+        err << "Error: two or more field filters require --field-match all or "
+               "any\n";
+        return false;
+    }
+    if (p.has_field_filter && !p.device.empty()) {
+        err << "Error: field filter flags cannot be combined with "
+               "-d/--device\n";
         return false;
     }
     if (!p.tag_match.empty()) {
@@ -675,12 +801,141 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out,
     }
 
     storage::libtsfile_init();
+    const SourceOptions source_opts = make_source_options(p);
+    bool stdout_tty = TSFILE_ISATTY(TSFILE_FILENO(stdout)) != 0;
+    OutputFormat fmt = p.command == "export"
+                           ? resolve_format(p.export_format, stdout_tty)
+                           : resolve_format(p.format, stdout_tty);
+
+    if (p.command == "repair") {
+        return cmd_repair(p, fmt, out, err);
+    }
+
+    // Multi-file dispatch: glob patterns always enable multi-file mode;
+    // bare directories enable multi-file mode with -r/--recursive (or directly
+    // for preview), preserving exact single-file directory rejection for
+    // legacy commands. `meta -r` also accepts single local files and remote
+    // URIs so discovery outputs a consistent footer summary across targets.
+    const bool enable_multi_dir =
+        !is_remote_uri(p.file) &&
+        (is_glob_pattern(p.file) ||
+         (is_local_directory(p.file) &&
+          (p.recursive || p.command == "preview")));
+    if (enable_multi_dir || (p.command == "meta" && p.recursive)) {
+        if (p.command == "head" || p.command == "cat") {
+            const long long limit =
+                p.command == "head" ? (p.limit >= 0 ? p.limit : 10) : p.limit;
+            return run_multi_file_row_query(p, source_opts, fmt, out, err,
+                                            p.offset, limit);
+        }
+        if (p.command == "meta") {
+            std::vector<std::string> files;
+            bool is_multi = false;
+            const int dret = discover_tsfiles(p.file, files, is_multi, err);
+            if (dret != kExitOk) return dret;
+            RowWriter w(
+                out, fmt,
+                {"file", "size_bytes", "format_version", "model", "objects",
+                 "min_time", "max_time"},
+                {common::STRING, common::INT64, common::INT64, common::STRING,
+                 common::STRING, common::INT64, common::INT64},
+                false);
+            for (size_t i = 0; i < files.size(); ++i) {
+                FileQuickMeta qm;
+                if (!inspect_file_quick_meta(files[i], source_opts, qm)) {
+                    err << qm.error;
+                    return kExitFile;
+                }
+                const std::vector<std::string>& objs =
+                    (qm.model == "table") ? qm.tables : qm.devices;
+                std::string objs_joined;
+                for (size_t j = 0; j < objs.size(); ++j) {
+                    if (j > 0) objs_joined += ",";
+                    objs_joined += objs[j];
+                }
+                if (!w.write({qm.path, std::to_string(qm.file_size_bytes),
+                              std::to_string(qm.format_version), qm.model,
+                              objs_joined,
+                              qm.has_time_range ? std::to_string(qm.min_time)
+                                                : "",
+                              qm.has_time_range ? std::to_string(qm.max_time)
+                                                : ""},
+                             {false, false, false, false, false,
+                              !qm.has_time_range, !qm.has_time_range})) {
+                    err << "Error: failed to write output\n";
+                    return kExitRuntime;
+                }
+            }
+            if (!w.finish()) {
+                err << "Error: failed to write output\n";
+                return kExitRuntime;
+            }
+            return kExitOk;
+        }
+        if (p.command == "ls") {
+            std::vector<std::string> files;
+            bool is_multi = false;
+            const int dret = discover_tsfiles(p.file, files, is_multi, err);
+            if (dret != kExitOk) return dret;
+            RowWriter w(out, fmt, {"file", "model", "object"},
+                        {common::STRING, common::STRING, common::STRING},
+                        false);
+            for (size_t i = 0; i < files.size(); ++i) {
+                FileQuickMeta qm;
+                if (!inspect_file_quick_meta(files[i], source_opts, qm)) {
+                    err << qm.error;
+                    return kExitFile;
+                }
+                const std::vector<std::string>& objs =
+                    (qm.model == "table") ? qm.tables : qm.devices;
+                for (size_t j = 0; j < objs.size(); ++j) {
+                    if (!w.write({qm.path, qm.model, objs[j]},
+                                 {false, false, false})) {
+                        err << "Error: failed to write output\n";
+                        return kExitRuntime;
+                    }
+                }
+            }
+            if (!w.finish()) {
+                err << "Error: failed to write output\n";
+                return kExitRuntime;
+            }
+            return kExitOk;
+        }
+        if (p.command == "preview") {
+            std::vector<std::string> files;
+            bool is_multi = false;
+            const int dret = discover_tsfiles(p.file, files, is_multi, err);
+            if (dret != kExitOk) return dret;
+            for (size_t i = 0; i < files.size(); ++i) {
+                storage::TsFileReader reader;
+                int64_t fsize = -1;
+                const int oret = open_tsfile_reader(files[i], source_opts,
+                                                    reader, &fsize, err);
+                if (oret != kExitOk) return oret;
+                ParsedArgs one = p;
+                one.file = files[i];
+                if (i > 0 && fmt != OutputFormat::kJson) {
+                    out << "\n";
+                }
+                const int pret =
+                    cmd_preview(one, reader, fmt, out, err, fsize);
+                reader.close();
+                if (pret != kExitOk) return pret;
+            }
+            return kExitOk;
+        }
+        err << "Error: directory/glob input is not supported for '"
+            << p.command << "'\n";
+        return kExitUsage;
+    }
+
     storage::TsFileReader reader;
-    int open_ret = reader.open(p.file);
-    if (open_ret != 0) {
-        err << "Error: cannot open " << p.file << ": "
-            << error_code_message(open_ret) << " (code " << open_ret << ")\n";
-        return kExitFile;
+    int64_t opened_file_size = -1;
+    int open_ret =
+        open_tsfile_reader(p.file, source_opts, reader, &opened_file_size, err);
+    if (open_ret != kExitOk) {
+        return open_ret;
     }
 
     const int file_model_ret = validate_file_model(reader, err);
@@ -689,10 +944,10 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out,
         return file_model_ret;
     }
 
-    // head/cat/export/schema dispatch on the data model and would silently
-    // ignore the scope flag of the other model; reject that instead.
+    // head/cat/export/schema/preview dispatch on the data model and would
+    // silently ignore the scope flag of the other model; reject that instead.
     if (p.command == "head" || p.command == "cat" || p.command == "export" ||
-        p.command == "schema") {
+        p.command == "schema" || p.command == "preview") {
         bool table_model = false;
         const int model_ret = resolve_table_model(p, reader, table_model, err);
         if (model_ret != kExitOk) {
@@ -713,18 +968,13 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out,
         }
     }
 
-    bool stdout_tty = TSFILE_ISATTY(TSFILE_FILENO(stdout)) != 0;
-    OutputFormat fmt = p.command == "export"
-                           ? resolve_format(p.export_format, stdout_tty)
-                           : resolve_format(p.format, stdout_tty);
-
     int code;
     if (p.command == "ls") {
         code = cmd_ls(p, reader, fmt, out, err);
     } else if (p.command == "schema") {
         code = cmd_schema(p, reader, fmt, out, err);
     } else if (p.command == "meta") {
-        code = cmd_meta(p, reader, fmt, out, err);
+        code = cmd_meta_with_size(p, reader, fmt, out, err, opened_file_size);
     } else if (p.command == "stats") {
         code = cmd_stats(p, reader, fmt, out, err);
     } else if (p.command == "head") {
@@ -736,9 +986,12 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out,
     } else if (p.command == "export") {
         code = cmd_export(p, reader, fmt, out, err);
     } else if (p.command == "sketch") {
-        code = cmd_sketch(p, out, err);
+        reader.close();
+        return cmd_sketch(p, out, err, source_opts);
     } else if (p.command == "analyze") {
         code = cmd_analyze(p, reader, fmt, out, err);
+    } else if (p.command == "preview") {
+        code = cmd_preview(p, reader, fmt, out, err, opened_file_size);
     } else {
         err << "Unknown command: " << p.command << "\n";
         code = kExitUsage;

@@ -31,7 +31,7 @@
 
 namespace tsfile_cli {
 
-enum class OutputFormat { kCsv, kTsv, kJson, kTable };
+enum class OutputFormat { kCsv, kTsv, kJson, kTable, kArrowStream };
 
 OutputFormat resolve_format(ParsedArgs::Format f, bool stdout_is_tty);
 

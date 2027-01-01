@@ -26,10 +26,12 @@
 
 namespace tsfile_cli {
 
-int cmd_meta(const ParsedArgs& args, storage::TsFileReader& reader,
-             OutputFormat fmt, std::ostream& out, std::ostream& err) {
+int cmd_meta_with_size(const ParsedArgs& args, storage::TsFileReader& reader,
+                       OutputFormat fmt, std::ostream& out, std::ostream& err,
+                       int64_t known_file_size) {
     FileSummary s;
-    const int summary_ret = collect_file_summary(args, reader, s, err);
+    const int summary_ret =
+        collect_file_summary(args, reader, s, err, known_file_size);
     if (summary_ret != kExitOk) {
         return summary_ret;
     }
@@ -43,6 +45,11 @@ int cmd_meta(const ParsedArgs& args, storage::TsFileReader& reader,
         return kExitRuntime;
     }
     return kExitOk;
+}
+
+int cmd_meta(const ParsedArgs& args, storage::TsFileReader& reader,
+             OutputFormat fmt, std::ostream& out, std::ostream& err) {
+    return cmd_meta_with_size(args, reader, fmt, out, err, -1);
 }
 
 }  // namespace tsfile_cli

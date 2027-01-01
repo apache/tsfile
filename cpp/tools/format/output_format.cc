@@ -86,6 +86,8 @@ OutputFormat resolve_format(ParsedArgs::Format f, bool stdout_is_tty) {
             return OutputFormat::kJson;
         case ParsedArgs::Format::kTable:
             return OutputFormat::kTable;
+        case ParsedArgs::Format::kArrowStream:
+            return OutputFormat::kArrowStream;
         case ParsedArgs::Format::kAuto:
         default:
             (void)stdout_is_tty;

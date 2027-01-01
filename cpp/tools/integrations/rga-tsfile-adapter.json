@@ -1,0 +1,12 @@
+{
+  "custom_adapters": [
+    {
+      "name": "tsfile",
+      "version": 1,
+      "description": "Search Apache TsFile schema, metadata, and preview text with ripgrep-all (rga)",
+      "extensions": ["tsfile"],
+      "binary": "tsfile-cli",
+      "args": ["preview", "--no-sparkline", "$input_file_path"]
+    }
+  ]
+}
