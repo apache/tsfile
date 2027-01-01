@@ -637,7 +637,9 @@ TEST_F(TsFileWriterTest, WriteDiffDataType) {
     storage::ResultSet* tmp_qds = nullptr;
     ret = reader.query(select_list, 1622505600000,
                        1622505600000 + row_num * 100, tmp_qds);
+    ASSERT_EQ(ret, common::E_OK);
     auto* qds = (QDSWithoutTimeGenerator*)tmp_qds;
+    ASSERT_NE(qds, nullptr);
 
     int64_t cur_record_num = 0;
     bool has_next = false;
@@ -923,7 +925,9 @@ TEST_F(TsFileWriterTest, WriteMultipleTabletsMultiFlush) {
     storage::ResultSet* tmp_qds = nullptr;
 
     ret = reader.query(query_expr, tmp_qds);
+    ASSERT_EQ(ret, common::E_OK);
     auto* qds = (QDSWithoutTimeGenerator*)tmp_qds;
+    ASSERT_NE(qds, nullptr);
 
     storage::RowRecord* record;
     int max_rows = max_tablet_num * 1;
@@ -1247,7 +1251,9 @@ TEST_F(TsFileWriterTest, FlushMultipleDevice) {
     storage::ResultSet* tmp_qds = nullptr;
 
     ret = reader.query(query_expr, tmp_qds);
+    ASSERT_EQ(ret, common::E_OK);
     auto* qds = (QDSWithoutTimeGenerator*)tmp_qds;
+    ASSERT_NE(qds, nullptr);
 
     storage::RowRecord* record;
     int64_t cur_record_num = 0;
@@ -1441,7 +1447,9 @@ TEST_F(TsFileWriterTest, WriteAlignedTimeseries) {
     storage::ResultSet* tmp_qds = nullptr;
 
     ret = reader.query(query_expr, tmp_qds);
+    ASSERT_EQ(ret, common::E_OK);
     auto* qds = (QDSWithoutTimeGenerator*)tmp_qds;
+    ASSERT_NE(qds, nullptr);
 
     storage::RowRecord* record;
     bool has_next = false;
@@ -1954,7 +1962,9 @@ TEST_F(TsFileWriterTest, WriteAlignedMultiFlush) {
     storage::ResultSet* tmp_qds = nullptr;
 
     ret = reader.query(query_expr, tmp_qds);
+    ASSERT_EQ(ret, common::E_OK);
     auto* qds = (QDSWithoutTimeGenerator*)tmp_qds;
+    ASSERT_NE(qds, nullptr);
 
     storage::RowRecord* record;
     bool has_next = false;
@@ -2023,7 +2033,9 @@ TEST_F(TsFileWriterTest, WriteAlignedPartialData) {
     storage::ResultSet* tmp_qds = nullptr;
 
     ret = reader.query(query_expr, tmp_qds);
+    ASSERT_EQ(ret, common::E_OK);
     auto* qds = (QDSWithoutTimeGenerator*)tmp_qds;
+    ASSERT_NE(qds, nullptr);
 
     storage::RowRecord* record;
     int64_t cur_row = 0;

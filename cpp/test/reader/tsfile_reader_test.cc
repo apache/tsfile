@@ -764,10 +764,13 @@ TEST_F(TsFileReaderTest, ResultSetMetadata) {
 
     ret = reader.query(select_list, 1622505600000, 1622505600000 + 50000 * 1000,
                        tmp_qds);
+    ASSERT_EQ(ret, common::E_OK);
     auto* qds = (QDSWithoutTimeGenerator*)tmp_qds;
+    ASSERT_NE(qds, nullptr);
 
     std::shared_ptr<ResultSetMetadata> result_set_metadata =
         qds->get_metadata();
+    ASSERT_NE(result_set_metadata, nullptr);
     ASSERT_EQ(result_set_metadata->get_column_type(1), INT64);
     ASSERT_EQ(result_set_metadata->get_column_name(1), "time");
     ASSERT_EQ(result_set_metadata->get_column_type(2), data_type);
