@@ -20,6 +20,10 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
+#include <string>
+#include <vector>
+
 #include "common/allocator/byte_stream.h"
 #include "common/statistic.h"
 
@@ -184,6 +188,66 @@ TEST_F(ValuePageWriterTest, AllNullPagesUseEmptyPageMarker) {
                 EXPECT_EQ(data.remaining_size(), 0u);
                 writer.destroy_page_data();
             }
+        }
+    }
+}
+
+namespace {
+
+template <typename T>
+std::string PageBytes(ValuePageWriter& writer) {
+    ByteStream out(1024, MOD_DEFAULT);
+    EXPECT_EQ(E_OK, writer.write_to_chunk(out, true, true, true));
+    char* buf = get_bytes_from_bytestream(out);
+    std::string bytes(buf, out.total_size());
+    mem_free(buf);
+    return bytes;
+}
+
+// A mixed batch must produce the same page as writing the rows one by one.
+template <typename T>
+void ExpectBatchMatchesRows(TSDataType type, TSEncoding encoding,
+                            bool (*is_null)(uint32_t)) {
+    const uint32_t offset = 3, count = 500, total = offset + count;
+    std::vector<int64_t> times(total);
+    std::unique_ptr<T[]> values(new T[total]);
+    BitMap nulls;
+    ASSERT_EQ(E_OK, nulls.init(total, false));
+    nulls.clear_all();
+    for (uint32_t i = 0; i < total; ++i) {
+        times[i] = i;
+        values[i] = static_cast<T>((1000 + i / 4 + (i % 13 == 0)) * 0.125);
+        if (is_null(i)) nulls.set(i);
+    }
+    ValuePageWriter batched, rows;
+    ASSERT_EQ(E_OK, batched.init(type, encoding, UNCOMPRESSED));
+    ASSERT_EQ(E_OK, rows.init(type, encoding, UNCOMPRESSED));
+    ASSERT_EQ(E_OK, batched.write_batch(times.data(), values.get(), nulls,
+                                        offset, count));
+    for (uint32_t i = offset; i < total; ++i) {
+        ASSERT_EQ(E_OK, rows.write(times[i], values[i], is_null(i)));
+    }
+    EXPECT_EQ(PageBytes<T>(rows), PageBytes<T>(batched))
+        << "type " << static_cast<int>(type) << " encoding "
+        << static_cast<int>(encoding);
+}
+
+bool OneNull(uint32_t i) { return i == 250; }
+bool Alternating(uint32_t i) { return i % 2 == 0; }
+bool GapsAtEnds(uint32_t i) { return i < 40 || i >= 470; }
+bool ShortAndLongRuns(uint32_t i) { return i % 23 == 0 || i % 31 == 0; }
+bool AllNull(uint32_t) { return true; }
+
+}  // namespace
+
+TEST_F(ValuePageWriterTest, MixedBatchMatchesRowWrites) {
+    for (auto is_null :
+         {OneNull, Alternating, GapsAtEnds, ShortAndLongRuns, AllNull}) {
+        for (TSEncoding encoding : {PLAIN, TS_2DIFF}) {
+            ExpectBatchMatchesRows<int32_t>(INT32, encoding, is_null);
+            ExpectBatchMatchesRows<int64_t>(INT64, encoding, is_null);
+            ExpectBatchMatchesRows<float>(FLOAT, encoding, is_null);
+            ExpectBatchMatchesRows<double>(DOUBLE, encoding, is_null);
         }
     }
 }

@@ -153,6 +153,9 @@ class ValuePageWriter {
         VPW_DO_WRITE_FOR_TYPE(isnull);
     }
 
+    // Shorter runs of non-null values are not worth a batch encode call.
+    static constexpr uint32_t MIN_BATCH_RUN = 16;
+
     // Batch write for aligned/table model.
     // In the tablet bitmap: bit=1 means null, bit=0 means not null.
     // In VPW_DO_WRITE_FOR_TYPE: ISNULL=true skips encoding.
@@ -202,13 +205,30 @@ class ValuePageWriter {
             statistic_->update_batch(timestamps + start_idx, values + start_idx,
                                      count);
         } else {
-            // Encode only non-null values one by one
-            for (uint32_t i = 0; i < count; i++) {
-                uint32_t row = start_idx + i;
-                if (!const_cast<common::BitMap&>(col_notnull_bitmap)
-                         .test(row)) {
-                    if (RET_FAIL(value_encoder_->encode(values[row],
-                                                        value_out_stream_))) {
+            // Batch-encode long runs of non-null values and encode short runs
+            // one by one. Statistics stay row by row, so floating-point sum
+            // order and NaN handling are the same as for single writes.
+            auto& nulls = const_cast<common::BitMap&>(col_notnull_bitmap);
+            const uint32_t end = start_idx + count;
+            uint32_t row = start_idx;
+            while (row < end) {
+                if (nulls.test(row)) {
+                    row++;
+                    continue;
+                }
+                uint32_t run_end = row + 1;
+                while (run_end < end && !nulls.test(run_end)) {
+                    run_end++;
+                }
+                const bool batch = run_end - row >= MIN_BATCH_RUN;
+                if (batch &&
+                    RET_FAIL(value_encoder_->encode_batch(
+                        values + row, run_end - row, value_out_stream_))) {
+                    return ret;
+                }
+                for (; row < run_end; row++) {
+                    if (!batch && RET_FAIL(value_encoder_->encode(
+                                      values[row], value_out_stream_))) {
                         return ret;
                     }
                     statistic_->update(timestamps[row], values[row]);
