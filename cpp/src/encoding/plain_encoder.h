@@ -20,6 +20,7 @@
 #ifndef ENCODING_PLAIN_ENCODER_H
 #define ENCODING_PLAIN_ENCODER_H
 
+#include <algorithm>
 #include <cstring>
 
 #include "encoder.h"
@@ -77,6 +78,24 @@ class PlainEncoder : public Encoder {
     }
 
     int get_max_byte_size() override { return 0; }
+
+    int encode_batch(const bool* values, uint32_t count,
+                     common::ByteStream& out_stream) override {
+        uint32_t offset = 0;
+        while (offset < count) {
+            const auto buf = out_stream.acquire_buf();
+            if (UNLIKELY(buf.buf_ == nullptr)) return common::E_OOM;
+            // A default-constructed ByteStream has no writable page capacity.
+            if (UNLIKELY(buf.len_ == 0)) return common::E_INVALID_ARG;
+            const uint32_t n = std::min(count - offset, buf.len_);
+            for (uint32_t i = 0; i < n; ++i) {
+                buf.buf_[i] = values[offset + i] ? 1 : 0;
+            }
+            out_stream.buffer_used(n);
+            offset += n;
+        }
+        return common::E_OK;
+    }
 
     // Optimized batch encoding: directly byte-swap into ByteStream page buffer.
     // Avoids per-value write_buf overhead entirely — only calls acquire_buf()
