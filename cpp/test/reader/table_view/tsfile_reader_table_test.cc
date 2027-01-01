@@ -21,6 +21,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <ostream>
 #include <random>
 #include <utility>
 
@@ -1820,11 +1821,32 @@ void WriteTestAlignedChunkGroup(
     ASSERT_EQ(E_OK, io.end_flush_chunk_group(true));
 }
 
+struct ObservedRow {
+    int64_t time;
+    bool is_null;
+    int64_t value;
+    bool operator==(const ObservedRow& other) const {
+        return time == other.time && is_null == other.is_null &&
+               value == other.value;
+    }
+};
+
+std::ostream& operator<<(std::ostream& os, const ObservedRow& row) {
+    os << "(" << row.time << ", ";
+    if (row.is_null) {
+        os << "NULL";
+    } else {
+        os << row.value;
+    }
+    os << ")";
+    return os;
+}
+
 int DrainTableQuery(TsFileReader& reader, const std::string& table_name,
                     const std::vector<std::string>& columns, int64_t start_time,
                     int64_t end_time, int batch_size,
                     const Expression* field_filter,
-                    std::vector<std::pair<int64_t, int64_t>>& observed_values) {
+                    std::vector<ObservedRow>& observed_rows) {
     ResultSet* rows = nullptr;
     int rc = reader.query(table_name, columns, start_time, end_time, rows,
                           nullptr, field_filter, batch_size);
@@ -1838,11 +1860,12 @@ int DrainTableQuery(TsFileReader& reader, const std::string& table_name,
         rc = rows->next(more);
         if (rc != E_OK || !more) break;
         if (batch_size == 0) {
-            if (!rows->is_null(columns.front())) {
-                observed_values.emplace_back(
-                    rows->get_value<int64_t>("time"),
-                    rows->get_value<int64_t>(columns.front()));
-            }
+            int64_t ts =
+                rows->is_null("time") ? 0 : rows->get_value<int64_t>("time");
+            bool is_null = rows->is_null(columns.front());
+            int64_t val =
+                is_null ? 0 : rows->get_value<int64_t>(columns.front());
+            observed_rows.push_back({ts, is_null, val});
         } else {
             TsBlock* block = nullptr;
             rc = rows->get_next_tsblock(block);
@@ -1851,16 +1874,20 @@ int DrainTableQuery(TsFileReader& reader, const std::string& table_name,
                 RowIterator it(block);
                 while (it.has_next()) {
                     uint32_t len = 0;
-                    bool is_null = false;
-                    char* ts_data = it.read(0, &len, &is_null);
-                    char* val_data = it.read(1, &len, &is_null);
-                    if (!is_null && ts_data != nullptr && val_data != nullptr) {
-                        int64_t ts = 0;
-                        int64_t val = 0;
+                    bool ts_is_null = false;
+                    bool val_is_null = false;
+                    char* ts_data = it.read(0, &len, &ts_is_null);
+                    char* val_data = it.read(1, &len, &val_is_null);
+                    int64_t ts = 0;
+                    if (!ts_is_null && ts_data != nullptr) {
                         std::memcpy(&ts, ts_data, sizeof(ts));
-                        std::memcpy(&val, val_data, sizeof(val));
-                        observed_values.emplace_back(ts, val);
                     }
+                    int64_t val = 0;
+                    if (!val_is_null && val_data != nullptr) {
+                        std::memcpy(&val, val_data, sizeof(val));
+                    }
+                    observed_rows.push_back(
+                        {ts, val_is_null || val_data == nullptr, val});
                     it.next();
                 }
             }
@@ -1904,7 +1931,7 @@ TEST_F(TsFileTableReaderTest, AlignedMissingFirstValueChunkReportsError) {
             SCOPED_TRACE(::testing::Message()
                          << "batch=" << batch_size << " range=[" << range.first
                          << "," << range.second << "]");
-            std::vector<std::pair<int64_t, int64_t>> values;
+            std::vector<ObservedRow> values;
             EXPECT_EQ(
                 E_TSFILE_CORRUPTED,
                 DrainTableQuery(reader, "t", {"v"}, range.first, range.second,
@@ -1917,10 +1944,26 @@ TEST_F(TsFileTableReaderTest, AlignedMissingFirstValueChunkReportsError) {
     auto eq_20 = Expression::compare("v", Expression::CompareOp::EQ,
                                      Expression::Literal::int64(20));
     {
-        std::vector<std::pair<int64_t, int64_t>> values;
+        std::vector<ObservedRow> values;
         EXPECT_EQ(E_TSFILE_CORRUPTED, DrainTableQuery(reader, "t", {"v"}, 1, 2,
                                                       0, eq_20.get(), values));
         EXPECT_TRUE(values.empty());
+    }
+
+    // ResultSetIterator must report the lazy read failure through get_error()
+    // instead of aborting in Debug or looking like clean EOF.
+    {
+        ResultSet* rows = nullptr;
+        ASSERT_EQ(E_OK, reader.query("t", {"v"}, 1, 2, rows));
+        ASSERT_NE(nullptr, rows);
+        ResultSetIterator it = rows->iterator();
+        EXPECT_EQ(E_OK, it.get_error());
+        EXPECT_FALSE(it.hasNext());
+        EXPECT_EQ(E_TSFILE_CORRUPTED, it.get_error());
+        EXPECT_FALSE(it.hasNext());
+        EXPECT_EQ(nullptr, it.next());
+        EXPECT_EQ(E_TSFILE_CORRUPTED, it.get_error());
+        reader.destroy_query_data_set(rows);
     }
 
     // queryByRow (with and without offset) must fail before yielding rows.
@@ -1947,7 +1990,7 @@ TEST_F(TsFileTableReaderTest, AlignedMissingFirstValueChunkReportsError) {
          std::vector<std::pair<int64_t, int64_t>>{{1, 2}, {2, 2}, {1, 1}}) {
         SCOPED_TRACE(::testing::Message() << "per-column range=[" << range.first
                                           << "," << range.second << "]");
-        std::vector<std::pair<int64_t, int64_t>> values;
+        std::vector<ObservedRow> values;
         EXPECT_EQ(E_TSFILE_CORRUPTED,
                   DrainTableQuery(reader, "t", {"v", "missing"}, range.first,
                                   range.second, 0, nullptr, values));
@@ -2029,7 +2072,7 @@ TEST_F(TsFileTableReaderTest, AlignedExtraValueChunkReportsError) {
             SCOPED_TRACE(::testing::Message()
                          << "extra value table range=[" << range.first << ","
                          << range.second << "] cols=" << cols.size());
-            std::vector<std::pair<int64_t, int64_t>> values;
+            std::vector<ObservedRow> values;
             EXPECT_EQ(E_TSFILE_CORRUPTED,
                       DrainTableQuery(reader, "t", cols, range.first,
                                       range.second, 0, nullptr, values));
@@ -2077,27 +2120,61 @@ TEST_F(TsFileTableReaderTest,
     TsFileReader reader;
     ASSERT_EQ(E_OK, reader.open(file_name_));
 
-    // "v" has one value chunk per time chunk, so both ranges return (2, 20).
-    for (int64_t start : {1, 2}) {
-        SCOPED_TRACE(start);
-        std::vector<std::pair<int64_t, int64_t>> values;
-        EXPECT_EQ(E_OK, DrainTableQuery(reader, "t", {"v"}, start, 2, 0,
-                                        nullptr, values));
-        EXPECT_EQ((std::vector<std::pair<int64_t, int64_t>>{{2, 20}}), values);
+    // "v" has one value chunk per time chunk, so [1, 2] returns both (1, NULL)
+    // and (2, 20), and [2, 2] returns (2, 20), in row and batch modes.
+    for (int batch_size : {0, 16}) {
+        for (int64_t start : {1, 2}) {
+            SCOPED_TRACE(::testing::Message()
+                         << "batch=" << batch_size << " start=" << start);
+            std::vector<ObservedRow> values;
+            EXPECT_EQ(E_OK, DrainTableQuery(reader, "t", {"v"}, start, 2,
+                                            batch_size, nullptr, values));
+            if (start == 1) {
+                EXPECT_EQ(
+                    (std::vector<ObservedRow>{{1, true, 0}, {2, false, 20}}),
+                    values);
+            } else {
+                EXPECT_EQ((std::vector<ObservedRow>{{2, false, 20}}), values);
+            }
+        }
+    }
+
+    // ResultSetIterator leaves get_error() as E_OK on normal EOF.
+    {
+        ResultSet* rows = nullptr;
+        ASSERT_EQ(E_OK, reader.query("t", {"v"}, 1, 2, rows));
+        ASSERT_NE(nullptr, rows);
+        ResultSetIterator it = rows->iterator();
+        ASSERT_TRUE(it.hasNext());
+        RowRecord* first = it.next();
+        ASSERT_NE(nullptr, first);
+        EXPECT_EQ(1, first->get_field(0)->get_value<int64_t>());
+        EXPECT_TRUE(first->get_field(1)->is_type(NULL_TYPE));
+        ASSERT_TRUE(it.hasNext());
+        RowRecord* second = it.next();
+        ASSERT_NE(nullptr, second);
+        EXPECT_EQ(2, second->get_field(0)->get_value<int64_t>());
+        EXPECT_FALSE(second->get_field(1)->is_type(NULL_TYPE));
+        EXPECT_EQ(20, second->get_field(1)->get_value<int64_t>());
+        EXPECT_FALSE(it.hasNext());
+        EXPECT_EQ(nullptr, it.next());
+        EXPECT_EQ(E_OK, it.get_error());
+        reader.destroy_query_data_set(rows);
     }
 
     // "v" paired with an unwritten column also succeeds when chunk counts
     // match.
     {
-        std::vector<std::pair<int64_t, int64_t>> values;
+        std::vector<ObservedRow> values;
         EXPECT_EQ(E_OK, DrainTableQuery(reader, "t", {"v", "missing"}, 1, 2, 0,
                                         nullptr, values));
-        EXPECT_EQ((std::vector<std::pair<int64_t, int64_t>>{{2, 20}}), values);
+        EXPECT_EQ((std::vector<ObservedRow>{{1, true, 0}, {2, false, 20}}),
+                  values);
     }
 
     // Selecting "v" alongside mismatched "w" must fail before emitting rows.
     {
-        std::vector<std::pair<int64_t, int64_t>> values;
+        std::vector<ObservedRow> values;
         EXPECT_EQ(
             E_TSFILE_CORRUPTED,
             DrainTableQuery(reader, "t", {"v", "w"}, 1, 2, 0, nullptr, values));
@@ -2188,7 +2265,7 @@ TEST_F(TsFileTableReaderTest,
     // Per-column path must reject an all-NULL column whose chunk count differs
     // from the time column instead of skipping it via count_ == 0.
     {
-        std::vector<std::pair<int64_t, int64_t>> values;
+        std::vector<ObservedRow> values;
         EXPECT_EQ(E_TSFILE_CORRUPTED,
                   DrainTableQuery(reader, "t", {"all_null", "missing"}, 1, 2, 0,
                                   nullptr, values));

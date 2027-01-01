@@ -306,7 +306,10 @@ class ResultSetIterator {
         : result_set_(result_set) {}
 
     /**
-     * @brief Check if there is a next row available
+     * @brief Check if there is a next row available.
+     *
+     * Returns false on both EOF and read errors; call get_error() after
+     * iteration stops to distinguish them.
      */
     bool hasNext() {
         if (cached_record_ != nullptr) {
@@ -319,9 +322,11 @@ class ResultSetIterator {
         bool has_next = false;
         if (result_set_) {
             int ret = result_set_->next(has_next);
-            ASSERT(ret == 0);
-            // TODO:handle error in hasNext.
-            (void)ret;
+            if (ret != common::E_OK) {
+                error_code_ = ret;
+                exhausted_ = true;
+                return false;
+            }
             if (has_next) {
                 cached_record_ = result_set_->get_row_record();
             } else {
@@ -330,6 +335,11 @@ class ResultSetIterator {
         }
         return has_next;
     }
+
+    /**
+     * @brief Return the read error encountered during iteration, or E_OK.
+     */
+    int get_error() const { return error_code_; }
 
     /**
      * @brief Get the next row record
@@ -352,6 +362,7 @@ class ResultSetIterator {
     ResultSet* result_set_ = nullptr;
     RowRecord* cached_record_ = nullptr;
     bool exhausted_ = false;
+    int error_code_ = common::E_OK;
 };
 
 inline ResultSetIterator ResultSet::iterator() {
