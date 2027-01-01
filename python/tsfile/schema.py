@@ -340,13 +340,14 @@ class ResultSetMetaData:
 
     def get_column_name_index(self, column_name: str, is_tree: bool = False) -> int:
         """
-        For Tree model, column is full path, column_name means sensor_name.
-        For Table model, column is just column name.
+        Tree measurements and full paths retain their case. Table columns
+        and the built-in time column are case-insensitive.
         """
-        if is_tree:
-            return self.column_list.index(self.table_name + "." + column_name) + 1
-        else:
-            return self.column_list.index(column_name) + 1
+        if not is_tree or column_name.lower() == "time":
+            column_name = column_name.lower()
+        elif column_name not in self.column_list:
+            column_name = self.table_name + "." + column_name
+        return self.column_list.index(column_name) + 1
 
     def get_column_num(self):
         return len(self.column_list)

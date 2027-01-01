@@ -46,6 +46,10 @@ struct SeriesScanStream {
     ~SeriesScanStream() { destroy(); }
     int init();
     void destroy();
+    int front(int64_t& timestamp);
+    int advance(int64_t beyond_this_time);
+
+    // ABI v1 entry points. Query execution uses the status-returning methods.
     int64_t front();
     void pop_front(int64_t beyond_this_time);
 
@@ -72,8 +76,8 @@ struct ValueAt {
           tf_(nullptr),
           data_type_(common::INVALID_DATATYPE),
           io_reader_(nullptr) {}
-    // get value object pointer at time @target_timestamp
-    // if no such TV exists, return nullptr
+    // A missing timestamp returns a null pointer and E_OK.
+    int read_at(int64_t timestamp, void*& value, uint32_t& length);
     void* at(int64_t target_timestamp);
     void destroy();
 };
@@ -102,7 +106,10 @@ struct Node {
     ~Node() { destroy(); }
     void destroy() { sss_.destroy(); }
 
-    // if not exist, return INVALID_NEXT_TIMESTAMP
+    int get_cur_timestamp(int64_t& timestamp);
+    int advance(int64_t beyond_this_time);
+
+    // ABI v1 entry points, including the old EOF sentinel.
     int64_t get_cur_timestamp();
     void next_timestamp(int64_t beyond_this_time);
 };

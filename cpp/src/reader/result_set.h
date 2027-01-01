@@ -113,7 +113,8 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
     /**
      * @brief Check if the value of the column is null by column name
      *
-     * @param column_name the name of the column
+     * @param column_name the exact measurement name or full path for a tree
+     * query, or a case-insensitive table column name
      * @return true if the value is null, false otherwise
      */
     virtual bool is_null(const std::string& column_name) = 0;
@@ -133,16 +134,15 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
     /**
      * @brief Get the value of the column by column name
      *
-     * @param column_name the name of the column
-     * @return the value of the column
+     * @param column_name the exact tree path or measurement, or a
+     * case-insensitive table column name
+     * @return the value of the column, or T{} for an unknown name.
+     * Check is_null(column_name) before reading a possibly missing value.
      */
     template <typename T>
     T get_value(const std::string& column_name) {
-        RowRecord* row_record = get_row_record();
-        ASSERT(index_lookup_.count(column_name));
-        uint32_t index = index_lookup_[column_name];
-        ASSERT(index >= 0 && index < row_record->get_col_num());
-        return row_record->get_field(index)->get_value<T>();
+        auto* field = find_field(column_name);
+        return field ? field->get_value<T>() : T{};
     }
     /**
      * @brief Get the value of the column by column index
@@ -212,6 +212,8 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
     virtual void close() = 0;
 
    protected:
+    // ABI v1 clients inline named getters and access this map directly.
+    // Keep its original stateless hash, equality and member layout.
     struct CaseInsensitiveHash {
         std::size_t operator()(const std::string& str) const {
             std::string lowerStr = str;
@@ -227,7 +229,8 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
                 return false;
             }
             for (size_t i = 0; i < lhs.size(); ++i) {
-                if (std::tolower(lhs[i]) != std::tolower(rhs[i])) {
+                if (std::tolower(static_cast<unsigned char>(lhs[i])) !=
+                    std::tolower(static_cast<unsigned char>(rhs[i]))) {
                     return false;
                 }
             }
@@ -240,15 +243,22 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
         index_lookup_;
     RowRecord* row_record_ = nullptr;
     common::PageArena pa_;
+
+    // Return a one-based column index, or zero for an unknown name.
+    uint32_t find_column_index(const std::string& name) const;
+    void add_series_column(const std::string& name, uint32_t index);
+
+   private:
+    Field* find_field(const std::string& name) {
+        const uint32_t index = find_column_index(name);
+        return index == 0 ? nullptr : get_row_record()->get_field(index - 1);
+    }
 };
 
 template <>
 inline common::String* ResultSet::get_value(const std::string& full_name) {
-    RowRecord* row_record = get_row_record();
-    ASSERT(index_lookup_.count(full_name));
-    uint32_t index = index_lookup_[full_name];
-    ASSERT(index >= 0 && index < row_record->get_col_num());
-    return row_record->get_field(index)->get_string_value();
+    auto* field = find_field(full_name);
+    return field ? field->get_string_value() : nullptr;
 }
 template <>
 inline common::String* ResultSet::get_value(uint32_t column_index) {
@@ -260,11 +270,8 @@ inline common::String* ResultSet::get_value(uint32_t column_index) {
 
 template <>
 inline std::tm ResultSet::get_value(const std::string& full_name) {
-    RowRecord* row_record = get_row_record();
-    ASSERT(index_lookup_.count(full_name));
-    uint32_t index = index_lookup_[full_name];
-    ASSERT(index >= 0 && index < row_record->get_col_num());
-    return row_record->get_field(index)->get_date_value();
+    auto* field = find_field(full_name);
+    return field ? field->get_date_value() : std::tm{};
 }
 template <>
 inline std::tm ResultSet::get_value(uint32_t column_index) {
@@ -303,33 +310,33 @@ inline double ResultSet::get_value(uint32_t column_index) {
 class ResultSetIterator {
    public:
     explicit ResultSetIterator(ResultSet* result_set)
-        : result_set_(result_set) {}
+        : result_set_(result_set), cached_record_(nullptr) {}
 
     /**
-     * @brief Check if there is a next row available
+     * @brief Check if there is a next row available.
+     * When false, check getErrorCode() to distinguish EOF from a read error.
      */
     bool hasNext() {
+        if (exhausted_ || !result_set_) {
+            return false;
+        }
         if (cached_record_ != nullptr) {
             return true;
         }
-        if (exhausted_) {
-            return false;
-        }
 
         bool has_next = false;
-        if (result_set_) {
-            int ret = result_set_->next(has_next);
-            ASSERT(ret == 0);
-            // TODO:handle error in hasNext.
-            (void)ret;
-            if (has_next) {
-                cached_record_ = result_set_->get_row_record();
-            } else {
-                exhausted_ = true;
-            }
+        const int ret = result_set_->next(has_next);
+        if (ret != common::E_OK || !has_next) {
+            error_code_ = ret;
+            exhausted_ = true;
+            return false;
         }
-        return has_next;
+        cached_record_ = result_set_->get_row_record();
+        return true;
     }
+
+    /** Returns E_OK on normal completion or the first read error. */
+    int getErrorCode() const { return exhausted_ ? error_code_ : common::E_OK; }
 
     /**
      * @brief Get the next row record
@@ -350,7 +357,12 @@ class ResultSetIterator {
 
    private:
     ResultSet* result_set_ = nullptr;
-    RowRecord* cached_record_ = nullptr;
+    // No row is cached after exhaustion. Reuse its slot for the terminal
+    // status to keep the ABI v1 layout even on 32-bit targets.
+    union {
+        RowRecord* cached_record_;
+        int error_code_;
+    };
     bool exhausted_ = false;
 };
 
