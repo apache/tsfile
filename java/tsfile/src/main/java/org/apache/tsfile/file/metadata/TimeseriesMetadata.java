@@ -367,6 +367,12 @@ public class TimeseriesMetadata implements ITimeSeriesMetadata {
   }
 
   public boolean typeMatch(TSDataType dataType) {
+    if (dataType == TSDataType.VARIANT) {
+      // A VARIANT column is read from the device's physical scalar chunks; keep the value
+      // metadata so the page reader can build the VARIANT column with row-level type tags.
+      TSDataType sourceType = getTsDataType();
+      return sourceType != TSDataType.VECTOR && sourceType != TSDataType.UNKNOWN;
+    }
     return dataType.isCompatible(getTsDataType());
   }
 
