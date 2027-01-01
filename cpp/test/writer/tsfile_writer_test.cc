@@ -241,6 +241,20 @@ TEST_F(TsFileWriterTest, UnavailableCompressionAndFailedTimeInitCanBeRetried) {
 
 // The installed SDK does not expose the fault-injection hooks.
 #ifdef ENABLE_TEST
+TEST_F(TsFileWriterTest, AlignedTabletPropagatesTimestampAllocationFailure) {
+    auto columns = std::make_shared<std::vector<MeasurementSchema>>();
+    columns->emplace_back("v", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(
+        tsfile_writer_->register_aligned_timeseries("root.d", columns->front()),
+        E_OK);
+
+    common::TEST_fail_next_mem_alloc(MOD_TABLET);
+    Tablet batch("root.d", columns, 1);
+    ASSERT_EQ(batch.err_code_, E_OOM);
+    EXPECT_EQ(tsfile_writer_->write_tablet_aligned(batch), E_OOM);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+}
+
 TEST_F(TsFileWriterTest, TableTimeEncoderAllocationCanBeRetried) {
     auto table = std::make_shared<TableSchema>(
         "retry",
@@ -1792,7 +1806,7 @@ TEST_F(TsFileWriterTest, AlignedTabletTimeBatchOutOfOrderAborts) {
     Tablet tablet(device_name,
                   std::make_shared<std::vector<MeasurementSchema>>(schema_vec),
                   row_num);
-    // Non-monotonic timestamps trip TimePageWriter::write_batch's order check.
+    // Non-monotonic timestamps trip TimeChunkWriter::write_batch's order check.
     for (int i = 0; i < row_num; ++i) {
         int64_t ts = (i == row_num - 1) ? 0 : 1000 + i;
         ASSERT_EQ(tablet.add_timestamp(i, ts), E_OK);
@@ -3168,10 +3182,145 @@ TEST_F(TsFileWriterTest, DeferredFirstPageContainsOnlyItsOwnStatistics) {
     }
 }
 
+class AlignedTreeOrderTest
+    : public TsFileWriterTest,
+      public ::testing::WithParamInterface<std::tuple<bool, bool>> {};
+
+TEST_P(AlignedTreeOrderTest, RecordsAndTabletsShareDeviceTimeAcrossBoundaries) {
+    const bool flush = std::get<0>(GetParam());
+    const bool allow_equal = std::get<1>(GetParam());
+    ScopedAllowNonDecreasingTimestamps order(allow_equal);
+    ScopedPageMaxPointCount cap(2);
+    const std::string device = "root.d";
+    MeasurementSchema schema("v", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(tsfile_writer_->register_aligned_timeseries(device, schema),
+              E_OK);
+    auto record = [&](int64_t t, int64_t value) {
+        TsRecord row(t, device);
+        row.add_point("v", value);
+        return tsfile_writer_->write_tree(row);
+    };
+    auto tablet = [&](int64_t first) {
+        auto columns = std::make_shared<std::vector<MeasurementSchema>>();
+        columns->push_back(schema);
+        Tablet batch(device, columns, 2);
+        EXPECT_EQ(batch.add_timestamp(0, first), E_OK);
+        EXPECT_EQ(batch.add_timestamp(1, 13), E_OK);
+        EXPECT_EQ(batch.add_value(0, 0u, int64_t{3}), E_OK);
+        EXPECT_EQ(batch.add_value(1, 0u, int64_t{4}), E_OK);
+        return tsfile_writer_->write_tree(batch);
+    };
+
+    ASSERT_EQ(record(10, 1), E_OK);
+    ASSERT_EQ(record(11, 2), E_OK);
+    if (flush) {
+        ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    }
+    ASSERT_EQ(record(2, 99), E_OUT_OF_ORDER);
+    ASSERT_EQ(tablet(9), E_OUT_OF_ORDER);
+    if (!allow_equal) {
+        ASSERT_EQ(tablet(11), E_OUT_OF_ORDER);
+    }
+    ASSERT_EQ(tablet(allow_equal ? 11 : 12), E_OK);
+    if (flush) {
+        ASSERT_EQ(tsfile_writer_->flush(), E_OK);
+    }
+    ASSERT_EQ(record(12, 99), E_OUT_OF_ORDER);
+    if (!allow_equal) {
+        ASSERT_EQ(record(13, 99), E_OUT_OF_ORDER);
+    }
+    ASSERT_EQ(record(allow_equal ? 13 : 14, 5), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    const auto rows = ReadRows(file_name_, {Path("root.d.v")});
+    const std::vector<int64_t> times = {10, 11, allow_equal ? 11 : 12, 13,
+                                        allow_equal ? 13 : 14};
+    ASSERT_EQ(rows.size(), times.size());
+    for (size_t i = 0; i < times.size(); ++i) {
+        EXPECT_EQ(rows[i].first, times[i]);
+        EXPECT_EQ(rows[i].second.at(0), std::to_string(i + 1));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(PageSealAndFlush, AlignedTreeOrderTest,
+                         ::testing::Combine(::testing::Bool(),
+                                            ::testing::Bool()));
+
+TEST_F(TsFileWriterTest, AlignedTabletRejectsWholeBatchBeforeSplittingPages) {
+    ScopedAllowNonDecreasingTimestamps order(false);
+    ScopedPageMaxPointCount cap(2);
+    const std::string device = "root.d";
+    auto columns = std::make_shared<std::vector<MeasurementSchema>>();
+    columns->emplace_back("v", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(
+        tsfile_writer_->register_aligned_timeseries(device, columns->front()),
+        E_OK);
+    auto write = [&](const std::vector<int64_t>& times, int64_t value) {
+        Tablet batch(device, columns, times.size());
+        for (uint32_t i = 0; i < times.size(); ++i) {
+            EXPECT_EQ(batch.add_timestamp(i, times[i]), E_OK);
+            EXPECT_EQ(batch.add_value(i, 0u, value + i), E_OK);
+        }
+        return tsfile_writer_->write_tablet_aligned(batch);
+    };
+
+    // A failure within the second page must not leave the first page behind.
+    ASSERT_EQ(write({10, 11, 13, 12}, 90), E_OUT_OF_ORDER);
+    ASSERT_EQ(write({10, 11, 2, 3}, 90), E_OUT_OF_ORDER);
+    ASSERT_EQ(write({10, 11, 11, 12}, 90), E_OUT_OF_ORDER);
+    ASSERT_EQ(write({10, 11, 12, 13}, 1), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+    const auto rows = ReadRows(file_name_, {Path("root.d.v")});
+    ASSERT_EQ(rows.size(), 4u);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(rows[i].first, 10 + i);
+        EXPECT_EQ(rows[i].second.at(0), std::to_string(1 + i));
+    }
+}
+
+TEST_F(TsFileWriterTest, AlignedTabletRetryPreservesPartialPage) {
+    ScopedAllowNonDecreasingTimestamps order(false);
+    ScopedPageMaxPointCount cap(3);
+    const std::string device = "root.d";
+    auto columns = std::make_shared<std::vector<MeasurementSchema>>();
+    columns->emplace_back("v", INT64, PLAIN, UNCOMPRESSED);
+    ASSERT_EQ(
+        tsfile_writer_->register_aligned_timeseries(device, columns->front()),
+        E_OK);
+    for (int64_t t : {10, 11}) {
+        TsRecord row(t, device);
+        ASSERT_EQ(row.add_point("v", t * 10), E_OK);
+        ASSERT_EQ(tsfile_writer_->write_tree(row), E_OK);
+    }
+
+    // The first timestamp would fill the current page before the inversion.
+    Tablet batch(device, columns, 4);
+    const int64_t disordered[] = {12, 13, 15, 14};
+    const int64_t rejected_values[] = {1, 2, 3, 4};
+    ASSERT_EQ(batch.set_timestamps(disordered, 4), E_OK);
+    ASSERT_EQ(batch.set_column_values(0u, rejected_values, nullptr, 4), E_OK);
+    ASSERT_EQ(tsfile_writer_->write_tree(batch), E_OUT_OF_ORDER);
+
+    const int64_t ordered[] = {12, 13, 14, 15};
+    const int64_t values[] = {120, 130, 140, 150};
+    ASSERT_EQ(batch.set_timestamps(ordered, 4), E_OK);
+    ASSERT_EQ(batch.set_column_values(0u, values, nullptr, 4), E_OK);
+    ASSERT_EQ(tsfile_writer_->write_tree(batch), E_OK);
+    ASSERT_EQ(tsfile_writer_->close(), E_OK);
+
+    const auto rows = ReadRows(file_name_, {Path("root.d.v")});
+    ASSERT_EQ(rows.size(), 6u);
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_EQ(rows[i].first, 10 + i);
+        EXPECT_EQ(rows[i].second.at(0), std::to_string((10 + i) * 10));
+    }
+}
+
 // With the flag on, equal timestamps must be accepted on the aligned batch
-// path (TimePageWriter::write_batch) and read back as separate rows.
+// path across a page boundary and read back as separate rows.
 TEST_F(TsFileWriterTest, AllowNonDecreasingAlignedTabletWriteAndRead) {
     ScopedAllowNonDecreasingTimestamps guard(true);
+    ScopedPageMaxPointCount cap(2);
     std::string device_name = "device_dup_aligned";
     std::vector<MeasurementSchema> schema_vec;
     schema_vec.emplace_back("v0", INT64, PLAIN, UNCOMPRESSED);

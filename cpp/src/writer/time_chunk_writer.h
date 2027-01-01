@@ -53,6 +53,12 @@ class TimeChunkWriter {
     storage::ChunkHeader get_chunk_header() const { return chunk_header_; }
 
     FORCE_INLINE int write(int64_t timestamp) {
+        // The page writer forgets the preceding timestamp when a page seals.
+        if (num_of_pages_ > 0 && !has_current_page_data() &&
+            TimePageWriter::is_out_of_order(timestamp,
+                                            chunk_statistic_->get_end_time())) {
+            return common::E_OUT_OF_ORDER;
+        }
         int ret = common::E_OK;
         if (RET_FAIL(time_page_writer_.write(timestamp))) {
             return ret;
@@ -64,6 +70,14 @@ class TimeChunkWriter {
     }
 
     int write_batch(const int64_t* timestamps, uint32_t count) {
+        if (count == 0) return common::E_OK;
+        // Check the entire batch before sealing any page. Otherwise a later
+        // error can leave a prefix of times with no corresponding values.
+        if ((hasData() &&
+             TimePageWriter::is_out_of_order(timestamps[0], get_last_time())) ||
+            !TimePageWriter::is_batch_in_order(timestamps, count)) {
+            return common::E_OUT_OF_ORDER;
+        }
         int ret = common::E_OK;
         uint32_t offset = 0;
         const uint32_t page_cap =
@@ -81,8 +95,8 @@ class TimeChunkWriter {
             }
             uint32_t page_remaining = page_cap - cur_points;
             uint32_t batch_size = std::min(count - offset, page_remaining);
-            if (RET_FAIL(time_page_writer_.write_batch(timestamps + offset,
-                                                       batch_size))) {
+            if (RET_FAIL(write_ordered_page_batch(timestamps + offset,
+                                                  batch_size))) {
                 return ret;
             }
             offset += batch_size;
@@ -129,8 +143,7 @@ class TimeChunkWriter {
    private:
     friend class TsFileWriter;
 
-    // The aligned table writer has validated these timestamps and splits
-    // ranges at the same page boundaries as the value columns.
+    // The caller has checked the full range before splitting it into pages.
     int write_ordered_page_batch(const int64_t* timestamps, uint32_t count) {
         return time_page_writer_.encode_ordered_batch(timestamps, count);
     }

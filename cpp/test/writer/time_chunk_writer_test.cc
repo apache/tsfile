@@ -61,7 +61,7 @@ TEST_F(TimeChunkWriterTest, WriteLargeDataSet) {
 
 TEST_F(TimeChunkWriterTest, WriteBatchChecksOrderBeforeEncoding) {
     const auto previous_page_limit = g_config_value_.page_writer_max_point_num_;
-    g_config_value_.page_writer_max_point_num_ = 8;
+    g_config_value_.page_writer_max_point_num_ = 2;
     time_chunk_writer.set_enable_page_seal_if_full(false);
     const int64_t disordered[] = {10, 12, 11};
     EXPECT_EQ(time_chunk_writer.write_batch(disordered, 3), E_OUT_OF_ORDER);
