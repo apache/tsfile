@@ -35,6 +35,23 @@ This directory contains the Python implementation of TsFile. The Python version 
 The source code can be found in the `./tsfile` directory. Files ending with `.pyx` are Cython wrapper code, and `tsfile/__init__.py` exports the public API together with the pure-Python modules (`constants.py`, `schema.py`, `tablet.py`, `tsfile_table_writer.py`, and the `dataset/` package). You can find an example of reading and writing in `examples/example.py`.
 
 
+## Floating-point NaN and null values in pandas
+
+When `dataframe_to_tsfile()` or `TsFileTableWriter.write_dataframe()` writes
+`float32` or `float64` values from pandas, NaN values are stored as nulls.
+On reading, `to_dataframe()` and `ResultSet.read_data_frame()` convert both
+stored NaN values and nulls to `pd.NA` in the nullable `Float32` or `Float64`
+column. This means that a measured NaN and a missing measurement cannot be
+distinguished through these pandas conversions.
+
+If your application needs to keep the distinction, write a `Tablet` using
+`TsFileTableWriter.write_table()`. Set measured NaN values to `float("nan")`
+and leave cells for missing values unset. Read with `TsFileReader.query_table()`
+and check `ResultSet.is_null_by_name()` before calling `get_value_by_name()`.
+For example, a stored NaN can then be identified as a non-null floating-point
+NaN, whereas an unset cell is returned as null.
+
+
 ## How to make contributions
 
 Using pylint to check Python code is recommended. However, there is no suitable style checking tool for Cython code, and this part of the code should be consistent with the Python style required by pylint.
