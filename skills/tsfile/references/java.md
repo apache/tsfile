@@ -67,6 +67,12 @@ try (ITsFileTreeReader reader =
 }
 ```
 
+When using `rows.iterator()`, check each `TSRecord.dataPointList` entry for
+`null` before reading it. Index 0 holds the device ID. Measurements start at
+index 1 in request order and keep their slots when a value is missing. For
+`TsFileReader` queries that return a `RowRecord`, use `row.isNull(i)` before
+reading `row.getField(i)`. Field indexes start at 0.
+
 ## Checking multiple measurements of one device
 
 Use `TsFileSequenceReader.readBloomFilter()` to obtain the file's

@@ -127,7 +127,7 @@ public class TreeResultSet extends AbstractResultSet {
           for (String measurement : measurementList) {
             Path path = devicePaths.get(measurement);
             Integer pathIdx = pathIndexMap.get(path);
-            if (pathIdx != null) {
+            if (pathIdx != null && !currentRow.isNull(pathIdx)) {
               Field field = currentRow.getField(pathIdx);
               Type.fromTsDataType(field.getDataType()).addPoint(record, measurement, field);
             } else {
