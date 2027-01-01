@@ -48,6 +48,7 @@ from tsfile import (
     TsFileWriter,
     dataframe_to_tsfile,
     to_dataframe,
+    tsfile_reader,
 )
 from tsfile.exceptions import FileReadError
 from tsfile.tag_filter import ComparisonTagFilter
@@ -303,6 +304,175 @@ def test_max_row_num_is_rejected_for_batch_queries(table_file):
         with reader.query_table("t", ["i64"]) as rs:
             with pytest.raises(ValueError):
                 rs.read_data_frame(0)
+
+
+@pytest.fixture
+def batch_trace(monkeypatch):
+    # A correct final row count alone cannot detect a larger native allocation
+    # or unnecessary conversions before applying an eager limit.
+    capacities, converted = [], []
+    convert = tsfile_reader._record_batch_to_dataframe
+
+    class Reader(tsfile_reader.TsFileReaderPy):
+        def query_table(self, *args, **kwargs):
+            capacities.append(kwargs["batch_size"])
+            return super().query_table(*args, **kwargs)
+
+    def record(batch, *args):
+        converted.append(len(batch))
+        return convert(batch, *args)
+
+    monkeypatch.setattr("tsfile.utils.TsFileReaderPy", Reader)
+    monkeypatch.setattr(tsfile_reader, "_record_batch_to_dataframe", record)
+    return capacities, converted
+
+
+def test_grouped_eager_preserves_positions_and_types(tmp_path, batch_trace):
+    path = str(tmp_path / "batches.tsfile")
+    _write_table(path, {"a": 10000})
+    columns = ["ts", "i64", "day", "flag", "i64"]
+    capacities, converted = batch_trace
+    full = to_dataframe(path, "t", columns)
+    assert capacities == [1024]
+    assert converted == [8192, 1808]
+    assert full.iloc[8191, 2] == BIG + 8191
+    assert pd.isna(full.iloc[8192, 2])
+    assert full.iloc[8193, 2] == BIG + 8193
+
+    converted.clear()
+    limited = to_dataframe(path, "t", columns, max_row_num=8193)
+    assert converted == [1024] * 9
+    pd.testing.assert_frame_equal(limited, full.iloc[:8193], check_exact=True)
+
+    converted.clear()
+    frames = list(to_dataframe(path, "t", columns, as_iterator=True))
+    assert converted == [1024] * 9 + [784]
+    pd.testing.assert_frame_equal(_concat(frames), full, check_exact=True)
+
+
+@pytest.mark.parametrize("kind", [TSDataType.STRING, TSDataType.TEXT, TSDataType.BLOB])
+def test_selected_variable_field_is_not_grouped(tmp_path, batch_trace, kind):
+    path = str(tmp_path / "variable.tsfile")
+    schema = TableSchema(
+        "t",
+        [
+            ColumnSchema("device", TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema("payload", kind, ColumnCategory.FIELD),
+        ],
+    )
+    value = b"a\x00b" if kind == TSDataType.BLOB else "text"
+    with TsFileTableWriter(path, schema) as writer:
+        tablet = Tablet(["device", "payload"], [TSDataType.STRING, kind], 1025)
+        for i in range(1025):
+            tablet.add_timestamp(i, i)
+            tablet.add_value_by_name("device", i, "a")
+            tablet.add_value_by_name("payload", i, value)
+        writer.write_table(tablet)
+    full = to_dataframe(path, "t", ["payload"])
+    assert batch_trace == ([1024], [1024, 1])
+    assert full["payload"].tolist() == [value] * 1025
+
+
+def test_arrow_batches_survive_advancing_and_closing_reader(table_file):
+    # Grouping requires earlier buffers to survive reads across device boundaries.
+    batches = []
+    with TsFileReader(table_file) as reader:
+        with reader.query_table("t", ["device", "i64"], batch_size=3) as rs:
+            while (batch := rs.read_arrow_record_batch()) is not None:
+                batches.append(batch)
+    rows = [
+        row
+        for batch in batches
+        for row in zip(*(column.to_pylist() for column in batch.columns))
+    ]
+    assert rows == [
+        (i, device, BIG + i if i % 3 != 2 else None)
+        for device, count in [("d1", 7), ("d2", 5)]
+        for i in range(count)
+    ]
+
+
+def test_group_short_device_batches_in_order(tmp_path, batch_trace):
+    path = str(tmp_path / "devices.tsfile")
+    counts = [7, 5, 3, 9, 2, 8, 4, 6, 11]
+    _write_table(path, {f"d{i}": n for i, n in enumerate(counts)})
+    full = to_dataframe(path, "t", ["i64"])
+    assert batch_trace == ([1024], [44, 11])
+    expected = [i for count in counts for i in range(count)]
+    assert full["time"].tolist() == expected
+    pd.testing.assert_series_equal(
+        full["i64"],
+        pd.Series(
+            [BIG + i if i % 3 != 2 else None for i in expected],
+            dtype="Int64",
+            name="i64",
+        ),
+        check_exact=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "columns, bounds, lengths",
+    [
+        (["device"], {}, [1024, 1]),
+        (["device", "x"], {}, [1024, 1]),
+        (None, {}, [1024, 1]),
+        (["x"], {"start_time": 0}, [1024, 1]),
+        (["x"], {"end_time": 1024}, [1024, 1]),
+        (["x"], {"start_time": 0, "end_time": 0}, [1]),
+        (["x"] * 30, {}, [1025]),
+        (["x"] * 31, {}, [1024, 1]),
+    ],
+)
+def test_eager_table_capacity(tmp_path, batch_trace, columns, bounds, lengths):
+    path = str(tmp_path / "capacity.tsfile")
+    df = pd.DataFrame({"device": ["a"] * 1025, "x": range(BIG, BIG + 1025)})
+    dataframe_to_tsfile(df, path, "t", tag_column=["device"])
+    full = to_dataframe(path, "t", columns, **bounds)
+    assert batch_trace == ([1024], lengths)
+    requested = columns or ["device", "x"]
+    assert list(full.columns) == ["time", *requested]
+    assert full["time"].tolist() == list(range(sum(lengths)))
+    assert full.iloc[-1].tolist() == [len(full) - 1] + [
+        df[name].iloc[len(full) - 1] for name in requested
+    ]
+
+
+def test_single_row_still_uses_default_native_capacity(tmp_path, batch_trace):
+    path = str(tmp_path / "one.tsfile")
+    df = pd.DataFrame(
+        {"device": ["a" * 4096], **{f"c{i}": [BIG + i] for i in range(30)}}
+    )
+    dataframe_to_tsfile(df, path, "t", tag_column=["device"])
+    columns = list(df.columns[1:])
+    assert to_dataframe(path, "t", columns).iloc[0].tolist() == [0, *df.iloc[0, 1:]]
+    assert to_dataframe(path, "t", ["device"]).iloc[0, 1] == "a" * 4096
+    assert batch_trace == ([1024, 1024], [1, 1])
+
+
+def test_grouped_conversion_failure_closes_result(tmp_path, monkeypatch):
+    path = str(tmp_path / "failure.tsfile")
+    _write_table(path, {"d": 8193})
+    results = []
+    convert = tsfile_reader._record_batch_to_dataframe
+
+    class Reader(tsfile_reader.TsFileReaderPy):
+        def query_table(self, *args, **kwargs):
+            result = super().query_table(*args, **kwargs)
+            results.append(result)
+            return result
+
+    def fail_on_tail(batch, *args):
+        if len(batch) == 1:
+            raise ValueError("conversion failed")
+        return convert(batch, *args)
+
+    monkeypatch.setattr("tsfile.utils.TsFileReaderPy", Reader)
+    monkeypatch.setattr(tsfile_reader, "_record_batch_to_dataframe", fail_on_tail)
+    with pytest.raises(ValueError, match="conversion failed"):
+        to_dataframe(path, "t", ["i64"])
+    assert len(results) == 1
+    assert not results[0].get_result_set_valid()
 
 
 def test_to_dataframe_max_row_num_caps(table_file):

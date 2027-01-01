@@ -119,7 +119,7 @@ def test_tag_only_eager(table):
 def test_tag_only_eager_spanning_several_native_frames(tmp_path):
     # The eager path concatenates the frames read from the result set; it only
     # sees more than one frame when the table exceeds the default frame size.
-    row_count = 2500
+    row_count = 8193
     path = str(tmp_path / "many.tsfile")
     df = pd.DataFrame({"device": ["a"] * row_count, "v": range(row_count)})
     dataframe_to_tsfile(df, path, "t", tag_column=["device"])

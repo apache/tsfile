@@ -23,7 +23,7 @@ import pandas as pd
 from pandas.core.dtypes.common import is_integer_dtype, is_object_dtype
 from pandas.core.interchange.dataframe_protocol import DataFrame
 
-from tsfile import ColumnSchema, TableSchema, ColumnCategory, TSDataType
+from tsfile import ColumnSchema, TableSchema, ColumnCategory, TSDataType, tsfile_reader
 from tsfile.exceptions import TableNotExistError, ColumnNotExistError
 from tsfile.tsfile_reader import DEFAULT_FRAME_ROWS, MAX_FRAME_ROWS, TsFileReaderPy
 from tsfile.tsfile_table_writer import (
@@ -31,6 +31,65 @@ from tsfile.tsfile_table_writer import (
     infer_object_column_type,
     validate_dataframe_for_tsfile,
 )
+
+# Group actual batches, never enlarge the native allocation for a small result.
+# Eight full default batches with 30 fixed-width columns and time hold at
+# most 1.94 MiB of values before copying (excluding validity and overhead).
+_GROUP_BATCHES = 8
+_MAX_GROUP_COLUMNS = 30
+
+
+def _can_group(schema, columns):
+    # Count positions, including duplicate columns. TAG values can also
+    # occupy separate variable-length buffers for every row.
+    if not 1 <= len(columns) <= _MAX_GROUP_COLUMNS:
+        return False
+    return not any(
+        col.get_column_name() in columns
+        and col.get_data_type() in (TSDataType.STRING, TSDataType.TEXT, TSDataType.BLOB)
+        for col in schema.get_columns()
+    )
+
+
+def _read_frames(result, frame_arg, group_batches):
+    if not group_batches:
+        while (frame := result.read_data_frame(frame_arg)) is not None:
+            yield frame
+        return
+
+    import pyarrow as pa
+
+    meta = result.get_metadata()
+    names, types = meta.get_column_list(), meta.get_data_type_list()
+    while True:
+        parts = []
+        for _ in range(_GROUP_BATCHES):
+            batch = result.read_arrow_record_batch()
+            if batch is None:
+                break
+            parts.append(batch)
+        if not parts:
+            return
+        done = batch is None
+        if len(parts) == 1:
+            combined = parts[0]
+        else:
+            # Preserve positional metadata, including repeated column names.
+            combined = pa.RecordBatch.from_arrays(
+                [
+                    pa.concat_arrays([part.column(i) for part in parts])
+                    for i in range(parts[0].num_columns)
+                ],
+                schema=parts[0].schema,
+            )
+        # Release the source batches before converting or reading the next group.
+        del parts, batch
+        frame = tsfile_reader._record_batch_to_dataframe(combined, names, types)
+        del combined
+        yield frame
+        del frame
+        if done:
+            return
 
 
 def to_dataframe(
@@ -220,7 +279,15 @@ def to_dataframe(
                 frame_arg = None
 
             with query_result as result:
-                while (dataframe := result.read_data_frame(frame_arg)) is not None:
+                group_batches = (
+                    not is_tree_model
+                    and not is_iterator
+                    and max_row_num is None
+                    and start_time is None
+                    and end_time is None
+                    and _can_group(table_schema, column_name_to_query)
+                )
+                for dataframe in _read_frames(result, frame_arg, group_batches):
                     if positions is not None:
                         dataframe = dataframe.iloc[:, positions]
                     if time_column is not None:
