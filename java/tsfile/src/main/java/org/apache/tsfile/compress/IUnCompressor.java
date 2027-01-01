@@ -32,7 +32,6 @@ import org.xerial.snappy.Snappy;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.Objects;
 
 /** uncompress data according to type in metadata. */
@@ -273,21 +272,25 @@ public interface IUnCompressor {
       byte[] data, int offset, int length, byte[] output, int outOffset, CompressionType type)
       throws IOException {
     Objects.checkFromIndexSize(offset, length, data.length);
-    if (data == output) {
-      data = Arrays.copyOfRange(data, offset, offset + length);
-      offset = 0;
-    }
+    Objects.checkFromToIndex(outOffset, output.length, output.length);
+    int capacity = output.length - outOffset;
+    // Keep the compressed input intact for retries until the size and trailer are verified.
+    byte[] target = data == output ? new byte[capacity] : output;
+    int size;
     try (InputStream in =
         type == CompressionType.GZIP
             ? ICompressor.GZIPCompress.open(data, offset, length)
             : ICompressor.LZMA2Compress.open(data, offset, length)) {
-      int size = in.readNBytes(output, outOffset, output.length - outOffset);
+      size = in.readNBytes(target, target == output ? outOffset : 0, capacity);
       // Even when the page fits exactly, read through the checksum and detect overflow.
       if (in.read() != -1) {
         throw new ArrayIndexOutOfBoundsException();
       }
-      return size;
     }
+    if (target != output) {
+      System.arraycopy(target, 0, output, outOffset, size);
+    }
+    return size;
   }
 
   class GZIPUnCompressor implements IUnCompressor {

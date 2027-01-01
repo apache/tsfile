@@ -76,6 +76,51 @@ public class CompressTest {
   }
 
   @Test
+  public void testSharedArrayRetryAfterFailedDecode() throws IOException {
+    byte[] plain = new byte[4096];
+    Arrays.fill(plain, (byte) 42);
+    for (CompressionType type :
+        new CompressionType[] {CompressionType.GZIP, CompressionType.LZMA2}) {
+      byte[] encoded = ICompressor.getCompressor(type).compress(plain);
+      IUnCompressor decoder = IUnCompressor.getUnCompressor(type);
+      byte[] shared = new byte[plain.length + 1];
+      System.arraycopy(encoded, 0, shared, 3, encoded.length);
+      byte[] original = shared.clone();
+
+      assertThrows(
+          IndexOutOfBoundsException.class,
+          () -> decoder.uncompress(shared, 3, encoded.length, shared, 2));
+      assertArrayEquals(original, shared);
+      assertThrows(
+          IOException.class, () -> decoder.uncompress(shared, 3, encoded.length - 1, shared, 1));
+      assertArrayEquals(original, shared);
+
+      byte[] retry = new byte[plain.length];
+      assertEquals(plain.length, decoder.uncompress(shared, 3, encoded.length, retry, 0));
+      assertArrayEquals(plain, retry);
+      assertEquals(plain.length, decoder.uncompress(shared, 3, encoded.length, shared, 1));
+      assertArrayEquals(plain, Arrays.copyOfRange(shared, 1, shared.length));
+    }
+  }
+
+  @Test
+  public void testGzipSmallPayloads() throws IOException {
+    ICompressor encoder = ICompressor.getCompressor(CompressionType.GZIP);
+    IUnCompressor decoder = IUnCompressor.getUnCompressor(CompressionType.GZIP);
+    for (int length : new int[] {0, 803, 1023, 1024, 1025, 65536}) {
+      byte[] plain = new byte[length];
+      Arrays.fill(plain, (byte) 42);
+      byte[] encoded = encoder.compress(plain);
+      assertArrayEquals(plain, decoder.uncompress(encoded));
+      ByteBuffer output = ByteBuffer.allocateDirect(length);
+      assertEquals(length, decoder.uncompress(ByteBuffer.wrap(encoded), output));
+      assertEquals(ByteBuffer.wrap(plain), output.flip());
+      assertThrows(
+          IOException.class, () -> decoder.uncompress(Arrays.copyOf(encoded, encoded.length - 1)));
+    }
+  }
+
+  @Test
   public void testStreamCodecPageSlices() throws IOException {
     for (CompressionType type :
         new CompressionType[] {CompressionType.GZIP, CompressionType.LZMA2}) {

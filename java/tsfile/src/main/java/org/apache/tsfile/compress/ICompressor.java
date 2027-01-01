@@ -24,6 +24,7 @@ import org.apache.tsfile.exception.compress.CompressionTypeNotSupportedException
 import org.apache.tsfile.exception.compress.GZIPCompressOverflowException;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.PublicBAOS;
 
 import com.github.luben.zstd.Zstd;
@@ -259,6 +260,8 @@ public interface ICompressor extends Serializable {
   }
 
   class GZIPCompress {
+    private static final int SMALL_INPUT_SIZE = 1024;
+
     private static int bufferSize(int length) {
       return Math.max(512, Math.min(length, 8192));
     }
@@ -287,7 +290,16 @@ public interface ICompressor extends Serializable {
 
     public static byte[] uncompress(byte[] data) throws IOException {
       try (InputStream in = open(data, 0, data.length)) {
-        return in.readAllBytes();
+        if (data.length > SMALL_INPUT_SIZE) {
+          return in.readAllBytes();
+        }
+        // Avoid readAllBytes' large initial allocation for small payloads.
+        byte[] first = in.readNBytes(SMALL_INPUT_SIZE);
+        if (first.length < SMALL_INPUT_SIZE) {
+          return first;
+        }
+        // Read through the trailer even if the first buffer filled exactly.
+        return BytesUtils.concatByteArray(first, in.readAllBytes());
       }
     }
   }
