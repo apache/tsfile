@@ -145,13 +145,12 @@ def _run_tool(command, path):
 
 
 def _sanitizer_symbols(path):
-    # Linux lists both defined and undefined dynamic symbols with -D; macOS
-    # -gU lists only undefined external symbols, which is where the ASan
-    # instrumentation references appear in a shared object.
+    # Linux lists both defined and undefined dynamic symbols with -D. On macOS,
+    # the ASan runtime functions are undefined imports, which -U would hide.
     if sys.platform.startswith("linux"):
         command = ["nm", "-D", str(path)]
     elif sys.platform == "darwin":
-        command = ["nm", "-gU", str(path)]
+        command = ["nm", "-u", str(path)]
     else:
         raise RuntimeError(
             f"Sanitizer instrumentation checks are not supported on {sys.platform}"
