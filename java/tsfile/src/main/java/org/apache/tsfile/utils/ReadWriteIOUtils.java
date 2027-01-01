@@ -819,12 +819,20 @@ public class ReadWriteIOUtils {
   }
 
   /**
-   * unlike InputStream.read(bytes), this method makes sure that you can read length bytes or reach
-   * to the end of the stream.
+   * Read {@code length} bytes from {@code inputStream}.
+   *
+   * @param inputStream input stream
+   * @param length number of bytes to read
+   * @return bytes array
+   * @throws IOException if the stream ends before {@code length} bytes are read or an I/O error
+   *     occurs
    */
   public static byte[] readBytes(InputStream inputStream, int length) throws IOException {
     byte[] bytes = new byte[length];
-    readAtMost(inputStream, bytes);
+    int readLen = readAtMost(inputStream, bytes);
+    if (readLen != length) {
+      throw new EOFException(Messages.format(RETURN_ERROR_KEY, length, readLen));
+    }
     return bytes;
   }
 
@@ -902,8 +910,11 @@ public class ReadWriteIOUtils {
   }
 
   /**
-   * unlike InputStream.read(bytes), this method makes sure that you can read length bytes or reach
-   * to the end of the stream.
+   * Read a length-prefixed byte array from {@code inputStream}.
+   *
+   * @param inputStream input stream
+   * @return bytes array
+   * @throws IOException if the length prefix or payload is truncated or an I/O error occurs
    */
   public static byte[] readBytesWithSelfDescriptionLength(InputStream inputStream)
       throws IOException {
@@ -921,7 +932,14 @@ public class ReadWriteIOUtils {
     return new Binary(bytes);
   }
 
-  /** Reads a length-prefixed binary value, returning null when its length is -1. */
+  /**
+   * Reads a length-prefixed {@link Binary} from {@code inputStream}, returning {@code null} when
+   * its length is {@code -1}.
+   *
+   * @param inputStream input stream
+   * @return binary value, or {@code null} if the encoded length is {@code -1}
+   * @throws IOException if the length prefix or payload is truncated or an I/O error occurs
+   */
   public static Binary readBinary(InputStream inputStream) throws IOException {
     int length = readInt(inputStream);
     if (length == NO_BYTE_TO_READ) {
