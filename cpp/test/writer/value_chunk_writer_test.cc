@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 
+#include <string>
 #include <vector>
 
 #include "common/allocator/byte_stream.h"
@@ -155,4 +156,41 @@ TEST_F(ValueChunkWriterTest, EmptyPagesDoNotHaveStatisticsOrData) {
             EXPECT_EQ(data.remaining_size(), 0u);
         }
     }
+}
+
+TEST(ValueChunkWriterBatchTest, MixedBatchAcrossPagesMatchesRowWrites) {
+    const uint32_t saved = common::g_config_value_.page_writer_max_point_num_;
+    common::g_config_value_.page_writer_max_point_num_ = 37;
+    const uint32_t count = 500;
+    std::vector<int64_t> times(count);
+    std::vector<double> values(count);
+    common::BitMap nulls;
+    ASSERT_EQ(common::E_OK, nulls.init(count, false));
+    nulls.clear_all();
+    for (uint32_t i = 0; i < count; ++i) {
+        times[i] = i;
+        values[i] = i * 0.125;
+        // Scattered nulls plus one page that is entirely null.
+        if (i % 29 == 0 || (i >= 74 && i < 111)) nulls.set(i);
+    }
+    storage::ValueChunkWriter batched, rows;
+    for (auto* writer : {&batched, &rows}) {
+        ASSERT_EQ(common::E_OK, writer->init("s", common::DOUBLE, common::PLAIN,
+                                             common::UNCOMPRESSED));
+    }
+    ASSERT_EQ(common::E_OK, batched.write_batch(times.data(), values.data(),
+                                                nulls, 0, count));
+    for (uint32_t i = 0; i < count; ++i) {
+        ASSERT_EQ(common::E_OK, rows.write(times[i], values[i], nulls.test(i)));
+    }
+    auto bytes = [](storage::ValueChunkWriter& writer) {
+        EXPECT_EQ(common::E_OK, writer.end_encode_chunk());
+        common::ByteStream& data = writer.get_chunk_data();
+        char* buf = common::get_bytes_from_bytestream(data);
+        std::string result(buf, data.total_size());
+        common::mem_free(buf);
+        return result;
+    };
+    EXPECT_EQ(bytes(rows), bytes(batched));
+    common::g_config_value_.page_writer_max_point_num_ = saved;
 }

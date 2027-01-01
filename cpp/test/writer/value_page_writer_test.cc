@@ -20,6 +20,12 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <vector>
+
 #include "common/allocator/byte_stream.h"
 #include "common/statistic.h"
 
@@ -185,5 +191,114 @@ TEST_F(ValuePageWriterTest, AllNullPagesUseEmptyPageMarker) {
                 writer.destroy_page_data();
             }
         }
+    }
+}
+
+namespace {
+
+template <typename T>
+std::string PageBytes(ValuePageWriter& writer) {
+    ByteStream out(1024, MOD_DEFAULT);
+    EXPECT_EQ(E_OK, writer.write_to_chunk(out, true, true, true));
+    char* buf = get_bytes_from_bytestream(out);
+    std::string bytes(buf, out.total_size());
+    mem_free(buf);
+    return bytes;
+}
+
+// NaN, signed zeros and values whose float sum depends on the order of
+// addition, spread over long valid runs and short ones.
+template <typename T>
+void SetSpecialFloats(T* values, uint32_t total) {
+    if (!std::is_floating_point<T>::value) return;
+    for (uint32_t i = 20; i + 5 < total; i += 61) {
+        values[i] = std::numeric_limits<T>::quiet_NaN();
+        values[i + 1] = static_cast<T>(-0.0);
+        values[i + 2] = static_cast<T>(0.0);
+        values[i + 3] = static_cast<T>(1e16);
+        values[i + 4] = static_cast<T>(1);
+        values[i + 5] = static_cast<T>(-1e16);
+    }
+}
+
+// A mixed batch must produce the same page as writing the rows one by one.
+template <typename T>
+void ExpectBatchMatchesRows(TSDataType type, TSEncoding encoding,
+                            bool (*is_null)(uint32_t), uint32_t offset) {
+    const uint32_t count = 500, total = offset + count;
+    std::vector<int64_t> times(total);
+    std::unique_ptr<T[]> values(new T[total]);
+    BitMap nulls;
+    ASSERT_EQ(E_OK, nulls.init(total, false));
+    nulls.clear_all();
+    for (uint32_t i = 0; i < total; ++i) {
+        times[i] = i;
+        values[i] = static_cast<T>((1000 + i / 4 + (i % 13 == 0)) * 0.125);
+        if (is_null(i)) nulls.set(i);
+    }
+    SetSpecialFloats(values.get(), total);
+    ValuePageWriter batched, rows;
+    ASSERT_EQ(E_OK, batched.init(type, encoding, UNCOMPRESSED));
+    ASSERT_EQ(E_OK, rows.init(type, encoding, UNCOMPRESSED));
+    ASSERT_EQ(E_OK, batched.write_batch(times.data(), values.get(), nulls,
+                                        offset, count));
+    for (uint32_t i = offset; i < total; ++i) {
+        ASSERT_EQ(E_OK, rows.write(times[i], values[i], is_null(i)));
+    }
+    EXPECT_EQ(PageBytes<T>(rows), PageBytes<T>(batched))
+        << "type " << static_cast<int>(type) << " encoding "
+        << static_cast<int>(encoding);
+}
+
+bool OneNull(uint32_t i) { return i == 250; }
+bool Alternating(uint32_t i) { return i % 2 == 0; }
+bool GapsAtEnds(uint32_t i) { return i < 40 || i >= 470; }
+bool ShortAndLongRuns(uint32_t i) { return i % 23 == 0 || i % 31 == 0; }
+bool AllNull(uint32_t) { return true; }
+bool NoNull(uint32_t) { return false; }
+// Deterministic scattered nulls, about 1% and 50% of rows.
+bool Random1(uint32_t i) { return (i * 2654435761u >> 7) % 100 == 0; }
+bool Random50(uint32_t i) { return (i * 2654435761u >> 13) & 1; }
+// One null among long valid bytes: 00 00 00 04 00 00, repeating.
+bool OneInSixBytes(uint32_t i) { return i % 48 == 26; }
+
+}  // namespace
+
+TEST_F(ValuePageWriterTest, MixedBatchMatchesRowWrites) {
+    for (auto is_null :
+         {NoNull, OneNull, Alternating, GapsAtEnds, ShortAndLongRuns, AllNull,
+          Random1, Random50, OneInSixBytes}) {
+        // Every position of the slice start within a bitmap byte.
+        for (uint32_t offset = 0; offset <= 8; ++offset) {
+            for (TSEncoding encoding : {PLAIN, TS_2DIFF}) {
+                ExpectBatchMatchesRows<int32_t>(INT32, encoding, is_null,
+                                                offset);
+                ExpectBatchMatchesRows<int64_t>(INT64, encoding, is_null,
+                                                offset);
+                ExpectBatchMatchesRows<float>(FLOAT, encoding, is_null, offset);
+                ExpectBatchMatchesRows<double>(DOUBLE, encoding, is_null,
+                                               offset);
+            }
+        }
+    }
+}
+
+TEST_F(ValuePageWriterTest, FailedMixedBatchDoesNotCommitRows) {
+    const uint32_t count = 64;
+    std::vector<int64_t> times(count);
+    std::vector<double> wrong_type(count, 1.5);
+    for (uint32_t i = 0; i < count; ++i) times[i] = i;
+    // A null early in the slice (scalar encode first) and one late in it
+    // (batch encode first).
+    for (uint32_t null_row : {1u, 60u}) {
+        BitMap nulls;
+        ASSERT_EQ(E_OK, nulls.init(count, false));
+        nulls.clear_all();
+        nulls.set(null_row);
+        ValuePageWriter writer;
+        ASSERT_EQ(E_OK, writer.init(INT64, TS_2DIFF, UNCOMPRESSED));
+        EXPECT_NE(E_OK, writer.write_batch(times.data(), wrong_type.data(),
+                                           nulls, 0, count));
+        EXPECT_EQ(0U, writer.get_point_numer());
     }
 }
