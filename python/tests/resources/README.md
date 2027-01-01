@@ -333,3 +333,16 @@ It costs 0.065s
 IoTDB:mydb> 
 ```
 
+
+In `java_aligned_tree.tsfile` (written with the Java `TsFileWriter` of this
+repository, 10 rows per device at timestamps 0-9):
+
+| Device | Layout | Measurements |
+|---|---|---|
+| `root.db1.t1` | aligned | `temperature` INT32, `level` INT64 |
+| `root.db3.t2.t3` | aligned | `Temperature` INT32, `hudi` DOUBLE |
+| `device` | aligned | `temperature` INT32, `Temperature` INT32 |
+| `device3.ln2.tmp.v1.v2` | non-aligned | `temperature` INT32, `hudi` DOUBLE |
+
+The second measurement of every device is missing at timestamps 0, 3, 6 and 9.
+Values are `t * 10 + index` (INT32), `t * 100` (INT64) and `t + 0.5` (DOUBLE).

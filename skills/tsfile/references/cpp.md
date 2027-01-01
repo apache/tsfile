@@ -106,6 +106,8 @@ query selects the zero-segment ID.
 The writer includes `.s1` in the file's Bloom filter, matching Java.
 `TsFileReader::query_table_on_tree` can also read this measurement. An empty
 device name contributes zero device-path columns to the result.
+`query_table_on_tree` takes a trailing `batch_size`; a positive value returns
+TsBlocks of up to that many rows instead of row-by-row results.
 
 ## Guidance
 

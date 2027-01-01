@@ -18,11 +18,14 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstring>
 #include <random>
 
 #include "common/record.h"
 #include "common/schema.h"
 #include "common/tablet.h"
+#include "common/tsblock/tsblock.h"
 #include "file/write_file.h"
 #include "reader/result_set.h"
 #include "reader/tsfile_reader.h"
@@ -590,3 +593,292 @@ TEST_F(TsFileTreeReaderTest, QueryTableOnTreeInvertedTimeRange) {
     reader.destroy_query_data_set(result);
     reader.close();
 }
+
+// ---------------------------------------------------------------------------
+// Batch mode of query_table_on_tree. The row-by-row API is the reference: a
+// batch query must return the same rows, in the same order, for every batch
+// size.
+// ---------------------------------------------------------------------------
+namespace {
+
+using Cells = std::vector<std::string>;
+
+std::string cell_to_string(TSDataType type, const char* data, uint32_t len) {
+    switch (type) {
+        case INT32: {
+            int32_t v = 0;
+            std::memcpy(&v, data, sizeof(v));
+            return std::to_string(v);
+        }
+        case INT64: {
+            int64_t v = 0;
+            std::memcpy(&v, data, sizeof(v));
+            return std::to_string(v);
+        }
+        case DOUBLE: {
+            double v = 0;
+            std::memcpy(&v, data, sizeof(v));
+            return std::to_string(v);
+        }
+        case STRING:
+            return std::string(data, len);
+        default:
+            return "unsupported";
+    }
+}
+
+std::vector<Cells> read_rows(ResultSet* result) {
+    std::vector<Cells> rows;
+    auto metadata = result->get_metadata();
+    const uint32_t col_cnt = metadata->get_column_count();
+    bool has_next = false;
+    while (IS_SUCC(result->next(has_next)) && has_next) {
+        Cells row;
+        for (uint32_t c = 1; c <= col_cnt; ++c) {
+            if (result->is_null(c)) {
+                row.push_back("null");
+                continue;
+            }
+            switch (metadata->get_column_type(c)) {
+                case INT32:
+                    row.push_back(
+                        std::to_string(result->get_value<int32_t>(c)));
+                    break;
+                case INT64:
+                    row.push_back(
+                        std::to_string(result->get_value<int64_t>(c)));
+                    break;
+                case DOUBLE:
+                    row.push_back(std::to_string(result->get_value<double>(c)));
+                    break;
+                case STRING: {
+                    common::String* s = result->get_value<common::String*>(c);
+                    row.push_back(std::string(s->buf_, s->len_));
+                } break;
+                default:
+                    row.push_back("unsupported");
+            }
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+// Reads every TsBlock of a batch-mode result. block_sizes receives the row
+// count of each block.
+std::vector<Cells> read_blocks(ResultSet* result,
+                               std::vector<uint32_t>* block_sizes) {
+    std::vector<Cells> rows;
+    auto metadata = result->get_metadata();
+    const uint32_t col_cnt = metadata->get_column_count();
+    bool has_next = false;
+    while (IS_SUCC(result->next(has_next)) && has_next) {
+        TsBlock* block = nullptr;
+        EXPECT_EQ(E_OK, result->get_next_tsblock(block));
+        if (block == nullptr) break;
+        uint32_t in_block = 0;
+        RowIterator iter(block);
+        while (iter.has_next()) {
+            Cells row;
+            for (uint32_t c = 0; c < col_cnt; ++c) {
+                uint32_t len = 0;
+                bool is_null = false;
+                const char* data = iter.read(c, &len, &is_null);
+                row.push_back(
+                    is_null ? "null"
+                            : cell_to_string(metadata->get_column_type(c + 1),
+                                             data, len));
+            }
+            rows.push_back(std::move(row));
+            iter.next();
+            ++in_block;
+        }
+        block_sizes->push_back(in_block);
+    }
+    return rows;
+}
+
+}  // namespace
+
+class TsFileTreeBatchReadTest : public TsFileTreeReaderTest,
+                                public ::testing::WithParamInterface<bool> {
+   protected:
+    // Devices of different depth. "temperature" and "Temperature" are distinct
+    // measurements on different devices, "level" exists on a single device and
+    // some timestamps carry only a subset of a device's measurements, so the
+    // result has null padding in both the path and the measurement columns.
+    void write_file(bool aligned) {
+        TsFileTreeWriter writer(&write_file_);
+        const std::vector<std::pair<std::string, std::vector<std::string>>>
+            devices = {{"root.db1.t1", {"temperature", "level"}},
+                       {"root.db3.t2.t3", {"Temperature", "hudi"}},
+                       {"device", {"temperature", "Temperature"}},
+                       {"device3.ln2.tmp.v1.v2", {"temperature", "hudi"}}};
+        for (const auto& entry : devices) {
+            std::string device = entry.first;
+            std::vector<MeasurementSchema*> schemas;
+            for (const auto& m : entry.second) {
+                schemas.push_back(new MeasurementSchema(
+                    m, m == "level" ? INT64 : (m == "hudi" ? DOUBLE : INT32)));
+            }
+            if (aligned) {
+                // Ownership of the schemas transfers on success.
+                ASSERT_EQ(E_OK, writer.register_timeseries(device, schemas));
+            } else {
+                for (auto* schema : schemas) {
+                    ASSERT_EQ(E_OK, writer.register_timeseries(device, schema));
+                    delete schema;
+                }
+            }
+            for (int64_t t = 0; t < 10; ++t) {
+                TsRecord record(entry.first, t);
+                for (size_t i = 0; i < entry.second.size(); ++i) {
+                    // The second measurement is missing at every third time.
+                    if (i == 1 && t % 3 == 0) continue;
+                    const auto& m = entry.second[i];
+                    if (m == "level") {
+                        ASSERT_EQ(E_OK, record.add_point(m, int64_t{t * 100}));
+                    } else if (m == "hudi") {
+                        ASSERT_EQ(E_OK, record.add_point(m, t + 0.5));
+                    } else {
+                        ASSERT_EQ(E_OK,
+                                  record.add_point(m, int32_t(t * 10 + i)));
+                    }
+                }
+                ASSERT_EQ(E_OK, writer.write(record));
+            }
+        }
+        ASSERT_EQ(E_OK, writer.flush());
+        ASSERT_EQ(E_OK, writer.close());
+    }
+};
+
+TEST_P(TsFileTreeBatchReadTest, BatchMatchesRowModeForEveryBatchSize) {
+    write_file(GetParam());
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    const std::vector<std::vector<std::string>> selections = {
+        {},
+        {"temperature"},
+        {"Temperature"},
+        {"temperature", "Temperature", "level", "hudi"}};
+    const std::vector<std::pair<int64_t, int64_t>> ranges = {
+        {INT64_MIN, INT64_MAX}, {2, 5}, {9, 9}, {20, 30}};
+    for (const auto& measurements : selections) {
+        for (const auto& range : ranges) {
+            SCOPED_TRACE(::testing::PrintToString(measurements) + " [" +
+                         std::to_string(range.first) + "," +
+                         std::to_string(range.second) + "]");
+            ResultSet* row_result = nullptr;
+            ASSERT_EQ(E_OK,
+                      reader.query_table_on_tree(measurements, range.first,
+                                                 range.second, row_result));
+            // Devices are visited in an unspecified order (the executor keys
+            // its device nodes by pointer), so rows are compared sorted.
+            auto expected = read_rows(row_result);
+            std::sort(expected.begin(), expected.end());
+            if (range.first == INT64_MIN) {
+                ASSERT_GT(expected.size(), 0u);
+            }
+            auto row_metadata = row_result->get_metadata();
+            const uint32_t col_cnt = row_metadata->get_column_count();
+            std::vector<std::string> expected_names;
+            for (uint32_t c = 1; c <= col_cnt; ++c) {
+                expected_names.push_back(row_metadata->get_column_name(c));
+            }
+            reader.destroy_query_data_set(row_result);
+
+            for (int batch_size : {1, 2, 3, 7, 1000}) {
+                SCOPED_TRACE("batch_size=" + std::to_string(batch_size));
+                ResultSet* batch_result = nullptr;
+                ASSERT_EQ(E_OK, reader.query_table_on_tree(
+                                    measurements, range.first, range.second,
+                                    batch_result, batch_size));
+                auto batch_metadata = batch_result->get_metadata();
+                ASSERT_EQ(col_cnt, batch_metadata->get_column_count());
+                for (uint32_t c = 1; c <= col_cnt; ++c) {
+                    EXPECT_EQ(expected_names[c - 1],
+                              batch_metadata->get_column_name(c));
+                }
+                std::vector<uint32_t> block_sizes;
+                auto actual = read_blocks(batch_result, &block_sizes);
+                std::sort(actual.begin(), actual.end());
+                EXPECT_EQ(expected, actual);
+                for (uint32_t size : block_sizes) {
+                    EXPECT_GT(size, 0u);
+                    EXPECT_LE(size, static_cast<uint32_t>(batch_size));
+                }
+                if (batch_size == 1) {
+                    EXPECT_EQ(expected.size(), block_sizes.size());
+                }
+                bool has_next = true;
+                ASSERT_EQ(E_OK, batch_result->next(has_next));
+                EXPECT_FALSE(has_next);
+                reader.destroy_query_data_set(batch_result);
+            }
+        }
+    }
+    ASSERT_EQ(E_OK, reader.close());
+}
+
+TEST_P(TsFileTreeBatchReadTest, BatchModeReturnsMultiRowBlocks) {
+    write_file(GetParam());
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+    ResultSet* result = nullptr;
+    ASSERT_EQ(E_OK, reader.query_table_on_tree({"temperature"}, INT64_MIN,
+                                               INT64_MAX, result, 8));
+    std::vector<uint32_t> block_sizes;
+    const auto rows = read_blocks(result, &block_sizes);
+    reader.destroy_query_data_set(result);
+    // 3 devices have "temperature", 10 timestamps each.
+    ASSERT_EQ(30u, rows.size());
+    ASSERT_FALSE(block_sizes.empty());
+    EXPECT_GT(*std::max_element(block_sizes.begin(), block_sizes.end()), 1u);
+    ASSERT_EQ(E_OK, reader.close());
+}
+
+TEST_P(TsFileTreeBatchReadTest, BatchQueryErrorsAndRepeatedQueries) {
+    write_file(GetParam());
+    TsFileReader reader;
+    ASSERT_EQ(E_OK, reader.open(file_name_));
+
+    ResultSet* result = nullptr;
+    EXPECT_EQ(E_COLUMN_NOT_EXIST,
+              reader.query_table_on_tree({"nonexistent"}, INT64_MIN, INT64_MAX,
+                                         result, 4));
+
+    // An inverted time range yields no rows in batch mode either.
+    ASSERT_EQ(E_OK,
+              reader.query_table_on_tree({"temperature"}, 10, -10, result, 4));
+    std::vector<uint32_t> block_sizes;
+    EXPECT_TRUE(read_blocks(result, &block_sizes).empty());
+    reader.destroy_query_data_set(result);
+
+    // Several queries, in both modes, on one reader.
+    ASSERT_EQ(E_OK, reader.query_table_on_tree({"hudi"}, INT64_MIN, INT64_MAX,
+                                               result));
+    const size_t expected_count = read_rows(result).size();
+    reader.destroy_query_data_set(result);
+    ASSERT_GT(expected_count, 0u);
+    for (int batch_size : {3, -1, 5, 0, 2}) {
+        ASSERT_EQ(E_OK,
+                  reader.query_table_on_tree({"hudi"}, INT64_MIN, INT64_MAX,
+                                             result, batch_size));
+        size_t count = 0;
+        if (batch_size > 0) {
+            count = read_blocks(result, &block_sizes).size();
+        } else {
+            count = read_rows(result).size();
+        }
+        EXPECT_EQ(expected_count, count) << "batch_size=" << batch_size;
+        reader.destroy_query_data_set(result);
+    }
+    ASSERT_EQ(E_OK, reader.close());
+}
+
+INSTANTIATE_TEST_SUITE_P(AlignedAndNonAligned, TsFileTreeBatchReadTest,
+                         ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                             return info.param ? "Aligned" : "NonAligned";
+                         });

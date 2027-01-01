@@ -884,6 +884,15 @@ ResultSet tsfile_query_table(TsFileReader reader, const char* table_name,
 ResultSet tsfile_query_table_on_tree(TsFileReader reader, char** columns,
                                      uint32_t column_num, Timestamp start_time,
                                      Timestamp end_time, ERRNO* err_code) {
+    return tsfile_query_table_on_tree_batch(reader, columns, column_num,
+                                            start_time, end_time, -1, err_code);
+}
+
+ResultSet tsfile_query_table_on_tree_batch(TsFileReader reader, char** columns,
+                                           uint32_t column_num,
+                                           Timestamp start_time,
+                                           Timestamp end_time, int batch_size,
+                                           ERRNO* err_code) {
     auto* r = static_cast<storage::TsFileReader*>(reader);
     storage::ResultSet* table_result_set = nullptr;
     std::vector<std::string> column_names;
@@ -892,7 +901,7 @@ ResultSet tsfile_query_table_on_tree(TsFileReader reader, char** columns,
         column_names.emplace_back(columns[i]);
     }
     *err_code = r->query_table_on_tree(column_names, start_time, end_time,
-                                       table_result_set);
+                                       table_result_set, batch_size);
     return table_result_set;
 }
 
