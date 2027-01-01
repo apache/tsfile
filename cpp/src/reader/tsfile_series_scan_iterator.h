@@ -188,8 +188,10 @@ class TsFileSeriesScanIterator {
             return true;
         }
         if (is_aligned_) {
-            return value_chunk_meta_cursor_ !=
-                   itimeseries_index_->get_value_chunk_meta_list()->end();
+            return time_chunk_meta_cursor_ !=
+                       itimeseries_index_->get_time_chunk_meta_list()->end() &&
+                   value_chunk_meta_cursor_ !=
+                       itimeseries_index_->get_value_chunk_meta_list()->end();
         } else {
             return chunk_meta_cursor_ !=
                    itimeseries_index_->get_chunk_meta_list()->end();
@@ -211,8 +213,14 @@ class TsFileSeriesScanIterator {
                 }
             }
         } else if (is_aligned_) {
-            time_chunk_meta_cursor_++;
-            value_chunk_meta_cursor_++;
+            if (time_chunk_meta_cursor_ !=
+                itimeseries_index_->get_time_chunk_meta_list()->end()) {
+                time_chunk_meta_cursor_++;
+            }
+            if (value_chunk_meta_cursor_ !=
+                itimeseries_index_->get_value_chunk_meta_list()->end()) {
+                value_chunk_meta_cursor_++;
+            }
         } else {
             chunk_meta_cursor_++;
         }

@@ -95,6 +95,26 @@ int TsFileIOReader::alloc_ssi(
                      time_filter, nullptr);
 }
 
+namespace {
+bool has_matching_aligned_chunk_counts(const ITimeseriesIndex* ts_index) {
+    if (ts_index == nullptr || !ts_index->is_aligned()) {
+        return true;
+    }
+    if (const auto* aligned =
+            dynamic_cast<const AlignedTimeseriesIndex*>(ts_index)) {
+        if (aligned->time_ts_idx_ == nullptr ||
+            aligned->value_ts_idx_ == nullptr) {
+            return false;
+        }
+    }
+    auto* time_chunk_meta_list = ts_index->get_time_chunk_meta_list();
+    auto* value_chunk_meta_list = ts_index->get_value_chunk_meta_list();
+    return time_chunk_meta_list != nullptr &&
+           value_chunk_meta_list != nullptr &&
+           value_chunk_meta_list->size() == time_chunk_meta_list->size();
+}
+}  // namespace
+
 int TsFileIOReader::alloc_ssi(
     // NOLINTNEXTLINE(performance-unnecessary-value-param)  // public ABI
     std::shared_ptr<IDeviceID> device_id, const std::string& measurement_name,
@@ -117,6 +137,9 @@ int TsFileIOReader::alloc_ssi(
         ssi->init(device_id, measurement_name, read_file_, time_filter, pa);
         if (RET_FAIL(load_timeseries_index_for_ssi(device_id, measurement_name,
                                                    ssi))) {
+        } else if (!has_matching_aligned_chunk_counts(
+                       ssi->itimeseries_index_)) {
+            ret = E_TSFILE_CORRUPTED;
         } else if (time_filter != nullptr &&
                    !filter_stasify(ssi->itimeseries_index_, time_filter)) {
             ret = E_NO_MORE_DATA;
