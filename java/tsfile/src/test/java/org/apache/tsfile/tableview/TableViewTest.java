@@ -736,11 +736,13 @@ public class TableViewTest {
           new SingleDeviceTsBlockReader(task, metadataQuerier, chunkLoader, 2, null, null)) {
         while (blockReader.hasNext()) {
           TsBlock block = blockReader.next();
+          assertEquals(block.getPositionCount(), block.getTimeColumn().getPositionCount());
+          TsBlock slicedBlock = block.getRegion(0, block.getPositionCount());
+          assertEquals(block.getPositionCount(), slicedBlock.getPositionCount());
+          assertEquals(block.getPositionCount(), slicedBlock.getTimeColumn().getPositionCount());
           for (int c = 0; c < block.getValueColumnCount(); c++) {
             assertEquals(block.getPositionCount(), block.getColumn(c).getPositionCount());
-            assertEquals(
-                block.getPositionCount(),
-                block.getColumn(c).getRegion(0, block.getPositionCount()).getPositionCount());
+            assertEquals(block.getPositionCount(), slicedBlock.getColumn(c).getPositionCount());
           }
           for (int r = 0; r < block.getPositionCount(); r++, rowIndex++) {
             assertEquals(expectedTimes[rowIndex], block.getTimeByIndex(r));

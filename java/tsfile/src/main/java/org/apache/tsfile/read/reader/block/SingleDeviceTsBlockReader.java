@@ -205,6 +205,7 @@ public class SingleDeviceTsBlockReader implements TsBlockReader {
     if (currentBlock.getPositionCount() > 0) {
       fillIds();
       currentBlock.fillTrailingNulls();
+      currentBlock.getTimeColumn().setPositionCount(currentBlock.getPositionCount());
       lastBlockReturned = false;
       return true;
     }
