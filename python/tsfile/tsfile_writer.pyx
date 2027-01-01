@@ -26,7 +26,9 @@ from tsfile.schema import TimeseriesSchema as TimeseriesSchemaPy, DeviceSchema a
 from tsfile.tablet import Tablet as TabletPy
 from libc.string cimport memset
 from libc.stdint cimport uint32_t, uint8_t, uintptr_t
-from cpython.bytes cimport PyBytes_AsStringAndSize
+cimport numpy as cnp
+from cpython.bytearray cimport PyByteArray_Check
+from cpython.bytes cimport PyBytes_AsStringAndSize, PyBytes_Check
 from cpython.ref cimport PyObject
 from .tsfile_cpp cimport *
 from .tsfile_py_cpp cimport *
@@ -38,6 +40,18 @@ cdef extern from "python_random_access_write_file.h":
     const char* python_random_access_write_file_last_error()
 
 #cython: language_level=3
+
+def _valid_blob_values(cnp.ndarray[object, ndim=1] values not None,
+                       const unsigned char[:] missing):
+    """Arrow binary also accepts strings. Check mixed objects before conversion."""
+    cdef Py_ssize_t i
+    if values.shape[0] != missing.shape[0]:
+        raise ValueError("Invalid BLOB mask length")
+    for i in range(values.shape[0]):
+        if not missing[i] and not (PyBytes_Check(values[i]) or PyByteArray_Check(values[i])):
+            return False
+    return True
+
 
 cdef class TsFileWriterPy:
     cdef TsFileWriter writer

@@ -17,6 +17,7 @@
  * under the License.
  */
 
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 #include <set>
@@ -819,14 +820,31 @@ int ArrowStructToTablet(const char* table_name, const ArrowArray* in_array,
     std::vector<int> data_col_indices;
 
     std::vector<common::TSDataType> reg_data_types;
+    std::set<int> matched_schema_columns;
     if (reg_schema) {
         reg_data_types = reg_schema->get_data_types();
-        if (reg_data_types.size() != static_cast<size_t>(n_cols - 1)) {
+        // A registered TIME can be satisfied by the selected timestamp itself.
+        // Keep the existing layout with a separate timestamp unchanged.
+        if (reg_data_types.size() == static_cast<size_t>(n_cols)) {
+            if (!time_schema->name || !time_schema->name[0])
+                return common::E_INVALID_SCHEMA;
+            const auto categories = reg_schema->get_column_categories();
+            const int idx = const_cast<storage::TableSchema*>(reg_schema)
+                                ->find_column_index(time_schema->name);
+            if (idx < 0 || categories.size() != reg_data_types.size() ||
+                static_cast<size_t>(idx) >= categories.size() ||
+                categories[idx] != common::ColumnCategory::TIME ||
+                std::count(categories.begin(), categories.end(),
+                           common::ColumnCategory::TIME) != 1 ||
+                (reg_data_types[idx] != common::INT64 &&
+                 reg_data_types[idx] != common::TIMESTAMP)) {
+                return common::E_INVALID_SCHEMA;
+            }
+            matched_schema_columns.insert(idx);
+        } else if (reg_data_types.size() != static_cast<size_t>(n_cols - 1)) {
             return common::E_INVALID_SCHEMA;
         }
     }
-
-    std::set<int> matched_schema_columns;
 
     for (int64_t i = 0; i < n_cols; i++) {
         if (static_cast<int>(i) == time_col_index) continue;
