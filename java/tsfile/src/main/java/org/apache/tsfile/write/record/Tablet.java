@@ -102,6 +102,12 @@ public class Tablet implements Accountable {
    */
   private int pendingNullMarkStart = 0;
 
+  /**
+   * When true, pending preparation keeps supplied bitmap bits intact and only initializes missing
+   * columns or newly extended ranges.
+   */
+  private boolean preserveSuppliedBitMapBits = false;
+
   private int rowSize;
 
   /** The maximum number of rows for this {@link Tablet} */
@@ -548,28 +554,58 @@ public class Tablet implements Accountable {
     prepareBitMapsForApiUsage();
   }
 
+  private int getBitMapTargetSize() {
+    return timestamps != null ? Math.max(maxRowNumber, timestamps.length) : maxRowNumber;
+  }
+
+  private boolean hasMissingOrShortBitMap(BitMap[] bitMaps) {
+    int targetSize = getBitMapTargetSize();
+    int expectedColumns = schemas == null ? 0 : schemas.size();
+    if (bitMaps == null || bitMaps.length < expectedColumns) {
+      return true;
+    }
+    for (BitMap bitMap : bitMaps) {
+      if (bitMap == null || bitMap.getSize() < targetSize) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private void prepareBitMapsForApiUsage() {
-    int targetSize = timestamps != null ? Math.max(maxRowNumber, timestamps.length) : maxRowNumber;
+    int targetSize = getBitMapTargetSize();
     int markStart = Math.max(0, Math.min(pendingNullMarkStart, rowSize));
+    int expectedColumns = schemas == null ? 0 : schemas.size();
     if (bitMaps == null) {
-      bitMaps = new BitMap[schemas.size()];
+      bitMaps = new BitMap[expectedColumns];
+    } else if (bitMaps.length < expectedColumns) {
+      bitMaps = Arrays.copyOf(bitMaps, expectedColumns);
     }
     for (int i = 0; i < bitMaps.length; i++) {
       BitMap bitMap = bitMaps[i];
+      int colMarkStart;
       if (bitMap == null) {
         bitMap = new BitMap(targetSize);
         bitMaps[i] = bitMap;
+        colMarkStart = markStart;
       } else if (bitMap.getSize() < targetSize) {
+        int oldSize = bitMap.getSize();
         bitMap.extend(targetSize);
+        colMarkStart = preserveSuppliedBitMapBits ? oldSize : Math.min(markStart, oldSize);
+      } else if (preserveSuppliedBitMapBits) {
+        continue;
+      } else {
+        colMarkStart = markStart;
       }
-      if (markStart == 0) {
+      if (colMarkStart == 0) {
         bitMap.markAll();
-      } else if (markStart < bitMap.getSize()) {
-        bitMap.markRange(markStart, bitMap.getSize() - markStart);
+      } else if (colMarkStart < bitMap.getSize()) {
+        bitMap.markRange(colMarkStart, bitMap.getSize() - colMarkStart);
       }
     }
     autoUpdateBitMaps = true;
     pendingNullMarkStart = -1;
+    preserveSuppliedBitMapBits = false;
   }
 
   public List<IMeasurementSchema> getSchemas() {
@@ -1157,8 +1193,9 @@ public class Tablet implements Accountable {
 
   public void setBitMaps(BitMap[] bitMaps) {
     this.bitMaps = bitMaps;
-    if (autoUpdateBitMaps) {
+    if (autoUpdateBitMaps && pendingNullMarkStart < 0 && hasMissingOrShortBitMap(bitMaps)) {
       pendingNullMarkStart = Math.max(0, rowSize);
+      preserveSuppliedBitMapBits = true;
     }
   }
 
@@ -1252,6 +1289,7 @@ public class Tablet implements Accountable {
     rowSize = rowSize + another.rowSize;
     if (pendingNullMarkStart >= 0 || needsNullMark) {
       pendingNullMarkStart = rowSize;
+      preserveSuppliedBitMapBits = false;
     }
     return true;
   }
@@ -1333,6 +1371,10 @@ public class Tablet implements Accountable {
     int thatSize = another.rowSize;
     int totalSize = Math.max(prevCapacity, Math.max(thisSize + thatSize, preferredCapacity));
     boolean needsNullMark = false;
+    if (bitMaps.length < schemas.size()) {
+      bitMaps = Arrays.copyOf(bitMaps, schemas.size());
+      needsNullMark = true;
+    }
     for (BitMap bitMap : bitMaps) {
       if (bitMap == null) {
         needsNullMark = true;
@@ -1354,6 +1396,10 @@ public class Tablet implements Accountable {
     int thatSize = another.rowSize;
     int totalSize = Math.max(prevCapacity, Math.max(thisSize + thatSize, preferredCapacity));
     boolean needsNullMark = false;
+    if (bitMaps.length < schemas.size()) {
+      bitMaps = Arrays.copyOf(bitMaps, schemas.size());
+      needsNullMark = true;
+    }
 
     for (int i = 0; i < bitMaps.length; i++) {
       if (bitMaps[i] == null && another.bitMaps[i] == null) {

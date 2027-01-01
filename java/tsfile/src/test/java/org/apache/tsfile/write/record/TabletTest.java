@@ -1400,6 +1400,208 @@ public class TabletTest {
   }
 
   @Test
+  public void testSetBitMapsPreservesValuesWrittenBeforeTimestamp() throws IOException {
+    Tablet single = newIntPairTablet(5, 0);
+    assertTrue(single.append(newIntPairTablet(2, 2), 5));
+    single.addValue(4, 0, 77);
+    single.setBitMaps(new BitMap[] {single.getBitMaps()[0].clone()});
+    single.addTimestamp(4, 4);
+    assertFalse(single.isNull(4, 0));
+    assertEquals(77, single.getValue(4, 0));
+
+    // Full-sized clones for both columns keep values written before their timestamps intact.
+    Tablet bothFull = newTwoIntTablet(5);
+    bothFull.addTimestamp(0, 0);
+    bothFull.addValue(0, 0, 1);
+    bothFull.addValue(0, 1, 10);
+    bothFull.addValue(4, 0, 30);
+    bothFull.addValue(4, 1, 77);
+    bothFull.setBitMaps(
+        new BitMap[] {bothFull.getBitMaps()[0].clone(), bothFull.getBitMaps()[1].clone()});
+    bothFull.addTimestamp(4, 4);
+    for (Tablet checked : new Tablet[] {bothFull, Tablet.deserialize(bothFull.serialize())}) {
+      assertEquals(1, checked.getValue(0, 0));
+      assertEquals(10, checked.getValue(0, 1));
+      assertTrue(checked.isNull(1, 0));
+      assertTrue(checked.isNull(1, 1));
+      assertEquals(30, checked.getValue(4, 0));
+      assertEquals(77, checked.getValue(4, 1));
+    }
+
+    // One full-sized column paired with a null column keeps the full-sized column's pending value
+    // while initializing the missing column from rowSize onward.
+    Tablet oneNull = newTwoIntTablet(5);
+    oneNull.addTimestamp(0, 0);
+    oneNull.addValue(0, 0, 1);
+    oneNull.addValue(0, 1, 10);
+    oneNull.addValue(4, 0, 30);
+    oneNull.addValue(4, 1, 77);
+    oneNull.setBitMaps(new BitMap[] {oneNull.getBitMaps()[0].clone(), null});
+    oneNull.addTimestamp(4, 4);
+    assertEquals(1, oneNull.getValue(0, 0));
+    assertEquals(10, oneNull.getValue(0, 1));
+    assertEquals(30, oneNull.getValue(4, 0));
+    assertTrue(oneNull.isNull(4, 1));
+
+    // One full-sized column paired with a short column keeps supplied bits on both columns and
+    // marks only the newly extended range on the short column null.
+    Tablet oneShort = newTwoIntTablet(5);
+    oneShort.addTimestamp(0, 0);
+    oneShort.addValue(0, 0, 1);
+    oneShort.addValue(0, 1, 10);
+    oneShort.addTimestamp(1, 1);
+    oneShort.addValue(1, 0, 2);
+    oneShort.addValue(1, 1, 20);
+    oneShort.addValue(4, 0, 30);
+    oneShort.setBitMaps(new BitMap[] {oneShort.getBitMaps()[0].clone(), new BitMap(2)});
+    oneShort.addTimestamp(4, 4);
+    assertEquals(30, oneShort.getValue(4, 0));
+    assertEquals(10, oneShort.getValue(0, 1));
+    assertEquals(20, oneShort.getValue(1, 1));
+    assertTrue(oneShort.isNull(2, 1));
+    assertTrue(oneShort.isNull(4, 1));
+
+    // A short bitMaps array allocates missing trailing columns without clearing the supplied one.
+    Tablet shortArray = newTwoIntTablet(5);
+    shortArray.addTimestamp(0, 0);
+    shortArray.addValue(0, 0, 1);
+    shortArray.addValue(0, 1, 10);
+    shortArray.addValue(4, 0, 30);
+    shortArray.setBitMaps(new BitMap[] {shortArray.getBitMaps()[0].clone()});
+    shortArray.addTimestamp(4, 4);
+    assertEquals(2, shortArray.getBitMaps().length);
+    assertEquals(10, shortArray.getValue(0, 1));
+    assertEquals(30, shortArray.getValue(4, 0));
+    assertTrue(shortArray.isNull(4, 1));
+
+    // A short bitMaps array followed directly by append keeps appended nulls on missing columns
+    // and serializes cleanly both before and after addTimestamp.
+    Tablet shortArrayAppend = newTwoIntTablet(5);
+    shortArrayAppend.addTimestamp(0, 0);
+    shortArrayAppend.addValue(0, 0, 1);
+    shortArrayAppend.addValue(0, 1, 10);
+    shortArrayAppend.setBitMaps(new BitMap[] {shortArrayAppend.getBitMaps()[0].clone()});
+    Tablet srcWithCol1Null = newTwoIntTablet(2);
+    srcWithCol1Null.addTimestamp(0, 1);
+    srcWithCol1Null.addValue(0, 0, 2);
+    assertTrue(shortArrayAppend.append(srcWithCol1Null, 5));
+    assertEquals(2, shortArrayAppend.getBitMaps().length);
+    Tablet serializedBeforeAddTs = Tablet.deserialize(shortArrayAppend.serialize());
+    assertEquals(10, serializedBeforeAddTs.getValue(0, 1));
+    assertEquals(2, serializedBeforeAddTs.getValue(1, 0));
+    assertTrue(serializedBeforeAddTs.isNull(1, 1));
+    shortArrayAppend.addTimestamp(4, 4);
+    assertEquals(10, shortArrayAppend.getValue(0, 1));
+    assertEquals(2, shortArrayAppend.getValue(1, 0));
+    assertTrue(shortArrayAppend.isNull(1, 1));
+    assertTrue(shortArrayAppend.isNull(4, 0));
+    assertTrue(shortArrayAppend.isNull(4, 1));
+
+    // Same short bitMaps array when the appended source has null bitMaps array.
+    Tablet shortArrayAppendNullSrc = newTwoIntTablet(5);
+    shortArrayAppendNullSrc.addTimestamp(0, 0);
+    shortArrayAppendNullSrc.addValue(0, 0, 1);
+    shortArrayAppendNullSrc.addValue(0, 1, 10);
+    shortArrayAppendNullSrc.setBitMaps(
+        new BitMap[] {shortArrayAppendNullSrc.getBitMaps()[0].clone()});
+    Tablet srcNoBitMaps = newTwoIntTablet(2);
+    srcNoBitMaps.addTimestamp(0, 1);
+    srcNoBitMaps.addValue(0, 0, 2);
+    srcNoBitMaps.addValue(0, 1, 20);
+    srcNoBitMaps.setBitMaps(null);
+    assertTrue(shortArrayAppendNullSrc.append(srcNoBitMaps, 5));
+    assertEquals(2, shortArrayAppendNullSrc.getBitMaps().length);
+    Tablet serializedNullSrc = Tablet.deserialize(shortArrayAppendNullSrc.serialize());
+    assertEquals(20, serializedNullSrc.getValue(1, 1));
+    shortArrayAppendNullSrc.addTimestamp(4, 4);
+    assertEquals(20, shortArrayAppendNullSrc.getValue(1, 1));
+    assertTrue(shortArrayAppendNullSrc.isNull(4, 0));
+    assertTrue(shortArrayAppendNullSrc.isNull(4, 1));
+
+    // Short bitmap with rowSize < oldSize < targetSize preserves supplied bits (including a value
+    // written before its timestamp) and marks only [oldSize, targetSize) null.
+    Tablet shortBetweenRowAndCapacity = newTwoIntTablet(5);
+    shortBetweenRowAndCapacity.addTimestamp(0, 0);
+    shortBetweenRowAndCapacity.addValue(0, 0, 1);
+    shortBetweenRowAndCapacity.addValue(0, 1, 10);
+    shortBetweenRowAndCapacity.addTimestamp(1, 1);
+    shortBetweenRowAndCapacity.addValue(1, 0, 2);
+    shortBetweenRowAndCapacity.addValue(1, 1, 20);
+    shortBetweenRowAndCapacity.addValue(3, 1, 77);
+    BitMap shortCol1 = new BitMap(4);
+    shortCol1.markAll();
+    shortCol1.unmark(0);
+    shortCol1.unmark(1);
+    shortCol1.unmark(3);
+    shortBetweenRowAndCapacity.setBitMaps(
+        new BitMap[] {shortBetweenRowAndCapacity.getBitMaps()[0].clone(), shortCol1});
+    shortBetweenRowAndCapacity.addTimestamp(3, 3);
+    shortBetweenRowAndCapacity.addTimestamp(4, 4);
+    assertEquals(10, shortBetweenRowAndCapacity.getValue(0, 1));
+    assertEquals(20, shortBetweenRowAndCapacity.getValue(1, 1));
+    assertTrue(shortBetweenRowAndCapacity.isNull(2, 1));
+    assertEquals(77, shortBetweenRowAndCapacity.getValue(3, 1));
+    assertTrue(shortBetweenRowAndCapacity.isNull(4, 1));
+
+    // Replacing partial bitMaps with full-sized clones before the next API write preserves both.
+    Tablet replacedTwice = newTwoIntTablet(5);
+    replacedTwice.addTimestamp(0, 0);
+    replacedTwice.addValue(0, 0, 1);
+    replacedTwice.addValue(0, 1, 10);
+    replacedTwice.addValue(4, 0, 30);
+    replacedTwice.addValue(4, 1, 77);
+    BitMap col0Copy = replacedTwice.getBitMaps()[0].clone();
+    BitMap col1Copy = replacedTwice.getBitMaps()[1].clone();
+    replacedTwice.setBitMaps(new BitMap[] {null, col1Copy});
+    replacedTwice.setBitMaps(new BitMap[] {col0Copy, col1Copy});
+    replacedTwice.addTimestamp(4, 4);
+    assertEquals(30, replacedTwice.getValue(4, 0));
+    assertEquals(77, replacedTwice.getValue(4, 1));
+
+    // Cloning bitMaps immediately after a capacity-growing append still marks trailing slots null.
+    Tablet clonedAfterGrow = newIntPairTablet(2, 0);
+    assertTrue(clonedAfterGrow.append(newIntPairTablet(2, 2), 9));
+    clonedAfterGrow.setBitMaps(new BitMap[] {clonedAfterGrow.getBitMaps()[0].clone()});
+    clonedAfterGrow.addTimestamp(8, 8);
+    assertEquals(0, clonedAfterGrow.getValue(0, 0));
+    assertEquals(42, clonedAfterGrow.getValue(3, 0));
+    assertTrue(clonedAfterGrow.isNull(8, 0));
+
+    // Replacing with a short bitmap wider than rowSize immediately after a capacity-growing append
+    // still marks all slots from rowSize onward null.
+    Tablet shortAfterGrow = newIntPairTablet(2, 0);
+    assertTrue(shortAfterGrow.append(newIntPairTablet(2, 2), 9));
+    shortAfterGrow.setBitMaps(new BitMap[] {new BitMap(6)});
+    shortAfterGrow.addTimestamp(8, 8);
+    assertEquals(0, shortAfterGrow.getValue(0, 0));
+    assertEquals(42, shortAfterGrow.getValue(3, 0));
+    for (int row = 4; row < 9; row++) {
+      assertTrue(shortAfterGrow.isNull(row, 0));
+    }
+
+    // A capacity-growing append after a partial setBitMaps clears preservation so grown slots are
+    // still marked null on the next API write.
+    Tablet growAfterPartial = newTwoIntTablet(5);
+    growAfterPartial.addTimestamp(0, 0);
+    growAfterPartial.addValue(0, 0, 1);
+    growAfterPartial.addValue(0, 1, 10);
+    growAfterPartial.setBitMaps(new BitMap[] {growAfterPartial.getBitMaps()[0].clone(), null});
+    Tablet srcTwoCol = newTwoIntTablet(2);
+    srcTwoCol.addTimestamp(0, 1);
+    srcTwoCol.addValue(0, 0, 2);
+    srcTwoCol.addValue(0, 1, 20);
+    srcTwoCol.getBitMaps()[1] = null;
+    assertTrue(growAfterPartial.append(srcTwoCol, 9));
+    growAfterPartial.addTimestamp(8, 8);
+    assertEquals(1, growAfterPartial.getValue(0, 0));
+    assertEquals(10, growAfterPartial.getValue(0, 1));
+    assertEquals(2, growAfterPartial.getValue(1, 0));
+    assertEquals(20, growAfterPartial.getValue(1, 1));
+    assertTrue(growAfterPartial.isNull(8, 0));
+    assertTrue(growAfterPartial.isNull(8, 1));
+  }
+
+  @Test
   public void testResetAfterAppendPreservesBitMapSemantics() {
     // Reset after append on a tablet that has not entered API write mode keeps legacy reset
     // semantics, while a later API write still marks row 0 null when unset.
