@@ -96,6 +96,12 @@ public class Tablet implements Accountable {
    */
   private boolean autoUpdateBitMaps = false;
 
+  /**
+   * When false, no per-value null bitmap is maintained. This is an explicit fast path for complete
+   * tablets whose values are all non-null. It must be disabled before adding rows.
+   */
+  private boolean trackNull = true;
+
   private int rowSize;
 
   /** The maximum number of rows for this {@link Tablet} */
@@ -297,6 +303,20 @@ public class Tablet implements Accountable {
     initBitMapsWithApiUsage();
   }
 
+  /**
+   * Enable or disable per-value null bitmap tracking. Disable it only when the tablet is known to
+   * be complete and non-null; otherwise missing values would no longer be encoded as null.
+   */
+  @TsFileApi
+  public void setTrackNull(boolean trackNull) {
+    this.trackNull = trackNull;
+    if (!trackNull) {
+      this.bitMaps = null;
+      this.autoUpdateBitMaps = false;
+    }
+  }
+
+  @TsFileApi
   public void addValue(final String measurementId, final int rowIndex, final Object value) {
     int indexOfSchema = getColumnIndexByMeasurement(measurementId);
     IMeasurementSchema measurementSchema = schemas.get(indexOfSchema);
@@ -306,9 +326,23 @@ public class Tablet implements Accountable {
   private void addValueOfDataType(
       final TSDataType dataType, final int rowIndex, final int indexOfSchema, final Object value) {
 
+    if (value == null) {
+      checkNullTrackingEnabled();
+    }
     // Mark the null value position
     updateBitMap(rowIndex, indexOfSchema, value == null);
     Type.fromTsDataType(dataType).addValue(rowIndex, value, values[indexOfSchema]);
+  }
+
+  /**
+   * Rejects null values when null bitmap tracking is disabled. Callers that historically treated a
+   * null argument as a no-op still call this before returning, so the public overloads share the
+   * same validation as {@link #addValue(int, int, Object)}.
+   */
+  private void checkNullTrackingEnabled() {
+    if (!trackNull) {
+      throw new IllegalArgumentException(Messages.get("error.write.tablet_null_tracking_disabled"));
+    }
   }
 
   @TsFileApi
@@ -409,6 +443,29 @@ public class Tablet implements Accountable {
   }
 
   @TsFileApi
+  public void addValue(int rowIndex, String measurement, Binary val) {
+    int columnIndex = getColumnIndexByMeasurement(measurement);
+    addValue(rowIndex, columnIndex, val);
+  }
+
+  /** Adds an already-encoded Binary value without a String-to-Binary conversion. */
+  @TsFileApi
+  public void addValue(int rowIndex, int columnIndex, Binary val) {
+    if (!(values[columnIndex] instanceof Binary[])
+        || !schemas.get(columnIndex).getType().isTextStringOrBlob()) {
+      throw new IllegalArgumentException(
+          Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
+    }
+    if (val == null) {
+      checkNullTrackingEnabled();
+      return;
+    }
+    final Binary[] sensor = (Binary[]) values[columnIndex];
+    sensor[rowIndex] = val;
+    updateBitMap(rowIndex, columnIndex, false);
+  }
+
+  @TsFileApi
   public void addValue(int rowIndex, int columnIndex, String val) {
     if (!(values[columnIndex] instanceof Binary[])
         || !schemas.get(columnIndex).getType().isTextStringOrBlob()) {
@@ -416,6 +473,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
     }
     if (val == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final Binary[] sensor = (Binary[]) values[columnIndex];
@@ -438,6 +496,7 @@ public class Tablet implements Accountable {
   @TsFileApi
   public void addObjectPathValue(int rowIndex, int columnIndex, String objectPath) {
     if (objectPath == null) {
+      checkNullTrackingEnabled();
       return;
     }
     addObjectPathValue(rowIndex, columnIndex, objectPath.getBytes(TSFileConfig.STRING_CHARSET));
@@ -457,6 +516,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "OBJECT"));
     }
     if (objectPath == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final Binary[] sensor = (Binary[]) values[columnIndex];
@@ -472,6 +532,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "TEXT/STRING/BLOB"));
     }
     if (val == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final Binary[] sensor = (Binary[]) values[columnIndex];
@@ -492,6 +553,7 @@ public class Tablet implements Accountable {
           Messages.format("error.write.tablet_col_wrong_type", columnIndex, "DATE"));
     }
     if (val == null) {
+      checkNullTrackingEnabled();
       return;
     }
     final LocalDate[] sensor = (LocalDate[]) values[columnIndex];
@@ -527,15 +589,33 @@ public class Tablet implements Accountable {
   }
 
   private void updateBitMap(int rowIndex, int columnIndex, boolean mark) {
-    initBitMapsWithApiUsage();
-    if (mark) {
-      bitMaps[columnIndex].mark(rowIndex);
+    if (!trackNull) {
+      return;
+    }
+    if (!autoUpdateBitMaps) {
+      initBitMapsWithApiUsage();
+    }
+    BitMap bitMap = bitMaps[columnIndex];
+    if (bitMap.isByteArrayBacked()) {
+      byte[] bits = bitMap.getByteArray();
+      int byteIndex = rowIndex >>> 3;
+      byte mask = (byte) (1 << (rowIndex & 7));
+      if (mark) {
+        bits[byteIndex] |= mask;
+      } else {
+        bits[byteIndex] &= (byte) ~mask;
+      }
+    } else if (mark) {
+      bitMap.mark(rowIndex);
     } else {
-      bitMaps[columnIndex].unmark(rowIndex);
+      bitMap.unmark(rowIndex);
     }
   }
 
   private void initBitMapsWithApiUsage() {
+    if (!trackNull) {
+      return;
+    }
     if (bitMaps == null) {
       initBitMaps();
     }
