@@ -19,11 +19,26 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
+#include <random>
+#include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "common/schema.h"
+#include "common/tablet.h"
 #include "encoding/gorilla_decoder.h"
 #include "encoding/gorilla_encoder.h"
+#include "file/write_file.h"
+#include "reader/qds_without_timegenerator.h"
+#include "reader/tsfile_reader.h"
+#include "writer/tsfile_table_writer.h"
 
 namespace storage {
 
@@ -922,6 +937,302 @@ TEST_F(GorillaCodecTest, Int64BatchDecodeTruncatedInputReturnsError) {
     EXPECT_TRUE(ret == common::E_OK || ret == common::E_BUF_NOT_ENOUGH)
         << "unexpected ret=" << ret;
     EXPECT_LT(actual, N);
+}
+
+namespace {
+
+template <typename EncoderT, typename T>
+std::vector<uint8_t> encode_gorilla_bytes(const std::vector<T>& vals,
+                                          bool use_batch,
+                                          uint32_t page_size = 1024) {
+    EncoderT encoder;
+    common::ByteStream stream(page_size, common::MOD_ENCODER_OBJ);
+    if (use_batch) {
+        EXPECT_EQ(encoder.encode_batch(
+                      vals.data(), static_cast<uint32_t>(vals.size()), stream),
+                  common::E_OK);
+    } else {
+        for (T v : vals) {
+            EXPECT_EQ(encoder.encode(v, stream), common::E_OK);
+        }
+    }
+    EXPECT_EQ(encoder.flush(stream), common::E_OK);
+    std::vector<uint8_t> bytes(stream.total_size());
+    if (!bytes.empty()) {
+        uint32_t got = 0;
+        stream.read_buf(bytes.data(), static_cast<uint32_t>(bytes.size()), got);
+        bytes.resize(got);
+    }
+    return bytes;
+}
+
+template <typename T>
+std::vector<T> make_gorilla_test_series(int kind, size_t count) {
+    std::vector<T> out(count);
+    std::mt19937_64 rng(0x1325BEEFULL + static_cast<uint64_t>(kind));
+    for (size_t i = 0; i < count; ++i) {
+        if (kind == 0) {
+            out[i] = static_cast<T>(42.5);  // constant
+        } else if (kind == 1) {
+            out[i] = static_cast<T>(i) * static_cast<T>(0.125);  // smooth
+        } else if (kind == 2) {
+            T base = static_cast<T>((i % 31) + 1) * static_cast<T>(0.25);
+            out[i] = (i % 2 == 0) ? base : -base;  // sign-changing
+        } else if (kind == 3) {
+            if (sizeof(T) == 4) {
+                uint32_t bits = static_cast<uint32_t>(rng());
+                if ((bits & 0x7F800000u) == 0x7F800000u) bits ^= 0x00800000u;
+                std::memcpy(&out[i], &bits, sizeof(T));
+            } else {
+                uint64_t bits = rng();
+                if ((bits & UINT64_C(0x7FF0000000000000)) ==
+                    UINT64_C(0x7FF0000000000000)) {
+                    bits ^= UINT64_C(0x0010000000000000);
+                }
+                std::memcpy(&out[i], &bits, sizeof(T));
+            }
+        } else if (kind == 4) {
+            // Full-width XOR & window reuse alternating extremes.
+            if (sizeof(T) == 4) {
+                uint32_t bits = (i % 3 == 0)   ? 0x00000000u
+                                : (i % 3 == 1) ? 0xFFFFFFFFu
+                                               : 0x3F800001u;
+                std::memcpy(&out[i], &bits, sizeof(T));
+            } else {
+                uint64_t bits = (i % 3 == 0)   ? UINT64_C(0)
+                                : (i % 3 == 1) ? ~UINT64_C(0)
+                                               : UINT64_C(0x3FF0000000000001);
+                std::memcpy(&out[i], &bits, sizeof(T));
+            }
+        } else {
+            // Specials: +-0, +-inf, finite extremes.
+            switch (i % 6) {
+                case 0:
+                    out[i] = static_cast<T>(0.0);
+                    break;
+                case 1:
+                    out[i] = -static_cast<T>(0.0);
+                    break;
+                case 2:
+                    out[i] = std::numeric_limits<T>::infinity();
+                    break;
+                case 3:
+                    out[i] = -std::numeric_limits<T>::infinity();
+                    break;
+                case 4:
+                    out[i] = std::numeric_limits<T>::min();
+                    break;
+                default:
+                    out[i] = std::numeric_limits<T>::lowest();
+                    break;
+            }
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_F(GorillaCodecTest, FloatAndDoubleBatchMatchScalarAcrossDistributions) {
+    for (int kind = 0; kind < 6; ++kind) {
+        for (size_t count : {size_t{0}, size_t{1}, size_t{2}, size_t{7},
+                             size_t{65}, size_t{513}, size_t{2050}}) {
+            const auto fvals = make_gorilla_test_series<float>(kind, count);
+            const auto f_scalar =
+                encode_gorilla_bytes<FloatGorillaEncoder>(fvals, false, 1024);
+            const auto f_batch =
+                encode_gorilla_bytes<FloatGorillaEncoder>(fvals, true, 1024);
+            EXPECT_EQ(f_batch, f_scalar)
+                << "float kind=" << kind << " count=" << count;
+
+            const auto dv = make_gorilla_test_series<double>(kind, count);
+            const auto d_scalar =
+                encode_gorilla_bytes<DoubleGorillaEncoder>(dv, false, 1024);
+            const auto d_batch =
+                encode_gorilla_bytes<DoubleGorillaEncoder>(dv, true, 1024);
+            EXPECT_EQ(d_batch, d_scalar)
+                << "double kind=" << kind << " count=" << count;
+        }
+    }
+}
+
+TEST_F(GorillaCodecTest, Covers64BitShiftBoundariesAndByteAlignmentEndings) {
+    for (int n = 1; n <= 140; ++n) {
+        std::vector<float> fvals(static_cast<size_t>(n), 1.5f);
+        const auto f_scalar =
+            encode_gorilla_bytes<FloatGorillaEncoder>(fvals, false, 16);
+        const auto f_batch =
+            encode_gorilla_bytes<FloatGorillaEncoder>(fvals, true, 16);
+        ASSERT_EQ(f_batch, f_scalar) << "float n=" << n;
+        common::ByteStream fs(16, common::MOD_DEFAULT);
+        ASSERT_EQ(
+            fs.write_buf(f_batch.data(), static_cast<uint32_t>(f_batch.size())),
+            common::E_OK);
+        FloatGorillaDecoder fdec;
+        for (int i = 0; i < n; ++i) {
+            float got = 0.0f;
+            ASSERT_EQ(fdec.read_float(got, fs), common::E_OK);
+            EXPECT_FLOAT_EQ(got, 1.5f);
+        }
+        EXPECT_FALSE(fdec.has_next());
+
+        // Also check wrapped batch decode stops cleanly at sentinel without
+        // reading phantom values from trailing padding / mandatory 0x00 byte.
+        common::ByteStream fs_batch;
+        fs_batch.wrap_from(reinterpret_cast<const char*>(f_batch.data()),
+                           static_cast<int32_t>(f_batch.size()));
+        FloatGorillaDecoder fdec_batch;
+        std::vector<float> f_out(static_cast<size_t>(n + 4));
+        int f_actual = 0;
+        ASSERT_EQ(fdec_batch.read_batch_float(f_out.data(), n + 4, f_actual,
+                                              fs_batch),
+                  common::E_OK);
+        EXPECT_EQ(f_actual, n);
+        for (int i = 0; i < n; ++i) EXPECT_FLOAT_EQ(f_out[i], 1.5f);
+
+        std::vector<double> dvals(static_cast<size_t>(n), 2.25);
+        const auto d_scalar =
+            encode_gorilla_bytes<DoubleGorillaEncoder>(dvals, false, 16);
+        const auto d_batch =
+            encode_gorilla_bytes<DoubleGorillaEncoder>(dvals, true, 16);
+        ASSERT_EQ(d_batch, d_scalar) << "double n=" << n;
+        common::ByteStream ds(16, common::MOD_DEFAULT);
+        ASSERT_EQ(
+            ds.write_buf(d_batch.data(), static_cast<uint32_t>(d_batch.size())),
+            common::E_OK);
+        DoubleGorillaDecoder ddec;
+        for (int i = 0; i < n; ++i) {
+            double got = 0.0;
+            ASSERT_EQ(ddec.read_double(got, ds), common::E_OK);
+            EXPECT_DOUBLE_EQ(got, 2.25);
+        }
+        EXPECT_FALSE(ddec.has_next());
+
+        common::ByteStream ds_batch;
+        ds_batch.wrap_from(reinterpret_cast<const char*>(d_batch.data()),
+                           static_cast<int32_t>(d_batch.size()));
+        DoubleGorillaDecoder ddec_batch;
+        std::vector<double> d_out(static_cast<size_t>(n + 4));
+        int d_actual = 0;
+        ASSERT_EQ(ddec_batch.read_batch_double(d_out.data(), n + 4, d_actual,
+                                               ds_batch),
+                  common::E_OK);
+        EXPECT_EQ(d_actual, n);
+        for (int i = 0; i < n; ++i) EXPECT_DOUBLE_EQ(d_out[i], 2.25);
+    }
+}
+
+TEST_F(GorillaCodecTest, MixedScalarBatchResetAndWriteFailurePropagation) {
+    FloatGorillaEncoder fenc;
+    common::ByteStream stream(1024, common::MOD_ENCODER_OBJ);
+    const std::vector<float> all = {1.0f, 1.0f, -2.5f, 3.75f, 3.75f, 100.25f};
+    ASSERT_EQ(fenc.encode(all[0], stream), common::E_OK);
+    ASSERT_EQ(fenc.encode_batch(all.data() + 1, 3, stream), common::E_OK);
+    ASSERT_EQ(fenc.encode(all[4], stream), common::E_OK);
+    ASSERT_EQ(fenc.encode_batch(all.data() + 5, 1, stream), common::E_OK);
+    ASSERT_EQ(fenc.flush(stream), common::E_OK);
+
+    const auto pure_batch =
+        encode_gorilla_bytes<FloatGorillaEncoder>(all, true, 1024);
+    std::vector<uint8_t> mixed_bytes(stream.total_size());
+    uint32_t got = 0;
+    stream.read_buf(mixed_bytes.data(),
+                    static_cast<uint32_t>(mixed_bytes.size()), got);
+    EXPECT_EQ(mixed_bytes, pure_batch);
+
+    common::ByteStream fail_stream(64, common::MOD_DEFAULT);
+    EXPECT_EQ(
+        fenc.encode_batch(static_cast<const float*>(nullptr), 4, fail_stream),
+        common::E_INVALID_ARG);
+    EXPECT_EQ(
+        fenc.encode_batch(static_cast<const float*>(nullptr), 0, fail_stream),
+        common::E_OK);
+    std::vector<float> many(128, 7.5f);
+    for (int i = 0; i < 128; ++i) many[i] += static_cast<float>(i) * 0.1f;
+    common::TEST_fail_next_mem_alloc(common::MOD_DEFAULT);
+    EXPECT_EQ(fenc.encode_batch(many.data(), static_cast<uint32_t>(many.size()),
+                                fail_stream),
+              common::E_OOM);
+    fenc.reset();
+
+    DoubleGorillaEncoder denc;
+    common::ByteStream dfail(64, common::MOD_DEFAULT);
+    ASSERT_EQ(denc.encode(1.5, dfail), common::E_OK);
+    dfail.reset();
+    common::TEST_fail_next_mem_alloc(common::MOD_DEFAULT);
+    EXPECT_EQ(denc.flush(dfail), common::E_OOM);
+}
+
+TEST_F(GorillaCodecTest, MultiPageTsFileRoundTripFloatAndDoubleGorilla) {
+    libtsfile_init();
+#ifdef _WIN32
+    const int pid = _getpid();
+#else
+    const int pid = static_cast<int>(getpid());
+#endif
+    const std::string path =
+        "gorilla_writer_test_" + std::to_string(pid) + ".tsfile";
+    std::remove(path.c_str());
+
+    const int kRows = 12000;
+    {
+        WriteFile write_file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(common::E_OK, write_file.create(path, flags, 0666));
+        std::vector<MeasurementSchema*> cols;
+        cols.push_back(new MeasurementSchema(
+            "tag", common::STRING, common::PLAIN, common::UNCOMPRESSED));
+        cols.push_back(new MeasurementSchema(
+            "f", common::FLOAT, common::GORILLA, common::UNCOMPRESSED));
+        cols.push_back(new MeasurementSchema(
+            "d", common::DOUBLE, common::GORILLA, common::UNCOMPRESSED));
+        std::vector<common::ColumnCategory> cats = {
+            common::ColumnCategory::TAG, common::ColumnCategory::FIELD,
+            common::ColumnCategory::FIELD};
+        TableSchema schema("gorilla_tbl", cols, cats);
+        TsFileTableWriter writer(&write_file, &schema);
+
+        Tablet tablet(schema.get_table_name(), schema.get_measurement_names(),
+                      schema.get_data_types(), schema.get_column_categories(),
+                      kRows);
+        for (int r = 0; r < kRows; ++r) {
+            ASSERT_EQ(common::E_OK, tablet.add_timestamp(r, 2000LL + r));
+            ASSERT_EQ(common::E_OK,
+                      tablet.add_value(r, "tag", common::String("g0")));
+            ASSERT_EQ(common::E_OK,
+                      tablet.add_value(r, "f", static_cast<float>(r) * 0.25f));
+            ASSERT_EQ(common::E_OK,
+                      tablet.add_value(r, "d", static_cast<double>(r) * 0.125));
+        }
+        ASSERT_EQ(common::E_OK, writer.write_table(tablet));
+        ASSERT_EQ(common::E_OK, writer.close());
+    }
+
+    {
+        TsFileReader reader;
+        ASSERT_EQ(common::E_OK, reader.open(path));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(common::E_OK, reader.query("gorilla_tbl", {"f", "d"}, 2000,
+                                             2000 + kRows, result));
+        ASSERT_NE(result, nullptr);
+        int count = 0;
+        bool has_next = false;
+        while (common::E_OK == result->next(has_next) && has_next) {
+            EXPECT_FLOAT_EQ(result->get_float_at(2),
+                            static_cast<float>(count) * 0.25f);
+            EXPECT_DOUBLE_EQ(result->get_double_at(3),
+                             static_cast<double>(count) * 0.125);
+            ++count;
+        }
+        EXPECT_EQ(count, kRows);
+        reader.destroy_query_data_set(result);
+        reader.close();
+    }
+    std::remove(path.c_str());
+    libtsfile_destroy();
 }
 
 }  // namespace storage
