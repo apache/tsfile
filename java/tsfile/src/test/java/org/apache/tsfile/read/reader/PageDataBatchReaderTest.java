@@ -20,8 +20,13 @@ package org.apache.tsfile.read.reader;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
+import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.encoding.decoder.PlainDecoder;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
+import org.apache.tsfile.file.header.PageHeader;
+import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.BatchDataFactory;
 import org.apache.tsfile.read.common.block.TsBlock;
@@ -30,6 +35,7 @@ import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.TimeFilterApi;
+import org.apache.tsfile.read.reader.page.TimePageReader;
 import org.apache.tsfile.read.reader.page.ValuePageReader;
 import org.apache.tsfile.read.reader.series.PaginationController;
 import org.apache.tsfile.utils.TsPrimitiveType;
@@ -46,6 +52,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class PageDataBatchReaderTest {
   private static final TSDataType[] TYPES = {
@@ -61,6 +68,62 @@ public class PageDataBatchReaderTest {
     TSDataType.BLOB,
     TSDataType.OBJECT
   };
+
+  @Test
+  public void zeroTimeStatisticsCountFallsBackToScalar() throws Exception {
+    PageDataTestSupport support = new PageDataTestSupport(TSDataType.INT32, 5, false);
+    TimeStatistics statistics = new TimeStatistics();
+    statistics.setCount(0);
+    statistics.setStartTime(0);
+    statistics.setEndTime(4);
+    PageHeader header =
+        new PageHeader(support.timeBytes.length, support.timeBytes.length, statistics);
+    TimePageReader reader =
+        new TimePageReader(header, ByteBuffer.wrap(support.timeBytes), new PlainDecoder());
+    long[] times = reader.getNextTimeBatch();
+    assertEquals(5, times.length);
+    for (int i = 0; i < times.length; i++) {
+      assertEquals(i, times[i]);
+    }
+  }
+
+  @Test
+  public void timeStatisticsCountMismatchThrows() throws Exception {
+    PageDataTestSupport support = new PageDataTestSupport(TSDataType.INT32, 5, false);
+    byte[] truncated = Arrays.copyOf(support.timeBytes, support.timeBytes.length - Long.BYTES);
+    TimeStatistics statistics = new TimeStatistics();
+    statistics.setCount(5);
+    statistics.setStartTime(0);
+    statistics.setEndTime(4);
+    PageHeader header = new PageHeader(truncated.length, truncated.length, statistics);
+    TimePageReader reader =
+        new TimePageReader(header, ByteBuffer.wrap(truncated), new PlainDecoder());
+    try {
+      reader.getNextTimeBatch();
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // statistics count must match the encoded time rows
+    }
+  }
+
+  @Test
+  public void zeroStatisticsCountFallsBackToScalar() throws Exception {
+    PageDataTestSupport expectedSupport = new PageDataTestSupport(TSDataType.INT32, 8, true);
+    BatchData expected = expectedSupport.pageReader(null, true).getAllSatisfiedPageData(true);
+
+    PageDataTestSupport actualSupport = new PageDataTestSupport(TSDataType.INT32, 8, true);
+    actualSupport.header.getStatistics().setCount(0);
+    BatchData actual = actualSupport.pageReader(null, true).getAllSatisfiedPageData(true);
+
+    while (expected.hasCurrent()) {
+      assertTrue(actual.hasCurrent());
+      assertEquals(expected.currentTime(), actual.currentTime());
+      assertEquals(expected.currentValue(), actual.currentValue());
+      expected.next();
+      actual.next();
+    }
+    assertFalse(actual.hasCurrent());
+  }
 
   @Test
   public void columnsMatchScalarReaders() throws Exception {
@@ -218,6 +281,162 @@ public class PageDataBatchReaderTest {
           }
         }
       }
+    }
+  }
+
+  @Test
+  public void countAwareScalarBatchThrowsWhenShort() throws Exception {
+    var reader = TypeServices.READ_PAGE_BATCH_SERVICE.call(Type.fromTsDataType(TSDataType.INT32));
+    BatchData output = BatchDataFactory.createBatchData(TSDataType.INT32, true, false);
+    try {
+      reader.readBatch(
+          new PlainDecoder(),
+          ByteBuffer.allocate(0),
+          new PlainDecoder(),
+          ByteBuffer.allocate(0),
+          null,
+          output,
+          true,
+          null,
+          3);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // the count-aware scalar fallback must also reject a short page
+    }
+  }
+
+  @Test
+  public void alignedReadValuesThrowsOnShortBatch() throws Exception {
+    var reader = TypeServices.READ_PAGE_BATCH_SERVICE.call(Type.fromTsDataType(TSDataType.INT32));
+    try {
+      reader.readValues(
+          new long[] {0, 1, 2},
+          new byte[] {(byte) 0xE0},
+          new ShortIntBatchDecoder(),
+          ByteBuffer.allocate(0),
+          new TsPrimitiveType[3],
+          t -> false);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // aligned readValues must not silently leave nulls for a short decode
+    }
+  }
+
+  @Test
+  public void countAwareBatchThrowsOnShortTimeDecode() throws Exception {
+    var reader = TypeServices.READ_PAGE_BATCH_SERVICE.call(Type.fromTsDataType(TSDataType.INT32));
+    BatchData output = BatchDataFactory.createBatchData(TSDataType.INT32, true, false);
+    try {
+      reader.readBatch(
+          new ShortLongBatchDecoder(),
+          ByteBuffer.allocate(0),
+          new CompleteIntBatchDecoder(),
+          ByteBuffer.allocate(0),
+          null,
+          output,
+          true,
+          null,
+          3);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // count-aware page reads must not silently accept a short batch
+    }
+  }
+
+  @Test
+  public void countAwareBatchThrowsOnShortValueDecode() throws Exception {
+    var reader = TypeServices.READ_PAGE_BATCH_SERVICE.call(Type.fromTsDataType(TSDataType.INT32));
+    BatchData output = BatchDataFactory.createBatchData(TSDataType.INT32, true, false);
+    try {
+      reader.readBatch(
+          new CompleteLongBatchDecoder(),
+          ByteBuffer.allocate(0),
+          new ShortIntBatchDecoder(),
+          ByteBuffer.allocate(0),
+          null,
+          output,
+          true,
+          null,
+          3);
+      fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // count-aware page reads must not silently accept a short batch
+    }
+  }
+
+  private static class CompleteLongBatchDecoder extends Decoder {
+    CompleteLongBatchDecoder() {
+      super(TSEncoding.PLAIN);
+    }
+
+    @Override
+    public boolean supportsBatch() {
+      return true;
+    }
+
+    @Override
+    public int readLongs(ByteBuffer buffer, long[] values, int offset, int count) {
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = i;
+      }
+      return count;
+    }
+
+    @Override
+    public boolean hasNext(ByteBuffer buffer) {
+      return false;
+    }
+
+    @Override
+    public void reset() {}
+  }
+
+  private static class ShortLongBatchDecoder extends CompleteLongBatchDecoder {
+    @Override
+    public int readLongs(ByteBuffer buffer, long[] values, int offset, int count) {
+      int produced = Math.max(0, count - 1);
+      for (int i = 0; i < produced; i++) {
+        values[offset + i] = i;
+      }
+      return produced;
+    }
+  }
+
+  private static class CompleteIntBatchDecoder extends Decoder {
+    CompleteIntBatchDecoder() {
+      super(TSEncoding.PLAIN);
+    }
+
+    @Override
+    public boolean supportsBatch() {
+      return true;
+    }
+
+    @Override
+    public int readInts(ByteBuffer buffer, int[] values, int offset, int count) {
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = i;
+      }
+      return count;
+    }
+
+    @Override
+    public boolean hasNext(ByteBuffer buffer) {
+      return false;
+    }
+
+    @Override
+    public void reset() {}
+  }
+
+  private static class ShortIntBatchDecoder extends CompleteIntBatchDecoder {
+    @Override
+    public int readInts(ByteBuffer buffer, int[] values, int offset, int count) {
+      int produced = Math.max(0, count - 1);
+      for (int i = 0; i < produced; i++) {
+        values[offset + i] = i;
+      }
+      return produced;
     }
   }
 

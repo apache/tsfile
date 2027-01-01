@@ -111,6 +111,33 @@ public class RegularDataEncoderIntegerTest {
     }
   }
 
+  @Test
+  public void testResetClearsBufferedPack() throws IOException {
+    int[] first = {1, 2, 3};
+    int[] second = {7, 8, 9};
+    ByteArrayOutputStream firstOut = new ByteArrayOutputStream();
+    RegularDataEncoder firstEncoder = new RegularDataEncoder.IntRegularEncoder();
+    for (int value : first) {
+      firstEncoder.encode(value, firstOut);
+    }
+    firstEncoder.flush(firstOut);
+    ByteArrayOutputStream secondOut = new ByteArrayOutputStream();
+    RegularDataEncoder secondEncoder = new RegularDataEncoder.IntRegularEncoder();
+    for (int value : second) {
+      secondEncoder.encode(value, secondOut);
+    }
+    secondEncoder.flush(secondOut);
+
+    RegularDataDecoder decoder = new RegularDataDecoder.IntRegularDecoder();
+    ByteBuffer firstBuffer = ByteBuffer.wrap(firstOut.toByteArray());
+    assertEquals(first[0], decoder.readInt(firstBuffer));
+    decoder.reset();
+    ByteBuffer secondBuffer = ByteBuffer.wrap(secondOut.toByteArray());
+    for (int value : second) {
+      assertEquals(value, decoder.readInt(secondBuffer));
+    }
+  }
+
   private int[] getMissingPointData(int dataSize, int missingPointInterval) {
     ROW_NUM = dataSize;
 

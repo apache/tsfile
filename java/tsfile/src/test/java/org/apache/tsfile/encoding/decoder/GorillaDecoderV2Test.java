@@ -30,11 +30,14 @@ import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 public class GorillaDecoderV2Test {
@@ -178,6 +181,13 @@ public class GorillaDecoderV2Test {
         assertEquals(value, decoder.readInt(buffer), DELTA);
       }
     }
+  }
+
+  @Test
+  public void testTruncatedStreamThrowsBufferUnderflow() {
+    ByteBuffer buffer = ByteBuffer.wrap(new byte[] {0});
+    assertThrows(
+        BufferUnderflowException.class, () -> new DoublePrecisionDecoderV2().readDouble(buffer));
   }
 
   @Test
@@ -541,6 +551,124 @@ public class GorillaDecoderV2Test {
   public void testDoubleRepeat() throws Exception {
     for (int i = 1; i <= 10; i++) {
       testDouble(i);
+    }
+  }
+
+  @Test
+  public void testDoubleDecoderSurvivesBufferViewSwitch() throws IOException {
+    double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    byte[] bytes = baos.toByteArray();
+
+    ByteBuffer referenceBuffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionDecoderV2 referenceDecoder = new DoublePrecisionDecoderV2();
+    double[] referenceValues = new double[values.length];
+    for (int i = 0; i < values.length; i++) {
+      referenceValues[i] = referenceDecoder.readDouble(referenceBuffer);
+    }
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (int i = 0; i < values.length; i++) {
+      double actual = decoder.readDouble(buffer);
+      assertEquals(values[i], actual, 0.0);
+      assertEquals(referenceValues[i], actual, 0.0);
+      // Callers may hand the decoder a fresh view between reads. Unread bits from the previous
+      // byte must survive the switch to the duplicate.
+      buffer = buffer.duplicate();
+    }
+    assertEquals(referenceBuffer.position(), buffer.position());
+  }
+
+  @Test
+  public void testDoubleDecoderSurvivesSliceViewSwitch() throws IOException {
+    double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    byte[] bytes = baos.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (double value : values) {
+      assertEquals(value, decoder.readDouble(buffer), 0.0);
+      // A slice of the remaining stream must preserve unread bits just like a duplicate.
+      buffer = buffer.slice();
+    }
+  }
+
+  @Test
+  public void testDoubleDecoderSurvivesNewHeapArrayViewSwitch() throws IOException {
+    Random random = new Random(123456789L);
+    double[] values = new double[512];
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (int i = 0; i < values.length; i++) {
+      values[i] = random.nextDouble();
+      encoder.encode(values[i], baos);
+    }
+    encoder.flush(baos);
+    ByteBuffer buffer = ByteBuffer.wrap(baos.toByteArray());
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (double value : values) {
+      assertEquals(value, decoder.readDouble(buffer), 0.0);
+      int prefix = random.nextInt(5);
+      byte[] remaining = new byte[buffer.remaining()];
+      buffer.duplicate().get(remaining);
+      byte[] target = new byte[prefix + remaining.length];
+      System.arraycopy(remaining, 0, target, prefix, remaining.length);
+      buffer = ByteBuffer.wrap(target).position(prefix);
+    }
+  }
+
+  @Test
+  public void testDoubleDecoderSurvivesReadOnlyViewSwitch() throws IOException {
+    double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    ByteBuffer writable = ByteBuffer.wrap(baos.toByteArray());
+    ByteBuffer buffer = writable.asReadOnlyBuffer();
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (int i = 0; i < values.length; i++) {
+      assertEquals(values[i], decoder.readDouble(buffer), 0.0);
+      writable.position(buffer.position());
+      buffer = (i & 1) == 0 ? writable : writable.asReadOnlyBuffer();
+    }
+  }
+
+  @Test
+  public void testDoubleDecoderOnDirectBufferWithPosition() throws IOException {
+    double[] values = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    DoublePrecisionEncoderV2 encoder = new DoublePrecisionEncoderV2();
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    for (double value : values) {
+      encoder.encode(value, baos);
+    }
+    encoder.flush(baos);
+    byte[] bytes = baos.toByteArray();
+    int prefix = 5;
+    ByteBuffer direct = ByteBuffer.allocateDirect(prefix + bytes.length);
+    direct.position(prefix);
+    direct.put(bytes);
+    direct.flip();
+    direct.position(prefix);
+
+    DoublePrecisionDecoderV2 decoder = new DoublePrecisionDecoderV2();
+    for (int i = 0; i < values.length; i++) {
+      assertEquals(values[i], decoder.readDouble(direct), 0.0);
+      direct = (i & 1) == 0 ? direct.slice() : direct.duplicate();
     }
   }
 

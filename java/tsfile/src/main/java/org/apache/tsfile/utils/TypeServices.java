@@ -117,6 +117,24 @@ public final class TypeServices {
         LongPredicate isDeleted)
         throws IOException;
 
+    /**
+     * Batch entry point for readers that know the page row count. Implementations without a
+     * count-aware fast path keep the original behavior.
+     */
+    default void readBatch(
+        Decoder timeDecoder,
+        ByteBuffer timeBuffer,
+        Decoder decoder,
+        ByteBuffer buffer,
+        Filter filter,
+        BatchData output,
+        boolean allSatisfy,
+        LongPredicate isDeleted,
+        int count)
+        throws IOException {
+      readBatch(timeDecoder, timeBuffer, decoder, buffer, filter, output, allSatisfy, isDeleted);
+    }
+
     void readAlignedBatch(
         long[] timestamps,
         byte[] bitmap,

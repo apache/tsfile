@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 /** Decoder for int value using rle or bit-packing. */
 public class IntRleDecoder extends RleDecoder {
@@ -50,9 +51,92 @@ public class IntRleDecoder extends RleDecoder {
     currentValue = 0;
   }
 
+  /**
+   * Batch version of {@link #readInt(ByteBuffer)}. The per-value method's bit-packing index
+   * calculation is hoisted out of the loop. Stops at the end of the encoded stream and returns the
+   * number of values actually decoded, which may be less than {@code count}. A malformed run that
+   * yields no values fails instead of spinning.
+   */
+  public int readInts(ByteBuffer buffer, int[] values, int offset, int count) {
+    int produced = 0;
+    while (produced < count) {
+      if (!isLengthAndBitWidthReaded) {
+        if (buffer.remaining() == 0) {
+          break;
+        }
+        readLengthAndBitWidth(buffer);
+      }
+      if (currentCount == 0) {
+        try {
+          readNext();
+        } catch (IOException e) {
+          logger.error(
+              Messages.get("log.encoding.int_rle_decoder_read_error"), length, bitWidth, e);
+        }
+      }
+      if (currentCount <= 0) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_no_progress"));
+      }
+      int n = Math.min(currentCount, count - produced);
+      if (mode == Mode.RLE) {
+        Arrays.fill(values, offset + produced, offset + produced + n, currentValue);
+      } else {
+        for (int i = 0; i < n; i++) {
+          values[offset + produced + i] = currentBuffer[bitPackingNum - currentCount + i];
+        }
+      }
+      currentCount -= n;
+      produced += n;
+      if (currentCount == 0 && byteCache.remaining() == 0) {
+        isLengthAndBitWidthReaded = false;
+      }
+    }
+    return produced;
+  }
+
+  /** Batch version of {@link #readBoolean(ByteBuffer)} with the same short-batch semantics. */
+  public int readBooleans(ByteBuffer buffer, boolean[] values, int offset, int count) {
+    int produced = 0;
+    while (produced < count) {
+      if (!isLengthAndBitWidthReaded) {
+        if (buffer.remaining() == 0) {
+          break;
+        }
+        readLengthAndBitWidth(buffer);
+      }
+      if (currentCount == 0) {
+        try {
+          readNext();
+        } catch (IOException e) {
+          logger.error(
+              Messages.get("log.encoding.int_rle_decoder_read_error"), length, bitWidth, e);
+        }
+      }
+      if (currentCount <= 0) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_no_progress"));
+      }
+      int n = Math.min(currentCount, count - produced);
+      if (mode == Mode.RLE) {
+        Arrays.fill(values, offset + produced, offset + produced + n, currentValue != 0);
+      } else {
+        for (int i = 0; i < n; i++) {
+          values[offset + produced + i] = currentBuffer[bitPackingNum - currentCount + i] != 0;
+        }
+      }
+      currentCount -= n;
+      produced += n;
+      if (currentCount == 0 && byteCache.remaining() == 0) {
+        isLengthAndBitWidthReaded = false;
+      }
+    }
+    return produced;
+  }
+
   @Override
   public boolean readBoolean(ByteBuffer buffer) {
-    return this.readInt(buffer) == 0 ? false : true;
+    return this.readInt(buffer) != 0;
   }
 
   /**
@@ -63,12 +147,11 @@ public class IntRleDecoder extends RleDecoder {
    */
   @Override
   public int readInt(ByteBuffer buffer) {
-    if (!isLengthAndBitWidthReaded) {
-      // start to read a new rle+bit-packing pattern
-      readLengthAndBitWidth(buffer);
-    }
-
     if (currentCount == 0) {
+      if (!isLengthAndBitWidthReaded) {
+        // start to read a new rle+bit-packing pattern
+        readLengthAndBitWidth(buffer);
+      }
       try {
         readNext();
       } catch (IOException e) {
@@ -76,20 +159,9 @@ public class IntRleDecoder extends RleDecoder {
       }
     }
     --currentCount;
-    int result;
-    switch (mode) {
-      case RLE:
-        result = currentValue;
-        break;
-      case BIT_PACKED:
-        result = currentBuffer[bitPackingNum - currentCount - 1];
-        break;
-      default:
-        throw new TsFileDecodingException(
-            Messages.format("error.encoding.rle_decoder_invalid_mode_int", mode));
-    }
+    int result = mode == Mode.RLE ? currentValue : currentBuffer[bitPackingNum - currentCount - 1];
 
-    if (!hasNextPackage()) {
+    if (currentCount == 0 && byteCache.remaining() == 0) {
       isLengthAndBitWidthReaded = false;
     }
     return result;
@@ -108,13 +180,37 @@ public class IntRleDecoder extends RleDecoder {
 
   @Override
   protected void readBitPackingBuffer(int bitPackedGroupCount, int lastBitPackedNum) {
-    currentBuffer = new int[bitPackedGroupCount * TSFileConfig.RLE_MIN_REPEATED_NUM];
-    byte[] bytes = new byte[bitPackedGroupCount * bitWidth];
-    int bytesToRead = bitPackedGroupCount * bitWidth;
-    bytesToRead = Math.min(bytesToRead, byteCache.remaining());
+    int required = bitPackedGroupCount * TSFileConfig.RLE_MIN_REPEATED_NUM;
+    if (currentBuffer == null || currentBuffer.length < required) {
+      currentBuffer = new int[required];
+    }
+    int bytesNeeded = bitPackedGroupCount * bitWidth;
+    int bytesToRead = Math.min(bytesNeeded, byteCache.remaining());
+    if (byteCache.hasArray() && bytesToRead == bytesNeeded) {
+      byte[] arr = byteCache.array();
+      int base = byteCache.arrayOffset() + byteCache.position();
+      int out = 0;
+      for (int g = 0; g < bitPackedGroupCount; g++) {
+        DecodingBitUtils.unpack8Ints(arr, base, currentBuffer, out, bitWidth);
+        base += bitWidth;
+        out += TSFileConfig.RLE_MIN_REPEATED_NUM;
+      }
+      byteCache.position(byteCache.position() + bytesToRead);
+      return;
+    }
+    currentBuffer = new int[required];
+    byte[] bytes = new byte[bytesNeeded];
     byteCache.get(bytes, 0, bytesToRead);
-
-    // save all int values in currentBuffer
+    if (packer == null) {
+      packer = new IntPacker(bitWidth);
+    } else {
+      packer.setWidth(bitWidth);
+    }
     packer.unpackAllValues(bytes, bytesToRead, currentBuffer);
+  }
+
+  @Override
+  public boolean supportsBatch() {
+    return true;
   }
 }

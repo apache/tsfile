@@ -21,13 +21,14 @@ package org.apache.tsfile.encoding.decoder;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteIOUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /** Decoder for value value using gorilla. */
 public class DoublePrecisionDecoderV1 extends GorillaDecoderV1 {
@@ -44,30 +45,27 @@ public class DoublePrecisionDecoderV1 extends GorillaDecoderV1 {
     if (!flag) {
       flag = true;
       try {
-        int[] buf = new int[8];
-        for (int i = 0; i < 8; i++) {
-          buf[i] = ReadWriteIOUtils.read(buffer);
-        }
-        long res = 0L;
-        for (int i = 0; i < 8; i++) {
-          res += ((long) buf[i] << (i * 8));
-        }
-        preValue = res;
+        // The first value is stored little-endian regardless of the caller's byte order. Read it
+        // through a little-endian view so the source buffer's order is left untouched.
+        preValue = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).getLong();
+        buffer.position(buffer.position() + Long.BYTES);
         double tmp = Double.longBitsToDouble(preValue);
         leadingZeroNum = Long.numberOfLeadingZeros(preValue);
         tailingZeroNum = Long.numberOfTrailingZeros(preValue);
         fillBuffer(buffer);
         getNextValue(buffer);
+        syncReader(buffer);
         return tmp;
-      } catch (IOException e) {
+      } catch (IOException | BufferUnderflowException e) {
         logger.error(Messages.get("log.encoding.double_precision_v1_first_double_error"), e);
       }
     } else {
       try {
         double tmp = Double.longBitsToDouble(preValue);
         getNextValue(buffer);
+        syncReader(buffer);
         return tmp;
-      } catch (IOException e) {
+      } catch (IOException | BufferUnderflowException e) {
         logger.error(Messages.get("log.encoding.double_precision_v1_following_double_error"), e);
       }
     }
@@ -90,13 +88,8 @@ public class DoublePrecisionDecoderV1 extends GorillaDecoderV1 {
 
     if (!nextFlag2) {
       // case: '10'
-      long tmp = 0;
-      for (int i = 0;
-          i < TSFileConfig.VALUE_BITS_LENGTH_64BIT - leadingZeroNum - tailingZeroNum;
-          i++) {
-        long bit = readBit(buffer) ? 1 : 0;
-        tmp |= (bit << (TSFileConfig.VALUE_BITS_LENGTH_64BIT - 1 - leadingZeroNum - i));
-      }
+      int sigBits = TSFileConfig.VALUE_BITS_LENGTH_64BIT - leadingZeroNum - tailingZeroNum;
+      long tmp = readLongFromStream(buffer, sigBits) << tailingZeroNum;
       tmp ^= preValue;
       preValue = tmp;
     } else {

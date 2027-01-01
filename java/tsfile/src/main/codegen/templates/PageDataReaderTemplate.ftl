@@ -32,6 +32,8 @@ package org.apache.tsfile.read.common.type.service;
 
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.encoding.decoder.Decoder;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
+import org.apache.tsfile.i18n.Messages;
 <#if name == "Date">
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
@@ -54,7 +56,32 @@ import java.util.function.LongPredicate;
 public final class ${name}PageDataReader implements PageDataBatchReader {
   public static final ${name}PageDataReader INSTANCE = new ${name}PageDataReader();
 
+  private static final int BATCH_SIZE = 4096;
+
+  private static final ThreadLocal<long[]> TIME_SCRATCH =
+      ThreadLocal.withInitial(() -> new long[0]);
+  private static final ThreadLocal<${primitive}[]> VALUE_SCRATCH =
+      ThreadLocal.withInitial(() -> new ${primitive}[0]);
+
   private ${name}PageDataReader() {}
+
+  private static long[] timeScratch(int size) {
+    long[] values = TIME_SCRATCH.get();
+    if (values.length < size) {
+      values = new long[size];
+      TIME_SCRATCH.set(values);
+    }
+    return values;
+  }
+
+  private static ${primitive}[] valueScratch(int size) {
+    ${primitive}[] values = VALUE_SCRATCH.get();
+    if (values.length < size) {
+      values = new ${primitive}[size];
+      VALUE_SCRATCH.set(values);
+    }
+    return values;
+  }
 
   @Override
   public void readBatch(Decoder timeDecoder, ByteBuffer timeBuffer, Decoder decoder,
@@ -63,11 +90,126 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
     while (timeDecoder.hasNext(timeBuffer)) {
       long timestamp = timeDecoder.readLong(timeBuffer);
       ${primitive} value = decoder.read${suffix}(buffer);
-      if (!isDeleted.test(timestamp)
+      if ((isDeleted == null || !isDeleted.test(timestamp))
           && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
         output.put${suffix}(timestamp, value);
       }
     }
+  }
+
+  @Override
+  public void readBatch(Decoder timeDecoder, ByteBuffer timeBuffer, Decoder decoder,
+      ByteBuffer buffer, Filter filter, BatchData output, boolean allSatisfy,
+      LongPredicate isDeleted, int count) throws IOException {
+    if (count == 0) {
+      return;
+    }
+    if (count > 0) {
+      if (!timeDecoder.supportsBatch() && !decoder.supportsBatch()) {
+        int remaining = count;
+        while (remaining > 0) {
+          if (!timeDecoder.hasNext(timeBuffer)) {
+            throw new TsFileDecodingException(
+                Messages.format("error.encoding.batch_short_read", count, count - remaining));
+          }
+          long timestamp = timeDecoder.readLong(timeBuffer);
+          ${primitive} value = decoder.read${suffix}(buffer);
+          remaining--;
+          if ((isDeleted == null || !isDeleted.test(timestamp))
+              && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+            output.put${suffix}(timestamp, value);
+          }
+        }
+        return;
+      }
+      if (timeDecoder.supportsBatch() && decoder.supportsBatch()) {
+        int chunk = Math.min(count, BATCH_SIZE);
+        long[] times = timeScratch(chunk);
+        ${primitive}[] values = valueScratch(chunk);
+        int remaining = count;
+        boolean bulk = allSatisfy && isDeleted == null;
+        while (remaining > 0) {
+          int n = Math.min(remaining, chunk);
+          int timeCount = timeDecoder.readLongs(timeBuffer, times, 0, n);
+          int valueCount = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, n);
+          int produced = Math.min(timeCount, valueCount);
+          if (timeCount < n || valueCount < n) {
+            throw new TsFileDecodingException(
+                Messages.format("error.encoding.batch_short_read", n, produced));
+          }
+          if (bulk) {
+            output.put<#if name == "Binary">Binaries<#else>${suffix}s</#if>(times, values, produced);
+          } else {
+            for (int i = 0; i < produced; i++) {
+              long timestamp = times[i];
+              ${primitive} value = values[i];
+              if ((isDeleted == null || !isDeleted.test(timestamp))
+                  && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+                output.put${suffix}(timestamp, value);
+              }
+            }
+          }
+          remaining -= produced;
+          if (produced < n) {
+            break;
+          }
+        }
+        return;
+      }
+      if (timeDecoder.supportsBatch()) {
+        int chunk = Math.min(count, BATCH_SIZE);
+        long[] times = timeScratch(chunk);
+        int remaining = count;
+        while (remaining > 0) {
+          int n = Math.min(remaining, chunk);
+          int timeCount = timeDecoder.readLongs(timeBuffer, times, 0, n);
+          if (timeCount < n) {
+            throw new TsFileDecodingException(
+                Messages.format("error.encoding.batch_short_read", n, timeCount));
+          }
+          for (int i = 0; i < timeCount; i++) {
+            long timestamp = times[i];
+            ${primitive} value = decoder.read${suffix}(buffer);
+            if ((isDeleted == null || !isDeleted.test(timestamp))
+                && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+              output.put${suffix}(timestamp, value);
+            }
+          }
+          remaining -= timeCount;
+          if (timeCount < n) {
+            break;
+          }
+        }
+        return;
+      }
+      if (decoder.supportsBatch()) {
+        int chunk = Math.min(count, BATCH_SIZE);
+        ${primitive}[] values = valueScratch(chunk);
+        int remaining = count;
+        while (remaining > 0) {
+          int n = Math.min(remaining, chunk);
+          int valueCount = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, n);
+          if (valueCount < n) {
+            throw new TsFileDecodingException(
+                Messages.format("error.encoding.batch_short_read", n, valueCount));
+          }
+          for (int i = 0; i < valueCount; i++) {
+            long timestamp = timeDecoder.readLong(timeBuffer);
+            ${primitive} value = values[i];
+            if ((isDeleted == null || !isDeleted.test(timestamp))
+                && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
+              output.put${suffix}(timestamp, value);
+            }
+          }
+          remaining -= valueCount;
+          if (valueCount < n) {
+            break;
+          }
+        }
+        return;
+      }
+    }
+    readBatch(timeDecoder, timeBuffer, decoder, buffer, filter, output, allSatisfy, isDeleted);
   }
 
   @Override
@@ -80,7 +222,7 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
       }
       long timestamp = timestamps[i];
       ${primitive} value = decoder.read${suffix}(buffer);
-      if (!isDeleted.test(timestamp)
+      if ((isDeleted == null || !isDeleted.test(timestamp))
           && (allSatisfy || filter.satisfy${filterSuffix}(timestamp, value))) {
         output.put${suffix}(timestamp, value);
       }
@@ -123,7 +265,35 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
   @Override
   public void readValues(long[] timestamps, byte[] bitmap, Decoder decoder, ByteBuffer buffer,
       TsPrimitiveType[] output, LongPredicate isDeleted) {
-    for (int i = 0; i < output.length; i++) {
+    // The time page is authoritative for the aligned row count; a longer value page is ignored.
+    int rows = Math.min(output.length, timestamps.length);
+    if (decoder.supportsBatch()) {
+      int present = countPresent(bitmap, rows);
+      if (present == 0) {
+        return;
+      }
+      ${primitive}[] values = valueScratch(present);
+      int produced = decoder.read<#if name == "Binary">Binaries<#else>${suffix}s</#if>(buffer, values, 0, present);
+      if (produced < present) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.batch_short_read", present, produced));
+      }
+      int valueIndex = 0;
+      for (int i = 0; i < rows; i++) {
+        if ((bitmap[i / 8] & (0x80 >>> (i % 8))) == 0) {
+          continue;
+        }
+        if (valueIndex >= produced) {
+          break;
+        }
+        ${primitive} value = values[valueIndex++];
+        if (!isDeleted.test(timestamps[i])) {
+          output[i] = new TsPrimitiveType.${wrapper}(value<#if name == "Date">, TSDataType.DATE</#if>);
+        }
+      }
+      return;
+    }
+    for (int i = 0; i < rows; i++) {
       if ((bitmap[i / 8] & (0x80 >>> (i % 8))) == 0) {
         continue;
       }
@@ -162,6 +332,19 @@ public final class ${name}PageDataReader implements PageDataBatchReader {
     }
     </#if>
     <@rangeColumn dateBinary=false />
+  }
+
+  private static int countPresent(byte[] bitmap, int rows) {
+    int count = 0;
+    int fullBytes = rows >>> 3;
+    for (int i = 0; i < fullBytes; i++) {
+      count += Integer.bitCount(bitmap[i] & 0xFF);
+    }
+    int tail = rows & 7;
+    if (tail != 0) {
+      count += Integer.bitCount((bitmap[fullBytes] & 0xFF) & (0xFF << (8 - tail)));
+    }
+    return count;
   }
 }
 </#list>

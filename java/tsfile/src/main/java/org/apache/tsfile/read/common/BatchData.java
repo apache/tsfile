@@ -444,6 +444,204 @@ public class BatchData {
     count++;
   }
 
+  public void putBooleans(long[] times, boolean[] values, int n) {
+    int src = 0;
+    while (src < n) {
+      if (writeCurArrayIndex == capacity) {
+        if (capacity >= CAPACITY_THRESHOLD) {
+          timeRet.add(new long[capacity]);
+          booleanRet.add(new boolean[capacity]);
+          writeCurListIndex++;
+          writeCurArrayIndex = 0;
+        } else {
+          int newCapacity = capacity << 1;
+
+          long[] newTimeData = new long[newCapacity];
+          boolean[] newValueData = new boolean[newCapacity];
+
+          System.arraycopy(timeRet.get(0), 0, newTimeData, 0, capacity);
+          System.arraycopy(booleanRet.get(0), 0, newValueData, 0, capacity);
+
+          timeRet.set(0, newTimeData);
+          booleanRet.set(0, newValueData);
+
+          capacity = newCapacity;
+        }
+      }
+      int copy = Math.min(n - src, capacity - writeCurArrayIndex);
+      System.arraycopy(times, src, timeRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      System.arraycopy(values, src, booleanRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      writeCurArrayIndex += copy;
+      count += copy;
+      src += copy;
+    }
+  }
+
+  public void putInts(long[] times, int[] values, int n) {
+    int src = 0;
+    while (src < n) {
+      if (writeCurArrayIndex == capacity) {
+        if (capacity >= CAPACITY_THRESHOLD) {
+          timeRet.add(new long[capacity]);
+          intRet.add(new int[capacity]);
+          writeCurListIndex++;
+          writeCurArrayIndex = 0;
+        } else {
+          int newCapacity = capacity << 1;
+
+          long[] newTimeData = new long[newCapacity];
+          int[] newValueData = new int[newCapacity];
+
+          System.arraycopy(timeRet.get(0), 0, newTimeData, 0, capacity);
+          System.arraycopy(intRet.get(0), 0, newValueData, 0, capacity);
+
+          timeRet.set(0, newTimeData);
+          intRet.set(0, newValueData);
+
+          capacity = newCapacity;
+        }
+      }
+      int copy = Math.min(n - src, capacity - writeCurArrayIndex);
+      System.arraycopy(times, src, timeRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      System.arraycopy(values, src, intRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      writeCurArrayIndex += copy;
+      count += copy;
+      src += copy;
+    }
+  }
+
+  public void putLongs(long[] times, long[] values, int n) {
+    int src = 0;
+    while (src < n) {
+      if (writeCurArrayIndex == capacity) {
+        if (capacity >= CAPACITY_THRESHOLD) {
+          timeRet.add(new long[capacity]);
+          longRet.add(new long[capacity]);
+          writeCurListIndex++;
+          writeCurArrayIndex = 0;
+        } else {
+          int newCapacity = capacity << 1;
+
+          long[] newTimeData = new long[newCapacity];
+          long[] newValueData = new long[newCapacity];
+
+          System.arraycopy(timeRet.get(0), 0, newTimeData, 0, capacity);
+          System.arraycopy(longRet.get(0), 0, newValueData, 0, capacity);
+
+          timeRet.set(0, newTimeData);
+          longRet.set(0, newValueData);
+
+          capacity = newCapacity;
+        }
+      }
+      int copy = Math.min(n - src, capacity - writeCurArrayIndex);
+      System.arraycopy(times, src, timeRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      System.arraycopy(values, src, longRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      writeCurArrayIndex += copy;
+      count += copy;
+      src += copy;
+    }
+  }
+
+  public void putFloats(long[] times, float[] values, int n) {
+    int src = 0;
+    while (src < n) {
+      if (writeCurArrayIndex == capacity) {
+        if (capacity >= CAPACITY_THRESHOLD) {
+          timeRet.add(new long[capacity]);
+          floatRet.add(new float[capacity]);
+          writeCurListIndex++;
+          writeCurArrayIndex = 0;
+        } else {
+          int newCapacity = capacity << 1;
+
+          long[] newTimeData = new long[newCapacity];
+          float[] newValueData = new float[newCapacity];
+
+          System.arraycopy(timeRet.get(0), 0, newTimeData, 0, capacity);
+          System.arraycopy(floatRet.get(0), 0, newValueData, 0, capacity);
+
+          timeRet.set(0, newTimeData);
+          floatRet.set(0, newValueData);
+
+          capacity = newCapacity;
+        }
+      }
+      int copy = Math.min(n - src, capacity - writeCurArrayIndex);
+      System.arraycopy(times, src, timeRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      System.arraycopy(values, src, floatRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      writeCurArrayIndex += copy;
+      count += copy;
+      src += copy;
+    }
+  }
+
+  public void putDoubles(long[] times, double[] values, int n) {
+    int src = 0;
+    while (src < n) {
+      if (writeCurArrayIndex == capacity) {
+        if (capacity >= CAPACITY_THRESHOLD) {
+          timeRet.add(new long[capacity]);
+          doubleRet.add(new double[capacity]);
+          writeCurListIndex++;
+          writeCurArrayIndex = 0;
+        } else {
+          int newCapacity = capacity << 1;
+
+          long[] newTimeData = new long[newCapacity];
+          double[] newValueData = new double[newCapacity];
+
+          System.arraycopy(timeRet.get(0), 0, newTimeData, 0, capacity);
+          System.arraycopy(doubleRet.get(0), 0, newValueData, 0, capacity);
+
+          timeRet.set(0, newTimeData);
+          doubleRet.set(0, newValueData);
+
+          capacity = newCapacity;
+        }
+      }
+      int copy = Math.min(n - src, capacity - writeCurArrayIndex);
+      System.arraycopy(times, src, timeRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      System.arraycopy(values, src, doubleRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      writeCurArrayIndex += copy;
+      count += copy;
+      src += copy;
+    }
+  }
+
+  public void putBinaries(long[] times, Binary[] values, int n) {
+    int src = 0;
+    while (src < n) {
+      if (writeCurArrayIndex == capacity) {
+        if (capacity >= CAPACITY_THRESHOLD) {
+          timeRet.add(new long[capacity]);
+          binaryRet.add(new Binary[capacity]);
+          writeCurListIndex++;
+          writeCurArrayIndex = 0;
+        } else {
+          int newCapacity = capacity << 1;
+
+          long[] newTimeData = new long[newCapacity];
+          Binary[] newValueData = new Binary[newCapacity];
+
+          System.arraycopy(timeRet.get(0), 0, newTimeData, 0, capacity);
+          System.arraycopy(binaryRet.get(0), 0, newValueData, 0, capacity);
+
+          timeRet.set(0, newTimeData);
+          binaryRet.set(0, newValueData);
+
+          capacity = newCapacity;
+        }
+      }
+      int copy = Math.min(n - src, capacity - writeCurArrayIndex);
+      System.arraycopy(times, src, timeRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      System.arraycopy(values, src, binaryRet.get(writeCurListIndex), writeCurArrayIndex, copy);
+      writeCurArrayIndex += copy;
+      count += copy;
+      src += copy;
+    }
+  }
+
   public boolean getBoolean() {
     return this.booleanRet.get(readCurListIndex)[readCurArrayIndex];
   }

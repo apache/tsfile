@@ -29,12 +29,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 public class IntZigzagDecoderTest {
 
@@ -67,11 +69,45 @@ public class IntZigzagDecoderTest {
   }
 
   @Test
+  public void testTruncatedPackageThrowsBufferUnderflow() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new IntZigzagEncoder();
+    encoder.encode(1, out);
+    encoder.encode(2, out);
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+    ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, bytes.length - 1);
+    assertThrows(BufferUnderflowException.class, () -> new IntZigzagDecoder().readInt(buffer));
+  }
+
+  @Test
   public void testZigzagReadInt() throws Exception {
     for (int i = 1; i < 10; i++) {
       testInt(intList, false, i);
       testInt(randomIntList, false, i);
     }
+  }
+
+  @Test
+  public void testBufferPositionAdvancesPastFlushedPackage() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new IntZigzagEncoder();
+    encoder.encode(1, out);
+    encoder.encode(2, out);
+    encoder.encode(3, out);
+    encoder.flush(out);
+    int firstPackageLength = out.size();
+    encoder.encode(9, out);
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    Decoder decoder = new IntZigzagDecoder();
+    assertEquals(1, decoder.readInt(buffer));
+    assertEquals(firstPackageLength, buffer.position());
+    decoder.reset();
+    assertEquals(9, decoder.readInt(buffer));
+    assertEquals(bytes.length, buffer.position());
   }
 
   private void testInt(List<Integer> list, boolean isDebug, int repeatCount) throws Exception {

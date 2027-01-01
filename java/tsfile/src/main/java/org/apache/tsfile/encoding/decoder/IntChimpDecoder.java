@@ -41,7 +41,7 @@ public class IntChimpDecoder extends GorillaDecoderV2 {
   private static final int PREVIOUS_VALUES_LOG2 = (int) (Math.log(PREVIOUS_VALUES) / Math.log(2));
   private static final int CASE_ONE_METADATA_LENGTH = PREVIOUS_VALUES_LOG2 + 8;
 
-  private int storedValue = 0;
+  protected int storedValue = 0;
   protected int storedValues[] = new int[PREVIOUS_VALUES];
   protected int current = 0;
 
@@ -69,8 +69,8 @@ public class IntChimpDecoder extends GorillaDecoderV2 {
   public final int readInt(ByteBuffer in) {
     int returnValue = storedValue;
     if (!firstValueWasRead) {
-      flipByte(in);
-      storedValue = (int) readLong(VALUE_BITS_LENGTH_32BIT, in);
+      ensureReader(in);
+      storedValue = (int) reader.readBits(VALUE_BITS_LENGTH_32BIT);
       storedValues[current] = storedValue;
       firstValueWasRead = true;
       returnValue = storedValue;
@@ -79,36 +79,140 @@ public class IntChimpDecoder extends GorillaDecoderV2 {
     return returnValue;
   }
 
+  @Override
+  public int readInts(ByteBuffer in, int[] values, int offset, int count) {
+    // count is authoritative for batch decode; a real value may equal the Chimp ending marker.
+    if (count <= 0) {
+      return 0;
+    }
+    ensureReader(in);
+    if (!firstValueWasRead) {
+      storedValue = (int) reader.readBits(VALUE_BITS_LENGTH_32BIT);
+      storedValues[current] = storedValue;
+      firstValueWasRead = true;
+    }
+    int produced = 0;
+    while (produced < count) {
+      values[offset + produced++] = storedValue;
+      storedValue = readNextDirect();
+    }
+    syncReader(in);
+    return produced;
+  }
+
+  @Override
+  public boolean supportsBatch() {
+    return true;
+  }
+
   protected int cacheNext(ByteBuffer in) {
     readNext(in);
-    if (storedValues[current] == Integer.MIN_VALUE) {
-      hasNext = false;
-    }
+    syncReader(in);
     return storedValues[current];
   }
 
+  protected boolean isEndingValue(int value) {
+    return value == Integer.MIN_VALUE;
+  }
+
+  protected boolean useWindowFastPath() {
+    return false;
+  }
+
   protected int readNext(ByteBuffer in) {
+    ensureReader(in);
+    return readNextDirect();
+  }
+
+  protected int readNextDirect() {
+    if (useWindowFastPath() && reader.remainingBits() >= 48) {
+      long window = reader.peekBits(48);
+      int control = (int) ((window >>> 46) & 3L);
+      int nextValue = storedValue;
+      int totalBits;
+      switch (control) {
+        case 3:
+          {
+            int leading = LEADING_REPRESENTATION[(int) ((window >>> 43) & 7L)];
+            int payloadBits = VALUE_BITS_LENGTH_32BIT - leading;
+            int payload = (int) ((window >>> (48 - 5 - payloadBits)) & lowMaskLong(payloadBits));
+            nextValue = storedValue ^ payload;
+            storedLeadingZeros = leading;
+            totalBits = 5 + payloadBits;
+            break;
+          }
+        case 2:
+          {
+            int reuseBits = VALUE_BITS_LENGTH_32BIT - storedLeadingZeros;
+            int reusePayload = (int) ((window >>> (48 - 2 - reuseBits)) & lowMaskLong(reuseBits));
+            nextValue = storedValue ^ reusePayload;
+            totalBits = 2 + reuseBits;
+            break;
+          }
+        case 1:
+          {
+            int metadata = (int) ((window >>> 32) & 0x3FFFL);
+            int previousIndex = (metadata >>> 8) & 0x3F;
+            int leading = LEADING_REPRESENTATION[(metadata >>> 5) & 7];
+            int significantBits = metadata & 0x1F;
+            int baseValue = storedValues[previousIndex];
+            if (significantBits == 0) {
+              significantBits = VALUE_BITS_LENGTH_32BIT;
+            }
+            int trailingBits = VALUE_BITS_LENGTH_32BIT - significantBits - leading;
+            int payloadBits = VALUE_BITS_LENGTH_32BIT - leading - trailingBits;
+            int xor = (int) ((window >>> (48 - 16 - payloadBits)) & lowMaskLong(payloadBits));
+            xor <<= trailingBits;
+            nextValue = baseValue ^ xor;
+            storedLeadingZeros = leading;
+            storedTrailingZeros = trailingBits;
+            totalBits = 16 + payloadBits;
+            break;
+          }
+        default:
+          {
+            int index = (int) ((window >>> 40) & 0x3FL);
+            nextValue = storedValues[index];
+            totalBits = 8;
+            break;
+          }
+      }
+      reader.consume(totalBits);
+      storedValue = nextValue;
+      current = (current + 1) & (PREVIOUS_VALUES - 1);
+      storedValues[current] = storedValue;
+      if (isEndingValue(storedValue)) {
+        hasNext = false;
+      }
+      return storedValue;
+    }
     // read the two control bits
-    byte controlBits = readNextNBits(2, in);
+    int controlBits = (int) reader.readBits(2);
     int value;
     switch (controlBits) {
       case 3:
         // case 11: read the length of the number of leading
         // zeros in the next 3 bits, then read the
         // meaningful bits of the XORed value.
-        storedLeadingZeros = LEADING_REPRESENTATION[(int) readLong(3, in)];
-        value = (int) readLong(VALUE_BITS_LENGTH_32BIT - storedLeadingZeros, in);
+        storedLeadingZeros = LEADING_REPRESENTATION[(int) reader.readBits(3)];
+        value = (int) reader.readBits(VALUE_BITS_LENGTH_32BIT - storedLeadingZeros);
         storedValue = storedValue ^ value;
-        current = (current + 1) % PREVIOUS_VALUES;
+        current = (current + 1) & (PREVIOUS_VALUES - 1);
         storedValues[current] = storedValue;
+        if (isEndingValue(storedValue)) {
+          hasNext = false;
+        }
         return storedValue;
       // case 10: use the previous leading zeros and
       // and just read the meaningful XORed value.
       case 2:
-        value = (int) readLong(VALUE_BITS_LENGTH_32BIT - storedLeadingZeros, in);
+        value = (int) reader.readBits(VALUE_BITS_LENGTH_32BIT - storedLeadingZeros);
         storedValue = storedValue ^ value;
-        current = (current + 1) % PREVIOUS_VALUES;
+        current = (current + 1) & (PREVIOUS_VALUES - 1);
         storedValues[current] = storedValue;
+        if (isEndingValue(storedValue)) {
+          hasNext = false;
+        }
         return storedValue;
       // case 01:  read the index of the previous value, the length of
       // the number of leading zeros in the next 3 bits, then read
@@ -116,7 +220,7 @@ public class IntChimpDecoder extends GorillaDecoderV2 {
       // bits. Finally read the meaningful bits of the XORed value.
       case 1:
         int fill = CASE_ONE_METADATA_LENGTH;
-        int temp = (int) readLong(fill, in);
+        int temp = (int) reader.readBits(fill);
         int index = temp >>> (fill -= PREVIOUS_VALUES_LOG2) & (1 << PREVIOUS_VALUES_LOG2) - 1;
         storedLeadingZeros = LEADING_REPRESENTATION[temp >>> (fill -= 3) & (1 << 3) - 1];
         int significantBits = temp >>> (fill -= 5) & (1 << 5) - 1;
@@ -126,31 +230,31 @@ public class IntChimpDecoder extends GorillaDecoderV2 {
         }
         storedTrailingZeros = VALUE_BITS_LENGTH_32BIT - significantBits - storedLeadingZeros;
         value =
-            (int) readLong(VALUE_BITS_LENGTH_32BIT - storedLeadingZeros - storedTrailingZeros, in);
+            (int)
+                reader.readBits(VALUE_BITS_LENGTH_32BIT - storedLeadingZeros - storedTrailingZeros);
         value <<= storedTrailingZeros;
         storedValue = storedValue ^ value;
-        current = (current + 1) % PREVIOUS_VALUES;
+        current = (current + 1) & (PREVIOUS_VALUES - 1);
         storedValues[current] = storedValue;
+        if (isEndingValue(storedValue)) {
+          hasNext = false;
+        }
         return storedValue;
       // case 00: the values are identical, just read
       // the index of the previous value
       default:
-        int previousIndex = (int) readLong(PREVIOUS_VALUES_LOG2, in);
+        int previousIndex = (int) reader.readBits(PREVIOUS_VALUES_LOG2);
         storedValue = storedValues[previousIndex];
-        current = (current + 1) % PREVIOUS_VALUES;
+        current = (current + 1) & (PREVIOUS_VALUES - 1);
         storedValues[current] = storedValue;
+        if (isEndingValue(storedValue)) {
+          hasNext = false;
+        }
         return storedValue;
     }
   }
 
-  private byte readNextNBits(int n, ByteBuffer in) {
-    byte value = 0x00;
-    for (int i = 0; i < n; i++) {
-      value <<= 1;
-      if (readBit(in)) {
-        value |= 0x01;
-      }
-    }
-    return value;
+  private static long lowMaskLong(int bits) {
+    return bits == VALUE_BITS_LENGTH_32BIT ? 0xFFFFFFFFL : (1L << bits) - 1L;
   }
 }

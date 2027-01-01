@@ -22,6 +22,8 @@ package org.apache.tsfile.encoding.decoder;
 import org.apache.tsfile.common.bitStream.BitInputStream;
 import org.apache.tsfile.common.bitStream.BitOutputStream;
 import org.apache.tsfile.encoding.encoder.CamelEncoder;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
+import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -38,6 +40,48 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class CamelDecoderTest {
+
+  @Test
+  public void testResetClearsCachedBlock() throws Exception {
+    double[] first = {1.0, 2.0, 3.0};
+    double[] second = {4.0, 5.0, 6.0};
+    ByteArrayOutputStream firstOut = new ByteArrayOutputStream();
+    CamelEncoder firstEncoder = new CamelEncoder();
+    for (double value : first) {
+      firstEncoder.encode(value, firstOut);
+    }
+    firstEncoder.flush(firstOut);
+    ByteArrayOutputStream secondOut = new ByteArrayOutputStream();
+    CamelEncoder secondEncoder = new CamelEncoder();
+    for (double value : second) {
+      secondEncoder.encode(value, secondOut);
+    }
+    secondEncoder.flush(secondOut);
+
+    CamelDecoder decoder = new CamelDecoder();
+    ByteBuffer firstBuffer = ByteBuffer.wrap(firstOut.toByteArray());
+    assertEquals(first[0], decoder.readDouble(firstBuffer), 0.0);
+    decoder.reset();
+    ByteBuffer secondBuffer = ByteBuffer.wrap(secondOut.toByteArray());
+    for (double value : second) {
+      assertEquals(value, decoder.readDouble(secondBuffer), 0.0);
+    }
+  }
+
+  @Test(timeout = 1000)
+  public void testMalformedBlockOverreadTerminates() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ReadWriteForEncodingUtils.writeVarInt(1, out);
+    out.write(0);
+    ByteBuffer buffer = ByteBuffer.wrap(out.toByteArray());
+    CamelDecoder decoder = new CamelDecoder();
+    try {
+      decoder.readDoubles(buffer, new double[2], 0, 2);
+      Assert.fail("Expected TsFileDecodingException");
+    } catch (TsFileDecodingException expected) {
+      // malformed block must terminate instead of spinning on an empty cache
+    }
+  }
 
   @Test
   public void testRandomizedCompressDecompress() throws Exception {

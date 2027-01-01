@@ -42,12 +42,60 @@ public class SinglePrecisionDecoderV2 extends IntGorillaDecoder {
     return Float.intBitsToFloat(readInt(in));
   }
 
+  protected boolean isEndingValue(int value) {
+    return value == GORILLA_ENCODING_ENDING;
+  }
+
+  /**
+   * Direct batch Gorilla decode. {@code count} is authoritative, mirroring {@link
+   * DoublePrecisionDecoderV2#readDoubles}; an embedded canonical NaN is decoded as data.
+   */
+  public int readFloats(ByteBuffer in, float[] values, int offset, int count) {
+    if (count <= 0) {
+      return 0;
+    }
+    ensureReader(in);
+    if (!firstValueWasRead) {
+      storedValue = (int) reader.readBits(32);
+      firstValueWasRead = true;
+    }
+    int produced = 0;
+    while (produced < count) {
+      values[offset + produced++] = Float.intBitsToFloat(storedValue);
+      int control = (int) reader.peekBits(2);
+      if ((control & 2) == 0) {
+        reader.consume(1);
+      } else {
+        reader.consume(2);
+        if (control == 3) {
+          storedLeadingZeros = (int) reader.readBits(5);
+          int significantBits = (int) reader.readBits(5) + 1;
+          storedTrailingZeros = 32 - significantBits - storedLeadingZeros;
+        }
+        int xor = (int) reader.readBits(32 - storedLeadingZeros - storedTrailingZeros);
+        xor <<= storedTrailingZeros;
+        storedValue ^= xor;
+      }
+      if (isEndingValue(storedValue)) {
+        hasNext = false;
+      }
+    }
+    syncReader(in);
+    return produced;
+  }
+
+  @Override
+  public boolean supportsBatch() {
+    return true;
+  }
+
   @Override
   protected int cacheNext(ByteBuffer in) {
     readNext(in);
     if (storedValue == GORILLA_ENCODING_ENDING) {
       hasNext = false;
     }
+    syncReader(in);
     return storedValue;
   }
 }

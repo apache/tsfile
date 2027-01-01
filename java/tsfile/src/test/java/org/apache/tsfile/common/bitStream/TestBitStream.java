@@ -26,6 +26,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 
 import static org.apache.tsfile.common.bitStream.BitInputStream.readVarLong;
 import static org.apache.tsfile.common.bitStream.BitOutputStream.writeVarInt;
@@ -224,6 +225,41 @@ public class TestBitStream {
   }
 
   @Test
+  public void testByteBufferBackedFastPath() throws IOException {
+    byte[] data = {(byte) 0x12, 0x34, (byte) 0xA8, 0x11};
+    ByteBuffer wrapped = ByteBuffer.wrap(data);
+    BitInputStream in = new BitInputStream(new ByteBufferBackedInputStream(wrapped), 25);
+    Assert.assertEquals(25, in.availableBits());
+    Assert.assertEquals(0x123, in.readInt(12));
+    Assert.assertEquals(0x4, in.readInt(4));
+    Assert.assertEquals(0xA8, in.readInt(8));
+    Assert.assertEquals(0, in.readInt(1));
+    Assert.assertEquals(0, in.availableBits());
+
+    ByteBuffer block = ByteBuffer.wrap(new byte[] {0x12, 0x34, 0x7F});
+    BitInputStream blockIn = new BitInputStream(new ByteBufferBackedInputStream(block), 12);
+    Assert.assertEquals(12, blockIn.availableBits());
+    Assert.assertEquals(0x123, blockIn.readInt(12));
+    Assert.assertEquals(2, block.position());
+  }
+
+  @Test
+  public void testByteBufferBackedVarLongFastPath() throws IOException {
+    long[] values = {0, 1, -1, 63, -64, 1024, -1024, Long.MAX_VALUE, Long.MIN_VALUE};
+    for (long original : values) {
+      ByteArrayOutputStream bout = new ByteArrayOutputStream();
+      BitOutputStream out = new BitOutputStream(bout);
+      writeVarLong(original, out);
+      out.close();
+      ByteBuffer wrapped = ByteBuffer.wrap(bout.toByteArray());
+      BitInputStream in =
+          new BitInputStream(new ByteBufferBackedInputStream(wrapped), out.getBitsWritten());
+      Assert.assertEquals(original, readVarLong(in));
+      Assert.assertEquals(0, in.availableBits());
+    }
+  }
+
+  @Test
   public void testVarLongSymmetry() throws IOException {
     long[] testValues = {
       0, 1, -1, 63, -63, 64, -64, 128, -128, 1024, -1024, Long.MAX_VALUE, Long.MIN_VALUE
@@ -325,6 +361,38 @@ public class TestBitStream {
       in.close();
 
       Assert.assertEquals("Mismatch in range for value: " + value, value, decoded);
+    }
+  }
+
+  @Test
+  public void testVarIntTruncatedGroupThrowsEOF() throws IOException {
+    BitInputStream in = new BitInputStream(new ByteArrayInputStream(new byte[] {4}), 7);
+    try {
+      BitInputStream.readVarInt(in);
+      Assert.fail("Expected EOFException");
+    } catch (EOFException ignored) {
+    }
+  }
+
+  @Test
+  public void testFastVarLongTruncatedGroupThrowsEOF() throws IOException {
+    BitInputStream in =
+        new BitInputStream(new ByteBufferBackedInputStream(ByteBuffer.wrap(new byte[] {0})), 20);
+    Assert.assertEquals(0, in.readInt(4));
+    try {
+      readVarLong(in);
+      Assert.fail("Expected EOFException");
+    } catch (EOFException ignored) {
+    }
+  }
+
+  @Test
+  public void testVarLongTruncatedGroupThrowsEOF() throws IOException {
+    BitInputStream in = new BitInputStream(new ByteArrayInputStream(new byte[] {4}), 7);
+    try {
+      readVarLong(in);
+      Assert.fail("Expected EOFException");
+    } catch (EOFException ignored) {
     }
   }
 

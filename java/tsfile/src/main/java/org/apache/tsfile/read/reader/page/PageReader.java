@@ -158,6 +158,20 @@ public class PageReader implements IPageReader {
     uncompressDataIfNecessary();
     BatchData pageData = BatchDataFactory.createBatchData(dataType, ascending, false);
     boolean allSatisfy = recordFilter == null || recordFilter.allSatisfy(this);
+    int count = -1;
+    // Zero can come from a page whose statistics were not populated. Keep the scalar path in
+    // that case so old files continue to be decoded from hasNext rather than returning early.
+    if (pageHeader != null && pageHeader.getStatistics() != null) {
+      long pageCount = pageHeader.getStatistics().getCount();
+      if (pageCount > 0 && pageCount <= Integer.MAX_VALUE) {
+        count = (int) pageCount;
+      }
+    }
+    // A null predicate lets the bulk path skip per-value deletion checks when no intervals exist.
+    LongPredicate deletionPredicate =
+        count > 0 && (deleteIntervalList == null || deleteIntervalList.isEmpty())
+            ? null
+            : deletePredicate;
     getBatchReader()
         .readBatch(
             timeDecoder,
@@ -167,7 +181,8 @@ public class PageReader implements IPageReader {
             recordFilter,
             pageData,
             allSatisfy,
-            deletePredicate);
+            deletionPredicate,
+            count);
     return pageData.flip();
   }
 

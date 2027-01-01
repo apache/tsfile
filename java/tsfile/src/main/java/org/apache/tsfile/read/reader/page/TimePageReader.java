@@ -20,8 +20,10 @@
 package org.apache.tsfile.read.reader.page;
 
 import org.apache.tsfile.encoding.decoder.Decoder;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.TimeRange;
 
 import java.io.IOException;
@@ -63,20 +65,33 @@ public class TimePageReader {
   }
 
   public long[] nextTimeBatch() throws IOException {
-    long[] timeBatch = new long[(int) pageHeader.getStatistics().getCount()];
-    int index = 0;
-    while (timeDecoder.hasNext(timeBuffer)) {
-      timeBatch[index++] = timeDecoder.readLong(timeBuffer);
+    int count = (int) pageHeader.getStatistics().getCount();
+    long[] timeBatch = new long[count];
+    if (timeDecoder.supportsBatch()) {
+      int produced = timeDecoder.readLongs(timeBuffer, timeBatch, 0, count);
+      if (produced < count) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.batch_short_read", count, produced));
+      }
+    } else {
+      int index = 0;
+      while (index < count && timeDecoder.hasNext(timeBuffer)) {
+        timeBatch[index++] = timeDecoder.readLong(timeBuffer);
+      }
+      if (index < count) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.batch_short_read", count, index));
+      }
     }
     return timeBatch;
   }
 
   /**
-   * In case that we use sequence read, and the page doesn't have statistics, so we won't know time
-   * array's length at first
+   * In case that we use sequence read, and the page doesn't have statistics or the statistics count
+   * is not positive, we won't know time array's length at first.
    */
   public long[] getNextTimeBatch() throws IOException {
-    if (pageHeader.getStatistics() != null) {
+    if (pageHeader.getStatistics() != null && pageHeader.getStatistics().getCount() > 0) {
       return nextTimeBatch();
     } else {
       List<Long> timeList = new ArrayList<>();

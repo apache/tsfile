@@ -21,13 +21,14 @@ package org.apache.tsfile.encoding.decoder;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteIOUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /** Decoder for value value using gorilla. */
 public class SinglePrecisionDecoderV1 extends GorillaDecoderV1 {
@@ -44,26 +45,27 @@ public class SinglePrecisionDecoderV1 extends GorillaDecoderV1 {
     if (!flag) {
       flag = true;
       try {
-        int ch1 = ReadWriteIOUtils.read(buffer);
-        int ch2 = ReadWriteIOUtils.read(buffer);
-        int ch3 = ReadWriteIOUtils.read(buffer);
-        int ch4 = ReadWriteIOUtils.read(buffer);
-        preValue = ch1 + (ch2 << 8) + (ch3 << 16) + (ch4 << 24);
+        // The first value is stored little-endian regardless of the caller's byte order. Read it
+        // through a little-endian view so the source buffer's order is left untouched.
+        preValue = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).getInt();
+        buffer.position(buffer.position() + Integer.BYTES);
         leadingZeroNum = Integer.numberOfLeadingZeros(preValue);
         tailingZeroNum = Integer.numberOfTrailingZeros(preValue);
         float tmp = Float.intBitsToFloat(preValue);
         fillBuffer(buffer);
         getNextValue(buffer);
+        syncReader(buffer);
         return tmp;
-      } catch (IOException e) {
+      } catch (IOException | BufferUnderflowException e) {
         logger.error(Messages.get("log.encoding.single_precision_v1_first_float_error"), e);
       }
     } else {
       try {
         float tmp = Float.intBitsToFloat(preValue);
         getNextValue(buffer);
+        syncReader(buffer);
         return tmp;
-      } catch (IOException e) {
+      } catch (IOException | BufferUnderflowException e) {
         logger.error(Messages.get("log.encoding.single_precision_v1_following_float_error"), e);
       }
     }
@@ -86,13 +88,8 @@ public class SinglePrecisionDecoderV1 extends GorillaDecoderV1 {
 
     if (!nextFlag2) {
       // case: '10'
-      int tmp = 0;
-      for (int i = 0;
-          i < TSFileConfig.VALUE_BITS_LENGTH_32BIT - leadingZeroNum - tailingZeroNum;
-          i++) {
-        int bit = readBit(buffer) ? 1 : 0;
-        tmp |= bit << (TSFileConfig.VALUE_BITS_LENGTH_32BIT - 1 - leadingZeroNum - i);
-      }
+      int sigBits = TSFileConfig.VALUE_BITS_LENGTH_32BIT - leadingZeroNum - tailingZeroNum;
+      int tmp = ((int) readLongFromStream(buffer, sigBits)) << tailingZeroNum;
       tmp ^= preValue;
       preValue = tmp;
     } else {

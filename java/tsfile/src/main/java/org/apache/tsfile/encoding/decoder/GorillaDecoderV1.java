@@ -20,12 +20,12 @@ package org.apache.tsfile.encoding.decoder;
 
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
-import org.apache.tsfile.utils.ReadWriteIOUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 
 public abstract class GorillaDecoderV1 extends Decoder {
@@ -37,10 +37,12 @@ public abstract class GorillaDecoderV1 extends Decoder {
   protected int leadingZeroNum;
   protected int tailingZeroNum;
   protected boolean isEnd;
-  // 8-bit buffer of bits to write out
+  // Retained for compatibility; the fast reader owns the actual bit buffer.
   protected int buffer;
-  // number of bits remaining in buffer
   protected int numberLeftInBuffer;
+
+  private final FastBitReader reader = new FastBitReader();
+  private ByteBuffer readerSource;
 
   protected boolean nextFlag1;
   protected boolean nextFlag2;
@@ -55,6 +57,7 @@ public abstract class GorillaDecoderV1 extends Decoder {
     this.flag = false;
     this.isEnd = false;
     this.numberLeftInBuffer = 0;
+    this.readerSource = null;
   }
 
   @Override
@@ -67,14 +70,12 @@ public abstract class GorillaDecoderV1 extends Decoder {
   }
 
   protected boolean readBit(ByteBuffer buffer) throws IOException {
-    if (numberLeftInBuffer == 0 && !isEnd) {
-      fillBuffer(buffer);
-    }
-    if (isEmpty()) {
+    ensureReader(buffer);
+    try {
+      return reader.readBit() != 0;
+    } catch (BufferUnderflowException e) {
       throw new IOException(Messages.get("error.encoding.gorilla_empty_buffer"));
     }
-    numberLeftInBuffer--;
-    return ((this.buffer >> numberLeftInBuffer) & 1) == 1;
   }
 
   /**
@@ -83,14 +84,7 @@ public abstract class GorillaDecoderV1 extends Decoder {
    * @param buffer ByteBuffer to read
    */
   protected void fillBuffer(ByteBuffer buffer) {
-    if (buffer.remaining() >= 1) {
-      this.buffer = ReadWriteIOUtils.read(buffer);
-      numberLeftInBuffer = 8;
-    } else {
-      logger.error(Messages.get("log.encoding.gorilla_fill_buffer_failed"));
-      this.buffer = EOF;
-      numberLeftInBuffer = -1;
-    }
+    ensureReader(buffer);
   }
 
   /**
@@ -102,12 +96,12 @@ public abstract class GorillaDecoderV1 extends Decoder {
    * @throws IOException cannot read from stream
    */
   protected int readIntFromStream(ByteBuffer buffer, int len) throws IOException {
-    int num = 0;
-    for (int i = 0; i < len; i++) {
-      int bit = readBit(buffer) ? 1 : 0;
-      num |= bit << (len - 1 - i);
+    ensureReader(buffer);
+    try {
+      return (int) reader.readBits(len);
+    } catch (BufferUnderflowException e) {
+      throw new IOException(Messages.get("error.encoding.gorilla_empty_buffer"));
     }
-    return num;
   }
 
   /**
@@ -119,11 +113,24 @@ public abstract class GorillaDecoderV1 extends Decoder {
    * @throws IOException cannot read from stream
    */
   protected long readLongFromStream(ByteBuffer buffer, int len) throws IOException {
-    long num = 0;
-    for (int i = 0; i < len; i++) {
-      long bit = readBit(buffer) ? 1 : 0;
-      num |= bit << (len - 1 - i);
+    ensureReader(buffer);
+    try {
+      return reader.readBits(len);
+    } catch (BufferUnderflowException e) {
+      throw new IOException(Messages.get("error.encoding.gorilla_empty_buffer"));
     }
-    return num;
+  }
+
+  protected final void syncReader(ByteBuffer buffer) {
+    reader.sync(buffer);
+  }
+
+  private void ensureReader(ByteBuffer buffer) {
+    if (readerSource != buffer) {
+      if (readerSource == null || !reader.tryRetarget(buffer)) {
+        reader.reset(buffer);
+      }
+      readerSource = buffer;
+    }
   }
 }

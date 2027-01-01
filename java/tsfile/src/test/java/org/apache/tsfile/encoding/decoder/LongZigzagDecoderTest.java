@@ -29,12 +29,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 public class LongZigzagDecoderTest {
   private static final Logger logger = LoggerFactory.getLogger(LongZigzagDecoderTest.class);
@@ -62,11 +64,45 @@ public class LongZigzagDecoderTest {
   }
 
   @Test
+  public void testTruncatedPackageThrowsBufferUnderflow() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new LongZigzagEncoder();
+    encoder.encode(1L, out);
+    encoder.encode(2L, out);
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+    ByteBuffer buffer = ByteBuffer.wrap(bytes, 0, bytes.length - 1);
+    assertThrows(BufferUnderflowException.class, () -> new LongZigzagDecoder().readLong(buffer));
+  }
+
+  @Test
   public void testZigzagReadLong() throws Exception {
     for (int i = 1; i < 10; i++) {
       testLong(longList, false, i);
       testLong(randomLongList, false, i);
     }
+  }
+
+  @Test
+  public void testBufferPositionAdvancesPastFlushedPackage() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Encoder encoder = new LongZigzagEncoder();
+    encoder.encode(1L, out);
+    encoder.encode(2L, out);
+    encoder.encode(3L, out);
+    encoder.flush(out);
+    int firstPackageLength = out.size();
+    encoder.encode(9L, out);
+    encoder.flush(out);
+    byte[] bytes = out.toByteArray();
+
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+    Decoder decoder = new LongZigzagDecoder();
+    assertEquals(1L, decoder.readLong(buffer));
+    assertEquals(firstPackageLength, buffer.position());
+    decoder.reset();
+    assertEquals(9L, decoder.readLong(buffer));
+    assertEquals(bytes.length, buffer.position());
   }
 
   private void testLong(List<Long> list, boolean isDebug, int repeatCount) throws Exception {

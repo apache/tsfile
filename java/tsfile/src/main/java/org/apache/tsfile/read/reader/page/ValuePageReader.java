@@ -155,9 +155,30 @@ public class ValuePageReader {
     if (valueBuffer == null) {
       return valueBatch;
     }
+    if (dataType == TSDataType.VECTOR || dataType == TSDataType.UNKNOWN) {
+      // These table-scan pseudo columns are all-null; the legacy path never resolves a typed
+      // reader for a page without a present value.
+      if (!hasAnyValue()) {
+        return valueBatch;
+      }
+    }
     getBatchReader()
         .readValues(timeBatch, bitmap, valueDecoder, valueBuffer, valueBatch, deletePredicate);
     return valueBatch;
+  }
+
+  private boolean hasAnyValue() {
+    if (bitmap == null) {
+      return false;
+    }
+    int fullBytes = size >>> 3;
+    for (int i = 0; i < fullBytes; i++) {
+      if (bitmap[i] != 0) {
+        return true;
+      }
+    }
+    int tail = size & 7;
+    return tail != 0 && (bitmap[fullBytes] & (0xFF << (8 - tail))) != 0;
   }
 
   public void writeColumnBuilderWithNextBatch(
