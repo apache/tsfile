@@ -233,6 +233,74 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::Values(1u, 7u, 256u),
                        ::testing::Values(0, 1, 2)));
 
+// Mixed slices within a page: long valid runs, single nulls and dense nulls.
+TEST(AlignedMixedNullTabletTest, ReadsBackTimestampValuePairs) {
+    libtsfile_init();
+    const std::string file = "aligned_mixed_null_tablet.tsfile";
+    std::remove(file.c_str());
+    const std::string device = "root.mixed_nulls";
+    const int rows = 3000;
+    auto is_null = [](int row) {
+        if (row < 1000) return row % 97 == 5;
+        if (row < 2000) return row % 2 == 0;
+        return row % 41 == 0 || (row > 2500 && row < 2540);
+    };
+    auto schema = std::make_shared<std::vector<MeasurementSchema>>();
+    schema->emplace_back("i", INT64, TS_2DIFF, UNCOMPRESSED);
+    schema->emplace_back("d", DOUBLE, PLAIN, UNCOMPRESSED);
+    {
+        TsFileWriter writer;
+        ASSERT_EQ(writer.open(file), E_OK);
+        std::vector<MeasurementSchema*> schemas{
+            new MeasurementSchema("i", INT64, TS_2DIFF, UNCOMPRESSED),
+            new MeasurementSchema("d", DOUBLE, PLAIN, UNCOMPRESSED)};
+        ASSERT_EQ(writer.register_aligned_timeseries(device, schemas), E_OK);
+        Tablet tablet(device, schema, rows);
+        ASSERT_EQ(tablet.err_code_, E_OK);
+        for (int row = 0; row < rows; ++row) {
+            ASSERT_EQ(tablet.add_timestamp(row, row), E_OK);
+            if (is_null(row)) continue;
+            ASSERT_EQ(tablet.add_value(row, 0, static_cast<int64_t>(row * 3)),
+                      E_OK);
+            ASSERT_EQ(tablet.add_value(row, 1, row + 0.25), E_OK);
+        }
+        ASSERT_EQ(writer.write_tablet_aligned(tablet), E_OK);
+        ASSERT_EQ(writer.flush(), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file), E_OK);
+    ResultSet* result = nullptr;
+    std::vector<Path> paths{Path(device + ".i"), Path(device + ".d")};
+    ASSERT_EQ(reader.query(QueryExpression::create(paths, nullptr), result),
+              E_OK);
+    int row = 0;
+    bool more = false;
+    while (true) {
+        ASSERT_EQ(result->next(more), E_OK);
+        if (!more) break;
+        auto* record = result->get_row_record();
+        ASSERT_LT(row, rows);
+        EXPECT_EQ(record->get_timestamp(), row);
+        if (is_null(row)) {
+            EXPECT_EQ(record->get_field(1)->type_, NULL_TYPE) << "row=" << row;
+            EXPECT_EQ(record->get_field(2)->type_, NULL_TYPE) << "row=" << row;
+        } else {
+            ASSERT_EQ(record->get_field(1)->type_, INT64) << "row=" << row;
+            EXPECT_EQ(record->get_field(1)->value_.lval_, row * 3);
+            ASSERT_EQ(record->get_field(2)->type_, DOUBLE) << "row=" << row;
+            EXPECT_DOUBLE_EQ(record->get_field(2)->value_.dval_, row + 0.25);
+        }
+        ++row;
+    }
+    EXPECT_EQ(row, rows);
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.close(), E_OK);
+    std::remove(file.c_str());
+    libtsfile_destroy();
+}
+
 struct ScopedSprintzTestEnv {
     uint32_t saved_page_rows;
     uint32_t saved_block_mem;

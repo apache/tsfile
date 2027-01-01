@@ -153,9 +153,6 @@ class ValuePageWriter {
         VPW_DO_WRITE_FOR_TYPE(isnull);
     }
 
-    // Shorter runs of non-null values are not worth a batch encode call.
-    static constexpr uint32_t MIN_BATCH_RUN = 16;
-
     // Batch write for aligned/table model.
     // In the tablet bitmap: bit=1 means null, bit=0 means not null.
     // In VPW_DO_WRITE_FOR_TYPE: ISNULL=true skips encoding.
@@ -168,72 +165,48 @@ class ValuePageWriter {
         int ret = common::E_OK;
         if (count == 0) return ret;
 
-        // Count the not-null rows but defer mutating size_ /
-        // col_notnull_bitmap_ until the value encode finishes successfully.
-        // Previously the bitmap and size_ were bumped first, so a half-failed
-        // encode_batch left the page claiming `count` rows had been written
-        // when only a prefix made it into value_out_stream_ — a subsequent
-        // re-encode would interleave with the stale stream and produce a
-        // misaligned page on disk.
-        uint32_t valid_count = 0;
-        for (uint32_t i = 0; i < count; i++) {
-            uint32_t row = start_idx + i;
-            // bit=1 in tablet bitmap means null; bit=0 means not null
-            if (!const_cast<common::BitMap&>(col_notnull_bitmap).test(row)) {
-                valid_count++;
+        // Encode first and commit size_ / col_notnull_bitmap_ only after all
+        // of it succeeds, so that a failed encode does not leave the page
+        // claiming rows that value_out_stream_ does not hold.
+        //
+        // Scan the null bitmap one byte (8 rows) at a time. Rows of bytes
+        // without nulls accumulate into a run that is encoded with one
+        // encode_batch call; rows of other bytes are encoded one by one.
+        auto& bitmap = const_cast<common::BitMap&>(col_notnull_bitmap);
+        const uint8_t* null_bytes =
+            reinterpret_cast<const uint8_t*>(bitmap.get_bitmap());
+        const uint32_t end = start_idx + count;
+        uint32_t run_start = start_idx;
+        uint32_t row = start_idx;
+        while (row < end) {
+            const uint32_t byte_end = std::min(end, (row | 7) + 1);
+            // The bits of this byte that belong to the slice.
+            const uint32_t mask = ((1u << (byte_end - row)) - 1) << (row & 7);
+            const uint32_t nulls = null_bytes[row >> 3] & mask;
+            if (nulls == 0) {
+                row = byte_end;
+                continue;
             }
-        }
-
-        if (valid_count == 0) {
-            // Still need to advance size_ so trailing null rows are tracked.
-            for (uint32_t i = 0; i < count; i++) {
-                if ((size_ / 8) + 1 > col_notnull_bitmap_.size()) {
-                    col_notnull_bitmap_.push_back(0);
-                }
-                size_++;
-            }
-            return ret;
-        }
-
-        // If all values are valid, we can encode the batch directly
-        if (valid_count == count) {
-            if (RET_FAIL(value_encoder_->encode_batch(values + start_idx, count,
-                                                      value_out_stream_))) {
-                // Don't bump size_/bitmap on encode failure.
+            if (RET_FAIL(
+                    encode_run(timestamps, values, run_start, row, false))) {
                 return ret;
             }
-            statistic_->update_batch(timestamps + start_idx, values + start_idx,
-                                     count);
-        } else {
-            // Batch-encode long runs of non-null values and encode short runs
-            // one by one. Statistics stay row by row, so floating-point sum
-            // order and NaN handling are the same as for single writes.
-            auto& nulls = const_cast<common::BitMap&>(col_notnull_bitmap);
-            const uint32_t end = start_idx + count;
-            uint32_t row = start_idx;
-            while (row < end) {
-                if (nulls.test(row)) {
-                    row++;
-                    continue;
-                }
-                uint32_t run_end = row + 1;
-                while (run_end < end && !nulls.test(run_end)) {
-                    run_end++;
-                }
-                const bool batch = run_end - row >= MIN_BATCH_RUN;
-                if (batch &&
-                    RET_FAIL(value_encoder_->encode_batch(
-                        values + row, run_end - row, value_out_stream_))) {
-                    return ret;
-                }
-                for (; row < run_end; row++) {
-                    if (!batch && RET_FAIL(value_encoder_->encode(
-                                      values[row], value_out_stream_))) {
+            if (nulls != mask) {
+                for (; row < byte_end; row++) {
+                    if (nulls & (1u << (row & 7))) continue;
+                    if (RET_FAIL(value_encoder_->encode(values[row],
+                                                        value_out_stream_))) {
                         return ret;
                     }
                     statistic_->update(timestamps[row], values[row]);
                 }
             }
+            row = byte_end;
+            run_start = row;
+        }
+        if (RET_FAIL(encode_run(timestamps, values, run_start, end,
+                                run_start == start_idx))) {
+            return ret;
         }
 
         // Commit size_ + page bitmap now that all encoding succeeded.
@@ -415,6 +388,30 @@ class ValuePageWriter {
 
    private:
     static const uint32_t OUT_STREAM_PAGE_SIZE = 1024;
+
+   private:
+    // Encode the non-null rows [begin, end) with one batch call.
+    template <typename T>
+    int encode_run(const int64_t* timestamps, const T* values, uint32_t begin,
+                   uint32_t end, bool whole_slice) {
+        int ret = common::E_OK;
+        if (begin == end) return ret;
+        if (RET_FAIL(value_encoder_->encode_batch(values + begin, end - begin,
+                                                  value_out_stream_))) {
+            return ret;
+        }
+        if (whole_slice) {
+            statistic_->update_batch(timestamps + begin, values + begin,
+                                     end - begin);
+        } else {
+            // Row by row, so floating-point sum order and NaN handling are
+            // the same as for single writes.
+            for (uint32_t row = begin; row < end; row++) {
+                statistic_->update(timestamps[row], values[row]);
+            }
+        }
+        return ret;
+    }
 
    private:
     common::TSDataType data_type_;
