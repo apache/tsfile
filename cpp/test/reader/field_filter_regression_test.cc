@@ -1081,32 +1081,19 @@ TEST_P(FieldFilterRegressionTest, SmallTsBlockCapacityResumesAlignedReads) {
     EXPECT_EQ(actual, expected);
 }
 
-// A block that cannot hold even one row has no supported capacity; the read
-// must surface an error instead of reporting empty successful blocks forever.
-TEST_P(FieldFilterRegressionTest, UnusableTsBlockCapacityReportsError) {
+// Table scans now own Arrow batches. The legacy TsBlock scratch budget must
+// neither truncate rows nor constrain the public output batch size.
+TEST_P(FieldFilterRegressionTest, LegacyTsBlockCapacityDoesNotConstrainArrow) {
     g_config_value_.tsblock_max_memory_ = 8;
     write_missing_columns();
-    TsFileReader reader;
-    ASSERT_EQ(reader.open(filename_), E_OK);
-    ResultSet* result = nullptr;
-    int ret = reader.queryByRow("t", {"v", "ghost"}, 0, -1, result, nullptr,
-                                nullptr, std::get<1>(GetParam()));
-    if (ret == E_OK) {
-        ASSERT_NE(result, nullptr);
-        bool next = false;
-        ret = result->next(next);
-        EXPECT_FALSE(next);
-        reader.destroy_query_data_set(result);
-    }
-    EXPECT_EQ(ret, E_INVALID_ARG);
+    Rows actual = scan({"v", "ghost"}, nullptr);
+    ASSERT_FALSE(actual.empty());
+    for (const auto& row : actual) EXPECT_EQ(row[2], kNull);
 }
 
-// A wide table queried through a TimeBetween filter used to spin forever when
-// tsblock_max_memory_ was smaller than one result row: the SSI's 0-row retry
-// branch saw has_more_data() stay true without any progress.  The read must
-// surface E_INVALID_ARG instead of looping.
-TEST_P(FieldFilterRegressionTest,
-       TimeBetweenFilterUnusableCapacityReportsError) {
+// A wide row used to stall a TimeBetween scan with a tiny TsBlock budget.
+// The Arrow cursor must now deliver the complete inclusive time range.
+TEST_P(FieldFilterRegressionTest, WideTimeRangeIgnoresLegacyTsBlockCapacity) {
     g_config_value_.tsblock_max_memory_ = 8;
     const int kTags = 10;
     const int kFields = 100;
@@ -1162,16 +1149,32 @@ TEST_P(FieldFilterRegressionTest,
     TsFileReader reader;
     ASSERT_EQ(reader.open(filename_), E_OK);
     ResultSet* result = nullptr;
-    int ret = reader.query("t", query_columns, kBase + 10, kBase + 80, result,
-                           nullptr, nullptr, std::get<1>(GetParam()));
-    if (ret == E_OK) {
-        ASSERT_NE(result, nullptr);
-        bool next = false;
-        ret = result->next(next);
-        EXPECT_FALSE(next);
-        reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.query("t", query_columns, kBase + 10, kBase + 80, result,
+                           nullptr, nullptr, std::get<1>(GetParam())),
+              E_OK);
+    ASSERT_NE(result, nullptr);
+    std::unique_ptr<ResultSet> owned(result);
+    bool next = false;
+    int count = 0;
+    while (count < 71) {
+        ASSERT_EQ(result->next(next), E_OK);
+        ASSERT_TRUE(next);
+        const int size = std::get<1>(GetParam());
+        if (size <= 0) {
+            EXPECT_EQ(result->get_int64_at(1), kBase + 10 + count);
+            EXPECT_EQ(result->get_int64_at(kTags + kFields + 1),
+                      count + 10 + kFields - 1);
+            ++count;
+        } else {
+            TsBlock* block = nullptr;
+            ASSERT_EQ(result->get_next_tsblock(block), E_OK);
+            ASSERT_NE(block, nullptr);
+            ASSERT_EQ(block->get_row_count(), std::min(size, 71 - count));
+            count += block->get_row_count();
+        }
     }
-    EXPECT_EQ(ret, E_INVALID_ARG);
+    ASSERT_EQ(result->next(next), E_OK);
+    EXPECT_FALSE(next);
 }
 
 INSTANTIATE_TEST_SUITE_P(RowAndBatchParallelModes, FieldFilterRegressionTest,

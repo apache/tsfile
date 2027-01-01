@@ -87,6 +87,16 @@ def times(result, batch_size):
         return values
 
 
+def test_arrow_batch_size_counts_matches_across_devices(table):
+    with TsFileReader(table) as reader:
+        with reader.query_table(
+            "readings", ["n"], batch_size=3, field_filter=col("name").regexp("读数[13]")
+        ) as result:
+            batches = list(iter(result.read_arrow_record_batch, None))
+
+    assert [batch.column(1).to_pylist() for batch in batches] == [[1, 3, 6], [8]]
+
+
 def test_unicode_expression_column_names(tmp_path):
     # The Kelvin sign lowercases to ASCII k, independent of the native locale.
     path = str(tmp_path / "names.tsfile")

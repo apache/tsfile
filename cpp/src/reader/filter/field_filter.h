@@ -30,6 +30,10 @@
 #include "reader/expression.h"
 #include "reader/filter/selection_mask.h"
 
+namespace common {
+class ArrowColumn;
+}
+
 namespace storage {
 class TableSchema;
 
@@ -49,6 +53,7 @@ class FieldFilter {
         uint32_t nonnull_start = 0;
         // Number of accessible non-NULL entries in the value buffer.
         uint32_t value_count = 0;
+        const common::ArrowColumn* arrow_column = nullptr;
     };
 
     using Ptr = std::unique_ptr<FieldFilter>;
