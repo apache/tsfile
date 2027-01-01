@@ -30,7 +30,9 @@ import org.slf4j.LoggerFactory;
 import org.xerial.snappy.Snappy;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.util.Objects;
 
 /** uncompress data according to type in metadata. */
 public interface IUnCompressor {
@@ -266,6 +268,31 @@ public interface IUnCompressor {
     }
   }
 
+  private static int readPage(
+      byte[] data, int offset, int length, byte[] output, int outOffset, CompressionType type)
+      throws IOException {
+    Objects.checkFromIndexSize(offset, length, data.length);
+    Objects.checkFromToIndex(outOffset, output.length, output.length);
+    int capacity = output.length - outOffset;
+    // Keep the compressed input intact for retries until the size and trailer are verified.
+    byte[] target = data == output ? new byte[capacity] : output;
+    int size;
+    try (InputStream in =
+        type == CompressionType.GZIP
+            ? ICompressor.GZIPCompress.open(data, offset, length)
+            : ICompressor.LZMA2Compress.open(data, offset, length)) {
+      size = in.readNBytes(target, target == output ? outOffset : 0, capacity);
+      // Even when the page fits exactly, read through the checksum and detect overflow.
+      if (in.read() != -1) {
+        throw new ArrayIndexOutOfBoundsException();
+      }
+    }
+    if (target != output) {
+      System.arraycopy(target, 0, output, outOffset, size);
+    }
+    return size;
+  }
+
   class GZIPUnCompressor implements IUnCompressor {
 
     @Override
@@ -292,11 +319,7 @@ public interface IUnCompressor {
     @Override
     public int uncompress(byte[] byteArray, int offset, int length, byte[] output, int outOffset)
         throws IOException {
-      byte[] dataBefore = new byte[length];
-      System.arraycopy(byteArray, offset, dataBefore, 0, length);
-      byte[] res = ICompressor.GZIPCompress.uncompress(dataBefore);
-      System.arraycopy(res, 0, output, outOffset, res.length);
-      return res.length;
+      return readPage(byteArray, offset, length, output, outOffset, CompressionType.GZIP);
     }
 
     @Override
@@ -382,11 +405,7 @@ public interface IUnCompressor {
     @Override
     public int uncompress(byte[] byteArray, int offset, int length, byte[] output, int outOffset)
         throws IOException {
-      byte[] dataBefore = new byte[length];
-      System.arraycopy(byteArray, offset, dataBefore, 0, length);
-      byte[] res = ICompressor.LZMA2Compress.uncompress(dataBefore);
-      System.arraycopy(res, 0, output, outOffset, res.length);
-      return res.length;
+      return readPage(byteArray, offset, length, output, outOffset, CompressionType.LZMA2);
     }
 
     @Override
