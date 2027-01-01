@@ -19,20 +19,26 @@
 
 #include "reader/qds_with_timegenerator.h"
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "common/global.h"
 #include "common/record.h"
 #include "common/schema.h"
+#include "common/tablet.h"
+#include "file/write_file.h"
 #include "reader/expression.h"
 #include "reader/filter/time_filter.h"
 #include "reader/filter/time_operator.h"
 #include "reader/tsfile_reader.h"
+#include "writer/tsfile_tree_writer.h"
 #include "writer/tsfile_writer.h"
 
 #if defined(_WIN32)
@@ -548,6 +554,231 @@ TEST_F(QDSWithTimeGeneratorMultiBlockTest,
         }
     }
     reader_.destroy_query_data_set(result);
+}
+
+class QDSWithTimeGeneratorAlignedTest : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        saved_block_memory_ = g_config_value_.tsblock_max_memory_;
+        ASSERT_EQ(libtsfile_init(), E_OK);
+        file_ = unique_file_name("qds_with_timegenerator_aligned_test");
+        std::remove(file_.c_str());
+    }
+
+    void TearDown() override {
+        std::remove(file_.c_str());
+        g_config_value_.tsblock_max_memory_ = saved_block_memory_;
+        libtsfile_destroy();
+    }
+
+    static int open_flags() {
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        return flags;
+    }
+
+    uint32_t saved_block_memory_ = 0;
+    std::string file_;
+};
+
+TEST_F(QDSWithTimeGeneratorAlignedTest,
+       AlignedNullAndVariableLengthColumnsPreserveNullsAndExactLengths) {
+    std::string device = "root.sg.d0";
+    const std::vector<std::string> names = {"a", "b", "s", "x", "bl"};
+    const std::vector<TSDataType> types = {INT64, INT64, STRING, TEXT, BLOB};
+    const std::string long_text(33, 'T');
+    const char raw_blob_0[] = {'b', '\0', 'l', '\0', 'o', 'b'};
+
+    WriteFile file;
+    ASSERT_EQ(file.create(file_, open_flags(), 0644), E_OK);
+    TsFileTreeWriter writer(&file);
+    std::vector<MeasurementSchema*> aligned;
+    auto schemas = std::make_shared<std::vector<MeasurementSchema>>();
+    for (size_t c = 0; c < names.size(); ++c) {
+        aligned.push_back(
+            new MeasurementSchema(names[c], types[c], PLAIN, UNCOMPRESSED));
+        schemas->emplace_back(names[c], types[c], PLAIN, UNCOMPRESSED);
+    }
+    ASSERT_EQ(writer.register_timeseries(device, aligned), E_OK);
+
+    Tablet tablet(device, schemas, 6);
+    for (int row = 0; row < 6; ++row) {
+        ASSERT_EQ(tablet.add_timestamp(row, row + 1), E_OK);
+        ASSERT_EQ(tablet.add_value(row, 0, static_cast<int64_t>(row + 1)),
+                  E_OK);
+        if (row % 2 == 1) {
+            continue;
+        }
+        ASSERT_EQ(
+            tablet.add_value(row, 1, static_cast<int64_t>(10 * (row + 1))),
+            E_OK);
+        if (row == 0) {
+            ASSERT_EQ(tablet.add_value(row, 2, "string"), E_OK);
+            ASSERT_EQ(tablet.add_value(row, 3, "text"), E_OK);
+            ASSERT_EQ(tablet.add_value(row, 4,
+                                       String(raw_blob_0, sizeof(raw_blob_0))),
+                      E_OK);
+        } else if (row == 2) {
+            // Empty variable-length values must stay non-NULL with length 0.
+            ASSERT_EQ(tablet.add_value(row, 2, ""), E_OK);
+            ASSERT_EQ(tablet.add_value(row, 3, long_text.c_str()), E_OK);
+            ASSERT_EQ(tablet.add_value(row, 4, String("", 0)), E_OK);
+        } else {
+            ASSERT_EQ(tablet.add_value(row, 2, "tail_string_value"), E_OK);
+            ASSERT_EQ(tablet.add_value(row, 3, "xy"), E_OK);
+            ASSERT_EQ(tablet.add_value(row, 4, String("blob4", 5)), E_OK);
+        }
+    }
+    ASSERT_EQ(writer.write(tablet), E_OK);
+    ASSERT_EQ(writer.flush(), E_OK);
+    ASSERT_EQ(writer.close(), E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_), E_OK);
+    std::vector<Path> paths;
+    for (const auto& name : names) {
+        paths.emplace_back(device + "." + name);
+    }
+    auto* predicate = new Expression(
+        SERIES_EXPR, paths[0], new TimeBetween(INT64_MIN, INT64_MAX, false));
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(reader.query(QueryExpression::create(paths, predicate), rows),
+              E_OK);
+    ASSERT_NE(rows, nullptr);
+
+    for (int row = 0; row < 6; ++row) {
+        bool more = false;
+        ASSERT_EQ(rows->next(more), E_OK);
+        ASSERT_TRUE(more);
+        EXPECT_EQ(rows->get_value<int64_t>(1), row + 1);
+        EXPECT_FALSE(rows->is_null(2));
+        EXPECT_EQ(rows->get_value<int64_t>(2), row + 1);
+
+        if (row % 2 == 1) {
+            EXPECT_TRUE(rows->is_null(3));
+            EXPECT_TRUE(rows->is_null("b"));
+            EXPECT_TRUE(rows->is_null(4));
+            EXPECT_TRUE(rows->is_null("s"));
+            EXPECT_TRUE(rows->is_null(5));
+            EXPECT_TRUE(rows->is_null("x"));
+            EXPECT_TRUE(rows->is_null(6));
+            EXPECT_TRUE(rows->is_null("bl"));
+            continue;
+        }
+
+        ASSERT_FALSE(rows->is_null(3));
+        EXPECT_EQ(rows->get_value<int64_t>(3), 10 * (row + 1));
+        ASSERT_FALSE(rows->is_null(4));
+        ASSERT_FALSE(rows->is_null(5));
+        ASSERT_FALSE(rows->is_null(6));
+        String* s_val = rows->get_value<String*>(4);
+        String* x_val = rows->get_value<String*>(5);
+        String* bl_val = rows->get_value<String*>(6);
+        ASSERT_NE(s_val, nullptr);
+        ASSERT_NE(x_val, nullptr);
+        ASSERT_NE(bl_val, nullptr);
+
+        if (row == 0) {
+            EXPECT_EQ(s_val->to_std_string(), "string");
+            EXPECT_EQ(x_val->to_std_string(), "text");
+            ASSERT_EQ(bl_val->len_, sizeof(raw_blob_0));
+            EXPECT_EQ(std::memcmp(bl_val->buf_, raw_blob_0, sizeof(raw_blob_0)),
+                      0);
+        } else if (row == 2) {
+            EXPECT_EQ(s_val->len_, 0U);
+            EXPECT_EQ(x_val->to_std_string(), long_text);
+            EXPECT_EQ(bl_val->len_, 0U);
+        } else {
+            EXPECT_EQ(s_val->to_std_string(), "tail_string_value");
+            EXPECT_EQ(x_val->to_std_string(), "xy");
+            EXPECT_EQ(bl_val->to_std_string(), "blob4");
+        }
+    }
+    bool more = true;
+    ASSERT_EQ(rows->next(more), E_OK);
+    EXPECT_FALSE(more);
+
+    reader.destroy_query_data_set(rows);
+    ASSERT_EQ(reader.close(), E_OK);
+}
+
+TEST_F(QDSWithTimeGeneratorAlignedTest,
+       SmallTsBlockNullAndTextCellsDoNotReadPastBufferEnd) {
+    // Limit each TsBlock to two rows so a full value buffer sits right at the
+    // end of its allocation when reading trailing NULL or 16-byte TEXT cells.
+    g_config_value_.tsblock_max_memory_ = 64;
+
+    std::string device = "root.sg.d0";
+    const std::vector<std::string> names = {"a", "s", "x"};
+    const std::vector<TSDataType> types = {INT64, STRING, TEXT};
+    const std::string str_36(36, 's');
+    const std::string text_16(16, 'x');
+
+    WriteFile file;
+    ASSERT_EQ(file.create(file_, open_flags(), 0644), E_OK);
+    TsFileTreeWriter writer(&file);
+    std::vector<MeasurementSchema*> aligned;
+    auto schemas = std::make_shared<std::vector<MeasurementSchema>>();
+    for (size_t c = 0; c < names.size(); ++c) {
+        aligned.push_back(
+            new MeasurementSchema(names[c], types[c], PLAIN, UNCOMPRESSED));
+        schemas->emplace_back(names[c], types[c], PLAIN, UNCOMPRESSED);
+    }
+    ASSERT_EQ(writer.register_timeseries(device, aligned), E_OK);
+
+    Tablet tablet(device, schemas, 4);
+    for (int row = 0; row < 4; ++row) {
+        ASSERT_EQ(tablet.add_timestamp(row, row + 1), E_OK);
+        ASSERT_EQ(tablet.add_value(row, 0, static_cast<int64_t>(row + 1)),
+                  E_OK);
+        if (row % 2 == 0) {
+            ASSERT_EQ(tablet.add_value(row, 1, str_36.c_str()), E_OK);
+        }
+        ASSERT_EQ(tablet.add_value(row, 2, text_16.c_str()), E_OK);
+    }
+    ASSERT_EQ(writer.write(tablet), E_OK);
+    ASSERT_EQ(writer.flush(), E_OK);
+    ASSERT_EQ(writer.close(), E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_), E_OK);
+    std::vector<Path> paths;
+    for (const auto& name : names) {
+        paths.emplace_back(device + "." + name);
+    }
+    auto* predicate = new Expression(
+        SERIES_EXPR, paths[0], new TimeBetween(INT64_MIN, INT64_MAX, false));
+    ResultSet* rows = nullptr;
+    ASSERT_EQ(reader.query(QueryExpression::create(paths, predicate), rows),
+              E_OK);
+    ASSERT_NE(rows, nullptr);
+
+    for (int row = 0; row < 4; ++row) {
+        bool more = false;
+        ASSERT_EQ(rows->next(more), E_OK);
+        ASSERT_TRUE(more);
+        EXPECT_EQ(rows->get_value<int64_t>(2), row + 1);
+        if (row % 2 == 0) {
+            ASSERT_FALSE(rows->is_null(3));
+            String* s_val = rows->get_value<String*>(3);
+            ASSERT_NE(s_val, nullptr);
+            EXPECT_EQ(s_val->to_std_string(), str_36);
+        } else {
+            EXPECT_TRUE(rows->is_null(3));
+        }
+        ASSERT_FALSE(rows->is_null(4));
+        String* x_val = rows->get_value<String*>(4);
+        ASSERT_NE(x_val, nullptr);
+        EXPECT_EQ(x_val->to_std_string(), text_16);
+    }
+    bool more = true;
+    ASSERT_EQ(rows->next(more), E_OK);
+    EXPECT_FALSE(more);
+
+    reader.destroy_query_data_set(rows);
+    ASSERT_EQ(reader.close(), E_OK);
 }
 
 }  // namespace

@@ -49,6 +49,7 @@
 #include "file/tsfile_io_reader.h"
 #include "file/write_file.h"
 #include "reader/aligned_chunk_reader.h"
+#include "reader/tsfile_reader.h"
 #include "writer/tsfile_table_writer.h"
 
 namespace storage {
@@ -293,6 +294,264 @@ TEST_F(AlignedValuePageCorruptionTest,
     int rows = 0;
     EXPECT_EQ(ReadAllRows(corrupt_path_, &rows), common::E_TSFILE_CORRUPTED);
     EXPECT_LT(rows, kRows);
+}
+
+TEST_F(AlignedValuePageCorruptionTest,
+       ClearedBitmapBitResetsValueDecoderAndTerminatesTableQuery) {
+    using namespace common;
+    const TSEncoding encodings[] = {TS_2DIFF, RLE,   GORILLA,
+                                    ZIGZAG,   CHIMP, RLBE};
+    for (TSEncoding encoding : encodings) {
+        const std::string file_path = TempName("damaged_bitmap");
+        struct FileCleanup {
+            std::string path;
+            ~FileCleanup() { std::remove(path.c_str()); }
+        } cleanup{file_path};
+
+        TableSchema table_schema(
+            "t", {ColumnSchema("v", INT64, UNCOMPRESSED, encoding,
+                               ColumnCategory::FIELD)});
+        {
+            WriteFile file;
+            int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+            flags |= O_BINARY;
+#endif
+            ASSERT_EQ(file.create(file_path, flags, 0666), E_OK);
+            TsFileTableWriter writer(&file, &table_schema);
+            Tablet tablet("t", {"v"}, {INT64}, {ColumnCategory::FIELD}, kRows);
+            for (int row = 0; row < kRows; ++row) {
+                ASSERT_EQ(tablet.add_timestamp(row, row), E_OK);
+                ASSERT_EQ(
+                    tablet.add_value(row, "v", static_cast<int64_t>(row * 7)),
+                    E_OK);
+            }
+            ASSERT_EQ(writer.write_table(tablet), E_OK);
+            ASSERT_EQ(writer.close(), E_OK);
+        }
+
+        // Locate the first value page payload and clear one bit in its 125-byte
+        // not-null bitmap so one encoded value remains unread in the decoder at
+        // the end of the page.
+        int64_t payload_off = -1;
+        {
+            LocalRandomAccessReadFile rfile;
+            ASSERT_EQ(rfile.open(file_path), E_OK);
+            TsFileIOReader io;
+            ASSERT_EQ(io.init(&rfile), E_OK);
+            TsFileMeta* meta = nullptr;
+            ASSERT_EQ(io.get_tsfile_meta(meta), E_OK);
+            PageArena arena;
+            arena.init(512, MOD_TSFILE_READER);
+            auto device = std::make_shared<StringArrayDeviceID>(
+                std::vector<std::string>{"t"});
+            std::vector<ITimeseriesIndex*> indexes(1, nullptr);
+            ASSERT_EQ(io.get_timeseries_indexes(device, {"v"}, indexes, arena),
+                      E_OK);
+            ASSERT_NE(indexes[0], nullptr);
+            payload_off = PayloadOffset(
+                rfile, indexes[0]->get_value_chunk_meta_list()->begin().get());
+            ASSERT_GT(payload_off, 0);
+        }
+        {
+            std::ifstream in(file_path, std::ios::binary);
+            ASSERT_TRUE(in.is_open());
+            std::string bytes((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+            const size_t bitmap_byte =
+                static_cast<size_t>(payload_off) + 4 + 62;
+            ASSERT_LT(bitmap_byte, bytes.size());
+            ASSERT_EQ(static_cast<uint8_t>(bytes[bitmap_byte]), 0xFF);
+            bytes[bitmap_byte] =
+                static_cast<char>(static_cast<uint8_t>(bytes[bitmap_byte]) &
+                                  ~static_cast<uint8_t>(0x08));
+            std::ofstream out(file_path, std::ios::binary | std::ios::trunc);
+            ASSERT_TRUE(out.is_open());
+            out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        }
+
+        // First verify directly on AlignedChunkReader's multi-value serial path
+        // with a bounded iteration count so a regression fails immediately
+        // instead of spinning forever.
+        {
+            LocalRandomAccessReadFile rfile;
+            ASSERT_EQ(rfile.open(file_path), E_OK);
+            TsFileIOReader io;
+            ASSERT_EQ(io.init(&rfile), E_OK);
+            TsFileMeta* meta = nullptr;
+            ASSERT_EQ(io.get_tsfile_meta(meta), E_OK);
+            PageArena arena;
+            arena.init(512, MOD_TSFILE_READER);
+            auto device = std::make_shared<StringArrayDeviceID>(
+                std::vector<std::string>{"t"});
+            std::vector<ITimeseriesIndex*> indexes(1, nullptr);
+            ASSERT_EQ(io.get_timeseries_indexes(device, {"v"}, indexes, arena),
+                      E_OK);
+            ChunkMeta* t_meta =
+                indexes[0]->get_time_chunk_meta_list()->begin().get();
+            ChunkMeta* v_meta =
+                indexes[0]->get_value_chunk_meta_list()->begin().get();
+
+            void* memory =
+                mem_alloc(sizeof(AlignedChunkReader), MOD_CHUNK_READER);
+            ASSERT_NE(memory, nullptr);
+            auto* reader = new (memory) AlignedChunkReader();
+            struct ReaderGuard {
+                AlignedChunkReader* reader;
+                ~ReaderGuard() {
+                    reader->destroy();
+                    mem_free(reader);
+                }
+            } guard{reader};
+            ASSERT_EQ(reader->init(&rfile, String("v", 1), INT64, nullptr),
+                      E_OK);
+            ASSERT_EQ(reader->load_by_aligned_meta_multi(t_meta, {v_meta}),
+                      E_OK);
+
+            TupleDesc tuple;
+            tuple.push_back(g_time_column_schema);
+            tuple.push_back(table_schema.get_column_schema("v"));
+            TsBlock block(&tuple, 256);
+            ASSERT_EQ(block.init(), E_OK);
+
+            int total_rows = 0;
+            bool finished = false;
+            for (int call = 0; call < 32; ++call) {
+                block.reset();
+                const int ret = reader->get_next_page(&block, nullptr, arena);
+                if (ret == E_NO_MORE_DATA) {
+                    finished = true;
+                    break;
+                }
+                ASSERT_EQ(ret, E_OK) << "encoding=" << encoding;
+                ASSERT_GT(block.get_row_count(), 0U)
+                    << "encoding=" << encoding << " call=" << call;
+                total_rows += static_cast<int>(block.get_row_count());
+                if (!reader->has_more_data()) {
+                    finished = true;
+                    break;
+                }
+            }
+            ASSERT_TRUE(finished) << "encoding=" << encoding;
+            EXPECT_EQ(total_rows, kRows) << "encoding=" << encoding;
+        }
+
+        // Now exercise the end-to-end table query path from issue #1340.
+        TsFileReader reader;
+        ASSERT_EQ(reader.open(file_path), E_OK);
+        ResultSet* result = nullptr;
+        ASSERT_EQ(reader.query("t", {"v"}, INT64_MIN, INT64_MAX, result), E_OK);
+        ASSERT_NE(result, nullptr);
+        int read = 0;
+        int null_count = 0;
+        bool more = false;
+        while (true) {
+            ASSERT_EQ(result->next(more), E_OK) << "encoding=" << encoding;
+            if (!more) {
+                break;
+            }
+            if (result->is_null(2)) {
+                ++null_count;
+            }
+            ++read;
+            ASSERT_LE(read, kRows + 1) << "encoding=" << encoding;
+        }
+        EXPECT_EQ(read, kRows) << "encoding=" << encoding;
+        EXPECT_EQ(null_count, 1) << "encoding=" << encoding;
+        reader.destroy_query_data_set(result);
+        ASSERT_EQ(reader.close(), E_OK);
+    }
+}
+
+TEST_F(AlignedValuePageCorruptionTest,
+       ClearedBitmapBitInMultiPageTableAdvancesToSubsequentPages) {
+    using namespace common;
+    g_config_value_.page_writer_max_point_num_ = 200;
+    const std::string file_path = TempName("damaged_multipage");
+    struct FileCleanup {
+        std::string path;
+        ~FileCleanup() { std::remove(path.c_str()); }
+    } cleanup{file_path};
+
+    TableSchema table_schema("t",
+                             {ColumnSchema("v", INT64, UNCOMPRESSED, TS_2DIFF,
+                                           ColumnCategory::FIELD)});
+    {
+        WriteFile file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(file.create(file_path, flags, 0666), E_OK);
+        TsFileTableWriter writer(&file, &table_schema);
+        Tablet tablet("t", {"v"}, {INT64}, {ColumnCategory::FIELD}, 600);
+        for (int row = 0; row < 600; ++row) {
+            ASSERT_EQ(tablet.add_timestamp(row, row), E_OK);
+            ASSERT_EQ(tablet.add_value(row, "v", static_cast<int64_t>(row * 3)),
+                      E_OK);
+        }
+        ASSERT_EQ(writer.write_table(tablet), E_OK);
+        ASSERT_EQ(writer.close(), E_OK);
+    }
+
+    int64_t first_page_payload = -1;
+    {
+        LocalRandomAccessReadFile rfile;
+        ASSERT_EQ(rfile.open(file_path), E_OK);
+        TsFileIOReader io;
+        ASSERT_EQ(io.init(&rfile), E_OK);
+        TsFileMeta* meta = nullptr;
+        ASSERT_EQ(io.get_tsfile_meta(meta), E_OK);
+        PageArena arena;
+        arena.init(512, MOD_TSFILE_READER);
+        auto device = std::make_shared<StringArrayDeviceID>(
+            std::vector<std::string>{"t"});
+        std::vector<ITimeseriesIndex*> indexes(1, nullptr);
+        ASSERT_EQ(io.get_timeseries_indexes(device, {"v"}, indexes, arena),
+                  E_OK);
+        first_page_payload = PayloadOffset(
+            rfile, indexes[0]->get_value_chunk_meta_list()->begin().get());
+        ASSERT_GT(first_page_payload, 0);
+    }
+    {
+        std::ifstream in(file_path, std::ios::binary);
+        ASSERT_TRUE(in.is_open());
+        std::string bytes((std::istreambuf_iterator<char>(in)),
+                          std::istreambuf_iterator<char>());
+        const size_t bitmap_byte =
+            static_cast<size_t>(first_page_payload) + 4 + 10;
+        ASSERT_LT(bitmap_byte, bytes.size());
+        ASSERT_EQ(static_cast<uint8_t>(bytes[bitmap_byte]), 0xFF);
+        bytes[bitmap_byte] = static_cast<char>(0xFE);
+        std::ofstream out(file_path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_path), E_OK);
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query("t", {"v"}, INT64_MIN, INT64_MAX, result), E_OK);
+    ASSERT_NE(result, nullptr);
+    int read = 0;
+    bool more = false;
+    while (true) {
+        ASSERT_EQ(result->next(more), E_OK);
+        if (!more) {
+            break;
+        }
+        // Pages 2 and 3 (rows 200..599) must still be reached and decoded
+        // cleanly after page 1's decoder is reset.
+        if (read >= 200) {
+            ASSERT_FALSE(result->is_null(2));
+            EXPECT_EQ(result->get_value<int64_t>(2),
+                      static_cast<int64_t>(read * 3));
+        }
+        ++read;
+    }
+    EXPECT_EQ(read, 600);
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.close(), E_OK);
 }
 
 }  // namespace

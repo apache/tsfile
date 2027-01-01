@@ -73,8 +73,8 @@ struct ValueAt {
           data_type_(common::INVALID_DATATYPE),
           io_reader_(nullptr) {}
     // get value object pointer at time @target_timestamp
-    // if no such TV exists, return nullptr
-    void* at(int64_t target_timestamp);
+    // if no such TV exists or the value is NULL, return nullptr
+    void* at(int64_t target_timestamp, uint32_t& value_len);
     void destroy();
 };
 
