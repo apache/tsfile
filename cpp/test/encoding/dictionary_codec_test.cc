@@ -228,4 +228,16 @@ TEST_F(DictionaryTest,
     }
 }
 
+TEST_F(DictionaryTest, PropagatesRleFlushWriteErrors) {
+    DictionaryEncoder encoder;
+    common::ByteStream stream(1024, common::MOD_DICENCODE_OBJ);
+    encoder.init();
+    for (int i = 0; i < 600; ++i) {
+        ASSERT_EQ(encoder.encode("key_" + std::to_string(i % 13), stream),
+                  common::E_OK);
+    }
+    common::TEST_fail_next_mem_alloc(common::MOD_ENCODER_OBJ);
+    EXPECT_EQ(encoder.flush(stream), common::E_OOM);
+}
+
 }  // namespace storage

@@ -32,39 +32,22 @@ namespace storage {
 
 class Int32RleEncoder : public Encoder {
    private:
-    int bitpacked_group_count_;
-    int num_buffered_values_;
     int bit_width_;
-    Int32Packer* packer_;
+    Int32Packer packer_;
     common::ByteStream byte_cache_{common::MOD_ENCODER_OBJ};
     std::vector<int32_t> values_;  // all data tobe encoded
     int32_t buffered_values_[8];   // encode each 8 values
     std::vector<unsigned char> bytes_buffer_;
 
-    void inner_flush(common::ByteStream& out) {
-        int last_bitpacked_num = num_buffered_values_;
-        if (num_buffered_values_ > 0) {
-            clear_buffer();
-            write_or_append_bitpacked_run();
-            end_previous_bitpacked_run(last_bitpacked_num);
-        } else {
-            end_previous_bitpacked_run(8);
-        }
-        uint32_t b_length = byte_cache_.total_size();
-        common::SerializationUtil::write_var_uint(b_length, out);
-        merge_byte_stream(out, byte_cache_);
-        reset();
-    }
-
    public:
     // BitPackEncoder() :byte_cache_(1024,common::MOD_ENCODER_OBJ){}
     Int32RleEncoder()
-        : bitpacked_group_count_(0),
-          num_buffered_values_(0),
-          bit_width_(0),
-          packer_(nullptr),
+        : bit_width_(0),
+          packer_(1),
           byte_cache_(1024, common::MOD_ENCODER_OBJ) {}
     ~Int32RleEncoder() override { destroy(); }
+
+    using Encoder::encode_batch;
 
     int encode(bool value, common::ByteStream& out_stream) override {
         int32_t bool_value = value == true ? 1 : 0;
@@ -80,24 +63,16 @@ class Int32RleEncoder : public Encoder {
         return common::E_TYPE_NOT_MATCH;
     }
 
-    void init() {
-        bitpacked_group_count_ = 0;
-        num_buffered_values_ = 0;
-        bit_width_ = 0;
-        packer_ = nullptr;
-    }
+    void init() { reset(); }
 
-    void destroy() override { delete (packer_); }
+    void destroy() override {}
 
     void reset() override {
-        num_buffered_values_ = 0;
-        bitpacked_group_count_ = 0;
         bit_width_ = 0;
         bytes_buffer_.clear();
         byte_cache_.reset();
         values_.clear();
-        delete (packer_);
-        packer_ = nullptr;
+        memset(buffered_values_, 0, sizeof(buffered_values_));
     }
 
     FORCE_INLINE int encode(int64_t value, common::ByteStream& out) override {
@@ -115,68 +90,33 @@ class Int32RleEncoder : public Encoder {
         return common::E_OK;
     }
 
-    int flush(common::ByteStream& out) override {
-        ASSERT(packer_ == nullptr);
-        if (bit_width_ == 0) return common::E_OK;
-        packer_ = new Int32Packer(bit_width_);
-        common::SerializationUtil::write_i8(bit_width_, byte_cache_);
-        for (size_t i = 0; i < values_.size(); i++) {
-            // encodeValue(value);
-            buffered_values_[num_buffered_values_] = values_[i];
-            num_buffered_values_++;
-            if (num_buffered_values_ == 8) {
-                write_or_append_bitpacked_run();
-            }
+    int encode_batch(const int32_t* values, uint32_t count,
+                     common::ByteStream& out) override {
+        if (count == 0) return common::E_OK;
+        if (UNLIKELY(values == nullptr)) return common::E_INVALID_ARG;
+        if (values_.empty()) {
+            values_.reserve(count);
         }
-        inner_flush(out);
+        uint32_t or_acc = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            const int32_t v = values[i];
+            values_.push_back(v);
+            or_acc |= static_cast<uint32_t>(v);
+        }
+        int current_bit_width = std::max(
+            1, 32 - number_of_leading_zeros(static_cast<int32_t>(or_acc)));
+        if (current_bit_width > bit_width_) {
+            bit_width_ = current_bit_width;
+        }
         return common::E_OK;
     }
 
-    void write_or_append_bitpacked_run() {
-        if (bitpacked_group_count_ >= 63) {
-            // we've packed as many values as we can for this run,
-            // end it and start a new one
-            end_previous_bitpacked_run(8);
-        }
-        convert_buffer();
-        num_buffered_values_ = 0;
-        ++bitpacked_group_count_;
-    }
-
-    void convert_buffer() {
-        // TODO: put the bytes on the stack instead on the heap
-        unsigned char* bytes = (unsigned char*)common::mem_alloc(
-            bit_width_, common::MOD_ENCODER_OBJ);
-        int32_t tmp_buffer[8];
-        for (int i = 0; i < 8; i++) {
-            tmp_buffer[i] = (int64_t)buffered_values_[i];
-        }
-        packer_->pack_8values(tmp_buffer, 0, bytes);
-        // we'll not writer bit-packing group to OutputStream immediately
-        // we buffer them in list
-        for (int i = 0; i < bit_width_; i++) {
-            bytes_buffer_.push_back(bytes[i]);
-        }
-        common::mem_free(bytes);
-    }
-
-    void clear_buffer() {
-        for (int i = num_buffered_values_; i < 8; i++) {
-            buffered_values_[i] = 0;
-        }
-    }
-
-    void end_previous_bitpacked_run(int last_bitpacked_num) {
-        unsigned char bitPackHeader =
-            (unsigned char)((bitpacked_group_count_ << 1) | 1);
-        common::SerializationUtil::write_ui8(bitPackHeader, byte_cache_);
-        common::SerializationUtil::write_ui8((uint8_t)last_bitpacked_num,
-                                             byte_cache_);
-        for (size_t i = 0; i < bytes_buffer_.size(); i++) {
-            common::SerializationUtil::write_ui8(bytes_buffer_[i], byte_cache_);
-        }
-        bytes_buffer_.clear();
-        bitpacked_group_count_ = 0;
+    int flush(common::ByteStream& out) override {
+        int ret = rle_detail::flush_bitpacked_runs(
+            values_, bit_width_, packer_, buffered_values_, bytes_buffer_,
+            byte_cache_, out);
+        reset();
+        return ret;
     }
 
     int get_max_byte_size() override {

@@ -18,12 +18,27 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <random>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "common/schema.h"
+#include "common/tablet.h"
 #include "encoding/int32_rle_decoder.h"
 #include "encoding/int32_rle_encoder.h"
+#include "file/write_file.h"
+#include "reader/qds_without_timegenerator.h"
+#include "reader/tsfile_reader.h"
+#include "writer/tsfile_table_writer.h"
 
 namespace storage {
 
@@ -669,6 +684,287 @@ TEST_F(Int32RleEncoderTest, DecodeNegativeRleRunNoSignedShiftUB) {
             EXPECT_EQ(v, expected);
         }
     }
+}
+
+namespace {
+
+std::vector<uint8_t> reference_pack_int32_rle(
+    const std::vector<int32_t>& values) {
+    if (values.empty()) {
+        return {};
+    }
+    int bit_width = 0;
+    for (int32_t v : values) {
+        int w = std::max(1, 32 - number_of_leading_zeros(v));
+        bit_width = std::max(bit_width, w);
+    }
+    Int32Packer packer(bit_width);
+    common::ByteStream byte_cache(1024, common::MOD_ENCODER_OBJ);
+    common::SerializationUtil::write_i8(static_cast<int8_t>(bit_width),
+                                        byte_cache);
+    std::vector<unsigned char> run_bytes;
+    int group_count = 0;
+    int32_t buf[8] = {};
+    int buffered = 0;
+    auto flush_run = [&](int last_num) {
+        uint8_t hdr = static_cast<uint8_t>((group_count << 1) | 1);
+        common::SerializationUtil::write_ui8(hdr, byte_cache);
+        common::SerializationUtil::write_ui8(static_cast<uint8_t>(last_num),
+                                             byte_cache);
+        for (unsigned char b : run_bytes) {
+            common::SerializationUtil::write_ui8(b, byte_cache);
+        }
+        run_bytes.clear();
+        group_count = 0;
+    };
+    for (int32_t v : values) {
+        buf[buffered++] = v;
+        if (buffered == 8) {
+            if (group_count >= 63) {
+                flush_run(8);
+            }
+            std::vector<unsigned char> tmp(static_cast<size_t>(bit_width));
+            packer.pack_8values(buf, 0, tmp.data());
+            run_bytes.insert(run_bytes.end(), tmp.begin(), tmp.end());
+            buffered = 0;
+            ++group_count;
+        }
+    }
+    if (buffered > 0) {
+        int last_num = buffered;
+        for (int i = buffered; i < 8; ++i) buf[i] = 0;
+        if (group_count >= 63) {
+            flush_run(8);
+        }
+        std::vector<unsigned char> tmp(static_cast<size_t>(bit_width));
+        packer.pack_8values(buf, 0, tmp.data());
+        run_bytes.insert(run_bytes.end(), tmp.begin(), tmp.end());
+        ++group_count;
+        flush_run(last_num);
+    } else {
+        flush_run(8);
+    }
+    common::ByteStream out(1024, common::MOD_ENCODER_OBJ);
+    common::SerializationUtil::write_var_uint(
+        static_cast<uint32_t>(byte_cache.total_size()), out);
+    common::merge_byte_stream(out, byte_cache);
+    std::vector<uint8_t> bytes(out.total_size());
+    uint32_t got = 0;
+    out.read_buf(bytes.data(), static_cast<uint32_t>(bytes.size()), got);
+    bytes.resize(got);
+    return bytes;
+}
+
+std::vector<uint8_t> encode_int32_rle_bytes(Int32RleEncoder& encoder,
+                                            const std::vector<int32_t>& values,
+                                            bool use_batch) {
+    common::ByteStream stream(1024, common::MOD_ENCODER_OBJ);
+    if (use_batch) {
+        EXPECT_EQ(
+            encoder.encode_batch(values.data(),
+                                 static_cast<uint32_t>(values.size()), stream),
+            common::E_OK);
+    } else {
+        for (int32_t v : values) {
+            EXPECT_EQ(encoder.encode(v, stream), common::E_OK);
+        }
+    }
+    EXPECT_EQ(encoder.flush(stream), common::E_OK);
+    std::vector<uint8_t> bytes(stream.total_size());
+    if (!bytes.empty()) {
+        uint32_t got = 0;
+        stream.read_buf(bytes.data(), static_cast<uint32_t>(bytes.size()), got);
+        bytes.resize(got);
+    }
+    return bytes;
+}
+
+}  // namespace
+
+TEST_F(Int32RleEncoderTest, ExactPayloadParityAcrossGroupAndRunBoundaries) {
+    const std::vector<size_t> counts = {0,   1,   7,    8,    9,   503,
+                                        504, 505, 1007, 1008, 1009};
+    Int32RleEncoder encoder;
+    for (size_t n : counts) {
+        for (int mode = 0; mode < 4; ++mode) {
+            std::vector<int32_t> input(n);
+            for (size_t i = 0; i < n; ++i) {
+                if (mode == 0) {
+                    input[i] = static_cast<int32_t>(i * 7 + 1);
+                } else if (mode == 1) {
+                    input[i] = (i % 2 == 0) ? static_cast<int32_t>(i)
+                                            : -static_cast<int32_t>(i + 1);
+                } else if (mode == 2) {
+                    input[i] = (i % 3 == 0)
+                                   ? std::numeric_limits<int32_t>::min()
+                                   : std::numeric_limits<int32_t>::max();
+                } else {
+                    input[i] = 0;
+                }
+            }
+            const std::vector<uint8_t> expected =
+                reference_pack_int32_rle(input);
+            // Alternate scalar and batch across reuse cycles to verify reset
+            // preserves capacity and produces byte-identical payloads.
+            EXPECT_EQ(encode_int32_rle_bytes(encoder, input, false), expected)
+                << "scalar n=" << n << " mode=" << mode;
+            EXPECT_EQ(encode_int32_rle_bytes(encoder, input, true), expected)
+                << "batch n=" << n << " mode=" << mode;
+        }
+    }
+}
+
+TEST_F(Int32RleEncoderTest, FlushScratchAllocDoesNotScaleWithGroupCount) {
+    common::ModStat& mod_stat = common::ModStat::get_instance();
+    mod_stat.init();
+    for (int groups : {8, 63, 256}) {
+        const size_t n = static_cast<size_t>(groups) * 8;
+        std::vector<int32_t> input(n);
+        for (size_t i = 0; i < n; ++i) {
+            input[i] = static_cast<int32_t>(i & 1);
+        }
+        Int32RleEncoder encoder;
+        common::ByteStream out(65536, common::MOD_DEFAULT);
+        for (int32_t v : input) {
+            ASSERT_EQ(encoder.encode(v, out), common::E_OK);
+        }
+        const int64_t before_encoder_bytes =
+            mod_stat.get_stat(common::MOD_ENCODER_OBJ);
+        const uint64_t before_alloc_calls =
+            common::TEST_get_mem_alloc_count(common::MOD_ENCODER_OBJ);
+        ASSERT_EQ(encoder.flush(out), common::E_OK);
+        const uint64_t alloc_calls_during_flush =
+            common::TEST_get_mem_alloc_count(common::MOD_ENCODER_OBJ) -
+            before_alloc_calls;
+        // 1 KiB byte_cache_ holds all groups at bit_width=1 in one page, so
+        // flush() performs one MOD_ENCODER_OBJ allocation (not O(groups)).
+        EXPECT_EQ(alloc_calls_during_flush, 1u);
+        // After flush + reset(), all MOD_ENCODER_OBJ allocations (only
+        // byte_cache_ pages) have been freed back to baseline.
+        EXPECT_EQ(mod_stat.get_stat(common::MOD_ENCODER_OBJ),
+                  before_encoder_bytes);
+    }
+}
+
+TEST_F(Int32RleEncoderTest, RepeatedSmallBatchesMatchScalarPayload) {
+    const uint32_t kTotal = 10000;
+    std::vector<int32_t> input(kTotal);
+    for (uint32_t i = 0; i < kTotal; ++i) {
+        input[i] = static_cast<int32_t>((i * 2654435761u) & 0xFFFFFu);
+    }
+    Int32RleEncoder scalar_enc;
+    const std::vector<uint8_t> expected =
+        encode_int32_rle_bytes(scalar_enc, input, false);
+
+    Int32RleEncoder batch_enc;
+    common::ByteStream stream(1024, common::MOD_ENCODER_OBJ);
+    for (uint32_t pos = 0; pos < kTotal; pos += 10) {
+        const uint32_t chunk = std::min<uint32_t>(10u, kTotal - pos);
+        ASSERT_EQ(batch_enc.encode_batch(input.data() + pos, chunk, stream),
+                  common::E_OK);
+    }
+    ASSERT_EQ(batch_enc.flush(stream), common::E_OK);
+    std::vector<uint8_t> actual(stream.total_size());
+    uint32_t got = 0;
+    stream.read_buf(actual.data(), static_cast<uint32_t>(actual.size()), got);
+    actual.resize(got);
+    EXPECT_EQ(actual, expected);
+}
+
+TEST_F(Int32RleEncoderTest, PropagatesWriteErrorsAndSupportsBooleanReuse) {
+    Int32RleEncoder encoder;
+    common::ByteStream out(1024, common::MOD_DEFAULT);
+    for (int i = 0; i < 64; ++i) {
+        ASSERT_EQ(encoder.encode(i % 2 == 0, out), common::E_OK);
+    }
+    common::TEST_fail_next_mem_alloc(common::MOD_ENCODER_OBJ);
+    EXPECT_EQ(encoder.flush(out), common::E_OOM);
+
+    // Reusable after OOM failure.
+    out.reset();
+    std::vector<bool> bools = {true,  false, true,  true, false,
+                               false, true,  false, true};
+    for (bool b : bools) {
+        ASSERT_EQ(encoder.encode(b, out), common::E_OK);
+    }
+    ASSERT_EQ(encoder.flush(out), common::E_OK);
+    Int32RleDecoder decoder;
+    for (bool expected : bools) {
+        bool actual = false;
+        ASSERT_EQ(decoder.read_boolean(actual, out), common::E_OK);
+        EXPECT_EQ(actual, expected);
+    }
+}
+
+TEST_F(Int32RleEncoderTest, FullWriterRunWithRleInt32AndBooleanColumns) {
+    libtsfile_init();
+#ifdef _WIN32
+    const int pid = _getpid();
+#else
+    const int pid = static_cast<int>(getpid());
+#endif
+    const std::string path =
+        "int32_rle_writer_test_" + std::to_string(pid) + ".tsfile";
+    std::remove(path.c_str());
+
+    const int kRows = 12000;
+    {
+        WriteFile write_file;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(common::E_OK, write_file.create(path, flags, 0666));
+        std::vector<MeasurementSchema*> cols;
+        cols.push_back(new MeasurementSchema(
+            "tag", common::STRING, common::PLAIN, common::UNCOMPRESSED));
+        cols.push_back(new MeasurementSchema("i32", common::INT32, common::RLE,
+                                             common::UNCOMPRESSED));
+        cols.push_back(new MeasurementSchema(
+            "flag", common::BOOLEAN, common::RLE, common::UNCOMPRESSED));
+        std::vector<common::ColumnCategory> cats = {
+            common::ColumnCategory::TAG, common::ColumnCategory::FIELD,
+            common::ColumnCategory::FIELD};
+        TableSchema schema("rle_tbl", cols, cats);
+        TsFileTableWriter writer(&write_file, &schema);
+
+        Tablet tablet(schema.get_table_name(), schema.get_measurement_names(),
+                      schema.get_data_types(), schema.get_column_categories(),
+                      kRows);
+        for (int r = 0; r < kRows; ++r) {
+            ASSERT_EQ(common::E_OK, tablet.add_timestamp(r, 1000LL + r));
+            ASSERT_EQ(common::E_OK,
+                      tablet.add_value(r, "tag", common::String("d0")));
+            ASSERT_EQ(common::E_OK,
+                      tablet.add_value(r, "i32",
+                                       static_cast<int32_t>(r % 1024 - 10)));
+            ASSERT_EQ(common::E_OK, tablet.add_value(r, "flag", (r % 3 == 0)));
+        }
+        ASSERT_EQ(common::E_OK, writer.write_table(tablet));
+        ASSERT_EQ(common::E_OK, writer.close());
+    }
+
+    {
+        TsFileReader reader;
+        ASSERT_EQ(common::E_OK, reader.open(path));
+        ResultSet* result = nullptr;
+        ASSERT_EQ(common::E_OK, reader.query("rle_tbl", {"i32", "flag"}, 1000,
+                                             1000 + kRows, result));
+        ASSERT_NE(result, nullptr);
+        int count = 0;
+        bool has_next = false;
+        while (common::E_OK == result->next(has_next) && has_next) {
+            EXPECT_EQ(result->get_int32_at(2),
+                      static_cast<int32_t>(count % 1024 - 10));
+            EXPECT_EQ(result->get_value<bool>(3), (count % 3 == 0));
+            ++count;
+        }
+        EXPECT_EQ(count, kRows);
+        reader.destroy_query_data_set(result);
+        reader.close();
+    }
+    std::remove(path.c_str());
+    libtsfile_destroy();
 }
 
 }  // namespace storage

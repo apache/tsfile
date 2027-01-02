@@ -71,6 +71,7 @@ void* mem_realloc(void* ptr, uint32_t size);
 #ifdef ENABLE_TEST
 TSFILE_API void TEST_fail_next_mem_alloc(AllocModID mid);
 TSFILE_API void TEST_fail_next_mem_realloc();
+TSFILE_API uint64_t TEST_get_mem_alloc_count(AllocModID mid);
 #endif
 
 // The factory owns the raw storage until placement construction succeeds.
