@@ -821,7 +821,7 @@ TEST_F(Int32RleEncoderTest, FlushScratchAllocDoesNotScaleWithGroupCount) {
         const size_t n = static_cast<size_t>(groups) * 8;
         std::vector<int32_t> input(n);
         for (size_t i = 0; i < n; ++i) {
-            input[i] = static_cast<int32_t>(i & 0xFFFF);
+            input[i] = static_cast<int32_t>(i & 1);
         }
         Int32RleEncoder encoder;
         common::ByteStream out(65536, common::MOD_DEFAULT);
@@ -830,12 +830,45 @@ TEST_F(Int32RleEncoderTest, FlushScratchAllocDoesNotScaleWithGroupCount) {
         }
         const int64_t before_encoder_bytes =
             mod_stat.get_stat(common::MOD_ENCODER_OBJ);
+        const uint64_t before_alloc_calls =
+            common::TEST_get_mem_alloc_count(common::MOD_ENCODER_OBJ);
         ASSERT_EQ(encoder.flush(out), common::E_OK);
+        const uint64_t alloc_calls_during_flush =
+            common::TEST_get_mem_alloc_count(common::MOD_ENCODER_OBJ) -
+            before_alloc_calls;
+        // 1 KiB byte_cache_ holds all groups at bit_width=1 in one page, so
+        // flush() performs one MOD_ENCODER_OBJ allocation (not O(groups)).
+        EXPECT_EQ(alloc_calls_during_flush, 1u);
         // After flush + reset(), all MOD_ENCODER_OBJ allocations (only
         // byte_cache_ pages) have been freed back to baseline.
         EXPECT_EQ(mod_stat.get_stat(common::MOD_ENCODER_OBJ),
                   before_encoder_bytes);
     }
+}
+
+TEST_F(Int32RleEncoderTest, RepeatedSmallBatchesMatchScalarPayload) {
+    const uint32_t kTotal = 10000;
+    std::vector<int32_t> input(kTotal);
+    for (uint32_t i = 0; i < kTotal; ++i) {
+        input[i] = static_cast<int32_t>((i * 2654435761u) & 0xFFFFFu);
+    }
+    Int32RleEncoder scalar_enc;
+    const std::vector<uint8_t> expected =
+        encode_int32_rle_bytes(scalar_enc, input, false);
+
+    Int32RleEncoder batch_enc;
+    common::ByteStream stream(1024, common::MOD_ENCODER_OBJ);
+    for (uint32_t pos = 0; pos < kTotal; pos += 10) {
+        const uint32_t chunk = std::min<uint32_t>(10u, kTotal - pos);
+        ASSERT_EQ(batch_enc.encode_batch(input.data() + pos, chunk, stream),
+                  common::E_OK);
+    }
+    ASSERT_EQ(batch_enc.flush(stream), common::E_OK);
+    std::vector<uint8_t> actual(stream.total_size());
+    uint32_t got = 0;
+    stream.read_buf(actual.data(), static_cast<uint32_t>(actual.size()), got);
+    actual.resize(got);
+    EXPECT_EQ(actual, expected);
 }
 
 TEST_F(Int32RleEncoderTest, PropagatesWriteErrorsAndSupportsBooleanReuse) {

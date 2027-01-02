@@ -32,8 +32,6 @@ namespace storage {
 
 class Int32RleEncoder : public Encoder {
    private:
-    int bitpacked_group_count_;
-    int num_buffered_values_;
     int bit_width_;
     Int32Packer packer_;
     common::ByteStream byte_cache_{common::MOD_ENCODER_OBJ};
@@ -44,9 +42,7 @@ class Int32RleEncoder : public Encoder {
    public:
     // BitPackEncoder() :byte_cache_(1024,common::MOD_ENCODER_OBJ){}
     Int32RleEncoder()
-        : bitpacked_group_count_(0),
-          num_buffered_values_(0),
-          bit_width_(0),
+        : bit_width_(0),
           packer_(1),
           byte_cache_(1024, common::MOD_ENCODER_OBJ) {}
     ~Int32RleEncoder() override { destroy(); }
@@ -72,8 +68,6 @@ class Int32RleEncoder : public Encoder {
     void destroy() override {}
 
     void reset() override {
-        num_buffered_values_ = 0;
-        bitpacked_group_count_ = 0;
         bit_width_ = 0;
         bytes_buffer_.clear();
         byte_cache_.reset();
@@ -100,7 +94,9 @@ class Int32RleEncoder : public Encoder {
                      common::ByteStream& out) override {
         if (count == 0) return common::E_OK;
         if (UNLIKELY(values == nullptr)) return common::E_INVALID_ARG;
-        values_.reserve(values_.size() + count);
+        if (values_.empty()) {
+            values_.reserve(count);
+        }
         uint32_t or_acc = 0;
         for (uint32_t i = 0; i < count; ++i) {
             const int32_t v = values[i];

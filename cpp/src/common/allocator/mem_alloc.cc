@@ -38,12 +38,18 @@ namespace common {
 namespace {
 thread_local AllocModID g_fail_next_mem_alloc = __LAST_MOD_ID;
 std::atomic<bool> g_fail_next_mem_realloc(false);
+std::atomic<uint64_t> g_mem_alloc_counts[__LAST_MOD_ID]{};
 }  // namespace
 
 void TEST_fail_next_mem_alloc(AllocModID mid) { g_fail_next_mem_alloc = mid; }
 
 void TEST_fail_next_mem_realloc() {
     g_fail_next_mem_realloc.store(true, std::memory_order_release);
+}
+
+uint64_t TEST_get_mem_alloc_count(AllocModID mid) {
+    if (mid >= __LAST_MOD_ID) return 0;
+    return g_mem_alloc_counts[mid].load(std::memory_order_relaxed);
 }
 #endif
 
@@ -116,6 +122,11 @@ void* mem_alloc(uint32_t size, AllocModID mid) {
     *reinterpret_cast<uint32_t*>(raw) = high4b;
     *reinterpret_cast<uint32_t*>(raw + 4) = low4b;
     ModStat::get_instance().update_alloc(mid, static_cast<int64_t>(size));
+#ifdef ENABLE_TEST
+    if (mid < __LAST_MOD_ID) {
+        g_mem_alloc_counts[mid].fetch_add(1, std::memory_order_relaxed);
+    }
+#endif
     return raw + header_size;
 }
 

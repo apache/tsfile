@@ -295,7 +295,7 @@ inline int flush_bitpacked_runs(const std::vector<IntT>& values, int bit_width,
         size_t byte_pos = 2;
         for (size_t g = 0; g < run_groups; ++g) {
             if (value_idx + 8 <= total_values) {
-                packer.pack_8values(values.data(), static_cast<int>(value_idx),
+                packer.pack_8values(values.data() + value_idx, 0,
                                     bytes_buffer.data() + byte_pos);
                 value_idx += 8;
             } else {
