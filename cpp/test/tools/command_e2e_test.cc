@@ -1474,6 +1474,65 @@ TEST(CliE2E, WriteRoundTripsTimestampDateBlob) {
     std::remove(out_path.c_str());
 }
 
+// Writes `csv_text` into BLOB column b and returns what cat prints for it.
+std::string write_and_cat_blobs(const std::string& csv_text) {
+    const std::string csv =
+        tsfile_cli_test::unique_temp_path("tsfile_cli_blob", ".csv");
+    const std::string file =
+        tsfile_cli_test::unique_temp_path("tsfile_cli_blob_out", ".tsfile");
+    {
+        std::ofstream o(csv.c_str(), std::ios::binary);
+        o << csv_text;
+    }
+    std::ostringstream out;
+    std::ostringstream err;
+    EXPECT_EQ(tsfile_cli::run_cli({"write", "--table", "t", "--field", "b",
+                                   "BLOB", "-i", csv, "-o", file},
+                                  out, err),
+              0)
+        << err.str();
+    EXPECT_EQ(tsfile_cli::run_cli({"cat", "-f", "csv", file}, out, err), 0)
+        << err.str();
+    std::remove(csv.c_str());
+    std::remove(file.c_str());
+    return out.str();
+}
+
+TEST(CliE2E, WriteReadsBlobHexPrintedByCat) {
+    const std::string raw_nul("a\0b", 3);
+    const std::string first = write_and_cat_blobs(
+        "time,b\n0,AB\n1,0x00ff4100\n2,0x\n3,\"\"\n4,\\N\n5,0xFfaB\n"
+        "6,\"0x41\"\n7,0x30783431\n8,0X41\n9," +
+        raw_nul + "\n");
+    EXPECT_EQ(first,
+              "time,b\n0,0x4142\n1,0x00ff4100\n2,0x\n3,0x\n4,\\N\n5,0xffab\n"
+              "6,0x41\n7,0x30783431\n8,0x30583431\n9,0x610062\n");
+    // Importing that output again gives the same bytes.
+    EXPECT_EQ(write_and_cat_blobs(first), first);
+}
+
+TEST(CliE2E, WriteRoundTripsEveryBlobByte) {
+    static const char kHex[] = "0123456789abcdef";
+    std::string csv = "time,b\n0,0x";
+    for (int i = 0; i < 256; ++i) {
+        csv += kHex[i / 16];
+        csv += kHex[i % 16];
+    }
+    csv += "\n";
+    EXPECT_EQ(write_and_cat_blobs(csv), csv);
+}
+
+TEST(CliE2E, WriteRejectsMalformedBlobHex) {
+    for (const std::string cell : {"0x4", "0x414", "0xzz", "0x4g", "0x41 "}) {
+        SCOPED_TRACE(cell);
+        std::string err;
+        EXPECT_EQ(write_one_value("BLOB", cell, err), 2);
+        EXPECT_EQ(err, "Error: bad BLOB '" + cell +
+                           "' (want two hex digits per byte after 0x) "
+                           "(line 2)\n");
+    }
+}
+
 TEST(CliE2E, WriteRejectsBadDate) {
     std::string err;
     EXPECT_EQ(write_one_value("DATE", "not-a-date", err), 2);

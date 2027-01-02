@@ -342,6 +342,21 @@ Use the same rule for manually authored CSV and output from `cat -f csv` or
 `export --type csv`. Backslashes elsewhere in a value, header names, and non-text
 columns are unaffected.
 
+A BLOB cell starting with `0x` is read as hex, two digits per byte in either case.
+This is the form `cat` and `export` print, so their CSV output imports back to the
+same bytes. Malformed hex is rejected with the line number. Any other BLOB cell is
+stored as its raw bytes. To store text that itself starts with `0x`, write its bytes
+as hex.
+
+| BLOB cell | Imported bytes |
+|---|---|
+| `\N` | NULL |
+| `0x` or `""` | Empty BLOB |
+| `0x4100ff` | The 3 bytes `41 00 ff` |
+| `AB` | The 2 bytes `41 42` |
+| `0x30783431` | The 4 bytes of the text `0x41` |
+| `0x4`, `0xzz` | Error |
+
 Header errors, unused or duplicate physical overrides, unknown types, and
 incompatible encodings fail before data rows are read. Target-file problems
 such as an existing output, a missing parent directory, or output equal to input return
