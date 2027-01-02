@@ -29,6 +29,7 @@
 #include "reader/tsfile_tree_reader.h"
 #include "writer/tsfile_table_writer.h"
 #include "writer/tsfile_tree_writer.h"
+#include "writer/tsfile_writer.h"
 
 using namespace storage;
 using namespace common;
@@ -589,4 +590,203 @@ TEST_F(TsFileTreeReaderTest, QueryTableOnTreeInvertedTimeRange) {
     EXPECT_EQ(0, row_cnt);
     reader.destroy_query_data_set(result);
     reader.close();
+}
+
+// Devices of a tree file can give one measurement different types. Raw values
+// must never be read as another type.
+class TreeMixedTypesTest : public ::testing::Test {
+   protected:
+    struct Device {
+        std::string name;
+        bool aligned;
+        std::vector<std::pair<std::string, TSDataType>> series;
+    };
+
+    void SetUp() override {
+        libtsfile_init();
+        file_name_ = "tree_mixed_types_test_" +
+                     TsFileTreeReaderTest::generate_random_string(10) +
+                     ".tsfile";
+    }
+
+    void TearDown() override {
+        remove(file_name_.c_str());
+        libtsfile_destroy();
+    }
+
+    static DataPoint make_point(const std::string& name, TSDataType type) {
+        switch (type) {
+            case BOOLEAN:
+                return DataPoint(name, true);
+            case INT32:
+                return DataPoint(name, int32_t{7});
+            case DATE:
+                return DataPoint(name, int32_t{20250102});
+            case INT64:
+            case TIMESTAMP:
+                return DataPoint(name, int64_t{1} << 40);
+            case FLOAT:
+                return DataPoint(name, 1.5f);
+            case DOUBLE:
+                return DataPoint(name, 2.25);
+            default: {
+                static char text[] = "hi";
+                return DataPoint(name, String(text, 2));
+            }
+        }
+    }
+
+    // Each device gets a full row at time 1 and, if it has several series, a
+    // row without the first one at time 2.
+    void write_devices(const std::vector<Device>& devices) {
+        remove(file_name_.c_str());
+        TsFileWriter writer;
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        ASSERT_EQ(E_OK, writer.open(file_name_, flags, 0666));
+        for (const auto& device : devices) {
+            TsRecord row1(device.name, 1);
+            TsRecord row2(device.name, 2);
+            std::vector<MeasurementSchema*> schemas;
+            for (const auto& s : device.series) {
+                schemas.push_back(new MeasurementSchema(s.first, s.second,
+                                                        PLAIN, UNCOMPRESSED));
+                row1.points_.push_back(make_point(s.first, s.second));
+                if (schemas.size() > 1) {
+                    row2.points_.push_back(make_point(s.first, s.second));
+                }
+            }
+            if (device.aligned) {
+                ASSERT_EQ(E_OK, writer.register_aligned_timeseries(device.name,
+                                                                   schemas));
+            } else {
+                for (auto* schema : schemas) {
+                    ASSERT_EQ(E_OK,
+                              writer.register_timeseries(device.name, *schema));
+                    delete schema;
+                }
+            }
+            for (auto* row : {&row1, &row2}) {
+                if (row->points_.empty()) {
+                    continue;
+                }
+                ASSERT_EQ(E_OK, device.aligned
+                                    ? writer.write_record_aligned(*row)
+                                    : writer.write_record(*row));
+            }
+        }
+        ASSERT_EQ(E_OK, writer.flush());
+        ASSERT_EQ(E_OK, writer.close());
+    }
+
+    int query(TsFileReader& reader, const std::vector<std::string>& names,
+              ResultSet*& result) {
+        return reader.query_table_on_tree(names, INT64_MIN, INT64_MAX, result);
+    }
+
+    std::string file_name_;
+};
+
+TEST_F(TreeMixedTypesTest, RejectsDifferentTypes) {
+    const std::vector<TSDataType> types = {BOOLEAN, INT32,  DATE,   INT64,
+                                           FLOAT,   DOUBLE, STRING, BLOB};
+    for (auto first : types) {
+        for (auto second : types) {
+            if (first == second) {
+                continue;
+            }
+            for (int layout = 0; layout < 4; layout++) {
+                SCOPED_TRACE(::testing::Message()
+                             << get_data_type_name(first) << " then "
+                             << get_data_type_name(second) << ", layout "
+                             << layout);
+                // The devices at both ends do not have s1.
+                write_devices({{"root.a.d0", false, {{"s2", INT32}}},
+                               {"root.a.d1", layout % 2 == 1, {{"s1", first}}},
+                               {"root.a.d2", layout / 2 == 1, {{"s1", second}}},
+                               {"root.a.d3", false, {{"s2", INT32}}}});
+                TsFileReader reader;
+                ASSERT_EQ(E_OK, reader.open(file_name_));
+                for (const auto& names : std::vector<std::vector<std::string>>{
+                         {"s1"}, {"s2", "s1"}, {}}) {
+                    ResultSet* result = nullptr;
+                    EXPECT_EQ(E_TYPE_NOT_MATCH, query(reader, names, result));
+                    EXPECT_EQ(nullptr, result);
+                }
+                ASSERT_EQ(E_OK, reader.close());
+            }
+        }
+    }
+}
+
+TEST_F(TreeMixedTypesTest, OtherMeasurementsStillWork) {
+    for (bool aligned : {false, true}) {
+        SCOPED_TRACE(aligned);
+        write_devices({{"root.a.d1",
+                        aligned,
+                        {{"s2", INT32}, {"s1", INT64}, {"s3", FLOAT}}},
+                       {"root.a.d2",
+                        aligned,
+                        {{"s2", INT32}, {"s1", DOUBLE}, {"s3", FLOAT}}}});
+        TsFileReader reader;
+        ASSERT_EQ(E_OK, reader.open(file_name_));
+        ResultSet* result = nullptr;
+        EXPECT_EQ(E_TYPE_NOT_MATCH, query(reader, {"s2", "s1"}, result));
+        ASSERT_EQ(E_OK, query(reader, {"s2", "s3"}, result));
+        int rows = 0;
+        bool has_next = false;
+        while (result->next(has_next) == E_OK && has_next) {
+            const bool first_row = result->get_value<int64_t>(1) == 1;
+            EXPECT_EQ(!first_row, result->is_null(5));
+            if (first_row) {
+                EXPECT_EQ(7, result->get_value<int32_t>(5));
+            }
+            EXPECT_EQ(1.5f, result->get_value<float>(6));
+            rows++;
+        }
+        EXPECT_EQ(4, rows);
+        reader.destroy_query_data_set(result);
+        ASSERT_EQ(E_OK, reader.close());
+    }
+}
+
+// These types store the same value in the same way, so they can share a
+// column. Its type does not depend on which device comes first.
+TEST_F(TreeMixedTypesTest, SharesColumnWhenValuesAreTheSame) {
+    const std::vector<std::vector<TSDataType>> cases = {
+        {STRING, TEXT, STRING},
+        {TEXT, STRING, STRING},
+        {INT64, TIMESTAMP, INT64},
+        {TIMESTAMP, INT64, INT64}};
+    for (const auto& types : cases) {
+        for (bool aligned : {false, true}) {
+            SCOPED_TRACE(::testing::Message()
+                         << get_data_type_name(types[0]) << " then "
+                         << get_data_type_name(types[1]) << ", aligned "
+                         << aligned);
+            write_devices({{"root.a.d1", aligned, {{"s1", types[0]}}},
+                           {"root.a.d2", !aligned, {{"s1", types[1]}}}});
+            TsFileReader reader;
+            ASSERT_EQ(E_OK, reader.open(file_name_));
+            ResultSet* result = nullptr;
+            ASSERT_EQ(E_OK, query(reader, {"s1"}, result));
+            EXPECT_EQ(types[2], result->get_metadata()->get_column_type(5));
+            int rows = 0;
+            bool has_next = false;
+            while (result->next(has_next) == E_OK && has_next) {
+                if (types[2] == STRING) {
+                    EXPECT_EQ("hi",
+                              result->get_value<String*>(5)->to_std_string());
+                } else {
+                    EXPECT_EQ(int64_t{1} << 40, result->get_value<int64_t>(5));
+                }
+                rows++;
+            }
+            EXPECT_EQ(2, rows);
+            reader.destroy_query_data_set(result);
+            ASSERT_EQ(E_OK, reader.close());
+        }
+    }
 }

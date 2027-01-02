@@ -23,6 +23,35 @@
 #include "utils/db_utils.h"
 
 namespace storage {
+namespace {
+
+// Values are copied into a result column as raw bytes, so devices can only
+// share a column when their types store the same value the same way.
+int merge_tree_column_type(common::TSDataType type,
+                           common::TSDataType& column_type) {
+    auto is_text = [](common::TSDataType t) {
+        return t == common::STRING || t == common::TEXT;
+    };
+    auto is_int64 = [](common::TSDataType t) {
+        return t == common::INT64 || t == common::TIMESTAMP;
+    };
+    if (type == column_type) {
+        return common::E_OK;
+    }
+    // Pick a fixed type so that the device order does not matter.
+    if (is_text(type) && is_text(column_type)) {
+        column_type = common::STRING;
+        return common::E_OK;
+    }
+    if (is_int64(type) && is_int64(column_type)) {
+        column_type = common::INT64;
+        return common::E_OK;
+    }
+    return common::E_TYPE_NOT_MATCH;
+}
+
+}  // namespace
+
 int TableQueryExecutor::query(const std::shared_ptr<TableSchema>& table_schema,
                               MetaIndexNode* table_root,
                               const std::vector<std::string>& columns,
@@ -112,20 +141,12 @@ int TableQueryExecutor::query_on_tree(
 
     std::unordered_map<std::string, common::TSDataType> column_types_map;
 
-    for (auto const& device : devices) {
-        bool all_collected = true;
-        for (const auto& field_col : field_columns) {
-            if (column_types_map.find(field_col) == column_types_map.end()) {
-                all_collected = false;
-                break;
-            }
-        }
-        if (all_collected) {
-            break;
-        }
+    const std::unordered_set<std::string> measurements(field_columns.begin(),
+                                                       field_columns.end());
 
-        std::unordered_set<std::string> measurements(field_columns.begin(),
-                                                     field_columns.end());
+    for (auto const& device : devices) {
+        // Every device is checked, so only keep the indexes of one at a time.
+        pa.reset();
         std::vector<ITimeseriesIndex*> index(measurements.size());
         if (RET_FAIL(tsfile_io_reader_->get_timeseries_indexes(
                 device, measurements, index, pa))) {
@@ -134,12 +155,12 @@ int TableQueryExecutor::query_on_tree(
 
         for (auto* ts_index : index) {
             if (ts_index != nullptr) {
-                std::string measurement_name =
-                    ts_index->get_measurement_name().to_std_string();
-                if (column_types_map.find(measurement_name) ==
-                    column_types_map.end()) {
-                    common::TSDataType type = ts_index->get_data_type();
-                    column_types_map[measurement_name] = type;
+                common::TSDataType type = ts_index->get_data_type();
+                auto column_type = column_types_map.emplace(
+                    ts_index->get_measurement_name().to_std_string(), type);
+                if (RET_FAIL(merge_tree_column_type(
+                        type, column_type.first->second))) {
+                    return ret;
                 }
             }
         }
