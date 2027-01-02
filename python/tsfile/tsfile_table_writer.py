@@ -75,7 +75,15 @@ def infer_object_column_type(column_series: pd.Series) -> TSDataType:
     value = column_series[first_valid_idx]
     if isinstance(value, (bytes, bytearray)):
         return TSDataType.BLOB
-    if isinstance(value, (date, datetime)):
+    if isinstance(value, date):
+        # datetime is a subclass of date, but DATE can't hold its time of day.
+        for item in column_series.dropna():
+            if isinstance(item, datetime):
+                raise TypeError(
+                    f"Cannot infer type of column '{column_series.name}': DATE can't store the "
+                    f"time of day of {item!r}. Convert the column to datetime.date, or to "
+                    f"integers in your time unit"
+                )
         return TSDataType.DATE
     if isinstance(value, bool):
         return TSDataType.BOOLEAN

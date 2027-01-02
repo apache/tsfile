@@ -16,7 +16,7 @@
 # under the License.
 #
 import os
-from datetime import date
+from datetime import date, datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -24,7 +24,7 @@ import pytest
 
 from tsfile import ColumnSchema, TableSchema, TSDataType, TIME_COLUMN
 from tsfile import TsFileTableWriter, ColumnCategory
-from tsfile import to_dataframe
+from tsfile import dataframe_to_tsfile, to_dataframe
 from tsfile.exceptions import ColumnNotExistError, TypeMismatchError
 from tsfile.tsfile_table_writer import (
     validate_dataframe_for_tsfile,
@@ -67,6 +67,56 @@ def test_infer_object_column_type_bool():
     assert infer_object_column_type(s_true) == TSDataType.BOOLEAN
     s_false = pd.Series([False], dtype=object)
     assert infer_object_column_type(s_false) == TSDataType.BOOLEAN
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [datetime(2024, 1, 1, 5), None],
+        [None, datetime(2024, 1, 1, 5)],
+        [datetime(2024, 1, 1), None],
+        [pd.Timestamp("2024-01-01 05:00"), pd.NaT],
+        [datetime(2024, 1, 1, 5, tzinfo=timezone.utc)],
+        [datetime(2024, 1, 1, 5), date(2024, 1, 2)],
+        [date(2024, 1, 2), None, datetime(2024, 1, 1, 5)],
+    ],
+)
+def test_dataframe_to_tsfile_rejects_datetime_objects(tmp_path, values):
+    path = tmp_path / "datetime.tsfile"
+    df = pd.DataFrame(
+        {"time": range(len(values)), "when": pd.Series(values, dtype=object)}
+    )
+    with pytest.raises(TypeError, match="column 'when': DATE can't store the time"):
+        dataframe_to_tsfile(df, str(path))
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("missing", [None, np.nan])
+def test_dataframe_to_tsfile_date_objects(tmp_path, missing):
+    path = str(tmp_path / "date.tsfile")
+    values = [missing, date(2024, 1, 1), missing, date(2024, 1, 2)]
+    df = pd.DataFrame({"time": range(4), "day": pd.Series(values, dtype=object)})
+    dataframe_to_tsfile(df, path)
+
+    actual = to_dataframe(path)["day"]
+    assert actual.dropna().tolist() == [date(2024, 1, 1), date(2024, 1, 2)]
+    assert actual.isna().tolist() == [True, False, True, False]
+
+
+def test_infer_object_column_type_date_with_nat():
+    # NaT is a datetime instance, but it's only a missing value here.
+    values = pd.Series([pd.NaT, date(2024, 1, 1), pd.NaT], dtype=object)
+    assert infer_object_column_type(values) == TSDataType.DATE
+    assert infer_object_column_type(values[:1]) == TSDataType.STRING
+
+
+def test_write_dataframe_datetime_with_date_schema(tmp_path):
+    path = str(tmp_path / "date_schema.tsfile")
+    schema = TableSchema("t", [ColumnSchema("day", TSDataType.DATE)])
+    values = pd.Series([datetime(2024, 1, 1, 5)], dtype=object)
+    with TsFileTableWriter(path, schema) as writer:
+        writer.write_dataframe(pd.DataFrame({"time": [0], "day": values}))
+    assert to_dataframe(path)["day"].tolist() == [date(2024, 1, 1)]
 
 
 def test_write_dataframe_basic():
