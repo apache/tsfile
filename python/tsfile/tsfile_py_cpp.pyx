@@ -1285,6 +1285,10 @@ cdef ResultSet tsfile_reader_query_table_on_tree_c(TsFileReader reader, object c
             if columns[i] == NULL:
                 raise MemoryError("Failed to allocate memory for column name")
         result = tsfile_query_table_on_tree(reader, columns, column_num, start_time, end_time, &code)
+        if code == TypeMismatchError._default_code:
+            raise TypeMismatchError(context=(
+                "A queried measurement has different data types in different devices. "
+                "Leave it out, or use query_tree_by_row, which keeps one column per device"))
         check_error(code)
         return result
     finally:

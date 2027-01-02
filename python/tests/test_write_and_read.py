@@ -1096,6 +1096,38 @@ def test_tsfile_to_df():
         os.remove("table_write_to_df.tsfile")
 
 
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ((TSDataType.INT64, 7), (TSDataType.DOUBLE, 1.5)),
+        ((TSDataType.DOUBLE, 1.5), (TSDataType.INT64, 7)),
+        ((TSDataType.INT32, 7), (TSDataType.INT64, 2**40)),
+        ((TSDataType.STRING, "hi"), (TSDataType.INT64, 7)),
+    ],
+)
+def test_tree_query_rejects_mixed_types(tmp_path, first, second):
+    path = str(tmp_path / "mixed.tsfile")
+    with TsFileWriter(path) as writer:
+        for device, (data_type, value) in (("d1", first), ("d2", second)):
+            device = f"root.a.{device}"
+            writer.register_timeseries(device, TimeseriesSchema("s1", data_type))
+            writer.register_timeseries(device, TimeseriesSchema("s2", TSDataType.INT32))
+            fields = [Field("s1", value, data_type), Field("s2", 3, TSDataType.INT32)]
+            writer.write_row_record(RowRecord(device, 1, fields))
+
+    with TsFileReader(path) as reader:
+        with pytest.raises(TypeMismatchError, match="different devices"):
+            reader.query_table_on_tree(["s1"])
+        with reader.query_tree_by_row(["root.a.d1", "root.a.d2"], ["s1"]) as result:
+            assert result.next()
+            assert result.get_value_by_index(2) == first[1]
+            assert result.get_value_by_index(3) == second[1]
+    for column_names in (["s1"], ["s2", "s1"], None):
+        with pytest.raises(TypeMismatchError, match="different devices"):
+            to_dataframe(path, column_names=column_names)
+    assert to_dataframe(path, column_names=["s2"])["s2"].tolist() == [3, 3]
+
+
 def test_tree_all_datatype_query_to_dataframe_variants():
     tsfile_path = "record_write_and_read.tsfile"
     try:
