@@ -418,7 +418,7 @@ bool add_typed_value(storage::Tablet& tablet, uint32_t row,
         case common::INT32: {
             errno = 0;
             long long v = std::strtoll(cell.c_str(), &e, 10);
-            if (e == nullptr || *e != '\0') {
+            if (e == cell.c_str() || *e != '\0') {
                 error = "bad INT32 '" + cell + "'";
                 return false;
             }
@@ -432,7 +432,7 @@ bool add_typed_value(storage::Tablet& tablet, uint32_t row,
         case common::INT64: {
             errno = 0;
             long long v = std::strtoll(cell.c_str(), &e, 10);
-            if (e == nullptr || *e != '\0') {
+            if (e == cell.c_str() || *e != '\0') {
                 error = "bad INT64 '" + cell + "'";
                 return false;
             }
@@ -446,7 +446,7 @@ bool add_typed_value(storage::Tablet& tablet, uint32_t row,
         case common::TIMESTAMP: {
             errno = 0;
             long long v = std::strtoll(cell.c_str(), &e, 10);
-            if (e == nullptr || *e != '\0') {
+            if (e == cell.c_str() || *e != '\0') {
                 error = "bad TIMESTAMP '" + cell + "'";
                 return false;
             }
@@ -469,7 +469,7 @@ bool add_typed_value(storage::Tablet& tablet, uint32_t row,
         case common::FLOAT: {
             errno = 0;
             float v = std::strtof(cell.c_str(), &e);
-            if (e == nullptr || *e != '\0') {
+            if (e == cell.c_str() || *e != '\0') {
                 error = "bad FLOAT '" + cell + "'";
                 return false;
             }
@@ -490,7 +490,7 @@ bool add_typed_value(storage::Tablet& tablet, uint32_t row,
         case common::DOUBLE: {
             errno = 0;
             double v = std::strtod(cell.c_str(), &e);
-            if (e == nullptr || *e != '\0') {
+            if (e == cell.c_str() || *e != '\0') {
                 error = "bad DOUBLE '" + cell + "'";
                 return false;
             }
