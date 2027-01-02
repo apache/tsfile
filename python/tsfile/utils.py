@@ -24,7 +24,11 @@ from pandas.core.dtypes.common import is_integer_dtype, is_object_dtype
 from pandas.core.interchange.dataframe_protocol import DataFrame
 
 from tsfile import ColumnSchema, TableSchema, ColumnCategory, TSDataType, tsfile_reader
-from tsfile.exceptions import TableNotExistError, ColumnNotExistError
+from tsfile.exceptions import (
+    TableNotExistError,
+    ColumnNotExistError,
+    TypeMismatchError,
+)
 from tsfile.tsfile_reader import DEFAULT_FRAME_ROWS, MAX_FRAME_ROWS, TsFileReaderPy
 from tsfile.tsfile_table_writer import (
     TsFileTableWriter,
@@ -368,6 +372,8 @@ def dataframe_to_tsfile(
     ------
     ValueError
         If the DataFrame is empty or has no data columns.
+    TypeMismatchError
+        If a data column has a dtype that TsFile can't store, such as uint64 or datetime64.
     """
     validate_dataframe_for_tsfile(dataframe)
     df = dataframe.rename(columns=str.lower)
@@ -411,6 +417,16 @@ def dataframe_to_tsfile(
             ts_data_type = infer_object_column_type(df[col])
         else:
             ts_data_type = TSDataType.from_pandas_datatype(col_dtype)
+            # Unknown dtypes also map to STRING, so check that the values are strings.
+            if ts_data_type == TSDataType.STRING:
+                values = df[col].dropna()
+                if len(values) > 0 and not isinstance(values.iloc[0], str):
+                    raise TypeMismatchError(
+                        context=(
+                            f"Column '{col}': dtype {col_dtype} is not supported "
+                            f"(got {values.iloc[0]!r})"
+                        )
+                    )
 
         category = (
             ColumnCategory.TAG if col in tag_columns_lower else ColumnCategory.FIELD
