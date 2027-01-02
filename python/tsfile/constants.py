@@ -87,6 +87,9 @@ class TSDataType(IntEnum):
 
     @classmethod
     def from_pandas_datatype(cls, dtype):
+        # Nullable and Arrow-backed dtypes expose the NumPy dtype of their values.
+        dtype = getattr(dtype, "numpy_dtype", dtype)
+
         if dtype is np.bool_:
             return cls.BOOLEAN
         elif dtype is np.int32:
@@ -122,6 +125,12 @@ class TSDataType(IntEnum):
                 return cls.DOUBLE
             elif dtype is np.object_:
                 return cls.STRING
+
+        # TsFile has no narrow or unsigned integers, use the next type that fits.
+        if dtype in (np.int8, np.int16, np.uint8, np.uint16):
+            return cls.INT32
+        elif dtype is np.uint32:
+            return cls.INT64
 
         dtype_str = str(dtype)
 

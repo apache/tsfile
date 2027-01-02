@@ -20,11 +20,12 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from tsfile import ColumnSchema, TableSchema, TSDataType, TIME_COLUMN
 from tsfile import TsFileTableWriter, ColumnCategory
-from tsfile import to_dataframe
+from tsfile import dataframe_to_tsfile, to_dataframe
 from tsfile.exceptions import ColumnNotExistError, TypeMismatchError
 from tsfile.tsfile_table_writer import (
     validate_dataframe_for_tsfile,
@@ -405,3 +406,93 @@ def test_validate_dataframe_none_column_name():
     df = pd.DataFrame([[1, 2]], columns=[None, "value"])
     with pytest.raises(ValueError, match="Column name cannot be None or empty"):
         validate_dataframe_for_tsfile(df)
+
+
+SMALL_INTEGERS = [
+    ("int8", TSDataType.INT32),
+    ("int16", TSDataType.INT32),
+    ("uint8", TSDataType.INT32),
+    ("uint16", TSDataType.INT32),
+    ("uint32", TSDataType.INT64),
+]
+
+
+@pytest.mark.parametrize("name,expected_type", SMALL_INTEGERS)
+def test_dataframe_small_integer_column(tmp_path, name, expected_type):
+    path = str(tmp_path / "small_int.tsfile")
+    limits = [np.iinfo(name).max, np.iinfo(name).min]
+    df = pd.DataFrame({"time": [1, 2], "value": np.array(limits, dtype=name)})
+    dataframe_to_tsfile(df, path, table_name="t")
+
+    actual = to_dataframe(path, table_name="t")
+    assert actual["value"].tolist() == limits
+    assert actual["value"].dtype == expected_type.to_pandas_dtype()
+
+
+@pytest.mark.parametrize("arrow", [False, True])
+@pytest.mark.parametrize("name,expected_type", SMALL_INTEGERS)
+def test_dataframe_small_integer_column_with_nulls(
+    tmp_path, name, expected_type, arrow
+):
+    path = str(tmp_path / "small_int_null.tsfile")
+    if arrow:
+        dtype = pd.ArrowDtype(pa.from_numpy_dtype(name))
+    else:
+        dtype = name.replace("uint", "UInt").replace("int", "Int")
+    limit = np.iinfo(name).max
+    values = pd.array([limit, None], dtype=dtype)
+    dataframe_to_tsfile(
+        pd.DataFrame({"time": [1, 2], "value": values}), path, table_name="t"
+    )
+
+    actual = to_dataframe(path, table_name="t")["value"]
+    assert actual.dtype == expected_type.to_pandas_dtype()
+    assert actual.iloc[0] == limit
+    assert pd.isna(actual.iloc[1])
+
+
+@pytest.mark.parametrize(
+    "name,schema_type",
+    [
+        ("int16", TSDataType.INT32),
+        ("int16", TSDataType.INT64),
+        ("uint32", TSDataType.INT64),
+    ],
+)
+def test_write_dataframe_small_integer_with_schema(tmp_path, name, schema_type):
+    path = str(tmp_path / "small_int_schema.tsfile")
+    schema = TableSchema("t", [ColumnSchema("value", schema_type)])
+    limits = [np.iinfo(name).min, np.iinfo(name).max]
+    df = pd.DataFrame({"time": [1, 2], "value": np.array(limits, dtype=name)})
+    with TsFileTableWriter(path, schema) as writer:
+        writer.write_dataframe(df)
+
+    actual = to_dataframe(path, table_name="t")["value"]
+    assert actual.tolist() == limits
+    assert actual.dtype == schema_type.to_pandas_dtype()
+
+
+def test_write_dataframe_uint32_does_not_fit_int32(tmp_path):
+    schema = TableSchema("t", [ColumnSchema("value", TSDataType.INT32)])
+    df = pd.DataFrame({"time": [1], "value": np.array([1], dtype="uint32")})
+    with TsFileTableWriter(str(tmp_path / "uint32.tsfile"), schema) as writer:
+        with pytest.raises(TypeMismatchError, match="expected INT32, got uint32"):
+            writer.write_dataframe(df)
+
+
+@pytest.mark.parametrize(
+    "dtype", ["uint64", "complex128", "timedelta64[ns]", "datetime64[ns]"]
+)
+def test_dataframe_unsupported_dtype_error(tmp_path, dtype):
+    path = tmp_path / "unsupported.tsfile"
+    df = pd.DataFrame({"time": [1, 2], "value": np.array([1, 2], dtype=dtype)})
+    with pytest.raises(TypeMismatchError) as error:
+        dataframe_to_tsfile(df, str(path))
+    assert f"Column 'value': dtype {dtype} is not supported" in str(error.value)
+    assert not path.exists()
+
+    schema = TableSchema("t", [ColumnSchema("value", TSDataType.INT64)])
+    with TsFileTableWriter(str(path), schema) as writer:
+        with pytest.raises(TypeMismatchError) as error:
+            writer.write_dataframe(df)
+    assert f"Column 'value': expected INT64, got {dtype}" in str(error.value)

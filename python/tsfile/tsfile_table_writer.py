@@ -196,7 +196,7 @@ class TsFileTableWriter:
 
                 if not expected_ts_type.is_compatible_with(df_ts_type):
                     type_mismatches.append(
-                        f"Column '{col_name}': expected {expected_ts_type.name}, got {df_ts_type.name}"
+                        f"Column '{col_name}': expected {expected_ts_type.name}, got {df_dtype}"
                     )
 
         if type_mismatches:
