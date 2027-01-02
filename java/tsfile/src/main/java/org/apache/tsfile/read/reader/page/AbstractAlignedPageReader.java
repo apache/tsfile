@@ -433,18 +433,25 @@ public abstract class AbstractAlignedPageReader implements IPageReader {
   }
 
   @Override
-  public void initTsBlockBuilder(List<TSDataType> dataTypes) {
-    if (paginationController.hasSetLimit()) {
-      builder =
-          new TsBlockBuilder(
-              (int)
-                  Math.min(
-                      paginationController.getCurLimit(),
-                      timePageReader.getStatistics().getCount()),
-              dataTypes);
-    } else {
-      builder = new TsBlockBuilder((int) timePageReader.getStatistics().getCount(), dataTypes);
-    }
+  public void initTsBlockBuilder(List<TSDataType> logicalTypes) {
+    int expectedCount =
+        paginationController.hasSetLimit()
+            ? (int)
+                Math.min(
+                    paginationController.getCurLimit(), timePageReader.getStatistics().getCount())
+            : timePageReader.getStatistics().getCount();
+    builder = new TsBlockBuilder(expectedCount, logicalTypes);
+  }
+
+  @Override
+  public void initTsBlockBuilder(List<TSDataType> logicalTypes, List<TSDataType> actualTypes) {
+    int expectedCount =
+        paginationController.hasSetLimit()
+            ? (int)
+                Math.min(
+                    paginationController.getCurLimit(), timePageReader.getStatistics().getCount())
+            : timePageReader.getStatistics().getCount();
+    builder = new TsBlockBuilder(expectedCount, logicalTypes, actualTypes);
   }
 
   public TimePageReader getTimePageReader() {
