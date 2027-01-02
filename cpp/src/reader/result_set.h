@@ -27,6 +27,7 @@
 
 #include "common/row_record.h"
 #include "common/tsblock/tsblock.h"
+#include "utils/storage_utils.h"
 
 namespace storage {
 /**
@@ -214,10 +215,7 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
    protected:
     struct CaseInsensitiveHash {
         std::size_t operator()(const std::string& str) const {
-            std::string lowerStr = str;
-            std::transform(lowerStr.begin(), lowerStr.end(), lowerStr.begin(),
-                           [](unsigned char c) { return std::tolower(c); });
-            return std::hash<std::string>()(lowerStr);
+            return std::hash<std::string>()(to_lower(str));
         }
     };
 
@@ -227,7 +225,7 @@ class ResultSet : public std::enable_shared_from_this<ResultSet> {
                 return false;
             }
             for (size_t i = 0; i < lhs.size(); ++i) {
-                if (std::tolower(lhs[i]) != std::tolower(rhs[i])) {
+                if (ascii_to_lower(lhs[i]) != ascii_to_lower(rhs[i])) {
                     return false;
                 }
             }

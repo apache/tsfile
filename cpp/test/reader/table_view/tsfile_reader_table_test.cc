@@ -18,6 +18,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <clocale>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -842,6 +843,58 @@ TEST_F(TsFileTableReaderTest, TableModelGetSchema) {
 
     ASSERT_EQ(reader.close(), common::E_OK);
     delete tmp_table_schema;
+}
+
+TEST_F(TsFileTableReaderTest, NonAsciiNamesDoNotDependOnLocale) {
+    struct LocaleGuard {
+        std::string previous = std::setlocale(LC_CTYPE, nullptr);
+        ~LocaleGuard() { std::setlocale(LC_CTYPE, previous.c_str()); }
+    } guard;
+    if (std::setlocale(LC_CTYPE, "en_US.UTF-8") == nullptr) {
+        GTEST_SKIP() << "en_US.UTF-8 is not available";
+    }
+
+    // UTF-8 names that each start with an ASCII capital letter.
+    const std::string table = "T\xC3\xA9";
+    const std::string tag = "G\xC3\x9C";
+    const std::string field = "F\xD0\xB3\xD0\xBE\xD1\x80\xD0\xBE\xD0\xB4";
+    const std::string stored_table = "t" + table.substr(1);
+    const std::string stored_tag = "g" + tag.substr(1);
+    const std::string stored_field = "f" + field.substr(1);
+
+    TableSchema schema(
+        table, {ColumnSchema(tag, TSDataType::STRING, ColumnCategory::TAG),
+                ColumnSchema(field, TSDataType::INT64, ColumnCategory::FIELD)});
+    TsFileTableWriter writer(&write_file_, &schema);
+    Tablet tablet(schema.get_table_name(), {tag, field},
+                  {TSDataType::STRING, TSDataType::INT64},
+                  {ColumnCategory::TAG, ColumnCategory::FIELD}, 1);
+    ASSERT_EQ(tablet.add_timestamp(0, 1), E_OK);
+    ASSERT_EQ(tablet.add_value(0, tag, "a"), E_OK);
+    ASSERT_EQ(tablet.add_value(0, field, static_cast<int64_t>(7)), E_OK);
+    ASSERT_EQ(writer.write_table(tablet), E_OK);
+    ASSERT_EQ(writer.flush(), E_OK);
+    ASSERT_EQ(writer.close(), E_OK);
+
+    TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), E_OK);
+    auto schemas = reader.get_all_table_schemas();
+    ASSERT_EQ(schemas.size(), 1u);
+    EXPECT_EQ(schemas[0]->get_table_name(), stored_table);
+    EXPECT_EQ(schemas[0]->get_measurement_names(),
+              (std::vector<std::string>{stored_tag, stored_field}));
+
+    ResultSet* result = nullptr;
+    ASSERT_EQ(reader.query(table, {tag, field}, 0, 10, result), E_OK);
+    bool has_next = false;
+    ASSERT_EQ(result->next(has_next), E_OK);
+    ASSERT_TRUE(has_next);
+    EXPECT_EQ(result->get_metadata()->get_column_name(2), stored_tag);
+    EXPECT_EQ(result->get_metadata()->get_column_name(3), stored_field);
+    EXPECT_EQ(result->get_value<String*>(tag)->to_std_string(), "a");
+    EXPECT_EQ(result->get_value<int64_t>(field), 7);
+    reader.destroy_query_data_set(result);
+    ASSERT_EQ(reader.close(), E_OK);
 }
 
 TEST_F(TsFileTableReaderTest, TableModelQueryWithMultiTabletsMultiFlush) {
