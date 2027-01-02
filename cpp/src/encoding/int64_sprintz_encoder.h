@@ -77,6 +77,8 @@ class Int64SprintzEncoder : public SprintzEncoder {
         return common::E_OK;
     }
 
+    using Encoder::encode_batch;
+
     int encode_batch(const int64_t* values, uint32_t count,
                      common::ByteStream& out_stream) override {
         return batch_encode_integer(

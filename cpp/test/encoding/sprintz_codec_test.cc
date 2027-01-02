@@ -2363,7 +2363,7 @@ void CheckIntegerBatchParityAndBoundaries() {
                 CheckEncodeBatchMatchesScalarBytes<T>(extremes, method));
         }
 
-        // Null pointer and encoder reset/reuse checks.
+        // Null pointer, base overload visibility, and encoder reset/reuse checks.
         typename SprintzTypes<T>::Encoder encoder;
         encoder.set_predict_method(method);
         ByteStream out(64, MOD_ENCODER_OBJ);
@@ -2371,16 +2371,37 @@ void CheckIntegerBatchParityAndBoundaries() {
                   encoder.encode_batch(static_cast<const T*>(nullptr), 0, out));
         EXPECT_EQ(E_INVALID_ARG,
                   encoder.encode_batch(static_cast<const T*>(nullptr), 4, out));
+        const double mismatch_probe = 1.0;
+        EXPECT_EQ(E_TYPE_NOT_MATCH,
+                  encoder.encode_batch(&mismatch_probe, 1, out));
 
-        const std::vector<T> first = {1, -2, 3, -4, 5};
+        // Fill more than one full block (17 values = 1 full 9-value block +
+        // 8 trailing buffered values) so flush/block/bit states are exercised
+        // before reset().
+        std::vector<T> first(17);
+        for (size_t i = 0; i < first.size(); ++i) {
+            first[i] = static_cast<T>(static_cast<int>(i) * 3 - 20);
+        }
         ASSERT_EQ(E_OK,
                   encoder.encode_batch(
                       first.data(), static_cast<uint32_t>(first.size()), out));
         encoder.reset();
         out.reset();
         const std::vector<T> second = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
-        ASSERT_NO_FATAL_FAILURE(
-            CheckEncodeBatchMatchesScalarBytes<T>(second, method));
+        ASSERT_EQ(E_OK,
+                  encoder.encode_batch(
+                      second.data(), static_cast<uint32_t>(second.size()), out));
+        ASSERT_EQ(E_OK, encoder.flush(out));
+
+        typename SprintzTypes<T>::Encoder fresh;
+        fresh.set_predict_method(method);
+        ByteStream fresh_out(64, MOD_ENCODER_OBJ);
+        ASSERT_EQ(
+            E_OK,
+            fresh.encode_batch(
+                second.data(), static_cast<uint32_t>(second.size()), fresh_out));
+        ASSERT_EQ(E_OK, fresh.flush(fresh_out));
+        EXPECT_EQ(CopyStreamBytes(fresh_out), CopyStreamBytes(out));
     }
 }
 
