@@ -153,7 +153,7 @@ class PlainEncoder : public Encoder {
             uint8_t* dst = (uint8_t*)buf.buf_;
             const int64_t* src = values + offset;
             uint32_t i = 0;
-#ifdef ENABLE_SIMD
+#if defined(ENABLE_SIMD) && (defined(__SSSE3__) || defined(__ARM_NEON))
             // SIMDe: byte-reverse 2 x int64 per iteration
             const simde__m128i bswap64_shuf = simde_mm_set_epi8(
                 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7);
@@ -200,7 +200,7 @@ class PlainEncoder : public Encoder {
             uint8_t* dst = (uint8_t*)buf.buf_;
             const double* src = values + offset;
             uint32_t i = 0;
-#ifdef ENABLE_SIMD
+#if defined(ENABLE_SIMD) && (defined(__SSSE3__) || defined(__ARM_NEON))
             // SIMDe: byte-reverse 2 x double (64-bit) per iteration
             const simde__m128i bswap64_shuf = simde_mm_set_epi8(
                 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7);
@@ -250,7 +250,7 @@ class PlainEncoder : public Encoder {
             uint8_t* dst = (uint8_t*)buf.buf_;
             const float* src = values + offset;
             uint32_t i = 0;
-#ifdef ENABLE_SIMD
+#if defined(ENABLE_SIMD) && (defined(__SSSE3__) || defined(__ARM_NEON))
             // SIMDe: byte-reverse 4 x float (32-bit) per iteration
             const simde__m128i bswap32_shuf = simde_mm_set_epi8(
                 12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);

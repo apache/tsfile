@@ -239,6 +239,7 @@ class TsFileWriter {
     // writers) are hard to drive deterministically, but the contract —
     // flush/close refuse — can be unit-tested directly.
     friend class TsFileWriterUnrecoverableTest;
+    friend class TsFileWriterGapBatchTest;
 
     // After recovery (enforce_recovered_last_time_order_), returns true when
     // `timestamp` must be rejected because it would land at or before a

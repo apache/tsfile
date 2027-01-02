@@ -1833,22 +1833,52 @@ int TsFileWriter::time_write_column(TimeChunkWriter* time_chunk_writer,
 }
 
 // Non-aligned numeric column: a null row contributes no point, so null rows
-// are skipped.  Covers bool/int32/int64/float/double; instantiated only from
-// write_column in this translation unit.
+// are skipped together with their timestamps.  The null bitmap is scanned one
+// byte (8 rows) at a time: rows of bytes without nulls accumulate into a run
+// written with one batch call, and rows of other bytes are written one by one.
+// Covers bool/int32/int64/float/double; instantiated only from write_column in
+// this translation unit.
 template <typename T>
 int TsFileWriter::write_typed_column(ChunkWriter* chunk_writer,
                                      int64_t* timestamps, T* col_values,
                                      BitMap& col_notnull_bitmap,
                                      uint32_t start_idx, uint32_t end_idx) {
     int ret = E_OK;
-    for (uint32_t r = start_idx; r < end_idx; r++) {
-        if (LIKELY(!col_notnull_bitmap.test(r))) {
-            if (RET_FAIL(chunk_writer->write(timestamps[r], col_values[r]))) {
-                return ret;
+    const uint8_t* null_bytes =
+        reinterpret_cast<const uint8_t*>(col_notnull_bitmap.get_bitmap());
+    uint32_t run_start = start_idx;
+    auto write_run = [&](uint32_t run_end) {
+        if (run_start >= run_end) return static_cast<int>(E_OK);
+        return chunk_writer->write_batch<true>(timestamps + run_start,
+                                               col_values + run_start,
+                                               run_end - run_start);
+    };
+    uint32_t row = start_idx;
+    while (row < end_idx) {
+        const uint32_t byte_end = std::min(end_idx, (row | 7) + 1);
+        // The bits of this byte that belong to the range.
+        const uint32_t mask = ((1u << (byte_end - row)) - 1) << (row & 7);
+        const uint32_t nulls = null_bytes[row >> 3] & mask;
+        if (nulls == 0) {
+            row = byte_end;
+            continue;
+        }
+        if (RET_FAIL(write_run(row))) {
+            return ret;
+        }
+        if (nulls != mask) {
+            for (; row < byte_end; row++) {
+                if (nulls & (1u << (row & 7))) continue;
+                if (RET_FAIL(chunk_writer->write(timestamps[row],
+                                                 col_values[row]))) {
+                    return ret;
+                }
             }
         }
+        row = byte_end;
+        run_start = row;
     }
-    return ret;
+    return write_run(end_idx);
 }
 
 int TsFileWriter::write_typed_column(ChunkWriter* chunk_writer,
