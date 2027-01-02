@@ -20,15 +20,11 @@
 #ifndef INT32SPRINTZENCODER_H
 #define INT32SPRINTZENCODER_H
 
-#include <iostream>
-#include <memory>
-#include <sstream>
-#include <stdexcept>
+#include <cstdint>
+#include <cstring>
 #include <string>
-#include <vector>
 
 #include "common/allocator/byte_stream.h"
-#include "encode_utils.h"
 #include "encoding/encode_utils.h"
 #include "encoding/fire.h"
 #include "encoding/int32_rle_encoder.h"
@@ -38,13 +34,13 @@
 namespace storage {
 class Int32SprintzEncoder : public SprintzEncoder {
    public:
-    Int32SprintzEncoder() : SprintzEncoder(), fire_pred_(2) {}
+    Int32SprintzEncoder() : SprintzEncoder(), packer_(0), fire_pred_(2) {}
 
     ~Int32SprintzEncoder() override = default;
 
     void reset() override {
         SprintzEncoder::reset();
-        values_.clear();
+        values_count_ = 0;
     }
 
     void destroy() override {}
@@ -74,61 +70,47 @@ class Int32SprintzEncoder : public SprintzEncoder {
     }
 
     int get_max_byte_size() override {
-        return 1 + (values_.size() + 1) * sizeof(int32_t);
+        return 1 + (values_count_ + 1) * sizeof(int32_t);
     }
 
     int encode(int32_t value, common::ByteStream& out_stream) override {
-        int ret = common::E_OK;
-        if (!is_first_cached_) {
-            values_.push_back(value);
-            is_first_cached_ = true;
+        values_[values_count_++] = value;
+        is_first_cached_ = true;
+        if (values_count_ == kFullBlockSize) {
+            int ret = emit_full_block(values_, out_stream);
+            values_count_ = 0;
+            is_first_cached_ = false;
             return ret;
         }
+        return common::E_OK;
+    }
 
-        values_.push_back(value);
+    using Encoder::encode_batch;
 
-        if (values_.size() == (size_t)block_size_ + 1) {
-            int32_t prev = values_[0];
-            fire_pred_.reset();
-            for (int i = 1; i <= block_size_; ++i) {
-                int32_t temp = values_[i];
-                values_[i] = predict(values_[i], prev);
-                prev = temp;
-            }
-
-            bit_pack();
-            is_first_cached_ = false;
-            values_.clear();
-            group_num_++;
-
-            if (group_num_ == group_max_) {
-                if (RET_FAIL(flush(out_stream))) {
-                    return ret;
-                }
-            }
-        }
-        return ret;
+    int encode_batch(const int32_t* values, uint32_t count,
+                     common::ByteStream& out_stream) override {
+        return batch_encode_integer(
+            values, count, values_, values_count_, out_stream,
+            [this](const int32_t* block, common::ByteStream& out) {
+                return emit_full_block(block, out);
+            });
     }
 
     int flush(common::ByteStream& out_stream) override {
         int ret = common::E_OK;
-        if (byte_cache_.total_size() > 0) {
-            if (RET_FAIL(common::SerializationUtil::chunk_read_all_data(
-                    byte_cache_, out_stream))) {
-                return ret;
-            }
+        if (RET_FAIL(flush_cached_bytes(out_stream))) {
+            return ret;
         }
 
-        if (!values_.empty()) {
-            int size = static_cast<int>(values_.size());
-            size |= (1 << 7);  // set MSB
+        if (values_count_ > 0) {
+            int size = values_count_ | (1 << 7);  // set MSB
 
             common::SerializationUtil::
                 write_int_little_endian_padded_on_bit_width(size, out_stream,
                                                             1);
             Int32RleEncoder encoder;
-            for (int32_t val : values_) {
-                encoder.encode(val, out_stream);
+            for (int i = 0; i < values_count_; ++i) {
+                encoder.encode(values_[i], out_stream);
             }
             encoder.flush(out_stream);
         }
@@ -138,36 +120,51 @@ class Int32SprintzEncoder : public SprintzEncoder {
     }
 
    protected:
-    void bit_pack() override {
-        int32_t pre_value = values_[0];
-        values_.erase(values_.begin());  // remove first value
+    void bit_pack() override { pack_block(values_); }
 
-        bit_width_ = get_int32_max_bit_width(values_);
-        packer_ = std::make_shared<Int32Packer>(bit_width_);
+    void pack_block(const int32_t* block) {
+        int32_t prev = block[0];
+        fire_pred_.reset();
+        if (predict_method_ == "fire") {
+            for (int i = 0; i < kBlockSize; ++i) {
+                int32_t cur = block[1 + i];
+                residuals_[i] = zigzag(fire(cur, prev));
+                prev = cur;
+            }
+        } else if (predict_method_ == "delta") {
+            for (int i = 0; i < kBlockSize; ++i) {
+                int32_t cur = block[1 + i];
+                residuals_[i] = zigzag(delta(cur, prev));
+                prev = cur;
+            }
+        } else {
+            ASSERT(false);
+            for (int i = 0; i < kBlockSize; ++i) {
+                residuals_[i] = 0;
+            }
+        }
 
-        std::vector<uint8_t> bytes(bit_width_);
-        std::vector<int32_t> tmp_buffer(values_.begin(),
-                                        values_.begin() + block_size_);
-        packer_->pack_8values(tmp_buffer.data(), 0, bytes.data());
+        bit_width_ = get_int32_max_bit_width(residuals_, kBlockSize);
+        packer_.set_width(bit_width_);
+        packer_.pack_8values(residuals_, 0, packed_bytes_);
 
         common::SerializationUtil::write_int_little_endian_padded_on_bit_width(
             bit_width_, byte_cache_, 1);
-        common::SerializationUtil::write_var_uint(pre_value, byte_cache_);
-        byte_cache_.write_buf(reinterpret_cast<const char*>(bytes.data()),
-                              bytes.size());
+        common::SerializationUtil::write_var_uint(block[0], byte_cache_);
+        byte_cache_.write_buf(reinterpret_cast<const char*>(packed_bytes_),
+                              static_cast<uint32_t>(bit_width_));
     }
 
-    int32_t predict(int32_t value, int32_t prev) {
-        int32_t pred = 0;
-        if (predict_method_ == "delta") {
-            pred = delta(value, prev);
-        } else if (predict_method_ == "fire") {
-            pred = fire(value, prev);
-        } else {
-            // unsupported
-            ASSERT(false);
+    int emit_full_block(const int32_t* block, common::ByteStream& out_stream) {
+        pack_block(block);
+        group_num_++;
+        if (group_num_ == group_max_) {
+            return flush_cached_bytes(out_stream);
         }
+        return common::E_OK;
+    }
 
+    int32_t zigzag(int32_t pred) const {
         // ZigZag-encode the residual without signed overflow. The classic
         // SPRINTZ mapping ((pred <= 0) ? -2 * pred : 2 * pred - 1) overflows
         // at INT32_MIN (it would yield 2^32, which needs 33 bits and would
@@ -199,8 +196,11 @@ class Int32SprintzEncoder : public SprintzEncoder {
     }
 
    private:
-    std::vector<int32_t> values_;
-    std::shared_ptr<Int32Packer> packer_;
+    int32_t values_[kFullBlockSize]{};
+    int values_count_ = 0;
+    int32_t residuals_[kBlockSize]{};
+    uint8_t packed_bytes_[kBlockSize * sizeof(int32_t)]{};
+    Int32Packer packer_;
     IntFire fire_pred_;
 };
 }  // namespace storage

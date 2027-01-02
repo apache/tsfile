@@ -20,6 +20,8 @@
 #ifndef SPRINTZ_ENCODER_H
 #define SPRINTZ_ENCODER_H
 
+#include <algorithm>
+#include <cstring>
 #include <sstream>
 #include <string>
 
@@ -46,13 +48,75 @@ class SprintzEncoder : public Encoder {
 
    protected:
     SprintzEncoder()
-        : block_size_(8),
+        : block_size_(kBlockSize),
           group_max_(16),
           group_num_(0),
           bit_width_(0),
           byte_cache_(1024, common::MOD_ENCODER_OBJ),
           predict_method_("fire"),
           is_first_cached_(false) {}
+
+    enum { kBlockSize = 8, kFullBlockSize = kBlockSize + 1 };
+
+    int flush_cached_bytes(common::ByteStream& out_stream) {
+        int ret = common::E_OK;
+        if (byte_cache_.total_size() > 0) {
+            if (RET_FAIL(common::SerializationUtil::chunk_read_all_data(
+                    byte_cache_, out_stream))) {
+                return ret;
+            }
+        }
+        byte_cache_.reset();
+        group_num_ = 0;
+        return ret;
+    }
+
+    // Consume pending + full 9-value blocks directly from caller storage so
+    // batch callers avoid per-value dispatch and retain only the 0..8 tail.
+    template <typename T, typename EmitBlockFn>
+    int batch_encode_integer(const T* values, uint32_t count, T* pending,
+                             int& pending_count, common::ByteStream& out_stream,
+                             EmitBlockFn&& emit_block) {
+        if (count == 0) {
+            return common::E_OK;
+        }
+        if (values == nullptr) {
+            return common::E_INVALID_ARG;
+        }
+        uint32_t offset = 0;
+        if (pending_count > 0) {
+            const uint32_t need =
+                static_cast<uint32_t>(kFullBlockSize - pending_count);
+            const uint32_t copy = std::min(count, need);
+            std::memcpy(pending + pending_count, values,
+                        static_cast<size_t>(copy) * sizeof(T));
+            pending_count += static_cast<int>(copy);
+            offset += copy;
+            if (pending_count == kFullBlockSize) {
+                int ret = emit_block(pending, out_stream);
+                pending_count = 0;
+                is_first_cached_ = false;
+                if (ret != common::E_OK) {
+                    return ret;
+                }
+            }
+        }
+        while (count - offset >= static_cast<uint32_t>(kFullBlockSize)) {
+            int ret = emit_block(values + offset, out_stream);
+            if (ret != common::E_OK) {
+                return ret;
+            }
+            offset += static_cast<uint32_t>(kFullBlockSize);
+        }
+        const uint32_t rem = count - offset;
+        if (rem > 0) {
+            std::memcpy(pending, values + offset,
+                        static_cast<size_t>(rem) * sizeof(T));
+            pending_count = static_cast<int>(rem);
+            is_first_cached_ = true;
+        }
+        return common::E_OK;
+    }
 
    protected:
     int block_size_;  // Size of each compressed block, default 8

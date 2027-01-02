@@ -2795,4 +2795,165 @@ TEST_F(SprintzCodecTest, FloatUnknownScheme) { CheckUnknownScheme<float>(); }
 
 TEST_F(SprintzCodecTest, DoubleUnknownScheme) { CheckUnknownScheme<double>(); }
 
+template <typename T>
+void CheckEncodeBatchMatchesScalarBytes(const std::vector<T>& values,
+                                        const char* predict_method) {
+    typename SprintzTypes<T>::Encoder scalar_encoder;
+    scalar_encoder.set_predict_method(predict_method);
+    ByteStream scalar_out(64, MOD_ENCODER_OBJ);
+    for (T v : values) {
+        ASSERT_EQ(E_OK, scalar_encoder.encode(v, scalar_out));
+    }
+    ASSERT_EQ(E_OK, scalar_encoder.flush(scalar_out));
+    const std::vector<uint8_t> expected_bytes = CopyStreamBytes(scalar_out);
+
+    // Whole-array encode_batch() in one call.
+    {
+        typename SprintzTypes<T>::Encoder batch_encoder;
+        batch_encoder.set_predict_method(predict_method);
+        ByteStream batch_out(64, MOD_ENCODER_OBJ);
+        ASSERT_EQ(E_OK, batch_encoder.encode_batch(
+                            values.data(), static_cast<uint32_t>(values.size()),
+                            batch_out));
+        ASSERT_EQ(E_OK, batch_encoder.flush(batch_out));
+        EXPECT_EQ(expected_bytes, CopyStreamBytes(batch_out));
+    }
+
+    // Interleaved scalar encode() and varying encode_batch() splits across
+    // incomplete tails and full 9-value blocks.
+    const uint32_t chunk_pattern[] = {1u, 0u, 3u, 9u, 5u, 18u, 7u, 10u, 2u};
+    typename SprintzTypes<T>::Encoder mixed_encoder;
+    mixed_encoder.set_predict_method(predict_method);
+    ByteStream mixed_out(64, MOD_ENCODER_OBJ);
+    size_t pos = 0;
+    size_t step = 0;
+    while (pos < values.size()) {
+        if ((step & 1u) == 0u) {
+            ASSERT_EQ(E_OK, mixed_encoder.encode(values[pos++], mixed_out));
+        } else {
+            const uint32_t take = static_cast<uint32_t>(std::min<size_t>(
+                values.size() - pos,
+                chunk_pattern[step %
+                              (sizeof(chunk_pattern) / sizeof(uint32_t))]));
+            ASSERT_EQ(E_OK, mixed_encoder.encode_batch(values.data() + pos,
+                                                       take, mixed_out));
+            pos += take;
+        }
+        ++step;
+    }
+    ASSERT_EQ(E_OK, mixed_encoder.flush(mixed_out));
+    EXPECT_EQ(expected_bytes, CopyStreamBytes(mixed_out));
+
+    // Round-trip decode verification.
+    if (!values.empty()) {
+        ByteStream decode_in(64, MOD_ENCODER_OBJ);
+        decode_in.write_buf(
+            reinterpret_cast<const char*>(expected_bytes.data()),
+            static_cast<uint32_t>(expected_bytes.size()));
+        typename SprintzTypes<T>::Decoder decoder;
+        decoder.set_predict_method(predict_method);
+        std::vector<T> actual(values.size());
+        ASSERT_EQ(E_OK, ReadExact(decoder, actual.data(),
+                                  static_cast<int>(values.size()), decode_in));
+        for (size_t i = 0; i < values.size(); ++i) {
+            ExpectSameBits(values[i], actual[i], "batch round-trip");
+        }
+    }
+}
+
+template <typename T>
+void CheckIntegerBatchParityAndBoundaries() {
+    const size_t counts[] = {0, 1, 7, 8, 9, 10, 17, 18, 19, 143, 144, 145, 300};
+    const T min_val = std::numeric_limits<T>::min();
+    const T max_val = std::numeric_limits<T>::max();
+
+    for (const char* method : {"fire", "delta"}) {
+        SCOPED_TRACE(method);
+        for (size_t count : counts) {
+            SCOPED_TRACE(count);
+            ValueSets<T> sets =
+                MakeValueSets<T>(static_cast<int>(count), 1337 + count);
+            ASSERT_NO_FATAL_FAILURE(
+                CheckEncodeBatchMatchesScalarBytes<T>(sets.smooth, method));
+            ASSERT_NO_FATAL_FAILURE(
+                CheckEncodeBatchMatchesScalarBytes<T>(sets.constant, method));
+            ASSERT_NO_FATAL_FAILURE(
+                CheckEncodeBatchMatchesScalarBytes<T>(sets.random, method));
+            ASSERT_NO_FATAL_FAILURE(
+                CheckEncodeBatchMatchesScalarBytes<T>(sets.jumps, method));
+
+            std::vector<T> extremes(count);
+            for (size_t i = 0; i < count; ++i) {
+                switch (i % 5) {
+                    case 0:
+                        extremes[i] = (i & 1u) ? min_val : max_val;
+                        break;
+                    case 1:
+                        extremes[i] = (i & 1u) ? max_val : min_val;
+                        break;
+                    case 2:
+                        extremes[i] = -static_cast<T>(i);
+                        break;
+                    case 3:
+                        extremes[i] = static_cast<T>(i);
+                        break;
+                    default:
+                        extremes[i] = 0;
+                        break;
+                }
+            }
+            ASSERT_NO_FATAL_FAILURE(
+                CheckEncodeBatchMatchesScalarBytes<T>(extremes, method));
+        }
+
+        // Null pointer, base overload visibility, and encoder reset/reuse checks.
+        typename SprintzTypes<T>::Encoder encoder;
+        encoder.set_predict_method(method);
+        ByteStream out(64, MOD_ENCODER_OBJ);
+        EXPECT_EQ(E_OK,
+                  encoder.encode_batch(static_cast<const T*>(nullptr), 0, out));
+        EXPECT_EQ(E_INVALID_ARG,
+                  encoder.encode_batch(static_cast<const T*>(nullptr), 4, out));
+        const double mismatch_probe = 1.0;
+        EXPECT_EQ(E_TYPE_NOT_MATCH,
+                  encoder.encode_batch(&mismatch_probe, 1, out));
+
+        // Fill more than one full block (17 values = 1 full 9-value block +
+        // 8 trailing buffered values) so flush/block/bit states are exercised
+        // before reset().
+        std::vector<T> first(17);
+        for (size_t i = 0; i < first.size(); ++i) {
+            first[i] = static_cast<T>(static_cast<int>(i) * 3 - 20);
+        }
+        ASSERT_EQ(E_OK,
+                  encoder.encode_batch(
+                      first.data(), static_cast<uint32_t>(first.size()), out));
+        encoder.reset();
+        out.reset();
+        const std::vector<T> second = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+        ASSERT_EQ(E_OK,
+                  encoder.encode_batch(
+                      second.data(), static_cast<uint32_t>(second.size()), out));
+        ASSERT_EQ(E_OK, encoder.flush(out));
+
+        typename SprintzTypes<T>::Encoder fresh;
+        fresh.set_predict_method(method);
+        ByteStream fresh_out(64, MOD_ENCODER_OBJ);
+        ASSERT_EQ(
+            E_OK,
+            fresh.encode_batch(
+                second.data(), static_cast<uint32_t>(second.size()), fresh_out));
+        ASSERT_EQ(E_OK, fresh.flush(fresh_out));
+        EXPECT_EQ(CopyStreamBytes(fresh_out), CopyStreamBytes(out));
+    }
+}
+
+TEST_F(SprintzCodecTest, Int32EncodeBatchByteParityAndReset) {
+    CheckIntegerBatchParityAndBoundaries<int32_t>();
+}
+
+TEST_F(SprintzCodecTest, Int64EncodeBatchByteParityAndReset) {
+    CheckIntegerBatchParityAndBoundaries<int64_t>();
+}
+
 }  // namespace
