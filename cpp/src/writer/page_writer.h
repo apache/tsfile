@@ -153,7 +153,9 @@ class PageWriter {
         PW_DO_WRITE_FOR_TYPE();
     }
 
-    template <typename T>
+    // kRowStatistics updates statistics one row at a time, so floating-point
+    // sum order and NaN handling are the same as for single writes.
+    template <bool kRowStatistics = false, typename T>
     FORCE_INLINE int write_batch(const int64_t* timestamps, const T* values,
                                  uint32_t count) {
         int ret = common::E_OK;
@@ -170,6 +172,10 @@ class PageWriter {
             // Mark the page poisoned so write_to_chunk() refuses to seal a
             // page where time and value rows are out of sync.
             partial_failure_ = true;
+        } else if (kRowStatistics) {
+            for (uint32_t i = 0; i < count; i++) {
+                statistic_->update(timestamps[i], values[i]);
+            }
         } else {
             statistic_->update_batch(timestamps, values, count);
         }

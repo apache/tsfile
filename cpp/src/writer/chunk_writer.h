@@ -108,7 +108,7 @@ class ChunkWriter {
         CW_DO_WRITE_FOR_TYPE();
     }
 
-    template <typename T>
+    template <bool kRowStatistics = false, typename T>
     int write_batch(const int64_t* timestamps, const T* values,
                     uint32_t count) {
         int ret = common::E_OK;
@@ -128,7 +128,7 @@ class ChunkWriter {
             }
             uint32_t page_remaining = page_cap - cur_points;
             uint32_t batch_size = std::min(count - offset, page_remaining);
-            if (RET_FAIL(page_writer_.write_batch(
+            if (RET_FAIL(page_writer_.write_batch<kRowStatistics>(
                     timestamps + offset, values + offset, batch_size))) {
                 return ret;
             }
