@@ -43,7 +43,21 @@ public class VariantColumnBuilder implements ColumnBuilder {
   public static final VariantColumn NULL_VALUE_BLOCK = createNullValueBlock();
 
   private final ColumnBuilderStatus columnBuilderStatus;
-  private final TSDataType fixedDataType;
+
+  /**
+   * The actual type of the values this builder writes. A VARIANT column's logical type is always
+   * VARIANT, while each device binds an actual type for it, e.g. DATE or BLOB, and every actual
+   * type has its physical storage type, e.g. DATE is physically stored as INT32 and STRING as TEXT.
+   *
+   * <p>When non-null, untyped writes such as {@link #writeInt(int)} or {@link #writeBinary(Binary)}
+   * are tagged with this actual type, e.g. when the values are read from a chunk of a VARIANT
+   * column whose device-bound actual type is DATE. When null, they fall back to the type implied by
+   * the write method (INT32 for {@code writeInt}, TEXT for {@code writeBinary}, ...). Writes that
+   * carry their own type ({@link #writeTsPrimitiveType}, {@link #write(Column, int)} and the typed
+   * {@code writeX(TSDataType, ...)} overloads) ignore it.
+   */
+  private final TSDataType actualType;
+
   private final VariantArray array;
   private boolean hasNullValue;
   private boolean hasNonNullValue;
@@ -54,13 +68,13 @@ public class VariantColumnBuilder implements ColumnBuilder {
   }
 
   /**
-   * Creates a builder whose untyped writes are tagged with {@code fixedDataType}, e.g. a DATE or
-   * BLOB physical chunk read into a VARIANT column.
+   * Creates a builder whose untyped writes are tagged with {@code actualType}, e.g. a DATE or BLOB
+   * chunk read into a VARIANT column.
    */
   public VariantColumnBuilder(
-      ColumnBuilderStatus columnBuilderStatus, int expectedEntries, TSDataType fixedDataType) {
+      ColumnBuilderStatus columnBuilderStatus, int expectedEntries, TSDataType actualType) {
     this.columnBuilderStatus = columnBuilderStatus;
-    this.fixedDataType = fixedDataType;
+    this.actualType = actualType;
     this.array = new VariantArray(max(expectedEntries, 1));
   }
 
@@ -84,9 +98,13 @@ public class VariantColumnBuilder implements ColumnBuilder {
     return array.getRowCount();
   }
 
+  /**
+   * The actual type an untyped write should be tagged with: the fixed actual type of this builder
+   * when set, otherwise the type implied by the write method.
+   */
   private TSDataType defaultType(TSDataType type) {
     // support when actual type of Variant is UNKNOWN
-    return fixedDataType != null ? fixedDataType : type;
+    return actualType != null ? actualType : type;
   }
 
   @Override
@@ -147,17 +165,17 @@ public class VariantColumnBuilder implements ColumnBuilder {
   @Override
   public ColumnBuilder write(Column column, int index) {
     VariantColumn variant = (VariantColumn) column;
-    TSDataType type = variant.getType(index);
-    return switch (type) {
-      case BOOLEAN -> writeBoolean(type, variant.getBoolean(index));
-      case INT32, DATE -> writeInt(type, variant.getInt(index));
-      case INT64, TIMESTAMP -> writeLong(type, variant.getLong(index));
-      case FLOAT -> writeFloat(type, variant.getFloat(index));
-      case DOUBLE -> writeDouble(type, variant.getDouble(index));
-      case TEXT, STRING, BLOB, OBJECT -> writeBinary(type, variant.getBinary(index));
+    TSDataType actualType = variant.getType(index);
+    return switch (actualType) {
+      case BOOLEAN -> writeBoolean(actualType, variant.getBoolean(index));
+      case INT32, DATE -> writeInt(actualType, variant.getInt(index));
+      case INT64, TIMESTAMP -> writeLong(actualType, variant.getLong(index));
+      case FLOAT -> writeFloat(actualType, variant.getFloat(index));
+      case DOUBLE -> writeDouble(actualType, variant.getDouble(index));
+      case TEXT, STRING, BLOB, OBJECT -> writeBinary(actualType, variant.getBinary(index));
       default ->
           throw new UnsupportedOperationException(
-              Messages.format("error.read.col_variant_unsupported_type", type));
+              Messages.format("error.read.col_variant_unsupported_type", actualType));
     };
   }
 
@@ -198,88 +216,88 @@ public class VariantColumnBuilder implements ColumnBuilder {
   @Override
   public ColumnBuilder newColumnBuilderLike(ColumnBuilderStatus columnBuilderStatus) {
     return new VariantColumnBuilder(
-        columnBuilderStatus, calculateBlockResetSize(array.getRowCount()), fixedDataType);
+        columnBuilderStatus, calculateBlockResetSize(array.getRowCount()), actualType);
   }
 
-  /** Writes a BOOLEAN value. */
-  public ColumnBuilder writeBoolean(TSDataType type, boolean value) {
-    if (type != TSDataType.BOOLEAN) {
+  /** Writes a BOOLEAN value of the given actual type. */
+  public ColumnBuilder writeBoolean(TSDataType actualType, boolean value) {
+    if (actualType != TSDataType.BOOLEAN) {
       throw new IllegalArgumentException(
-          Messages.format("error.read.col_variant_invalid_type", "boolean", type));
+          Messages.format("error.read.col_variant_invalid_type", "boolean", actualType));
     }
     int row = array.getRowCount();
     ensureRow(row);
     array.setBoolean(row, value);
     hasNonNullValue = true;
-    accountBytes(type);
+    accountBytes(actualType);
     return this;
   }
 
-  /** Writes an INT32 or DATE value. */
-  public ColumnBuilder writeInt(TSDataType type, int value) {
-    if (type != TSDataType.INT32 && type != TSDataType.DATE) {
+  /** Writes an INT32 or DATE value of the given actual type. */
+  public ColumnBuilder writeInt(TSDataType actualType, int value) {
+    if (actualType != TSDataType.INT32 && actualType != TSDataType.DATE) {
       throw new IllegalArgumentException(
-          Messages.format("error.read.col_variant_invalid_type", "int", type));
+          Messages.format("error.read.col_variant_invalid_type", "int", actualType));
     }
     int row = array.getRowCount();
     ensureRow(row);
-    array.setInt(row, value, type);
+    array.setInt(row, value, actualType);
     hasNonNullValue = true;
-    accountBytes(type);
+    accountBytes(actualType);
     return this;
   }
 
-  /** Writes an INT64 or TIMESTAMP value. */
-  public ColumnBuilder writeLong(TSDataType type, long value) {
-    if (type != TSDataType.INT64 && type != TSDataType.TIMESTAMP) {
+  /** Writes an INT64 or TIMESTAMP value of the given actual type. */
+  public ColumnBuilder writeLong(TSDataType actualType, long value) {
+    if (actualType != TSDataType.INT64 && actualType != TSDataType.TIMESTAMP) {
       throw new IllegalArgumentException(
-          Messages.format("error.read.col_variant_invalid_type", "long", type));
+          Messages.format("error.read.col_variant_invalid_type", "long", actualType));
     }
     int row = array.getRowCount();
     ensureRow(row);
-    array.setLong(row, value, type);
+    array.setLong(row, value, actualType);
     hasNonNullValue = true;
-    accountBytes(type);
+    accountBytes(actualType);
     return this;
   }
 
-  /** Writes a FLOAT value. */
-  public ColumnBuilder writeFloat(TSDataType type, float value) {
-    if (type != TSDataType.FLOAT) {
+  /** Writes a FLOAT value of the given actual type. */
+  public ColumnBuilder writeFloat(TSDataType actualType, float value) {
+    if (actualType != TSDataType.FLOAT) {
       throw new IllegalArgumentException(
-          Messages.format("error.read.col_variant_invalid_type", "float", type));
+          Messages.format("error.read.col_variant_invalid_type", "float", actualType));
     }
     int row = array.getRowCount();
     ensureRow(row);
     array.setFloat(row, value);
     hasNonNullValue = true;
-    accountBytes(type);
+    accountBytes(actualType);
     return this;
   }
 
-  /** Writes a DOUBLE value. */
-  public ColumnBuilder writeDouble(TSDataType type, double value) {
-    if (type != TSDataType.DOUBLE) {
+  /** Writes a DOUBLE value of the given actual type. */
+  public ColumnBuilder writeDouble(TSDataType actualType, double value) {
+    if (actualType != TSDataType.DOUBLE) {
       throw new IllegalArgumentException(
-          Messages.format("error.read.col_variant_invalid_type", "double", type));
+          Messages.format("error.read.col_variant_invalid_type", "double", actualType));
     }
     int row = array.getRowCount();
     ensureRow(row);
     array.setDouble(row, value);
     hasNonNullValue = true;
-    accountBytes(type);
+    accountBytes(actualType);
     return this;
   }
 
-  /** Writes a TEXT, STRING, BLOB or OBJECT value. */
-  public ColumnBuilder writeBinary(TSDataType type, Binary value) {
-    if (!isBinaryType(type)) {
+  /** Writes a TEXT, STRING, BLOB or OBJECT value of the given actual type. */
+  public ColumnBuilder writeBinary(TSDataType actualType, Binary value) {
+    if (!isBinaryType(actualType)) {
       throw new IllegalArgumentException(
-          Messages.format("error.read.col_variant_invalid_type", "binary", type));
+          Messages.format("error.read.col_variant_invalid_type", "binary", actualType));
     }
     int row = array.getRowCount();
     ensureRow(row);
-    array.setBinary(row, value, type);
+    array.setBinary(row, value, actualType);
     hasNonNullValue = true;
     if (columnBuilderStatus != null) {
       columnBuilderStatus.addBytes(
@@ -292,32 +310,32 @@ public class VariantColumnBuilder implements ColumnBuilder {
     if (columnBuilderStatus == null) {
       return;
     }
-    TSDataType type = value.getDataType();
-    if (isBinaryType(type)) {
+    TSDataType actualType = value.getDataType();
+    if (isBinaryType(actualType)) {
       columnBuilderStatus.addBytes(
           VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION
               + (int) value.getBinary().ramBytesUsed());
     } else {
-      accountBytes(type);
+      accountBytes(actualType);
     }
   }
 
-  private void accountBytes(TSDataType type) {
+  private void accountBytes(TSDataType actualType) {
     if (columnBuilderStatus != null) {
       columnBuilderStatus.addBytes(
-          VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION + valueSizeOf(type));
+          VariantColumn.SHALLOW_SIZE_IN_BYTES_PER_POSITION + valueSizeOf(actualType));
     }
   }
 
-  private static boolean isBinaryType(TSDataType type) {
-    return type == TSDataType.TEXT
-        || type == TSDataType.STRING
-        || type == TSDataType.BLOB
-        || type == TSDataType.OBJECT;
+  private static boolean isBinaryType(TSDataType actualType) {
+    return actualType == TSDataType.TEXT
+        || actualType == TSDataType.STRING
+        || actualType == TSDataType.BLOB
+        || actualType == TSDataType.OBJECT;
   }
 
-  private static int valueSizeOf(TSDataType type) {
-    return switch (type) {
+  private static int valueSizeOf(TSDataType actualType) {
+    return switch (actualType) {
       case BOOLEAN -> Byte.BYTES;
       case INT32, DATE, FLOAT -> Integer.BYTES;
       case INT64, TIMESTAMP, DOUBLE -> Long.BYTES;

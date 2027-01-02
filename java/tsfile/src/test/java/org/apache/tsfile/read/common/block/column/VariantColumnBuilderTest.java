@@ -63,7 +63,7 @@ public class VariantColumnBuilderTest {
   }
 
   @Test
-  public void testTsBlockBuilderUsesPhysicalTypesForVariantColumns() {
+  public void testTsBlockBuilderUsesActualTypesForVariantColumns() {
     TsBlockBuilder blockBuilder =
         new TsBlockBuilder(
             Arrays.asList(TSDataType.VARIANT, TSDataType.VARIANT),
@@ -85,12 +85,12 @@ public class VariantColumnBuilderTest {
         Assert.assertThrows(NullPointerException.class, () -> new TsBlockBuilder(null));
     Assert.assertEquals(
         Messages.get("error.read.tsblock_builder_types_null"), missingTypes.getMessage());
-    NullPointerException missingPhysicalTypes =
+    NullPointerException missingActualTypes =
         Assert.assertThrows(
             NullPointerException.class,
             () -> new TsBlockBuilder(Arrays.asList(TSDataType.INT32), null));
     Assert.assertEquals(
-        Messages.get("error.read.tsblock_builder_physical_types_null"),
-        missingPhysicalTypes.getMessage());
+        Messages.get("error.read.tsblock_builder_actual_types_null"),
+        missingActualTypes.getMessage());
   }
 }

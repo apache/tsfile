@@ -63,12 +63,14 @@ public interface IPageReader extends IMetadata {
   void initTsBlockBuilder(List<TSDataType> dataTypes);
 
   /**
-   * Initializes the TsBlock builder with the output types of all columns and the physical types
-   * aligned with them. A VARIANT column is built with a builder tagging every value with its
-   * physical type; other columns ignore {@code physicalTypes}, so callers without VARIANT columns
-   * may pass {@code dataTypes} itself.
+   * Initializes the TsBlock builder with the logical types of all columns and the actual types
+   * aligned with them. The logical type of a VARIANT column is always VARIANT, while its actual
+   * type is the real data type the device binds to it, e.g. DATE, whose physical storage type is
+   * e.g. INT32. A VARIANT column is built with a builder tagging every value with its actual type;
+   * other columns ignore {@code actualTypes}, so callers without VARIANT columns may pass {@code
+   * dataTypes} itself.
    */
-  default void initTsBlockBuilder(List<TSDataType> dataTypes, List<TSDataType> physicalTypes) {
+  default void initTsBlockBuilder(List<TSDataType> dataTypes, List<TSDataType> actualTypes) {
     initTsBlockBuilder(dataTypes);
   }
 
