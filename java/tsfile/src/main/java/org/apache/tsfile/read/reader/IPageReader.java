@@ -62,5 +62,15 @@ public interface IPageReader extends IMetadata {
 
   void initTsBlockBuilder(List<TSDataType> dataTypes);
 
+  /**
+   * Initializes the TsBlock builder with the output types of all columns and the physical types
+   * aligned with them. A VARIANT column is built with a builder tagging every value with its
+   * physical type; other columns ignore {@code physicalTypes}, so callers without VARIANT columns
+   * may pass {@code dataTypes} itself.
+   */
+  default void initTsBlockBuilder(List<TSDataType> dataTypes, List<TSDataType> physicalTypes) {
+    initTsBlockBuilder(dataTypes);
+  }
+
   void setLimitOffset(PaginationController paginationController);
 }

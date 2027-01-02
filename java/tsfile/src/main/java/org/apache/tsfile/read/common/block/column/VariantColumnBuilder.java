@@ -43,13 +43,24 @@ public class VariantColumnBuilder implements ColumnBuilder {
   public static final VariantColumn NULL_VALUE_BLOCK = createNullValueBlock();
 
   private final ColumnBuilderStatus columnBuilderStatus;
+  private final TSDataType fixedDataType;
   private final VariantArray array;
   private boolean hasNullValue;
   private boolean hasNonNullValue;
   private boolean[] valueIsNull = new boolean[0];
 
   public VariantColumnBuilder(ColumnBuilderStatus columnBuilderStatus, int expectedEntries) {
+    this(columnBuilderStatus, expectedEntries, null);
+  }
+
+  /**
+   * Creates a builder whose untyped writes are tagged with {@code fixedDataType}, e.g. a DATE or
+   * BLOB physical chunk read into a VARIANT column.
+   */
+  public VariantColumnBuilder(
+      ColumnBuilderStatus columnBuilderStatus, int expectedEntries, TSDataType fixedDataType) {
     this.columnBuilderStatus = columnBuilderStatus;
+    this.fixedDataType = fixedDataType;
     this.array = new VariantArray(max(expectedEntries, 1));
   }
 
@@ -73,34 +84,39 @@ public class VariantColumnBuilder implements ColumnBuilder {
     return array.getRowCount();
   }
 
+  private TSDataType defaultType(TSDataType type) {
+    // support when actual type of Variant is UNKNOWN
+    return fixedDataType != null ? fixedDataType : type;
+  }
+
   @Override
   public ColumnBuilder writeBoolean(boolean value) {
-    return writeBoolean(TSDataType.BOOLEAN, value);
+    return writeBoolean(defaultType(TSDataType.BOOLEAN), value);
   }
 
   @Override
   public ColumnBuilder writeInt(int value) {
-    return writeInt(TSDataType.INT32, value);
+    return writeInt(defaultType(TSDataType.INT32), value);
   }
 
   @Override
   public ColumnBuilder writeLong(long value) {
-    return writeLong(TSDataType.INT64, value);
+    return writeLong(defaultType(TSDataType.INT64), value);
   }
 
   @Override
   public ColumnBuilder writeFloat(float value) {
-    return writeFloat(TSDataType.FLOAT, value);
+    return writeFloat(defaultType(TSDataType.FLOAT), value);
   }
 
   @Override
   public ColumnBuilder writeDouble(double value) {
-    return writeDouble(TSDataType.DOUBLE, value);
+    return writeDouble(defaultType(TSDataType.DOUBLE), value);
   }
 
   @Override
   public ColumnBuilder writeBinary(Binary value) {
-    return writeBinary(TSDataType.TEXT, value);
+    return writeBinary(defaultType(TSDataType.TEXT), value);
   }
 
   @Override
@@ -182,7 +198,7 @@ public class VariantColumnBuilder implements ColumnBuilder {
   @Override
   public ColumnBuilder newColumnBuilderLike(ColumnBuilderStatus columnBuilderStatus) {
     return new VariantColumnBuilder(
-        columnBuilderStatus, calculateBlockResetSize(array.getRowCount()));
+        columnBuilderStatus, calculateBlockResetSize(array.getRowCount()), fixedDataType);
   }
 
   /** Writes a BOOLEAN value. */

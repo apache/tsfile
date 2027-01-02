@@ -22,12 +22,14 @@ package org.apache.tsfile.read.common.block;
 import org.apache.tsfile.block.TsBlockBuilderStatus;
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
+import org.apache.tsfile.block.column.ColumnBuilderStatus;
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
+import org.apache.tsfile.read.common.block.column.VariantColumnBuilder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.utils.Binary;
 
@@ -72,7 +74,27 @@ public class TsBlockBuilder {
     this(
         initialExpectedEntries,
         TSFileDescriptor.getInstance().getConfig().getMaxTsBlockSizeInBytes(),
+        types,
         types);
+  }
+
+  /**
+   * Create a TsBlockBuilder with the output types of all columns and the physical types aligned
+   * with them. A VARIANT column is built with a builder tagging every value with its physical type;
+   * other columns ignore {@code physicalTypes}, so callers without VARIANT columns may pass {@code
+   * types} itself.
+   */
+  public TsBlockBuilder(List<TSDataType> types, List<TSDataType> physicalTypes) {
+    this(DEFAULT_INITIAL_EXPECTED_ENTRIES, types, physicalTypes);
+  }
+
+  public TsBlockBuilder(
+      int initialExpectedEntries, List<TSDataType> types, List<TSDataType> physicalTypes) {
+    this(
+        initialExpectedEntries,
+        TSFileDescriptor.getInstance().getConfig().getMaxTsBlockSizeInBytes(),
+        types,
+        physicalTypes);
   }
 
   public static TsBlockBuilder createWithOnlyTimeColumn() {
@@ -86,11 +108,16 @@ public class TsBlockBuilder {
   }
 
   public static TsBlockBuilder withMaxTsBlockSize(int maxTsBlockBytes, List<TSDataType> types) {
-    return new TsBlockBuilder(DEFAULT_INITIAL_EXPECTED_ENTRIES, maxTsBlockBytes, types);
+    return new TsBlockBuilder(DEFAULT_INITIAL_EXPECTED_ENTRIES, maxTsBlockBytes, types, types);
   }
 
-  private TsBlockBuilder(int initialExpectedEntries, int maxTsBlockBytes, List<TSDataType> types) {
-    this.types = requireNonNull(types, "types is null");
+  private TsBlockBuilder(
+      int initialExpectedEntries,
+      int maxTsBlockBytes,
+      List<TSDataType> types,
+      List<TSDataType> physicalTypes) {
+    this.types = requireNonNull(types, Messages.get("error.read.tsblock_builder_types_null"));
+    requireNonNull(physicalTypes, Messages.get("error.read.tsblock_builder_physical_types_null"));
 
     tsBlockBuilderStatus = new TsBlockBuilderStatus(maxTsBlockBytes);
     timeColumnBuilder =
@@ -99,10 +126,14 @@ public class TsBlockBuilder {
     valueColumnBuilders = new ColumnBuilder[types.size()];
 
     for (int i = 0; i < valueColumnBuilders.length; i++) {
+      ColumnBuilderStatus columnBuilderStatus = tsBlockBuilderStatus.createColumnBuilderStatus();
+      TSDataType type = types.get(i);
       valueColumnBuilders[i] =
-          Type.fromTsDataType(types.get(i))
-              .createColumnBuilder(
-                  tsBlockBuilderStatus.createColumnBuilderStatus(), initialExpectedEntries);
+          type == TSDataType.VARIANT
+              ? new VariantColumnBuilder(
+                  columnBuilderStatus, initialExpectedEntries, physicalTypes.get(i))
+              : Type.fromTsDataType(type)
+                  .createColumnBuilder(columnBuilderStatus, initialExpectedEntries);
     }
   }
 
