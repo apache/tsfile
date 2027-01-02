@@ -60,7 +60,7 @@ public interface IPageReader extends IMetadata {
 
   void setModified(boolean modified);
 
-  void initTsBlockBuilder(List<TSDataType> dataTypes);
+  void initTsBlockBuilder(List<TSDataType> logicalTypes);
 
   /**
    * Initializes the TsBlock builder with the logical types of all columns and the actual types
@@ -70,8 +70,8 @@ public interface IPageReader extends IMetadata {
    * other columns ignore {@code actualTypes}, so callers without VARIANT columns may pass {@code
    * dataTypes} itself.
    */
-  default void initTsBlockBuilder(List<TSDataType> dataTypes, List<TSDataType> actualTypes) {
-    initTsBlockBuilder(dataTypes);
+  default void initTsBlockBuilder(List<TSDataType> logicalTypes, List<TSDataType> actualTypes) {
+    initTsBlockBuilder(logicalTypes);
   }
 
   void setLimitOffset(PaginationController paginationController);
