@@ -1719,6 +1719,43 @@ TEST(CliE2E, WriteDistinguishesCsvNullAndEmptyString) {
     std::remove(out_path.c_str());
 }
 
+// An empty cell is not a number, so it must not be stored as 0.
+TEST(CliE2E, WriteRejectsEmptyNumericCells) {
+    const char* types[] = {"INT32", "INT64", "TIMESTAMP", "FLOAT", "DOUBLE"};
+    const char* cells[] = {"", "\"\"", "  "};
+    for (const char* type : types) {
+        for (const char* cell : cells) {
+            SCOPED_TRACE(std::string(type) + " cell [" + cell + "]");
+            std::string err;
+            EXPECT_EQ(write_one_value(type, cell, err), 2);
+            const std::string value = cell[0] == ' ' ? cell : "";
+            EXPECT_EQ(err, "Error: bad " + std::string(type) + " '" + value +
+                               "' (line 2)\n");
+        }
+    }
+}
+
+TEST(CliE2E, WriteAcceptsNullForNumericCells) {
+    const char* types[] = {"INT32", "INT64", "TIMESTAMP", "FLOAT", "DOUBLE"};
+    for (const char* type : types) {
+        SCOPED_TRACE(type);
+        std::string err;
+        EXPECT_EQ(write_one_value(type, "\\N", err), 0) << err;
+    }
+}
+
+TEST(CliE2E, WriteAcceptsEmptyStringCells) {
+    const char* types[] = {"STRING", "TEXT", "BLOB"};
+    const char* cells[] = {"", "\"\""};
+    for (const char* type : types) {
+        for (const char* cell : cells) {
+            SCOPED_TRACE(std::string(type) + " cell [" + cell + "]");
+            std::string err;
+            EXPECT_EQ(write_one_value(type, cell, err), 0) << err;
+        }
+    }
+}
+
 TEST(CliE2E, InvalidUtf8IdentifiersAreReplacedOnlyInOutput) {
     storage::libtsfile_init();
     const std::string path =
