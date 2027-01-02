@@ -71,16 +71,17 @@ struct InsertResult {
     std::string err_msg_;
 };
 
+// Lowercases A-Z only. Names are UTF-8, and std::tolower() depends on the
+// locale: on macOS it also changes the bytes of non-ASCII characters.
+FORCE_INLINE static char ascii_to_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
 FORCE_INLINE static void to_lowercase_inplace(std::string& str) {
-    std::transform(
-        str.begin(), str.end(), str.begin(),
-        [](unsigned char c) -> unsigned char { return std::tolower(c); });
+    std::transform(str.begin(), str.end(), str.begin(), ascii_to_lower);
 }
 FORCE_INLINE static std::string to_lower(const std::string& str) {
-    std::string result;
-    std::transform(
-        str.begin(), str.end(), std::back_inserter(result),
-        [](unsigned char c) -> unsigned char { return std::tolower(c); });
+    std::string result = str;
+    to_lowercase_inplace(result);
     return result;
 }
 

@@ -16,6 +16,7 @@
 # under the License.
 #
 
+import locale
 import os
 import subprocess
 import sys
@@ -712,6 +713,58 @@ def test_lower_case_name():
     finally:
         if os.path.exists("lower_case_name.tsfile"):
             os.remove("lower_case_name.tsfile")
+
+
+@pytest.fixture
+def utf8_locale():
+    """Names were only corrupted when LC_CTYPE was a UTF-8 locale."""
+    previous = locale.setlocale(locale.LC_CTYPE)
+    try:
+        locale.setlocale(locale.LC_CTYPE, "en_US.UTF-8")
+    except locale.Error:
+        pytest.skip("en_US.UTF-8 is not available")
+    yield
+    locale.setlocale(locale.LC_CTYPE, previous)
+
+
+@pytest.mark.parametrize(
+    "name", ["Température", "Ü", "ГОРОД", "Ωmega", "温度", "Temp😀"]
+)
+def test_non_ascii_table_and_column_names(tmp_path, utf8_locale, name):
+    path = str(tmp_path / "names.tsfile")
+    table, time, tag, field = (name + suffix for suffix in ("", "_Ts", "_Tag", "_F"))
+    schema = TableSchema(
+        table,
+        [
+            ColumnSchema(time, TSDataType.TIMESTAMP, ColumnCategory.TIME),
+            ColumnSchema(tag, TSDataType.STRING, ColumnCategory.TAG),
+            ColumnSchema(field, TSDataType.INT64, ColumnCategory.FIELD),
+        ],
+    )
+    with TsFileTableWriter(path, schema) as writer:
+        tablet = Tablet([tag, field], [TSDataType.STRING, TSDataType.INT64], 1)
+        tablet.add_timestamp(0, 5)
+        tablet.add_value_by_name(tag, 0, "a")
+        tablet.add_value_by_name(field, 0, 7)
+        writer.write_table(tablet)
+        writer.write_dataframe(pd.DataFrame({time: [6], tag: ["a"], field: [8]}))
+
+    with TsFileReader(path) as reader:
+        schemas = reader.get_all_table_schemas()
+        assert list(schemas) == [table.lower()]
+        assert schemas[table.lower()].get_column_names() == [
+            time.lower(),
+            tag.lower(),
+            field.lower(),
+        ]
+        with reader.query_table(table, [tag, field]) as result:
+            assert result.next()
+            assert result.get_value_by_name(tag) == "a"
+            assert result.get_value_by_name(field) == 7
+
+    df = to_dataframe(path, table_name=table, column_names=[tag, field])
+    assert list(df.columns) == [time.lower(), tag.lower(), field.lower()]
+    assert df.values.tolist() == [[5, "a", 7], [6, "a", 8]]
 
 
 def test_tsblock_increment_preserves_memory_limit():
