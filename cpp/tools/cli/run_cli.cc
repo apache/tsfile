@@ -257,6 +257,7 @@ void print_command_usage(const std::string& command, std::ostream& os) {
 STRING/TEXT: prepend one extra \ to values starting with \, including inside quoted cells.
 write removes exactly one leading \ from STRING/TEXT cells starting with \\; backslashes elsewhere are unchanged.
 CSV examples: \\N -> literal \N; \\path -> \path; \\\path -> \\path.
+BLOB: 0x followed by two hex digits per byte, as cat prints it; cells not starting with 0x are stored as raw bytes.
 )"
               "Examples:\n"
               "  tsfile-cli write --table sensors --tag site STRING "

@@ -152,6 +152,36 @@ bool parse_date_cell(const std::string& cell, std::tm& out) {
     return common::DateConverter::date_to_int(out, date_int) == common::E_OK;
 }
 
+int hex_digit_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// A cell starting with 0x holds hex, the form cat and export print for BLOB.
+// Any other cell is taken as the raw bytes. Returns false for malformed hex.
+bool parse_blob_cell(const std::string& cell, std::string& out) {
+    if (cell.compare(0, 2, "0x") != 0) {
+        out = cell;
+        return true;
+    }
+    if (cell.size() % 2 != 0) {
+        return false;
+    }
+    out.clear();
+    out.reserve(cell.size() / 2 - 1);
+    for (size_t i = 2; i < cell.size(); i += 2) {
+        const int high = hex_digit_value(cell[i]);
+        const int low = hex_digit_value(cell[i + 1]);
+        if (high < 0 || low < 0) {
+            return false;
+        }
+        out += static_cast<char>(high * 16 + low);
+    }
+    return true;
+}
+
 std::string lower_ascii(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -508,9 +538,20 @@ bool add_typed_value(storage::Tablet& tablet, uint32_t row,
             tablet.add_value(row, schema_index, v);
             return true;
         }
-        case common::STRING:
-        case common::TEXT:
         case common::BLOB: {
+            std::string bytes;
+            if (!parse_blob_cell(cell, bytes)) {
+                error = "bad BLOB '" + cell +
+                        "' (want two hex digits per byte after 0x)";
+                return false;
+            }
+            // Pass the length, since the bytes may contain NUL.
+            tablet.add_value(row, schema_index,
+                             common::String(bytes.data(), bytes.size()));
+            return true;
+        }
+        case common::STRING:
+        case common::TEXT: {
             // Add by index using the c-string overload to avoid the per-cell
             // name lowercasing + map lookup the by-name overload would do.
             tablet.add_value(row, schema_index, cell.c_str());
