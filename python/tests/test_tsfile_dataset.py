@@ -1024,6 +1024,45 @@ def test_dataset_timeseries_supports_negative_step_slices(
         np.testing.assert_array_equal(series[::-2], np.array([23.0, 20.0]))
 
 
+@pytest.mark.parametrize(
+    "index_type", [np.int8, np.int64, np.uint8, np.uint64], ids=lambda t: t.__name__
+)
+def test_dataset_timeseries_accepts_numpy_integer_index(
+    tmp_path, dataframe_use_index, index_type
+):
+    path = tmp_path / "weather.tsfile"
+    _write_weather_file(path, 0)
+
+    with TsFileDataFrame(
+        str(path), show_progress=False, use_index=dataframe_use_index
+    ) as tsdf:
+        series = tsdf[0]
+        assert [series[i] for i in np.arange(3, dtype=index_type)] == [20.0, 21.5, 23.0]
+        with pytest.raises(IndexError, match="Index 3 out of range"):
+            series[index_type(3)]
+        if np.issubdtype(index_type, np.signedinteger):
+            assert series[index_type(-1)] == 23.0
+            with pytest.raises(IndexError, match="out of range"):
+                series[index_type(-4)]
+
+        np.testing.assert_array_equal(
+            series[index_type(1) : index_type(3)], np.array([21.5, 23.0])
+        )
+
+
+def test_dataset_timeseries_rejects_non_integer_index(tmp_path, dataframe_use_index):
+    path = tmp_path / "weather.tsfile"
+    _write_weather_file(path, 0)
+
+    with TsFileDataFrame(
+        str(path), show_progress=False, use_index=dataframe_use_index
+    ) as tsdf:
+        series = tsdf[0]
+        for key in (np.float64(1), np.bool_(True), "1"):
+            with pytest.raises(TypeError, match="Unsupported key type"):
+                series[key]
+
+
 def test_dataset_metadata_discovery_uses_all_numeric_fields(
     tmp_path, dataframe_use_index
 ):

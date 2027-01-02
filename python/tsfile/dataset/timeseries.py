@@ -136,7 +136,8 @@ class Timeseries:
     def _getitem_open(self, key):
         length = len(self)
 
-        if isinstance(key, int):
+        if isinstance(key, (int, np.integer)):
+            key = int(key)
             if key < 0:
                 key += length
             if key < 0 or key >= length:
